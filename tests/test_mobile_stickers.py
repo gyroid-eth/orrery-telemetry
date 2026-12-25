@@ -854,19 +854,97 @@ def test_sticker_pdf_streams_and_revokes_when_closed(tmp_path):
             client.path('Vega', path_val)
 
 
-def test_android_pdf_link_uses_source_prefix_and_skips_iframe():
+def test_ended_agent_sticker_pdf_and_video_fallback_revokes_and_handles_old_cockpit(tmp_path):
+    from contextlib import contextmanager
+    from pathlib import Path
+    from dashboard import mobile_history as mh
+
+    pdf_path = tmp_path / 'ended.pdf'
+    pdf_bytes = b'%PDF-1.4\n%\xe2\xe3\xcf\xd3\n' + b'0' * 1024 + b'\n%%EOF\n'
+    pdf_path.write_bytes(pdf_bytes)
+    video_path = tmp_path / 'ended.mp4'
+    video_bytes = b'\x00\x00\x00\x18ftypmp42' + b'\x00' * 32
+    video_path.write_bytes(video_bytes)
+    note_path = tmp_path / 'ended.txt'
+    note_path.write_text('still readable', encoding='utf-8')
+
+    ledger = {'kp': str(pdf_path), 'kv': str(video_path), 'kt': str(note_path)}
+    client = mh.HistoryClient(1)
+    client.sticker_file = ledger.get
+
+    for key, kind, mime, token, size in (
+        ('kp', 'pdf', 'application/pdf', 'P' * 32, len(pdf_bytes)),
+        ('kv', 'video', 'video/mp4', 'V' * 32, len(video_bytes)),
+    ):
+        calls = []
+
+        def fake_get(path, *, limit=mh.MAX_UPSTREAM_BYTES, too_large='history_unavailable', body=None):
+            calls.append((path, body))
+            if body == {'name': 'EndedAgent', 'path': ledger[key]}:
+                return 400, {'ok': False, 'error': 'reference_expired'}
+            assert path == '/telemetry/conversation/path-image?mobile=1'
+            assert body == {'path': ledger[key]}
+            return 200, {'ok': True, 'kind': kind, 'mime': mime, 'label': Path(ledger[key]).name, 'media': token}
+
+        @contextmanager
+        def fake_binary(path, k, method, range_header):
+            yield SimpleNamespace(status=206 if range_header else 200), mime, 16 if range_header else size
+
+        client._get = fake_get
+        client._document_binary = fake_binary
+        ref = client.sticker_ref('EndedAgent', key)
+        preview = client.preview('EndedAgent', ref)
+        assert preview['kind'] == kind and preview['mime'] == mime
+        assert calls == [
+            ('/telemetry/conversation/path-image?mobile=1', {'name': 'EndedAgent', 'path': ledger[key]}),
+            ('/telemetry/conversation/path-image?mobile=1', {'path': ledger[key]}),
+        ]
+        media_ref = preview['media_ref']
+        with client.document_stream('EndedAgent', media_ref, 'GET', 'bytes=0-15') as (src, got_mime, got_len):
+            assert src.status == 206 and got_mime == mime and got_len == 16
+
+        # Closing/answering the sticker immediately revokes continuation reads too.
+        saved = ledger.pop(key)
+        with pytest.raises(LookupError, match='preview_expired'):
+            with client.document_stream('EndedAgent', media_ref, 'GET', 'bytes=16-31'):
+                pass
+        ledger[key] = saved
+
+    # Older cockpit rejecting mobile=1 without name falls back cleanly to legacy path-image.
+    legacy_calls = []
+
+    def fake_old_cockpit(path, *, limit=mh.MAX_UPSTREAM_BYTES, too_large='history_unavailable', body=None):
+        legacy_calls.append((path, body))
+        if body == {'name': 'EndedAgent', 'path': str(note_path)}:
+            return 400, {'ok': False, 'error': 'reference_expired'}
+        if path == '/telemetry/conversation/path-image?mobile=1' and body == {'path': str(note_path)}:
+            return 400, {'ok': False, 'error': 'invalid_query'}
+        assert path == '/telemetry/conversation/path-image' and body == {'path': str(note_path)}
+        return 200, {'ok': True, 'kind': 'text', 'mime': 'text/plain', 'label': 'ended.txt', 'text': 'still readable'}
+
+    client._get = fake_old_cockpit
+    note_ref = client.sticker_ref('EndedAgent', 'kt')
+    note_preview = client.preview('EndedAgent', note_ref)
+    assert note_preview['kind'] == 'text' and note_preview['text'] == 'still readable'
+    assert legacy_calls == [
+        ('/telemetry/conversation/path-image?mobile=1', {'name': 'EndedAgent', 'path': str(note_path)}),
+        ('/telemetry/conversation/path-image?mobile=1', {'path': str(note_path)}),
+        ('/telemetry/conversation/path-image', {'path': str(note_path)}),
+    ]
+
+
+def test_pdf_uses_inapp_viewer_on_mobile_and_keeps_iframe_on_desktop():
     import shutil, subprocess
     from pathlib import Path
     node = shutil.which('node')
     if not node:
         pytest.skip('node not installed')
     conv_js = Path(__file__).resolve().parents[1] / 'dashboard' / 'mobile' / 'conversation.js'
-    script = conv_js.read_text(encoding='utf-8')
     subprocess.run([node, '-e', """
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const src = fs.readFileSync(process.argv[1], 'utf8');
-const start = src.indexOf('function nativeDocumentMedia(');
+const start = src.indexOf('function useInAppPdf(');
 const end = src.indexOf('function enableDocumentZoom(', start);
 assert(start > 0 && end > start);
 const make = (tag, cls, txt) => {
@@ -874,22 +952,32 @@ const make = (tag, cls, txt) => {
     append(...xs) { this.children.push(...xs); }};
   return el;
 };
-const fn = (ua) => new Function('make', 'REF', 'relayPrefix', 'baseName', 'navigator', 'window',
-  src.slice(start, end) + '; return nativeDocumentMedia;'
-)(make, /^[a-f0-9]{32}$/, '/local', 'LocalAgent', {userAgent: ua}, {
+const fn2 = (ua, maxTouchPoints = 0) => new Function('make', 'REF', 'relayPrefix', 'baseName', 'navigator', 'window',
+  'let previewPdfAbort=null; ' +
+  src.slice(src.indexOf('function useInAppPdf('), src.indexOf('function ensurePdfStyles(')) +
+  src.slice(src.indexOf('function nativeDocumentMedia('), src.indexOf('function enableDocumentZoom(')) +
+  '; return nativeDocumentMedia;'
+)(make, /^[a-f0-9]{32}$/, '/local', 'LocalAgent', {userAgent: ua, maxTouchPoints}, {
   OrreryConversationDocument: {mediaElement: (k, l) => make(k === 'pdf' ? 'iframe' : 'video', 'el', l)}
 });
 const val = {ok: true, kind: 'pdf', mime: 'application/pdf', media_ref: 'a'.repeat(32)};
-const android = fn('Mozilla/5.0 (Linux; Android 15; Pixel 8) Chrome/124.0')
-  (val, 'report-2p.pdf', undefined, {prefix: '/view/peer-relay/mac', targetName: 'RemoteAgent'});
-assert.equal(android.children.length, 1);
-assert.equal(android.children[0].tagName, 'A');
-assert.equal(android.children[0].href, '/view/peer-relay/mac/view/conversation/document-media?name=RemoteAgent&ref=' + 'a'.repeat(32));
-assert.equal(android.children[0].textContent, 'Open PDF · report-2p.pdf');
-
-const ios = fn('Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Safari/605.1')
-  (val, 'report-2p.pdf', undefined, {prefix: '/local', targetName: 'LocalAgent'});
-assert.equal(ios.children.length, 2);
-assert.equal(ios.children[0].tagName, 'A');
-assert.equal(ios.children[1].tagName, 'IFRAME');
+for (const [ua, touch, prefix, targetName] of [
+  ['Mozilla/5.0 (Linux; Android 15; Pixel 8) Chrome/124.0', 5, '/view/peer-relay/mac', 'RemoteAgent'],
+  ['Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Safari/605.1', 5, '/local', 'LocalAgent'],
+  ['Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X) Safari/605.1', 5, '/local', 'LocalAgent'],
+  ['Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Safari/605.1', 5, '/local', 'LocalAgent'], // iPadOS desktop UA
+]) {
+  const holder = fn2(ua, touch)(val, 'report-2p.pdf', '2', {prefix, targetName});
+  assert.equal(holder.children.length, 1);
+  assert.equal(holder.children[0].tagName, 'BUTTON');
+  assert.equal(holder.children[0].type, 'button');
+  assert.equal(holder.children[0].textContent, 'Open PDF · report-2p.pdf');
+}
+// Desktop PC keeps native iframe + Full screen PDF link.
+const pc = fn2('Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) Chrome/130.0', 0)(val, 'report-2p.pdf', '2', {prefix: '/local', targetName: 'LocalAgent'});
+assert.equal(pc.children.length, 2);
+assert.equal(pc.children[0].tagName, 'A');
+assert.equal(pc.children[0].textContent, 'Full screen PDF');
+assert.equal(pc.children[0].href, '/local/view/conversation/document-media?name=LocalAgent&ref=' + 'a'.repeat(32) + '#page=2');
+assert.equal(pc.children[1].tagName, 'IFRAME');
 """, str(conv_js)], check=True)

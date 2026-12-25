@@ -38,7 +38,7 @@ POST の Origin は、検証済み Host に対応する固定 origin とだけ�
 | Method | Path | Request | Response |
 | --- | --- | --- | --- |
 | GET | `/` | optional `?embed=1` | dashboard HTML |
-| GET | `/api/version` | なし | `{name, version, api, session_action_revision, resume_target_proof, effort_change, connection_efforts, machine_resources, scope_mode, mail_instance_id?}` |
+| GET | `/api/version` | なし | `{name, version, api, session_action_revision, resume_target_proof, effort_change, connection_efforts, machine_resources, scope_mode, mail_instance_id?, commit?}` |
 | GET | `/api/spawn-names` | なし | name / dir / provider catalog |
 | GET | `/api/model-load` | `name`（任意） | `name` あり: その子が待つモデル `{supported, load}`。なし: 読み込み中のモデル `{loads}`。鍵の要らない Local の接続だけ |
 | GET | `/api/name-status` | `name` | exact identity status |
@@ -57,8 +57,9 @@ POST の Origin は、検証済み Host に対応する固定 origin とだけ�
 | GET | `/api/agent-history` | `name` または `names`, `hours`, `include_pane_states` | agent event timeline |
 | GET | `/api/edge-messages` | `a`, `b`, `limit` | 二者間 messages |
 | GET | `/api/mail/topic` | `topic`, `limit`, `before_id` または `after_id` | 1 つの topic の messages と全宛先（API 80） |
+| GET | `/api/mail/terminal-delivery` | `ids` | Mail の知らせが、宛先の端末に出たか |
 | GET | `/api/messages-since` | `since`, `limit` | live mail events |
-| GET | `/api/annotations` | なし | role / group / task map |
+| GET | `/api/annotations` | なし | role / group / task map。[待ちの登録](#declared-waits)が有効なら `waits` も |
 | GET | `/api/deliverables` | `agent` | vault deliverables |
 | GET | `/api/custom-portraits` | なし | custom portrait map |
 | GET | `/api/term` | `session`, `lines` | tmux capture |
@@ -68,7 +69,7 @@ POST の Origin は、検証済み Host に対応する固定 origin とだけ�
 | POST | `/api/jump` | `{session, open?, model?, base?, tools?, resume_expected?}` | open / focus / resume action |
 | POST | `/api/exit` | `{session}` | graceful exit action。`interrupt:false` は dsh・Hermes の作業を中断せず、作業中なら断ります |
 | POST | `/api/kill` | `{session, mode}` | kill / retire action |
-| POST | `/api/annotate` | `{name, role?, group?, task?}` | saved annotation |
+| POST | `/api/annotate` | `{name, role?, group?, task?}` または `{name, wait}` | saved annotation、または[待ちの登録](#declared-waits) |
 | POST | `/api/peer-relay/<machine>/api/agent-role` | `{name, role}` | 接続先の role を保存または解除（API 73） |
 | GET | `/api/peer-relay/<machine>/api/machine-resources` | なし | 接続先の負荷と自動化ブラウザー（`machine_resources: true`） |
 | POST | `/api/peer-relay/<machine>/api/machine-resources/browsers/close` | `{id}` | 接続先の自動化ブラウザーへの終了要求（`machine_resources: true`） |
@@ -83,6 +84,8 @@ POST の Origin は、検証済み Host に対応する固定 origin とだけ�
 GPU 使用率を取得できた場合は `pressure.gpu_utilization_percent` を返します。0〜100 の整数で、複数の GPU では取得できた値の最大を返します。macOS は `IOAccelerator`、Linux／WSL は `nvidia-smi` を使います。この値は中継の応答にも含まれ、飽和の判定には使いません。
 
 Linux／WSL で `/tmp` が tmpfs としてマウントされている場合、`pressure.tmp_in_memory` は `true` です。その他の場合は `false` です。
+
+`commits` は、そのマシンで動いている版です。`telemetry` は `GET /api/version` の `commit` と同じ値、`cockpit` は cockpit が起動時に記録した commit です。分からない方は省き、どちらも分からなければ `commits` もありません。この値は中継の応答にも含まれるので、つないだマシンの版を比べられます。
 
 `browsers` の各行は `id`、`pid`、`kind`（`headless`／`automation`）、`agent`、`owner_active`、`age_seconds`、`cpu_percent`、`rss_bytes`、`can_close` を持ちます。対象はヘッドレスの Chromium 系ブラウザーと、`--remote-debugging-port`、`--remote-debugging-pipe`、`--enable-automation` のいずれかが付いたブラウザーです。持ち主は観測したプロセスの親子関係を優先し、そこから判定できない場合はブラウザーの作業ディレクトリが属するエージェントの worktree を使います。稼働時間、CPU、RSS はブラウザー本体の `ps` 値です。持ち主、稼働時間、または所有者の生存状態が不明なら該当する値は `null`、プロセス一覧の取得に失敗すると `browsers` が `null` です。
 
@@ -129,6 +132,7 @@ version の解決順は [インストール](https://github.com/gyroid-eth/orrer
 
 - `version`: いつの配布物か（`YYYY.MM.DD`、同日の追加リリースは `YYYY.MM.DD.N`。[CHANGELOG](../CHANGELOG.md)）。互換性の約束ではありません
 - `api`: この API を使う側（[ORRERY cockpit](https://github.com/gyroid-eth/orrery) など）との**互換の世代**です。今ある endpoint や field の**意味を変える・消す**ときだけ 1 つ上げ、[changelog の断片](../changelog.d/)に書きます（release 時に CHANGELOG へ集約。[貢献・release 手順](../CONTRIBUTING.md#changelog-fragments-and-releases)）。release のたびにも、足すだけのときにも上げません。足すだけの機能を、cockpit などが古い版と見分ける必要があるときは、`effort_change` のような名前の印をこの返事に足します。利用者は、必要な機能があるかを `version` の日付ではなく、名前の印で判定してください。印の無い以前からの機能は `api` で判定します（cockpit は、`api` が必要な世代に足りないと起動時に警告します）。この運用は `api` 2 からで、それより前の版はどれも、中身にかかわらず 1 を返します
+- `commit`: 動いている dashboard を入れた orrery-telemetry の commit（40桁）。手元に変更がある checkout や、それ自体が Git の checkout ではない配布物から入れたときは、この項目がありません。install がファイルを写し始めてから commit を記録するまでの間に止まり、その後に dashboard が起動したときも同じです
 
 - `scope_mode` は API 62 から通常 Dashboard が返す Mail のスコープです。**`instance`（新しい方式・新規 install の既定）** は `mail_instance_id` で識別する単一の Mail 台帳、**`project`（古い方式・既存環境で維持）** は従来の project 単位の台帳です。`scope_mode` が無い旧応答は `project`（古い方式）として扱えます。範囲の判定には `scope_mode` を使います。instance 設定と Mail DB が一致しない場合は `503 mail_instance_scope_unavailable` を返します。`runtime_mode` と `capabilities` は返しません。
 
@@ -687,6 +691,26 @@ response は `{ok, topic, order, count, has_more, messages, next_before_id | nex
 - Mail は返信の直接の親を保存していないため、`reply_to` は `null` です。まとまりは `thread_id` で分かります。
 - このコンピューターの Mail だけを読みます。bcc の宛先も返すので、接続先への中継（`/api/peer-relay/`）からは読めません。休眠中の global mode では使えません。
 
+## GET `/api/mail/terminal-delivery`
+
+```bash
+curl -s 'http://127.0.0.1:8770/api/mail/terminal-delivery?ids=8452,8453'
+```
+
+Mail の知らせが、宛先の端末に出たかを、watcher が残した記録から返します。`ids` は Mail の番号で、`,` で区切っていくつでも渡せます。番号以外が混ざると HTTP 400 です。
+
+response は `{"ok":true,"deliveries":{"8452":{"WindyFermi":{"state":"no_session","ts_unix":1785480000}},"8453":{}}}` の形で、Mail の番号ごとに、記録のある宛先だけを並べます。`ts_unix` は最後に試した時刻です。
+
+| `state` | 意味 |
+| --- | --- |
+| `shown` | 知らせを端末に入れて、送信できた事を確かめた |
+| `no_session` | 宛先の名前の tmux session が無かった。送り直しはしない |
+| `unconfirmed` | 試したが、出た事をまだ確かめられていない |
+
+- 載っていない宛先は、分からないという意味です。**届いていないという意味ではありません。** 記録は、最後に試してから約 7 日で消えます。端末を使わない宛先（`orrery-daemon`、`codex-app`、`orrery-dot`、`orrery-muse`）、種類が分からない宛先、別の project や別のコンピューターの宛先、先に読まれて知らせを出さなかった時、Enter を押してから出た事を確かめるまでに端末が終わった時、この口より前の watcher の成功の記録も、載せません。
+- `shown` は、読んだ事や、仕事を始めた事を表しません。既読（`read_ts`）と ACK（`ack_ts`）は別の値で、互いに推測せず、この口を読んでも変わりません。
+- このコンピューターの記録だけを読みます。接続先への中継（`/api/peer-relay/`）とスマホからは読めません。
+
 ## GET `/api/messages-since`
 
 ```bash
@@ -998,6 +1022,26 @@ taskの上書きだけを外す例（省略したrole・groupは維持）:
 ```json
 {"name":"WindyFermi","task":null}
 ```
+
+<a id="declared-waits"></a>
+### 待ちの登録（既定は OFF）
+
+CI や長いビルドの終わりを待つエージェントが、理由と期限を登録し、終わったら自分で閉じます。`$AGENTSTACK_RUNTIME_DIR/declared-waits.json` を置いた時だけ動き、再起動は要りません。消すと OFF に戻り、登録も消えます。
+
+```bash
+echo '{}' > ~/.agentstack/runtime/declared-waits.json    # 有効にする
+annotate() { curl -s -H 'Content-Type: application/json' -d "$1" http://127.0.0.1:8770/api/annotate; }
+annotate '{"name":"WindyFermi","wait":{"reason":"CI の終了待ち","ttl_seconds":600}}'    # 登録
+curl -s http://127.0.0.1:8770/api/annotations    # 一覧（waits）
+annotate '{"name":"WindyFermi","wait":null}'    # 閉じる
+```
+
+登録の応答は `{"ok":true,"wait":{"name","reason","until"}}`、一覧の `waits` は `{"WindyFermi":{"reason","until","overdue"}}` です。`until` は Unix 秒で、過ぎると `overdue` が `true` になります。閉じるまでは一覧に残ります。
+
+- `reason` は 200 文字まで保存します。秘密を書かないでください。`ttl_seconds` は 1〜86400 の整数です。
+- 1 人に 1 件です。もう一度登録すると、理由と期限が置き換わります。`role`・`group`・`task` とは別に送ります。
+- 登録は、その時に動いているセッションだけの物です。再開した後や、同じ名前の別のセッションでは一覧に出ません。同じ tmux の別のペインを選んでいる間も出ませんが、登録は残ります。動いている端末のセッションが無ければ登録を断ります。
+- dashboard は、終わったかどうかを調べません。GitHub への照会、新しい timer、エージェントへの入力、Mail の送信もしません。
 
 ## POST `/api/spawn`
 

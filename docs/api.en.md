@@ -37,7 +37,7 @@ with HTTP 400. A media-type mismatch is HTTP 415, a cross-origin POST is HTTP 40
 | Method | Path | Request | Response |
 | --- | --- | --- | --- |
 | GET | `/` | optional `?embed=1` | dashboard HTML |
-| GET | `/api/version` | none | `{name, version, api, session_action_revision, resume_target_proof, effort_change, connection_efforts, machine_resources, scope_mode, mail_instance_id?}` |
+| GET | `/api/version` | none | `{name, version, api, session_action_revision, resume_target_proof, effort_change, connection_efforts, machine_resources, scope_mode, mail_instance_id?, commit?}` |
 | GET | `/api/spawn-names` | none | name / dir / provider catalog |
 | GET | `/api/model-load` | optional `name` | with `name`: the load that agent waits for, `{supported, load}`; without: models being loaded, `{loads}`. Keyless Local connections only |
 | GET | `/api/name-status` | `name` | exact identity status |
@@ -56,8 +56,9 @@ with HTTP 400. A media-type mismatch is HTTP 415, a cross-origin POST is HTTP 40
 | GET | `/api/agent-history` | `name` or `names`, `hours`, `include_pane_states` | agent event timeline |
 | GET | `/api/edge-messages` | `a`, `b`, `limit` | messages between two agents |
 | GET | `/api/mail/topic` | `topic`, `limit`, `before_id` or `after_id` | one topic's messages with every recipient (API 80) |
+| GET | `/api/mail/terminal-delivery` | `ids` | whether a Mail's notice appeared in the recipient's terminal |
 | GET | `/api/messages-since` | `since`, `limit` | live mail events |
-| GET | `/api/annotations` | none | role / group / task map |
+| GET | `/api/annotations` | none | role / group / task map, plus `waits` while [declared waits](#declared-waits) are on |
 | GET | `/api/deliverables` | `agent` | vault deliverables |
 | GET | `/api/custom-portraits` | none | custom portrait map |
 | GET | `/api/term` | `session`, `lines` | tmux capture |
@@ -67,7 +68,7 @@ with HTTP 400. A media-type mismatch is HTTP 415, a cross-origin POST is HTTP 40
 | POST | `/api/jump` | `{session, open?, model?, base?, tools?, resume_expected?}` | open / focus / resume action |
 | POST | `/api/exit` | `{session}` | graceful exit action. With `interrupt:false`, a working dsh or Hermes agent is refused instead of interrupted |
 | POST | `/api/kill` | `{session, mode}` | kill / retire action |
-| POST | `/api/annotate` | `{name, role?, group?, task?}` | saved annotation |
+| POST | `/api/annotate` | `{name, role?, group?, task?}` or `{name, wait}` | saved annotation, or a [declared wait](#declared-waits) |
 | POST | `/api/peer-relay/<machine>/api/agent-role` | `{name, role}` | save or clear a peer agent's role (API 73) |
 | GET | `/api/peer-relay/<machine>/api/machine-resources` | none | read peer pressure and automation browsers (`machine_resources: true`) |
 | POST | `/api/peer-relay/<machine>/api/machine-resources/browsers/close` | `{id}` | request peer automation browser termination (`machine_resources: true`) |
@@ -82,6 +83,8 @@ The standard Dashboard advertises `machine_resources: true` in `GET /api/version
 `pressure.gpu_utilization_percent` is returned when a GPU reading is available. The value is an integer from 0 to 100. With multiple GPUs, it is the highest available reading. macOS uses `IOAccelerator`, and Linux/WSL uses `nvidia-smi`. Peer relay includes the same field. Saturation thresholds depend on load, memory, and `/tmp` space.
 
 `pressure.tmp_in_memory` is `true` when `/tmp` is mounted as tmpfs on Linux or WSL, and `false` otherwise.
+
+`commits` holds the versions running on that machine. `telemetry` is the same value as `commit` in `GET /api/version`, and `cockpit` is the commit the cockpit recorded when it started. An unknown value is omitted, and `commits` is absent when neither is known. Peer relay includes the same field, so connected machines can be compared.
 
 Each `browsers` row contains `id`, `pid`, `kind` (`headless` or `automation`), `agent`, `owner_active`, `age_seconds`, `cpu_percent`, `rss_bytes`, and `can_close`. The list includes headless Chromium browsers and browsers with `--remote-debugging-port`, `--remote-debugging-pipe`, or `--enable-automation`. Observed process ancestry takes precedence when identifying the owner. If ancestry is unavailable, the browser's working directory can identify the agent's worktree. Age, CPU and RSS are the main browser process's `ps` values. Unknown ownership, owner liveness or age is `null`. A failed process scan returns `browsers: null`.
 
@@ -128,6 +131,7 @@ See [Installation](https://github.com/gyroid-eth/orrery/blob/master/docs/en/tele
 
 - `version`: when the release was made (`YYYY.MM.DD`, or `YYYY.MM.DD.N` for another release on the same date; see the [CHANGELOG](../CHANGELOG.md)). It is not a compatibility promise
 - `api`: the **compatibility generation** for the programs that use this API ([ORRERY cockpit](https://github.com/gyroid-eth/orrery) and others). It goes up by one only when an existing endpoint or field **changes meaning or is removed**, and a [changelog fragment](../changelog.d/) records it (collected into the CHANGELOG at release; see [Contributing](../CONTRIBUTING.md#changelog-fragments-and-releases)); it does not go up with every release, nor for an addition. When the cockpit or another program must tell that an older version lacks an added feature, add a named flag such as `effort_change` to this response. A program should decide whether a feature it needs is there from its named flag, not from the date in `version`; for older features without a flag, use `api` (the cockpit warns at startup when `api` is lower than it needs). This scheme starts at `api` 2; every earlier release reports 1, whatever it can do
+- `commit`: the full orrery-telemetry commit that the running dashboard was installed from. The field is absent when it was installed from a checkout with local changes or from an archive that is not a Git checkout itself. It is also absent when an install stopped between starting to copy the files and recording the commit, and the dashboard started after that
 
 - `scope_mode` (since API 62) reports the Mail scope of the standard Dashboard. **`instance`** (new, default for fresh installs) identifies a single Mail roster with `mail_instance_id`; **`project`** (legacy, preserved on existing installs) uses per-project namespaces. Clients can treat a missing `scope_mode` field on older responses as `project` (legacy). Use `scope_mode` to select scope. An instance descriptor that disagrees with the Mail database yields `503 mail_instance_scope_unavailable`. It does not return `runtime_mode` or `capabilities`.
 
@@ -674,6 +678,26 @@ The response is `{ok, topic, order, count, has_more, messages, next_before_id | 
 - Mail does not store a reply's direct parent, so `reply_to` is `null`; `thread_id` groups a conversation.
 - It reads this machine's Mail only. Because it lists bcc recipients, it is not available through the peer relay (`/api/peer-relay/`). The fresh and global runtimes do not serve it yet.
 
+## GET `/api/mail/terminal-delivery`
+
+```bash
+curl -s 'http://127.0.0.1:8770/api/mail/terminal-delivery?ids=8452,8453'
+```
+
+Tells whether a Mail's notice appeared in the recipient's terminal, from the watcher's own record. `ids` takes any number of Mail ids separated by `,`; anything else in it is HTTP 400.
+
+The response has the form `{"ok":true,"deliveries":{"8452":{"WindyFermi":{"state":"no_session","ts_unix":1785480000}},"8453":{}}}`: for each Mail id, only the recipients that have a record. `ts_unix` is the time of the last attempt.
+
+| `state` | Meaning |
+| --- | --- |
+| `shown` | The notice was typed into the terminal and its submission was confirmed |
+| `no_session` | No tmux session had the recipient's name. It is not sent again |
+| `unconfirmed` | It was attempted, but nothing has confirmed yet that it appeared |
+
+- A recipient that is not listed means that nothing is known. **It does not mean undelivered.** A record goes about 7 days after the last attempt. Recipients that use no terminal (`orrery-daemon`, `codex-app`, `orrery-dot` and `orrery-muse`), recipients of an unknown kind, recipients in another project or on another computer, a Mail that was read before its notice appeared, a terminal that ended after Enter was pressed but before the notice was confirmed, and a success recorded by a watcher older than this endpoint are not listed either.
+- `shown` does not mean the Mail was read or the work started. Read (`read_ts`) and ACK (`ack_ts`) are separate values; none is inferred from another, and this endpoint changes neither.
+- It reads this computer's record only. It is not available through the peer relay (`/api/peer-relay/`) or to phones.
+
 ## GET `/api/messages-since`
 
 ```bash
@@ -985,6 +1009,26 @@ Clear only the task override (omitted role and group retain their values):
 ```json
 {"name":"WindyFermi","task":null}
 ```
+
+<a id="declared-waits"></a>
+### Declared waits (off by default)
+
+An agent that waits for CI or a long build declares the reason and a deadline, and closes the wait itself when the work is done. This works only while `$AGENTSTACK_RUNTIME_DIR/declared-waits.json` exists; no restart is needed. Deleting the file turns it off and forgets the declarations.
+
+```bash
+echo '{}' > ~/.agentstack/runtime/declared-waits.json    # turn on
+annotate() { curl -s -H 'Content-Type: application/json' -d "$1" http://127.0.0.1:8770/api/annotate; }
+annotate '{"name":"WindyFermi","wait":{"reason":"Waiting for CI","ttl_seconds":600}}'    # declare
+curl -s http://127.0.0.1:8770/api/annotations    # list (waits)
+annotate '{"name":"WindyFermi","wait":null}'    # close
+```
+
+A declaration returns `{"ok":true,"wait":{"name","reason","until"}}`. The list has `waits` as `{"WindyFermi":{"reason","until","overdue"}}`. `until` is in Unix seconds; once it passes, `overdue` is `true`. The wait stays listed until it is closed.
+
+- `reason` is saved up to 200 characters. Do not put secrets in it. `ttl_seconds` is an integer from 1 to 86400.
+- Each agent has one wait. Declaring again replaces the reason and the deadline. Send it separately from `role`, `group` and `task`.
+- A wait belongs to the session that is running when it is declared. It is not listed after a resume or for another session of the same name. It is not listed while another pane of its tmux session is selected either, but it is kept. An agent without a running terminal session is refused.
+- The dashboard does not check whether the work is done. It does not query GitHub, add a timer, type into the agent or send Mail.
 
 ## POST `/api/spawn`
 

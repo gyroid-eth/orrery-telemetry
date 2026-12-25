@@ -749,6 +749,7 @@ def test_only_one_caller_waits_for_a_socket_that_does_not_answer(no_desktop):
 def restart(no_desktop, monkeypatch, tmp_path):
     """Forget everything in memory, as a new process does, and continue from the saved answer."""
     monkeypatch.setattr(wsl_anchor, "_interop_file", None)
+    monkeypatch.setattr(wsl_anchor, "_boot_id", lambda: "boot-1")
     saved = tmp_path / "state" / "interop.json"
 
     def start():
@@ -816,6 +817,7 @@ def test_the_dashboard_looks_again_behind_a_saved_desktop_answer(no_desktop, mon
     looked = threading.Event()
     monkeypatch.setitem(anchor, "_interop_file", None)
     monkeypatch.setitem(anchor, "_interop_selections", {})
+    monkeypatch.setitem(anchor, "_boot_id", lambda: "boot-1")
     monkeypatch.setitem(anchor, "interop_env", lambda **options: options == {"interactive": True} and looked.set())
     monkeypatch.setenv("AGENTSTACK_RUNTIME_DIR", str(tmp_path / "runtime"))
     monkeypatch.setattr(server, "_is_wsl", lambda: False)

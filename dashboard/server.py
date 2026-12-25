@@ -98,7 +98,7 @@ try:
         _DisplayBusy, _DisplayReuse, _TimedReuse, _VersionedDisplayCache, directory_identity, file_version,
     )
     from dashboard.local_model_makers import LOCAL_MAKER_ASSETS
-    from dashboard import context_observation, context_rotation_evidence
+    from dashboard import context_observation, context_rotation_evidence, declared_waits
 except ModuleNotFoundError:  # direct `python dashboard/server.py`
     import decode_rate
     from network_similarity import similarity
@@ -113,6 +113,7 @@ except ModuleNotFoundError:  # direct `python dashboard/server.py`
     import harness_context
     import context_observation
     import context_rotation_evidence
+    import declared_waits
     import harness_activity
     import exit_after_turn
     import dsh_history
@@ -128,6 +129,19 @@ except ModuleNotFoundError:  # direct `python dashboard/server.py`
         _DisplayBusy, _DisplayReuse, _TimedReuse, _VersionedDisplayCache, directory_identity, file_version,
     )
     from local_model_makers import LOCAL_MAKER_ASSETS
+
+try:
+    from dashboard.screen_activity import (
+        _is_activity_glyph, _NUMBERED_OPTION_RE, _AGY_MODEL_EFFORT, _AGY_MODEL_ID, _AGY_MODEL_FOOTER,
+        _CODEX_BARE_BACKGROUND_WAIT_RE, _LAST_T_RE, _dur, _codex_truncated_work, _claude_wrapped_progress,
+        _runtime_activity,
+    )
+except ModuleNotFoundError:  # direct `python dashboard/server.py`
+    from screen_activity import (
+        _is_activity_glyph, _NUMBERED_OPTION_RE, _AGY_MODEL_EFFORT, _AGY_MODEL_ID, _AGY_MODEL_FOOTER,
+        _CODEX_BARE_BACKGROUND_WAIT_RE, _LAST_T_RE, _dur, _codex_truncated_work, _claude_wrapped_progress,
+        _runtime_activity,
+    )
 
 try:
     from dashboard.providers.codex_app import CodexAppRuntimeProvider
@@ -168,7 +182,7 @@ except ModuleNotFoundError:  # direct script execution
 
 
 try:
-    from dashboard import agent_card, agent_process, legacy_http_admission, claude_history, agy_history, machine_resources
+    from dashboard import agent_card, agent_process, legacy_http_admission, claude_history, agy_history, machine_resources, running_commits
     from dashboard.graph_data import _listener_mail_db
 except ModuleNotFoundError:  # direct script execution
     import agent_card
@@ -177,6 +191,7 @@ except ModuleNotFoundError:  # direct script execution
     import claude_history
     import agy_history
     import machine_resources
+    import running_commits
     from graph_data import _listener_mail_db
 
 
@@ -327,6 +342,10 @@ def _resolve_version() -> str:
         ).stdout.strip() or "unknown"
     except (OSError, subprocess.SubprocessError):
         return "unknown"
+
+
+# Read once: a later install does not change what this process runs.
+INSTALLED_COMMIT = running_commits.installed(os.path.dirname(HERE))
 
 
 def _project_key() -> str:
@@ -624,21 +643,6 @@ _SEP_ESCAPED = "\\037"
 def _split_tmux_fields(line: str, maxsplit: int = -1) -> list[str]:
     """Split one `-F` output row on SEP, whether tmux emitted it raw or escaped."""
     return line.replace(_SEP_ESCAPED, SEP).split(SEP, maxsplit)
-
-def _is_activity_glyph(ch: str) -> bool:
-    """Claude Code のスピナー/アクティビティ先頭グリフか判定。
-
-    Braille スピナー(U+2800–U+28FF)・ダ​ーバ​ッツの星(U+2700–U+27BF)・
-    中黒(·)・ブレット(•)・アスタリスク演算子(∗) を広めにカバーする。
-    """
-    if not ch:
-        return False
-    o = ord(ch)
-    return (
-        0x2800 <= o <= 0x28FF  # Braille spinner frames
-        or 0x2700 <= o <= 0x27BF  # ✳ ✶ ✻ ✽ など dingbats
-        or ch in "·•∗*✢◐◓◑◒"
-    )
 
 
 def _stable_live(live: str) -> str:
@@ -1676,6 +1680,12 @@ class _AgentsAnswer:
     """
 
     rotation = None
+    _turn_generations = None
+
+    def _startup_tmux(self):
+        sessions = _cached_display_tmux_state()
+        self._turn_generations = {name: _human_wait_generation(s) for name, s in sessions.items()}
+        return sessions
 
     def __init__(self, history_days: float | None, live_first: bool = False, *, rotation: bool = False,
                  name: str | None = None) -> None:
@@ -1686,7 +1696,8 @@ class _AgentsAnswer:
                 read_claude=context_observation.claude_context, read_launches=_rotation_launch_revisions,
                 read_panes=_rotation_active_panes, clock=time.time,
             )
-        with _display_observation_scope():
+        reader = self._startup_tmux if defer and _turn_stall_startup is not None else None
+        with _display_observation_scope(tmux_reader=reader):
             self.payload = {"ts": int(time.time()), "history_days": history_days}
             if name is not None:
                 # The echoed name tells a client that the list was limited: no row means no such agent.
@@ -1822,7 +1833,12 @@ class _TurnStallStartup:
                 source, generation, answer = result
                 with source._lock:
                     if generation == source._generation:
-                        return answer.payload["agents"], grace
+                        rows = answer.payload["agents"]
+                        if answer._turn_generations is not None:
+                            # Add the witness to private copies, never the shared HTTP rows.
+                            rows = [dict(row, _turn_generation=answer._turn_generations.get(row["name"]))
+                                    for row in rows if row.get("act_state") == "stalled"]
+                        return rows, grace
         return None, grace
 
     def _publish(self, reuse, capture):
@@ -5751,6 +5767,34 @@ def _write_annotation(name: str, role=_ANNOT_UNSET, group=_ANNOT_UNSET,
     return {"ok": True, "annot": {"name": name, **annotation}}
 
 
+# Waits that agents declare (#1080). Off until the operator creates this file.
+DECLARED_WAITS_PATH = os.path.join(RUNTIME_DIR, "declared-waits.json")
+
+
+def _running_session_revisions(names, *, fresh: bool = False) -> dict:
+    """{name: generation} of the agents running now. A resumed or reused name gets another one."""
+    sessions = _display_tmux_state()
+    tree = _process_tree_snapshot(fresh=fresh)
+    launches = {}
+    for name in names:
+        agent = lookup_agent(name, sessions=sessions) if name in sessions else None
+        if agent and agent["running"]:
+            launches[name] = _action_launch_fields(sessions[name], agent["program"], tree)
+    births = _action_process_births(
+        {pid for fields in launches.values() if fields for pid in fields[3:5]}, display=not fresh)
+    return {name: _action_launch_revision(fields, births) for name, fields in launches.items()}
+
+
+def _declare_wait(name, body: dict) -> dict:
+    if any(field in body for field in _ANNOT_LIMITS):
+        return {"ok": False, "error": "send wait without role, group or task"}
+    if not isinstance(name, str) or not _valid(name):
+        return {"ok": False, "error": "invalid name"}
+    return declared_waits.update(
+        DECLARED_WAITS_PATH, name, body["wait"],
+        lambda names: _running_session_revisions(names, fresh=True), _write_private_json)
+
+
 def _update_agent_role(payload: dict) -> tuple[int, dict]:
     name, role = payload.get("name"), payload.get("role")
     if (not set(payload) <= {"name", "role", "task"}
@@ -7114,6 +7158,47 @@ def _agent_program(session: str) -> str:
         return ""
 
 
+def _terminal_recipients(ids: list[str]) -> tuple[dict[str, list[str]], dict[str, dict[str, int]]]:
+    """Mail の番号ごとに、この project の、端末で動く宛先の名前と起動直後の初回猶予を返す。
+
+    同じ名前のエージェントは別の project にも居るので、名前だけでは決められない。
+    子を起こす時の最初の依頼は tmux session より先に送られるため、初回かつ登録直後の
+    `session_not_found` は `startup_windows` の上限まで表示対象から外す。"""
+    found: dict[str, list[str]] = {}
+    startup_windows: dict[str, dict[str, int]] = {}
+    try:
+        with _db() as con:
+            # 1 回に渡せる値の数には上限がある（agentmail_state と同じ）。1 つは project に使う。
+            try:
+                size = con.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER) - 1
+            except (AttributeError, sqlite3.Error):
+                size = 998
+            for start in range(0, len(ids), size):
+                part = ids[start:start + size]
+                # CROSS JOIN: 統計の無い DB でも、番号から先に探させる（graph_data.py と同じ）。
+                for mail, name, program, created_ts, inception_ts, is_first in con.execute(
+                    "SELECT r.message_id, a.name, a.program, m.created_ts, a.inception_ts, "
+                    "NOT EXISTS (SELECT 1 FROM message_recipients prev "
+                    "WHERE prev.agent_id=a.id AND prev.message_id<r.message_id) "
+                    "FROM message_recipients r "
+                    "CROSS JOIN agents a ON a.id=r.agent_id JOIN projects p ON a.project_id=p.id "
+                    "LEFT JOIN messages m ON m.id=r.message_id "
+                    f"WHERE p.human_key=? AND r.message_id IN ({','.join('?' * len(part))})",
+                    (_project_key(), *part),
+                ):
+                    if program in _TERMINAL_PROGRAMS:
+                        mail_key = str(mail)
+                        found.setdefault(mail_key, []).append(name)
+                        if is_first:
+                            inc = _iso_to_epoch(inception_ts)
+                            crt = _iso_to_epoch(created_ts)
+                            if inc > 0 and crt > 0 and crt - inc <= mail_signals.STARTUP_GRACE_SECONDS:
+                                startup_windows.setdefault(mail_key, {})[name] = inc + mail_signals.STARTUP_GRACE_SECONDS
+    except sqlite3.Error:
+        return {}, {}
+    return found, startup_windows
+
+
 @functools.lru_cache(maxsize=4)
 def _load_claude_chrome_policy(path, version):
     spec = importlib.util.spec_from_file_location("agentstack_claude_chrome_policy", path)
@@ -7285,7 +7370,7 @@ def do_resume(session: str, *, open_terminal: bool | None = None, replace_husk: 
     if permission_husk is not None:
         replace_husk = True
     if (expected_history_session_id is not None
-            and program not in _CODEX_PROGRAMS | {"claude", "claude-code", "antigravity", *harness_runtime.HARNESSES}):
+            and program not in _TERMINAL_PROGRAMS):
         return {"ok": False, "error": "The child's provider changed before resume"}
     if conversation_tools is not None and program not in {"claude", "claude-code"}:
         return {"ok": False, "error": "Claude resume prerequisites changed"}
@@ -7784,6 +7869,9 @@ def _codex_child_launch_flags(extra_dirs: list[str] | None = None, *,
 
 
 _CODEX_PROGRAMS = {"codex", "codex-cli"}
+# Agents that run in a tmux session. A daemon, an app or an event sink (orrery-daemon,
+# codex-app, orrery-dot, orrery-muse) reads its Mail without one.
+_TERMINAL_PROGRAMS = _CODEX_PROGRAMS | {"claude", "claude-code", "antigravity", *harness_runtime.HARNESSES}
 _CODEX_CHILD_STATE_MAX_BYTES = 65536
 
 
@@ -11146,21 +11234,15 @@ def agent_history_payload(name: str = "", hours: int | None = 24,
 
 try:
     from dashboard.terminal_state import (
-        _ASK_CODEX_RE, _ASK_Q_RE, _CTX_CODEX_LEFT_RE,
-        _CTX_CODEX_USED_RE, _CTX_RE, _QUESTION_RE, _WORK_CLAUDE_TASK_RE, _WORK_CODEX_RE,
-        _WORK_RE, _CODEX_WEEKLY_CONTINUATION_RE, CODEX_PROMPT_ROWS, _codex_empty_prompt,
-        CODEX_STATUS_MODEL_RE as _CODEX_MODEL_FOOTER_RE, CodexFooter, codex_composer_footer, codex_composer_frame,
-        codex_inline_weekly_valid, codex_model_effort, compact_readiness, compact_refusal,
-        current_modal_activity, normalize as normalize_terminal, pane_fenced_rows as _pane_fenced_rows, reader_compaction,
+        _CTX_CODEX_LEFT_RE, _CTX_CODEX_USED_RE, _CTX_RE, _WORK_RE, codex_model_effort, compact_readiness,
+        compact_refusal, normalize as normalize_terminal, pane_fenced_rows as _pane_fenced_rows,
+        reader_compaction,
     )
 except ModuleNotFoundError:
     from terminal_state import (
-        _ASK_CODEX_RE, _ASK_Q_RE, _CTX_CODEX_LEFT_RE,
-        _CTX_CODEX_USED_RE, _CTX_RE, _QUESTION_RE, _WORK_CLAUDE_TASK_RE, _WORK_CODEX_RE,
-        _WORK_RE, _CODEX_WEEKLY_CONTINUATION_RE, CODEX_PROMPT_ROWS, _codex_empty_prompt,
-        CODEX_STATUS_MODEL_RE as _CODEX_MODEL_FOOTER_RE, CodexFooter, codex_composer_footer, codex_composer_frame,
-        codex_inline_weekly_valid, codex_model_effort, compact_readiness, compact_refusal,
-        current_modal_activity, normalize as normalize_terminal, pane_fenced_rows as _pane_fenced_rows, reader_compaction,
+        _CTX_CODEX_LEFT_RE, _CTX_CODEX_USED_RE, _CTX_RE, _WORK_RE, codex_model_effort, compact_readiness,
+        compact_refusal, normalize as normalize_terminal, pane_fenced_rows as _pane_fenced_rows,
+        reader_compaction,
     )
 # --------------------------------------------------------------------------- #
 # Agent runtime probe — コンテキスト残量(HP) + 動作状態を tmux ペインから読む
@@ -11217,31 +11299,6 @@ _WIN_TRUNC_RE = re.compile(
     r"(?im)^\s*Model:\s*[^\n]*\bwith\s+([\d.]+\s*[MK])\s+"
     r"con(?:t(?:e(?:x(?:t)?)?)?)?(?:[.…]{1,3})?\)?\s*$"
 )
-_CODEX_USAGE_WINDOW = r"(?:5h|daily|weekly|monthly|annual|(?:secondary )?usage)"
-_CODEX_USAGE_PERCENT = r"(?:100|[1-9]?\d|<1)%"
-# Codex falls back to a shorter notice when the composer has less space.
-_CODEX_USAGE_WARNING_RE = re.compile(
-    rf" *⚠ {_CODEX_USAGE_WINDOW}(?:"
-    rf" limit: (?:only )?{_CODEX_USAGE_PERCENT} left"
-    r"(?: · resets at (?:(?:[01]\d|2[0-3]):[0-5]\d|(?:[1-9]|1[0-2]):[0-5]\d [AP]M)"
-    r"(?: on (?:[1-9]|[12]\d|3[01]) (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec))?)?"
-    r"(?: · /status)?"
-    rf"| {_CODEX_USAGE_PERCENT} left)")
-_NUMBERED_OPTION_RE = re.compile(r"\d+[.)](?:\s|$)")
-_STATUSLINE_HINT_RE = re.compile(
-    r"ctx:\s*\d+%\s*used|Context\s+\d+%\s*(?:left|used)"
-    # Codex footer before any context is used: "gpt-5.6-terra medium · ~/dir"
-    r"|" + _CODEX_MODEL_FOOTER_RE.pattern +
-    # Claude's /model or /status line: "Model: Default (Opus 5 with 1M context)"
-    r"|^\s*Model:\s",
-    re.IGNORECASE)
-# 狭いペインでは Claude の statusline が "ctx: 36% u…" で切れる。"used" まで
-# 読めないので ctx_used には使わないが、入力欄の chrome であることは変わり
-# ない。これを見落とすと composer 自体が確定せず、直上のスピナーが current
-# block の末尾に来ないため work が wait に化ける。
-_CLIPPED_CTX_STATUS_RE = re.compile(
-    r"ctx:\s*\d+%\s*(?:u(?:s(?:e(?:d)?)?)?\s*)?[.…]{1,3}\s*$",
-    re.IGNORECASE)
 
 
 _MODEL_RULE = re.compile(r"[─━]{8,}(?: +[^─━\s][^\n]*? +[─━]+)?")
@@ -11249,40 +11306,6 @@ _CLAUDE_MODEL_FIELD = re.compile(
     r"(?:Claude )?(Opus|Sonnet|Haiku|Fable|Mythos) (\d+(?:\.\d+)?)"
     r"(?: \([\d.]+\s*[MK] context\))?", re.IGNORECASE)
 _CLAUDE_MODEL_MODE = re.compile(r"(?:⏵⏵ (?:auto mode|accept edits) on|⏸ manual mode on)(?:\s.*)?")
-_AGY_MODEL_EFFORT = r"low|medium|high|xhigh|max"
-_AGY_MODEL_ID = r"gemini[- ](?:\d+(?:\.\d+)?|[a-z][a-z0-9]{0,30})(?:[- ][a-z][a-z0-9]{0,30}){0,4}"
-_AGY_MODEL_FOOTER = re.compile(
-    r"(?:(?:\? for shortcuts|esc to (?:cancel|interrupt))\s{2,})?"
-    r"(?:(?P<mode>auto|plan|accept[- ]edits)\s+·\s+)?"
-    rf"(?P<model>{_AGY_MODEL_ID})(?: \((?P<label_effort>{_AGY_MODEL_EFFORT})\))?"
-    rf"(?:\s+·\s+(?P<effort>{_AGY_MODEL_EFFORT}))?", re.IGNORECASE)
-_AGY_CONTROL_HINTS = {"? for shortcuts", "esc to cancel", "esc to interrupt"}
-_AGY_MENU_CONTINUATION_RE = re.compile(
-    r"(?:[2-9]|[1-9]\d+)[.)](?:\s.*)?|esc to cancel|enter to (?:select|confirm|submit)"
-    r"|↑/↓ Navigate(?: · (?:tab Amend(?: · ctrl\+g edit/expand command)?"
-    r"|enter Select(?: · (?:tab Complete|esc Skip))?|space Toggle · enter Submit · esc Skip))?",
-    re.IGNORECASE)
-_AGY_RULE = re.compile(r"[─━]{8,}")
-_AGY_PROMPT = re.compile(r">(?:[ \t]+(.*))?")
-_AGY_TIMER = re.compile(
-    r" *● \[(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d\] (?:\d+[hms](?: \d+[ms]){0,2}) timer running")
-# agy draws two spaces after the spinner glyph and names the current step: a
-# fixed label, the running tool, or the model's thought title cut at the pane
-# width. After the first second it appends the elapsed time. The cockpit bridge
-# reads the same row with AGY_SPINNER.
-_AGY_WORK = re.compile(
-    r"[⠁-⣿]\s+\S.*(?:\.{3}|…)(?: (?:\d+h )?(?:\d+m )?\d+s)?")
-# Rows agy shows under the spinner: a tip during a turn with pending artifacts,
-# and a message that waits for the turn.
-_AGY_UNDER_WORK = re.compile(r"└ Tip: \S.*|▸ \S.* \(alt\+m to send immediately\)")
-_CLAUDE_WARNING_START = re.compile(r"( {2,})⚠️?[ \t]+(\S.*)")
-_CLAUDE_CHILD_TASK = re.compile(
-    r"  ◯ \S.* (?:\d+h )?(?:\d+m )?\d+s(?: · [↑↓] [\d.,]+[kKmM]? tokens)?")
-_CLAUDE_WRAPPED_PROGRESS = re.compile(
-    r"\((?:running [^()·]{1,80} · )?(?:(\d+)h )?(?:(\d+)m )?(\d+)s"
-    r"(?: · (?:[↑↓] [\d.,]+[kKmM]? tokens|thinking|thought for \d+s))*\)")
-_CLAUDE_UPDATE_NOTICE = re.compile(
-    r" *✔ Update installed · (?:/restart to apply|Restart to update|Restart to u…)")
 _HARNESS_MODEL_PROVIDER = {"claude": "anthropic", "codex": "openai", "antigravity": "google"}
 
 
@@ -11347,92 +11370,6 @@ def _agent_model_fields(pane_model, registered_model, program, *, registered_dis
 # Claude may put a phase label first: "(running Stop hook · 7s · ↓ 303 tokens)".
 _ACTIVE_T_RE = re.compile(
     r"\((?:[^()\n·•]*[·•])?\s*(?:(\d+)\s*h\s*)?(?:(\d+)\s*m\s*)?(\d+)\s*s\s*[·•]")
-# Codex's timed interrupt hint, optionally followed by its exact
-# background-terminal summary (same wording as provider_stalls).
-_CODEX_INTERRUPT_END_RE = re.compile(
-    r"esc to interrupt\)"
-    r"(?: · Running hooks)?"
-    r"(?: · (?:1 background terminal|(?:[2-9]|[1-9][0-9]+) background terminals)"
-    r" running · /ps to view · /stop to close)?$")
-# Codex alternates between • and ◦ in terminals without true color.
-_CODEX_WORK_GLYPHS = "•▌●◦"
-_CODEX_BACKGROUND_WAIT_LABEL = "Waiting for background terminal"
-_CODEX_BACKGROUND_WAIT_PREFIX_RE = re.compile(
-    rf"[{_CODEX_WORK_GLYPHS}]\s+{_CODEX_BACKGROUND_WAIT_LABEL}\b")
-_CODEX_WORK_CLOCK = r"(?:(\d{1,16})h )?(?:([0-5]?\d)m )?([0-5]?\d)s"
-_CODEX_NATIVE_WORK_RE = re.compile(
-    rf"[{_CODEX_WORK_GLYPHS}] (?:Working|Thinking|Compacting context|{_CODEX_BACKGROUND_WAIT_LABEL}|"
-    r"Starting MCP servers(?: \(\d+/\d+\): .+)?) "
-    rf"\({_CODEX_WORK_CLOCK} • " + _CODEX_INTERRUPT_END_RE.pattern)
-_CODEX_STEER_BLOCK_RE = re.compile(
-    r"• Messages to be submitted (?:after next tool call "
-    r"\(press [^()]{1,40} to interrupt and send immediately\)|at end of turn) ↳ .+")
-_CODEX_BARE_WORK_RE = re.compile(rf"[{_CODEX_WORK_GLYPHS}] (?:Working|Thinking) \(\d+ ?s\)")
-_CODEX_BARE_BACKGROUND_WAIT_RE = re.compile(
-    rf"[{_CODEX_WORK_GLYPHS}] {_CODEX_BACKGROUND_WAIT_LABEL} \({_CODEX_WORK_CLOCK}\)")
-_CODEX_TRUNCATED_WORK_RE = re.compile(
-    rf"^[{_CODEX_WORK_GLYPHS}]\s+(?:Working|Thinking|{_CODEX_BACKGROUND_WAIT_LABEL})(?: \(([^\n]*))?…$")
-_CODEX_ELAPSED_PREFIX_RE = re.compile(
-    r"\s*(?:(\d+)\s*h\s*)?(?:(\d+)\s*m\s*)?(?:(\d+)\s*s\s*)?(\d*)\s*")
-_LAST_T_RE = re.compile(
-    r"\b(?:for|in)\s+(?:(\d+)\s*h\s*)?(?:(\d+)\s*m\s*)?(\d+)\s*s\b",
-    re.IGNORECASE)
-
-
-def _dur(h: int, m: int, s: int) -> tuple[int, str]:
-    """(h,m,s) → (総秒, 表示)。表示は最大2桁単位でコンパクトに。"""
-    secs = h * 3600 + m * 60 + s
-    if h:
-        disp = f"{h}h{m:02d}m"
-    elif m:
-        disp = f"{m}m{s:02d}s"
-    else:
-        disp = f"{s}s"
-    return secs, disp
-
-
-def _codex_truncated_work(candidate: str) -> tuple[int | None, str | None] | None:
-    """Read an ellipsized status prefix, only after current-block admission."""
-    label = _CODEX_TRUNCATED_WORK_RE.fullmatch(candidate)
-    if label is None:
-        return None
-    if label.group(1) is None:
-        return None, None
-    elapsed, separator, hint = label.group(1).partition('•')
-    # Real elapsed labels are short. Bound regex work before optional units
-    # can redistribute whitespace, and before converting any captured digits.
-    if len(elapsed) > 64:
-        return None
-    timer = _CODEX_ELAPSED_PREFIX_RE.fullmatch(elapsed.strip())
-    if timer is None:
-        return None
-    h, m, s, incomplete = timer.groups()
-    if separator:
-        if incomplete or not any(value is not None for value in (h, m, s)):
-            return None
-        hint = hint.lstrip()
-        interrupt = 'esc to interrupt)'
-        if not interrupt.startswith(hint):
-            if not hint.startswith(interrupt):
-                return None
-            suffix = hint[len(interrupt):]
-            if not ' · '.startswith(suffix):
-                background = re.fullmatch(r' · ([1-9]\d*)(?: (.*))?', suffix)
-                if background is None:
-                    return None
-                plural = '' if background.group(1) == '1' else 's'
-                expected = f'background terminal{plural} running · /ps to view · /stop to close'
-                if not expected.startswith(background.group(2) or ''):
-                    return None
-    if not any(value is not None for value in (h, m, s)):
-        return None, None
-    seconds, display = _dur(int(h or 0), int(m or 0), int(s or 0))
-    if s is None:
-        # A clipped digit has no known unit. Never invent the missing seconds.
-        display = (f'{int(h)}h' if h is not None else '')
-        if m is not None:
-            display += f'{int(m):02d}m' if h is not None else f'{int(m)}m'
-    return seconds, display
 
 
 _RT_TTL = 4.5
@@ -11710,8 +11647,9 @@ def _stalled_turn_samples(rows=None) -> list[dict]:
         return []
     roster_rows = rows
     if roster_rows is None:
-        # Keep the second observation fresh without changing pane capture policy.
-        with _display_observation_scope(tmux_reader=_stalled_turn_tmux_state):
+        # Keep the same two reads, and retain the exact inventory used by the roster.
+        roster_sessions = _stalled_turn_tmux_state()
+        with _display_observation_scope(tmux_reader=lambda: roster_sessions):
             roster_rows = build_agents(defer_history=True)
     samples = []
     for row in roster_rows:
@@ -11720,7 +11658,14 @@ def _stalled_turn_samples(rows=None) -> list[dict]:
         name, session = row.get("name"), sessions.get(row.get("name"))
         if not _valid(name) or not session:
             continue
-        if rows is not None and row.get("created") != session.get("created"):
+        if rows is None:
+            # A name and creation second can survive a tmux server replacement.
+            current = roster_sessions.get(name)
+            if not current or _human_wait_generation(current) != _human_wait_generation(session):
+                continue
+        elif row.get("created") != session.get("created"):
+            continue
+        elif "_turn_generation" in row and row["_turn_generation"] != _human_wait_generation(session):
             continue
         program = row.get("program") or ""
         registration = _resume_registration(name, {program} if program else None)
@@ -12183,525 +12128,6 @@ def _model_screen_rows(text):
     rows = normalize_terminal(text).splitlines()[-45:]
     fenced_rows = _pane_fenced_rows(rows)
     return rows[max(fenced_rows, default=-1) + 1:]
-
-
-def _notice_rows(rows, fenced_rows, start, pattern, *, limit, marker="⚠", wrapped_only=False):
-    """Identify complete native diagnostics with adjacent indented continuations."""
-    matched = set()
-    for index in range(start, len(rows)):
-        joined = rows[index].rstrip()
-        if index in fenced_rows or not joined.lstrip().startswith(marker):
-            continue
-        end = index if not wrapped_only and pattern.fullmatch(joined) else None
-        for continuation in range(index + 1, min(index + limit, len(rows))):
-            row = rows[continuation].rstrip()
-            if continuation in fenced_rows or not row.startswith((" ", "\t")):
-                break
-            joined += " " + row.lstrip()
-            if pattern.fullmatch(joined):
-                end = continuation
-        if end is not None:
-            matched.update(range(index, end + 1))
-    return matched
-
-
-def _activity_boundary(value):
-    """Visible prompts, replies and controls interrupt a decoration or draft."""
-    return (value.startswith(("⏺", "❯", "›", "»", ">", "```", "~~~", "Hooks need review",
-                              "Run this command?", "Allow calling this tool?", "Allow access to this URL?"))
-            or value.lower().startswith(("esc to ", "enter to ", "↑/↓"))
-            or _NUMBERED_OPTION_RE.match(value) or _ASK_Q_RE.match(value)
-            or _QUESTION_RE.search(value) or _ASK_CODEX_RE.match(value))
-
-
-def _claude_wrapped_progress(label):
-    task, ellipsis, progress = label.partition("…")
-    if ellipsis and _WORK_CLAUDE_TASK_RE.fullmatch(task + ellipsis):
-        return _CLAUDE_WRAPPED_PROGRESS.fullmatch(progress.strip())
-    return None
-
-
-def _agy_runtime_activity(lines, fenced_rows):
-    """Read an Antigravity status only at a complete current composer."""
-    start = max(0, len(lines) - 20)
-    rows = [(index, lines[index].rstrip())
-            for index in range(start, len(lines)) if lines[index].strip()]
-    if not rows:
-        return None
-    footer_index, footer = rows.pop()
-    status = _AGY_MODEL_FOOTER.fullmatch(footer.strip())
-    if not status or not status["mode"]:
-        return None
-    if rows and rows[-1][1].strip() in _AGY_CONTROL_HINTS:
-        rows.pop()
-    if not rows or not _AGY_RULE.fullmatch(rows[-1][1].strip()):
-        return None
-    _, lower_rule = rows.pop()
-    timers = _notice_rows(lines, fenced_rows, start, _AGY_TIMER, limit=3, marker="●")
-    if rows and rows[-1][0] in timers:
-        while rows and rows[-1][0] in timers:
-            rows.pop()
-        if not rows or not _AGY_RULE.fullmatch(rows[-1][1].strip()):
-            return None
-        _, lower_rule = rows.pop()
-    # Keep the border's column and start at the outermost eligible pair.
-    for offset in range(1, len(rows)):
-        upper_index, upper_rule = rows[offset - 1]
-        prompt_index, row = rows[offset]
-        if (upper_rule != lower_rule or prompt_index != upper_index + 1
-                or upper_index in fenced_rows or prompt_index in fenced_rows):
-            continue
-        prompt = _AGY_PROMPT.fullmatch(row)
-        if prompt is None:
-            continue
-        if _NUMBERED_OPTION_RE.match(prompt[1] or ""):
-            # A past menu has a continuation before the next divider.
-            if offset + 1 < len(rows):
-                next_index, next_row = rows[offset + 1]
-                next_row = next_row.strip()
-                if next_index not in fenced_rows and (
-                    _AGY_MENU_CONTINUATION_RE.fullmatch(next_row)
-                    or (next_row.lower().startswith("esc to cancel  ")
-                        and (approval_footer := _AGY_MODEL_FOOTER.fullmatch(next_row))
-                        and approval_footer["mode"] and approval_footer["effort"])
-                ):
-                    continue
-            return None
-        break
-    else:
-        return None
-    if any(index in fenced_rows for index in range(prompt_index, footer_index + 1)):
-        return None
-    for index, draft in rows[offset + 1:]:
-        value = draft.strip()
-        if quote := _AGY_PROMPT.fullmatch(value):
-            value = quote[1] or ""
-        if (_AGY_RULE.fullmatch(value) or index in timers
-                or _AGY_WORK.fullmatch(value) or _activity_boundary(value)):
-            return None
-    del rows[offset:]
-    # A top border, a native timer, and agy's own rows can sit between the
-    # spinner and prompt.
-    for index, row in reversed(rows[-5:]):
-        if index in fenced_rows:
-            break
-        if _AGY_RULE.fullmatch(row.strip()) or index in timers or _AGY_UNDER_WORK.fullmatch(row):
-            continue
-        if _AGY_WORK.fullmatch(row):
-            return "work", row
-        break
-    return "wait", ""
-
-
-def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
-    """Read the current control block; historical controls never outrank it.
-
-    An ordinary composer follows a live spinner too, so it is not by itself
-    proof of waiting. Keep the adjacent work block, including wrapped Claude
-    task labels, but not a spinner above a later reply or completed control.
-    This is display observation only; compact admission uses terminal_state.
-    """
-    lines = text.splitlines()
-    fenced_rows = _pane_fenced_rows(lines)
-    if agy := _agy_runtime_activity(lines, fenced_rows):
-        return agy
-
-    def rule(line):
-        # Newer Claude Code may label the input border with the session name
-        # ("──── Name ─"); that label is still border, not reply content.
-        return re.fullmatch(r"[─━]{8,}(?: +[^─━\s][^\n]*? +[─━]+)?", line.strip()) is not None
-
-    def usage_footer(line):
-        # Usage windows describe account limits, not context usage or model
-        # telemetry. Recognize the whole footer only as composer chrome.
-        percent = r"(?:100|[1-9]?\d)"
-        return re.fullmatch(
-            rf"\s*\[(?:Opus|Sonnet|Haiku)\s+\d+(?:\.\d+)?\]\s*\|\s*"
-            rf"5h\s+{percent}%\s+left\s*\|\s*7d\s+{percent}%\s+left\s*",
-            line, re.IGNORECASE) is not None
-
-    def mode_footer(line):
-        # Claude's built-in footer also identifies a composer when no custom
-        # statusLine is configured. Only recognize the known mode labels.
-        if line.strip() == "⏸ manual mode on · ? for shortcuts · ← for agents":
-            return True
-        return re.fullmatch(
-            r"\s*⏵⏵\s+(?:auto mode|accept edits) on"
-            r"(?:\s+\(shift\+tab to cycle\))?(?:\s+·\s+.*)?\s*",
-            line) is not None
-
-    def interrupt_control(line):
-        # A narrow mode footer clips the hint ("esc to int…"). Only a whole
-        # segment of a recognized mode footer is read, so prose mentioning the
-        # hint does not count. "esc to" is the shortest prefix accepted.
-        for segment in (part.strip() for part in line.split(" · ")):
-            if segment == "esc to interrupt":
-                return True
-            body = segment.rstrip("…. ")
-            if (segment.endswith(("…", "...")) and len(body) >= 6
-                    and "esc to interrupt".startswith(body)):
-                return True
-        return False
-
-    def clipped_status(line):
-        return _CLIPPED_CTX_STATUS_RE.search(line) is not None
-
-    def without_claude_task_list(rows):
-        # Only a complete list at the end of the pane belongs to the mode
-        # footer. Later output must still invalidate an old interrupt hint.
-        main = next((i for i, row in enumerate(rows) if row.rstrip() == "  ⏺ main"), None)
-        if main is None:
-            return rows
-        footer = next((row.rstrip() for row in reversed(rows[:main]) if row.strip()), "")
-        tasks = [row.rstrip() for row in rows[main + 1:] if row.strip()]
-        if (mode_footer(footer) and footer.endswith(" · ↓ to manage")
-                and tasks and all(_CLAUDE_CHILD_TASK.fullmatch(row) for row in tasks)):
-            return rows[:main]
-        return rows
-
-    def status_boundary(value):
-        return (_activity_boundary(value) or value.startswith(("●", "•"))
-                or (value and _is_activity_glyph(value[0])
-                    and ("…" in value or _LAST_T_RE.search(value))))
-
-    def chrome(line):
-        row = line.strip()
-        if row.startswith("⚠") or status_boundary(row):
-            return False
-        if _CODEX_MODEL_FOOTER_RE.match(row) and not codex_inline_weekly_valid(row):
-            return False
-        return (not row or rule(row) or bool(_STATUSLINE_HINT_RE.search(row))
-                or clipped_status(row) or usage_footer(row) or mode_footer(row)
-                or _CODEX_WEEKLY_CONTINUATION_RE.fullmatch(row) is not None
-                or row.startswith(("? for shortcuts", "⏵", "←", "→")))
-
-    def claude_footer(row):
-        return usage_footer(row) or mode_footer(row) or any(
-            _CTX_RE.fullmatch(field) or (field.startswith("ctx:") and clipped_status(field))
-            for field in (part.strip() for part in row.split("|"))
-        )
-
-    def claude_warnings(start):
-        # Accept a bounded block only between the lower rule and a real
-        # footer. Every continuation belongs to an indented warning head.
-        warning = set()
-        indent = None
-        for index in range(start, min(start + 9, len(lines))):
-            row = lines[index]
-            value = row.strip()
-            if index in fenced_rows or status_boundary(value):
-                break
-            if not value:
-                indent = None
-                continue
-            if head := _CLAUDE_WARNING_START.fullmatch(row.rstrip()):
-                indent, value = head.groups()
-                if status_boundary(value):
-                    break
-            elif value.startswith("⚠"):
-                break
-            elif claude_footer(row):
-                return warning
-            elif indent is None or not row.startswith(indent):
-                break
-            if (rule(value) or _is_activity_glyph(value[0])
-                    or value.startswith(("●", "⏵", "⏸", "←", "→"))):
-                break
-            warning.add(index)
-        return set()
-
-    # Only a complete composer suffix can supersede old modal text. Numbered
-    # choices use the same pointer, but are not an ordinary input prompt.
-    def codex_activity_footer(index, prompt, warning=()):
-        # Keep the paired frame as evidence of a real composer and pass its
-        # width to the shared footer parser. Without it, a wrapped task label
-        # immediately below the lower rule is rejected as an unseparated draft.
-        frame_width, below = codex_composer_frame(lines, index, fenced_rows)
-        rows = [row for i, row in enumerate(lines[below:], below) if i not in warning]
-        # In a framed Codex composer the native shortcut footer alternates
-        # between "? for shortcuts" and "esc to interrupt" during work.
-        # Validate the whole footer using the shared parser, not a substring
-        # in arbitrary output. This is display evidence, not compact readiness.
-        interrupted = False
-        end = next((i for i in range(len(rows) - 1, -1, -1) if rows[i].strip()), None)
-        if frame_width and end is not None and re.fullmatch(
-                r"  ← for agents · esc to interrupt(?: +⚠ \d+ warnings? · f2 to view)?",
-                rows[end].rstrip()):
-            rows[end] = rows[end].replace("esc to interrupt", "? for shortcuts", 1)
-            interrupted = True
-        footer = codex_composer_footer(rows, prompt, frame_width=frame_width)
-        if not footer and frame_width and end is not None and all(
-                not row.strip() or row.startswith("  ") for row in rows):
-            # The box itself is the evidence. The rows below it wrap at any
-            # field and change with a draft, so they need not name a model.
-            footer = CodexFooter(None, None, extended=True)
-        return footer, bool(footer and interrupted)
-
-    composer = None
-    verified_codex = None
-    codex_interrupt_footer = claude_interrupt_footer = False
-    codex_warning_suffix = claude_warning_suffix = False
-    for index in range(len(lines) - 1, max(-1, len(lines) - CODEX_PROMPT_ROWS - 1), -1):
-        # Draft lines are indented, even when they quote a terminal prompt.
-        prompt = re.fullmatch(r"[❯›»](?:\s+(.*))?", lines[index])
-        if index in fenced_rows or prompt is None or _NUMBERED_OPTION_RE.match(prompt[1] or ""):
-            continue
-        suffix = lines[index + 1:]
-        is_codex = lines[index].startswith(("›", "»"))
-        if is_codex:
-            verified_codex, codex_interrupt_footer = codex_activity_footer(index, prompt[1])
-            if verified_codex is None:
-                start = index + 1
-                if not _codex_empty_prompt(prompt[1]):
-                    # A draft's own warning-shaped lines are still draft.
-                    # Only inspect rows beyond its original blank separator.
-                    start = next((i + 1 for i in range(start, len(lines)) if not lines[i].strip()), len(lines))
-                warning = _notice_rows(lines, fenced_rows, start, _CODEX_USAGE_WARNING_RE, limit=5)
-                if warning:
-                    verified_codex, codex_interrupt_footer = codex_activity_footer(index, prompt[1], warning)
-                    codex_warning_suffix = verified_codex is not None
-            if verified_codex:
-                composer = index
-                break
-            # A model-shaped rejection cannot become an activity footer via
-            # the looser context-only and control-only display rules below.
-            if any(_CODEX_MODEL_FOOTER_RE.match(row) for row in suffix):
-                continue
-        after = index + 1
-        boxed = not is_codex and index > 0 and index - 1 not in fenced_rows and rule(lines[index - 1])
-        if boxed:
-            # The other rows of a Claude draft are indented, up to the lower rule.
-            end = next((i for i in range(after, len(lines)) if lines[i].strip() and not lines[i].startswith("  ")), after)
-            if end < len(lines) and rule(lines[end]):
-                after, suffix = end, lines[end:]
-        if len(lines) - after > 15:
-            continue
-        if not any(_STATUSLINE_HINT_RE.search(row) or clipped_status(row)
-                   or usage_footer(row) or mode_footer(row)
-                   or row.strip().startswith("? for shortcuts") for row in suffix):
-            continue
-        warning = set()
-        if boxed and suffix and rule(suffix[0]):
-            warning = claude_warnings(after + 1)
-            suffix = without_claude_task_list(suffix)
-        if all(i in warning or chrome(row) for i, row in enumerate(suffix, after)):
-            composer = index
-            claude_warning_suffix = bool(warning)
-            if not is_codex:
-                footer = next((row.strip() for row in reversed(suffix) if row.strip()), "")
-                claude_interrupt_footer = mode_footer(footer) and interrupt_control(footer)
-            break
-    extended_codex_footer = verified_codex is not None and verified_codex.extended
-    codex_composer = (composer is not None and lines[composer].startswith(("›", "»"))
-                      and (verified_codex is not None or any(
-                          _CTX_CODEX_LEFT_RE.search(row) or _CTX_CODEX_USED_RE.search(row)
-                          for row in lines[composer + 1:])))
-    current = lines[:composer] if composer is not None else lines[:]
-    while current and (not current[-1].strip() or (not extended_codex_footer and rule(current[-1]))):
-        current.pop()
-    if (codex_composer and composer > 0 and current
-            and composer - 1 not in fenced_rows and rule(current[-1])):
-        # The rule directly above a Codex prompt is the input box's top border,
-        # so the work block is read from the rows above the box.
-        current.pop()
-        while current and not current[-1].strip():
-            current.pop()
-    claude_decorated = claude_warning_suffix
-    if (composer is not None and composer > 0 and lines[composer].startswith("❯")
-            and rule(lines[composer - 1]) and current
-            and len(current) - 1 not in fenced_rows and _CLAUDE_UPDATE_NOTICE.fullmatch(current[-1])):
-        claude_decorated = True
-        current.pop()
-        while current and not current[-1].strip():
-            current.pop()
-
-    # Only complete native queue chrome may expose the work block above it.
-    queue_removed = False
-    if (codex_composer and current and current[-1].rstrip() in (
-            '    ⇧← edit last queued message', '    shift+← edit last queued message',
-            '    ⇧← to answer', '    shift+← to answer')):
-        start = len(current) - 2
-        while start >= 0 and current[start].startswith('  '):
-            start -= 1
-        queued = current[start + 1:-1]
-
-        def queue_item(row):
-            return row.startswith('  ↳ ') and bool(row[4:].strip())
-
-        edit_footer = current[-1].rstrip().endswith('edit last queued message')
-        message_queue = (edit_footer and queued and queue_item(queued[0])
-                         and all(queue_item(row) or (row.startswith('    ') and row.strip())
-                                 for row in queued))
-        # A deferred human question is also displayed in the native queue
-        # while the current turn keeps running. Do not remove arbitrary prose.
-        question_queue = (not edit_footer and len(queued) == 1
-                          and re.fullmatch(r'  \? (?:1 question|[2-9][0-9]* questions|1[0-9]+ questions)',
-                                           queued[0].rstrip()) is not None)
-        if (start >= 0 and start not in fenced_rows
-                and current[start].rstrip() == '• Queued follow-up inputs'
-                and (message_queue or question_queue)):
-            del current[start:]
-            while current and not current[-1].strip():
-                current.pop()
-            queue_removed = True
-    # Messages for the running turn wait in their own block above the queue.
-    while codex_composer and current:
-        start = next((i for i in range(len(current) - 1, -1, -1) if not current[i].startswith("  ")), -1)
-        if start < 0 or start in fenced_rows or _CODEX_STEER_BLOCK_RE.fullmatch(
-                " ".join(row.strip() for row in current[start:])) is None:
-            break
-        del current[start:]
-        while current and not current[-1].strip():
-            current.pop()
-        queue_removed = True
-
-    def timed_codex_work(row):
-        # Preserve fixed native labels (including MCP initialization). A
-        # generated label must be one complete status, not fragments of prose.
-        if _CODEX_NATIVE_WORK_RE.fullmatch(row):
-            return True
-        match = re.fullmatch(
-            rf"[{_CODEX_WORK_GLYPHS}] [^()\n·•]{{1,160}} (?P<control>\({_CODEX_WORK_CLOCK} • (?P<hint>esc to interrupt\).*))",
-            row)
-        if match is None:
-            return False
-        if _CODEX_INTERRUPT_END_RE.fullmatch(match["hint"]):
-            return True
-        # Clipped /ps hints require the verified current composer.
-        return (verified_codex is not None
-                and _codex_truncated_work(f"• Working {match['control']}") is not None)
-
-    generic_scan_stop = max(-1, len(current) - 26)
-    if codex_composer:
-        # Background waits, extended footers, and wrapped warnings require a current native status block.
-        scan_start = generic_scan_stop + 1
-        wrapped_warning_rows = (_notice_rows(current, fenced_rows, scan_start, _CODEX_USAGE_WARNING_RE,
-                                              limit=5, wrapped_only=True)
-                                if verified_codex is not None else set())
-        for index in range(len(current) - 1, scan_start - 1, -1):
-            if index in fenced_rows:
-                break
-            row = current[index].rstrip()
-            if not row or index in wrapped_warning_rows or _CODEX_USAGE_WARNING_RE.fullmatch(row):
-                continue
-            if extended_codex_footer and row.startswith("  └ Tip: "):
-                continue
-            if (codex_warning_suffix and row.startswith("  ") and index > scan_start
-                    and index - 1 not in fenced_rows):
-                glyph = current[index - 1].rstrip()
-                if len(glyph) == 1 and glyph in _CODEX_WORK_GLYPHS:
-                    row = f"{glyph} {row.lstrip()}"
-            # A single detail row is part of the spinner directly above it.
-            if row.startswith("  └ ") and index > scan_start and index - 1 not in fenced_rows:
-                row = current[index - 1].rstrip()
-            if verified_codex is not None and timed_codex_work(row):
-                return "work", row
-            if (extended_codex_footer or codex_warning_suffix or wrapped_warning_rows
-                    or _CODEX_BACKGROUND_WAIT_PREFIX_RE.match(row)) and (
-                _CODEX_NATIVE_WORK_RE.fullmatch(row)
-                or _CODEX_BARE_WORK_RE.fullmatch(row)
-                or _CODEX_BARE_BACKGROUND_WAIT_RE.fullmatch(row)
-                or _codex_truncated_work(row) is not None
-            ):
-                return "work", row
-            break
-        if codex_interrupt_footer:
-            return "work", ""
-        if extended_codex_footer or codex_warning_suffix:
-            return "wait", ""
-        # The generic scan may only see work below the newest wrapped warning.
-        generic_scan_stop = max(wrapped_warning_rows, default=generic_scan_stop)
-
-    # The work marker must reach the end of this block, rather than merely
-    # occur somewhere in the capture. A single exact interrupt hint remains a
-    # supported minimal UI; prose mentioning that hint is not a control.
-    def continuation(row):
-        value = row.strip()
-        if not value or (codex_composer and _CODEX_USAGE_WARNING_RE.fullmatch(row.rstrip())):
-            return True
-        return (row[:1].isspace()
-                and value[0] not in _CODEX_WORK_GLYPHS
-                and not value.startswith(("⏺", "❯", "›", "»", "```", "~~~", "Hooks need review"))
-                and not (_ASK_Q_RE.match(value) or _QUESTION_RE.match(value) or _ASK_CODEX_RE.match(value))
-                and not (_is_activity_glyph(value[0]) and _LAST_T_RE.search(value)))
-
-    def claude_widget_tail(rows):
-        rows = [row for row in rows if row.strip()]
-        return (not rows or (len(rows) > 1 and rows[0].startswith("  ")
-                            and rows[0].strip() == "Current tasks"
-                            and all(row.startswith("    ") and not _activity_boundary(row.strip())
-                                    for row in rows[1:])))
-
-    # Retain the existing 25-line task-widget window. Only indented widget
-    # continuations may follow a live work label; replies and later controls
-    # end that block. The label itself still has at most two wrapped lines.
-    for start in range(len(current) - 1, generic_scan_stop, -1):
-        block = current[start:]
-        # Background waits above a Codex composer were checked with the native block.
-        if codex_composer and _CODEX_BACKGROUND_WAIT_PREFIX_RE.match(block[0]):
-            continue
-        if start in fenced_rows or not block[0].strip() or not all(continuation(row) for row in block[1:]):
-            continue
-        # Codex puts its work indicator at column zero. Indented copies may
-        # appear in output immediately above a composer or queue.
-        if block[0][0].isspace() and (
-                queue_removed or (codex_composer and block[0].lstrip()[0] in _CODEX_WORK_GLYPHS)):
-            continue
-        for width in range(1, min(3, len(block)) + 1):
-            label = block[:width]
-            if any(not row.strip() for row in label):
-                continue
-            candidate = "\n".join(row.strip() for row in label)
-            if claude_decorated:
-                if not claude_widget_tail(block[width:]):
-                    continue
-                if any("…" in row for row in label[:-1]):
-                    # A spinner can wrap its elapsed/token counters. Other
-                    # prose following its completed label is a boundary.
-                    joined = " ".join(row.strip() for row in label)
-                    if not _claude_wrapped_progress(joined):
-                        continue
-                    candidate = joined
-            if candidate == "esc to interrupt" and not claude_decorated:
-                return "work", candidate
-            codex_glyph = candidate[0] in _CODEX_WORK_GLYPHS
-            if not (_is_activity_glyph(candidate[0]) or codex_glyph):
-                continue
-            # Codex uses the same timed interrupt UI for MCP initialization.
-            # It may append the exact background-terminal summary after the
-            # hint; nothing else may follow it.
-            if codex_glyph and (width == 1 or queue_removed):
-                if queue_removed:
-                    # Match the entire wrapped status exposed by an admitted queue,
-                    # not an exact-looking prefix followed by old output.
-                    wrapped_detail = (1 < width == len(block) - 1
-                                      and len(current) - 1 not in fenced_rows
-                                      and block[-1].rstrip().startswith("  └ "))
-                    if width != len(block) and not wrapped_detail:
-                        continue
-                    candidate = " ".join(row.strip() for row in label)
-                if timed_codex_work(candidate):
-                    return "work", candidate
-                if codex_composer and (
-                    _CODEX_BARE_WORK_RE.fullmatch(candidate)
-                    or _codex_truncated_work(candidate) is not None
-                ):
-                    return "work", candidate
-                if queue_removed:
-                    continue
-            if width > 1 and len(label[0].strip()) == 1:
-                candidate = label[0].strip() + " " + " ".join(row.strip() for row in label[1:])
-            match = _WORK_CODEX_RE.match(candidate) or _WORK_CLAUDE_TASK_RE.match(candidate)
-            if match and "\n" not in candidate[match.end():].rstrip():
-                return "work", "\n".join(label)
-    if composer is not None:
-        # Between spinner renders the interrupt control is the only evidence.
-        # Prefer the main spinner above for timing, never a child task's clock.
-        if claude_interrupt_footer:
-            return "work", ""
-        return "wait", ""
-
-    return current_modal_activity(current) or unknown, ""
 
 
 def _parse_runtime(text: str, *, current_activity=None) -> dict:
@@ -17826,9 +17252,22 @@ def do_exit(session: str, *, history_session_id=_TOOLS_UNSET, expected_start=_TO
 
 
 def _exit_activity(program):
-    """The input editor alone does not show that Codex is still writing its answer."""
-    return lambda screen: harness_activity.parse_activity(screen, program) or (
-        "work" if program.startswith("codex") and _runtime_activity(screen)[0] == "work" else None)
+    """The input editor alone does not show that Codex or Claude Code is still writing its answer."""
+    def check(screen):
+        if found := harness_activity.parse_activity(screen, program):
+            return found
+        if not program.startswith(("codex", "claude")):
+            return None
+        # Blank rows below a short conversation hide the status from the roster's reader.
+        state, line = _runtime_activity(screen.rstrip())
+        if state != "work":
+            return None
+        # Real Claude work spinners start at column 0; indented copies and bare
+        # interrupt hints inside a reply are prose, not an active turn.
+        if program.startswith("claude") and (line[:1].isspace() or line == "esc to interrupt"):
+            return None
+        return "work"
+    return check
 
 
 def _pending_exit_launch(name, *, fresh=True):
@@ -20862,6 +20301,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(404, b'{"ok":false,"error":"machine_resources_unsupported"}', "application/json; charset=utf-8")
             else:
                 payload = _MACHINE_RESOURCES.snapshot()
+                commits = {"telemetry": INSTALLED_COMMIT, "cockpit": running_commits.cockpit(RUNTIME_DIR)}
+                commits = {name: commit for name, commit in commits.items() if commit}
+                if commits:
+                    payload = {**payload, "commits": commits}
                 self._send(200, json.dumps(payload).encode(), "application/json; charset=utf-8")
             return
         if path == "/":
@@ -20919,6 +20362,8 @@ class Handler(BaseHTTPRequestHandler):
                            "session_action_revision": True, "resume_target_proof": True,
                            "effort_change": True, "connection_efforts": True,
                            "machine_resources": machine_resources.SUPPORTED, **_roster_scope()}
+                if INSTALLED_COMMIT:
+                    payload["commit"] = INSTALLED_COMMIT
             except sqlite3.Error:
                 self._send(503, b'{"error":"mail_instance_scope_unavailable"}', "application/json; charset=utf-8")
             else:
@@ -21200,6 +20645,20 @@ class Handler(BaseHTTPRequestHandler):
                 json.dumps(payload, ensure_ascii=False).encode(),
                 "application/json; charset=utf-8",
             )
+        elif path == "/api/mail/terminal-delivery":
+            ids = (parse_qs(urlparse(self.path).query).get("ids") or [""])[0].split(",")
+            if all(re.fullmatch(r"[0-9]{1,19}", number) for number in ids):
+                recipients, startup_windows = _terminal_recipients(ids)
+                payload = {"ok": True, "deliveries": mail_signals.terminal_delivery(
+                    mail_signals.read_notification_state(NOTIFY_STATE_FILE), ids, recipients,
+                    startup_windows=startup_windows)}
+            else:
+                payload = {"ok": False, "error": "ids must be Mail ids separated by commas"}
+            self._send(
+                200 if payload["ok"] else 400,
+                json.dumps(payload, ensure_ascii=False).encode(),
+                "application/json; charset=utf-8",
+            )
         elif path == "/api/messages-since":
             q = parse_qs(urlparse(self.path).query)
             try:
@@ -21217,12 +20676,12 @@ class Handler(BaseHTTPRequestHandler):
                 "application/json; charset=utf-8",
             )
         elif path == "/api/annotations":
-            self._send(
-                200,
-                json.dumps({"ok": True, "annotations": _annotations()},
-                           ensure_ascii=False).encode(),
-                "application/json; charset=utf-8",
-            )
+            payload = {"ok": True, "annotations": _annotations()}
+            with _display_observation_scope():
+                waits = declared_waits.current(DECLARED_WAITS_PATH, _running_session_revisions)
+            if waits is not None:
+                payload["waits"] = waits
+            self._send(200, json.dumps(payload, ensure_ascii=False).encode(), "application/json; charset=utf-8")
         elif path == "/api/deliverables":
             q = parse_qs(urlparse(self.path).query)
             ag = (q.get("agent") or [""])[0]
@@ -21517,7 +20976,7 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/annotate":
             # 役割ラベルの upsert/削除。name は session でも name でも受ける。
             nm = body.get("name") or body.get("session") or ""
-            result = _write_annotation(nm, **{
+            result = _declare_wait(nm, body) if "wait" in body else _write_annotation(nm, **{
                 field: body[field] for field in _ANNOT_LIMITS if field in body
             })
         elif path == "/api/jserr":

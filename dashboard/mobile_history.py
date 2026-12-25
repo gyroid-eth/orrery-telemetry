@@ -779,10 +779,14 @@ class HistoryClient:
             return preview
         except LookupError:
             # The sender's session ended. Read the file without its folder links.
-            status, raw = self._get('/telemetry/conversation/path-image', body={'path': value},
+            status, raw = self._get('/telemetry/conversation/path-image?mobile=1', body={'path': value},
                                     limit=MAX_PREVIEW_UPSTREAM, too_large='preview_too_large')
+            if status == 400 and isinstance(raw, dict) and raw.get('error') == 'invalid_query':
+                # Older cockpits require name with mobile=1; retry the legacy path.
+                status, raw = self._get('/telemetry/conversation/path-image', body={'path': value},
+                                        limit=MAX_PREVIEW_UPSTREAM, too_large='preview_too_large')
             self._require_preview(status, raw)
-            return self._project_file(name, raw, documents=False)
+            return self._project_file(name, raw, documents=False, sticker_key=key)
 
     @staticmethod
     def _require_preview(status, raw):

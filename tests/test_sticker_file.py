@@ -128,7 +128,8 @@ class Cockpit(mobile_history.HistoryClient):
 
     def _get(self, path, *, body=None, **_):
         self.asked.append((path, body))
-        if self.ended and 'mobile=1' in path:
+        # The real route needs a live session only when the request names one.
+        if self.ended and 'name' in body:
             return 400, dict(ok=False, error='reference_expired')
         if body['path'].endswith('.zip'):
             return 400, dict(ok=False, error='preview_not_text')

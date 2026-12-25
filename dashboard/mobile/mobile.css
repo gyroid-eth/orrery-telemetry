@@ -954,7 +954,7 @@ html[data-color-theme=light] .mobile .conversation-tabs button[aria-selected=tru
 .conversation-bubble.user:not(.conversation-has-reference),.conversation-reference-body{
   box-sizing:border-box;width:fit-content;max-width:100%;margin-inline-start:auto;padding:9px 12px 9px 26px;
   background:linear-gradient(270deg,rgb(var(--theme-accent-rgb) / .115),rgb(var(--theme-accent-rgb) / .05) 62%,transparent);
-  overflow-wrap:anywhere;text-align:right;
+  overflow-wrap:anywhere;text-align:start;
 }
 .conversation-bubble.user:not(.conversation-has-reference){max-width:84%}
 .conversation-bubble>.conversation-text,.conversation-reference-body>.conversation-text{font:var(--reader-text-size)/1.7 var(--reader-sans)}
@@ -977,7 +977,7 @@ html[data-color-theme=light] .mobile .conversation-tabs button[aria-selected=tru
 .mobile .conversation-queue-promote[hidden]{display:none}
 .mobile .conversation-queue-promote .mobile-icon{width:17px;height:17px}
 .mobile .conversation-reply-reference{
-  display:flex;align-items:center;gap:6px;max-width:100%;min-height:32px;margin:0 0 2px auto;padding:2px 10px;
+  display:flex;align-items:center;gap:6px;width:fit-content;max-width:100%;min-height:32px;margin:0 0 2px auto;padding:2px 10px;
   border:0;border-radius:0;background:none;color:var(--ink-dim);font:11px/1.45 var(--reader-sans);text-align:left;
 }
 .mobile .conversation-reply-reference:hover:not([aria-disabled=true]){color:var(--ink)}
@@ -991,6 +991,7 @@ html[data-color-theme=light] .mobile .conversation-tabs button[aria-selected=tru
 .conversation-reply-reference-icon{flex:none;margin-inline-start:auto;font:15px/1 system-ui,sans-serif}
 .conversation-reply-reference[aria-disabled=true] .conversation-reply-reference-icon{visibility:hidden}
 .conversation-text p{margin:0 0 6px;white-space:pre-wrap}.conversation-text p:last-child{margin-bottom:0}
+.conversation-bubble.user .conversation-text{white-space:pre-wrap}
 .mobile .conversation-code{margin:4px 0 6px;padding:7px 8px;background:color-mix(in srgb,var(--shade) 25%,transparent);border-radius:6px;font:10.5px/1.6 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
 .conversation-table-wrap{overflow-x:auto;margin:4px 0 6px}.conversation-table{border-collapse:collapse;font:10.5px/1.5 var(--mono)}
 .conversation-table th,.conversation-table td{border:1px solid var(--hair);padding:3px 7px;text-align:left;vertical-align:top}.conversation-table th{color:var(--ink-dim);font-weight:500}
@@ -1035,6 +1036,7 @@ html[data-color-theme=light] .mobile .conversation-tabs button[aria-selected=tru
 .mobile .conversation-preview-status{flex:none;margin:0;font:10px/1.6 var(--mono);color:var(--ink-dim)}
 .mobile .conversation-preview-status:empty{display:none}
 .conversation-preview-body{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain}
+.conversation-preview-body.is-pdf-preview{display:flex;flex-direction:column;overflow:hidden}
 .conversation-preview-body.can-quote{padding-inline-end:52px}
 .mobile .document-quote-button{position:fixed;z-index:9;display:grid;place-items:center;width:40px;height:40px;
   padding:0;border:1px solid var(--amber);border-radius:8px;background:var(--amber);color:#1b1308}
@@ -1084,7 +1086,7 @@ summary.markdown-callout-title::marker{color:var(--callout-color)}
 .conversation-image-scroll img.actual{width:auto;height:auto;max-width:none;max-height:none;cursor:zoom-out}
 .conversation-markdown-embed-pdf{display:block;width:100%}
 .conversation-markdown-pdf{display:block;width:100%;height:min(60vh,600px);border:0;background:#fff}
-.conversation-pdf-link{display:inline-flex;align-items:center;min-height:44px;max-width:100%;padding:8px 14px;border:1px solid var(--hair);border-radius:8px;color:var(--note);text-decoration:none;font:500 13px/1.35 var(--mono);overflow-wrap:anywhere;word-break:break-word;box-sizing:border-box}
+.conversation-pdf-link{display:inline-flex;align-items:center;min-height:44px;max-width:100%;padding:8px 14px;border:1px solid var(--hair);border-radius:8px;background:none;color:var(--note);text-decoration:none;font:500 13px/1.35 var(--mono);overflow-wrap:anywhere;word-break:break-word;box-sizing:border-box;cursor:pointer;text-align:left}
 .conversation-pdf-link:active{background:color-mix(in srgb,var(--note) 14%,transparent)}
 .conversation-markdown-video{display:block;width:auto;height:auto;max-width:100%;max-height:55vh;border-radius:4px;background:#000}
 .conversation-markdown-expand{display:table;margin:4px 0 4px auto}
@@ -1273,6 +1275,14 @@ html[data-demo="on"] .reader-bar::after{
 .mobile .reader-fullscreen .conversation-code,.mobile .conversation-preview-markdown .conversation-code,.mobile #message-body .conversation-code{padding:0;margin:8px 0;background:var(--bg);border:1px solid var(--hair);border-radius:6px;overflow:hidden;white-space:normal}
 .conversation-code-head{display:flex;align-items:center;gap:8px;padding:5px 9px;border-bottom:1px solid var(--hair);color:var(--ink-dim);font:9.5px var(--mono)}
 .conversation-code-language{flex:1}.mobile .conversation-code-copy,.mobile .conversation-table-copy,.mobile .conversation-output-toggle,.mobile .conversation-dismiss{border:0;background:none;color:var(--ink-dim);font:9.5px var(--mono);min-height:28px;padding:3px 5px;text-transform:uppercase}
+/* Copy a whole reply. It takes the space under the last line and the 14px gap, so no row grows; only a file chip there needs room. */
+.conversation-bubble.assistant{position:relative}
+.conversation-reply-copy~.conversation-files{margin-bottom:10px}
+/* Two things begin inside that gap and need room of their own: the touches of a sticker question, from 10px above its row, and the input bar, at the end of the record. Hidden rows can stand between: Codex marks the end of one turn and the start of the next. */
+.conversation-bubble:has(>.conversation-reply-copy):has(+.conversation-sticker-reply,+[hidden]+.conversation-sticker-reply,+[hidden]+[hidden]+.conversation-sticker-reply){margin-bottom:10px}
+.conversation-bubble:has(>.conversation-reply-copy):not(:has(~:not([hidden]))){margin-bottom:14px}
+.conversation-reply-copy{position:absolute;left:0;bottom:-14px;color:var(--ink-dim);user-select:none;-webkit-user-select:none}
+.mobile .conversation-reply-copy .conversation-code-copy{min-height:24px}
 .mobile .conversation-code pre{margin:0;padding:8px 10px;overflow:auto;white-space:pre;font:11px/1.7 var(--mono);color:var(--ink);background:none;border:0;overflow-wrap:normal}.conversation-code code{background:none}
 .mobile .conversation-code pre.conversation-output-collapsed{max-height:168px}
 .reader-fullscreen .conversation-table{display:block;margin:8px 0;font:11px/1.6 var(--mono)}.conversation-table-scroll{overflow:auto}.conversation-table table{width:100%;border-collapse:collapse}.conversation-table th,.conversation-table td{padding:6px 8px}

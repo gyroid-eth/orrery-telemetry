@@ -54,6 +54,7 @@ class Config:
     project_key: str | None = None
     auth_mode: str = "pairing"
     allowed_hosts: tuple[str, ...] = ()
+    enable_role: bool = False
 
     @classmethod
     def from_env(
@@ -75,6 +76,9 @@ class Config:
         for opt in ("ORRERY_MCP_ENABLE_SPAWN", "ORRERY_MCP_ENABLE_MESSAGE"):
             if env.get(opt, "0").lower() not in ("0", "false"):
                 raise ConfigurationError(opt + " is unsupported in the read-only adapter")
+        role = env.get("ORRERY_MCP_ENABLE_ROLE", "0").lower()
+        if role not in ("0", "false", "1", "true"):
+            raise ConfigurationError("invalid ORRERY_MCP_ENABLE_ROLE flag")
         auth_mode = env.get("ORRERY_MCP_AUTH", "pairing")
         if auth_mode not in allowed_auth:
             if allowed_auth == ("pairing",):
@@ -98,7 +102,7 @@ class Config:
         state = Path(env.get("ORRERY_MCP_STATE_DIR", str(Path.home() / ".config" / "orrery-mcp-readonly")))
         if not state.is_absolute():
             raise ConfigurationError("state directory must be absolute")
-        return cls(mode, url, port, state, project_key, auth_mode, allowed_hosts)
+        return cls(mode, url, port, state, project_key, auth_mode, allowed_hosts, role in ("1", "true"))
 
 
 def _file(config: Config) -> Path:
@@ -219,7 +223,7 @@ class Gateway:
             return 200, _error(identity, -32602, "tool name required")
         try:
             body = invoke(name, params.get("arguments", {}), self.dashboard, self.config.mode,
-                          project_key=self.config.project_key)
+                          project_key=self.config.project_key, enable_role=self.config.enable_role)
             output = {"content": [{"type": "text", "text": json.dumps(body, ensure_ascii=False)}],
                       "structuredContent": body, "isError": False}
         except ToolError as exc:

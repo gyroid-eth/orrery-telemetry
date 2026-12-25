@@ -19,6 +19,14 @@ from dashboard import mobile_history as history
 from dashboard import mobile_relay as relay
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def reader_script():
+    """The Reader's two scripts, in the order the page loads them."""
+    return '\n'.join((ROOT / 'dashboard/mobile' / name).read_text()
+                     for name in ('conversation_steps.js', 'conversation.js'))
+
+
 OWNER = {'Host': 'viewer.example.ts.net:9443', 'Tailscale-User-Login': 'owner@example.test'}
 
 
@@ -404,7 +412,7 @@ def run(body):
     node = shutil.which('node')
     if not node:
         pytest.skip('node is unavailable')
-    source = (ROOT / 'dashboard/mobile/conversation.js').read_text()
+    source = reader_script()
     script = HARNESS.replace('MARKDOWN', json.dumps((ROOT / 'dashboard/mobile/conversation_markdown.js').read_text())).replace('SOURCE', json.dumps(source)).replace('BODY', body)
     result = subprocess.run([node, '-'], input=script, text=True, capture_output=True, timeout=20)
     assert result.returncode == 0, result.stderr + result.stdout
@@ -508,22 +516,29 @@ def test_phone_tool_group_range_uses_earliest_and_latest_when_middle_arrives_lat
 
 def test_conversation_source_has_no_html_sinks():
     import re
-    source = re.sub(r'/\*.*?\*/', '', (ROOT / 'dashboard/mobile/conversation.js').read_text(), flags=re.S)
+    source = re.sub(r'/\*.*?\*/', '', reader_script(), flags=re.S)
     # Native document media loads only through the fixed, same-origin route.
     # The relay-issued 32-hex reference and encoded agent name select the
     # already admitted document attachment. PDF adds only a numeric fragment.
-    media = source.split('function nativeDocumentMedia(value,label,page,{prefix=relayPrefix,targetName=baseName}={}){', 1)[1].split('\nfunction ', 1)[0]
+    media = source.split('function nativeDocumentMedia(value,label,page,{prefix=relayPrefix,targetName=baseName,signal,host}={}){', 1)[1].split('\nfunction ', 1)[0]
     assert "REF=/^[a-f0-9]{32}$/" in source
     assert "if(!REF.test(value.media_ref??''))return null;" in media
     assert "const url=prefix+'/view/conversation/document-media?name='+encodeURIComponent(targetName)+'&ref='+value.media_ref;" in media
     assert "if(value.kind==='video'&&/^video\\/(?:mp4|quicktime|webm)$/.test(value.mime))" in media
     assert "if(value.kind!=='pdf'||value.mime!=='application/pdf')return null;" in media
-    assert "const destination=url+(/^[1-9]\\d{0,8}$/.test(page??'')?'#page='+page:'');" in media
-    assert "open.target='_blank';open.rel='noopener noreferrer';" in media
+    assert "const safePage=/^[1-9]\\d{0,8}$/.test(page??'')?page:undefined;" in media
+    assert "if(useInAppPdf()){" in media
+    assert "open.type='button';" in media
+    assert "openPdfViewer({url,label,page:safePage,host,signal});" in media
+    assert "const destination=url+(safePage?'#page='+safePage:'');" in media
     assert "expand.target='_blank';expand.rel='noopener noreferrer';" in media
-    for use in ('video.src=url;', 'open.href=destination;', 'frame.src=destination;', 'expand.href=destination;'):
+    for use in ('video.src=url;', 'frame.src=destination;', 'expand.href=destination;'):
         assert use in media and source.count(use) == 1
         source = source.replace(use, '', 1)
+    # The PDF viewer module and stylesheet are loaded lazily from fixed same-origin paths.
+    assert "link.href='/pdf_viewer.css';" in source and source.count("link.href='/pdf_viewer.css';") == 1
+    source = source.replace("link.href='/pdf_viewer.css';", '', 1)
+    assert "import('/pdf_viewer.js')" in source and source.count("import('/pdf_viewer.js')") == 1
     # Every caller of nativeDocumentMedia uses only the fixed/encoded prefix
     # and lets nativeDocumentMedia encode targetName itself.
     media_files = sorted(
@@ -533,15 +548,28 @@ def test_conversation_source_has_no_html_sinks():
     assert media_files == ['conversation.js', 'stickers.js'], media_files
     assert source.count('nativeDocumentMedia') == 4
     assert re.findall(r'nativeDocumentMedia\([^\n;]*\)', source) == [
-        'nativeDocumentMedia(value,label,page,{prefix=relayPrefix,targetName=baseName}={})',
-        'nativeDocumentMedia(value,embed.alt,embed.page)',
+        'nativeDocumentMedia(value,label,page,{prefix=relayPrefix,targetName=baseName,signal,host}={})',
+        'nativeDocumentMedia(value,embed.alt,embed.page,{signal})',
         "nativeDocumentMedia(v,label,heading?.startsWith('page=')?heading.slice(5):undefined)",
     ]
     stickers = re.sub(r'/\*.*?\*/', '', (ROOT / 'dashboard/mobile/stickers.js').read_text(), flags=re.S)
     assert stickers.count('nativeDocumentMedia') == 1
     assert re.findall(r'nativeDocumentMedia\??\.\([^\n;]*\)', stickers) == [
-        'nativeDocumentMedia?.(value,label,undefined,{prefix:r.source.prefix,targetName:r.name})',
+        'nativeDocumentMedia?.(value,label,undefined,{prefix:r.source.prefix,targetName:r.name,signal,host:document.body})',
     ]
+    pdf_viewer = re.sub(r'/\*.*?\*/', '', (ROOT / 'dashboard/mobile/pdf_viewer.js').read_text(), flags=re.S)
+    assert "import('/vendor/pdfjs/pdf.min.mjs')" in pdf_viewer
+    assert "mod.GlobalWorkerOptions.workerSrc = '/vendor/pdfjs/pdf.worker.min.mjs';" in pdf_viewer
+    assert "enableXfa: false" in pdf_viewer
+    assert "useWasm: false" in pdf_viewer
+    assert "disableWorkerRendering: true" in pdf_viewer
+    assert "parsed.protocol === 'http:' || parsed.protocol === 'https:'" in pdf_viewer
+    assert "return parsed.href;" in pdf_viewer and "a.href = href;" in pdf_viewer and pdf_viewer.count('.href') == 2
+    pdf_viewer_clean = pdf_viewer.replace('return parsed.href;', '', 1).replace('a.href = href;', '', 1)
+    for sink in ('innerHTML', 'outerHTML', 'insertAdjacentHTML', 'document.write', '.href', '.src',
+                 'srcset', 'blob:', 'createObjectURL', 'iframe', 'localStorage', 'sessionStorage',
+                 'indexedDB', 'eval(', 'Function('):
+        assert sink not in pdf_viewer_clean, f'pdf_viewer.js: {sink}'
     assert re.findall(r'\bprefix:[^,};\n]*', stickers) == [
         "prefix:name?'/view/peer-relay/'+encodeURIComponent(name):''",
         'prefix:r.source.prefix',
@@ -743,7 +771,7 @@ def test_history_without_terminal_opt_in_is_read_only():
 
 def phone_cap():
     import re
-    source = (ROOT / 'dashboard/mobile/conversation.js').read_text()
+    source = reader_script()
     a, b = re.search(r'MAX_BYTES=(\d+)\*(\d+)', source).groups()
     return int(a) * int(b)
 
@@ -1062,7 +1090,7 @@ def test_running_out_of_time_is_its_own_code_on_the_wire(monkeypatch):
 
 def test_the_phone_waits_longer_than_the_relay():
     import re
-    source = (ROOT / 'dashboard/mobile/conversation.js').read_text()
+    source = reader_script()
     # Either a literal per request or one named wait shared by both requests.
     named = re.search(r'\bWAIT=(\d+)', source)
     waits = [int(x) for x in re.findall(r'c\.abort\(\);\},(\d+)\)', source)]

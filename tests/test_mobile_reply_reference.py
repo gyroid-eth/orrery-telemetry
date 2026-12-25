@@ -68,6 +68,68 @@ def test_recorded_one_line_reply_preserves_escaped_quote_and_reply_delimiter(pho
     assert js(CARD + '.getAttribute("aria-disabled")') == 'false'
 
 
+def test_message_reply_with_pasted_document_quote_keeps_own_words(phone):
+    _, js, _, _ = phone
+    body = 'my own words Reference: SampleAgent · document | File: "/w/a.md" | Quote: "old q" | Reply: old'
+    text = 'Reference: SampleAgent · assistant | Recorded message: result | Quote: "said" | Reply: ' + body
+    publish(phone, event('reply', text, 'user'))
+    assert js(CARD + '.querySelector(".conversation-reply-reference-agent").textContent') == 'SampleAgent'
+    assert js(CARD + '.querySelector(".conversation-reply-reference-quote").textContent') == 'said'
+    assert js('document.querySelector("[data-id=reply] .conversation-text").textContent') == body
+
+
+def test_windows_document_path_shows_filename_only(phone):
+    _, js, _, _ = phone
+    win_path = 'C:\\workspace\\docs\\rollout.md'
+    text = f'Reference: SampleAgent · document | File: {json.dumps(win_path)} | Quote: "Keep this." | Reply: Check it.'
+    publish(phone, event('reply', text, 'user'))
+    line = 'document.querySelector("[data-id=reply] .conversation-reply-reference")'
+    assert js(line + '.querySelector(".conversation-reply-reference-agent").textContent') == 'rollout.md'
+    assert js(line + '.title') == 'rollout.md\nKeep this.'
+
+
+def test_recorded_one_line_reply_with_newlines_separates_quote_and_body(phone):
+    _, js, _, _ = phone
+    quote = 'The signed package is ready.'
+    body = 'First line\nSecond line | Reply: still reply'
+    text = ('Reference: SampleAgent · assistant · 2026-11-24T00:35:14Z | Recorded message: result'
+            f' | Quote: {json.dumps(quote)} | Reply: {body}')
+    leading_nl = ('Reference: SampleAgent · assistant · 2026-11-24T00:35:14Z | Recorded message: result'
+                  f' | Quote: {json.dumps(quote)} | Reply:\nSecond line only')
+    publish(phone, event('reply', text, 'user'), event('leading', leading_nl.replace('\n', '\r\n'), 'user'))
+    assert js(CARD + '.querySelector(".conversation-reply-reference-quote").textContent') == quote
+    assert js('document.querySelector("[data-id=reply] .conversation-text").textContent') == body
+    assert js('document.querySelector("[data-id=leading] .conversation-text").textContent') == '\nSecond line only'
+
+
+def test_recorded_document_quote_shows_the_passage_above_the_reply(phone):
+    _, js, wait, _ = phone
+    quote = 'Keep "quoted text" | Reply: inside the quote.\nSecond line.'
+    body = 'Check again | Reply: this is still the reply.\nNext line.'
+    field = json.dumps(quote).replace('|', '\\u007c')
+    text = ('Reference: SampleAgent · document | File: "/workspace/docs/rollout.md" | Heading: "Before switching"'
+            f' | Quote: {field} | Reply: {body}')
+    shortened = text.replace(' | Heading: "Before switching"', '').replace(' | Reply: Check', ' (shortened) | Reply: Check')
+    broken = text.replace('"Keep ', '"Keep \\q')
+    publish(phone, event('message', reply('result'), 'user'), event('reply', text, 'user'), event('shortened', shortened, 'user'),
+            event('image', text, 'user', input_display_text=text.replace(' ' + body, ''), files=[dict(label='plan.png', kind='image')]),
+            event('broken', broken, 'user'))
+    # A message quote among the document quotes still finds its source.
+    wait("document.querySelector('[data-id=message] .conversation-reply-reference').getAttribute('aria-disabled')==='false'")
+    for id, words in dict(reply=body, shortened=body, image='').items():
+        row = f'document.querySelector("[data-id={id}]")'
+        line = row + '.querySelector(":scope > .conversation-reply-reference")'
+        assert js(line + '?.querySelector(".conversation-reply-reference-agent").textContent') == 'rollout.md'
+        assert js(line + '.querySelector(".conversation-reply-reference-quote").textContent') == quote.splitlines()[0]
+        assert js(line + '.title') == 'rollout.md\n' + quote
+        assert js(row + '.querySelector(".conversation-text").textContent') == words
+        # The text does not say where the passage is, so there is nothing to press.
+        assert js(line + '.matches("button,[tabindex],[role]")') is False
+        assert js(f'{line}.getBoundingClientRect().right === {row}.getBoundingClientRect().right')
+    assert js('document.querySelector("[data-id=broken] .conversation-text").textContent') == broken
+    assert js('document.querySelector("[data-id=broken] .conversation-reply-reference")===null')
+
+
 def test_incomplete_or_non_user_replies_stay_literal(phone):
     _, js, _, _ = phone
     valid = reply('result')
@@ -179,3 +241,22 @@ def test_jump_remains_highlighted_briefly_with_reduced_motion(phone):
     assert js("getComputedStyle(document.querySelector('.conversation-reference-target')).animationName") == 'none'
     assert js("getComputedStyle(document.querySelector('.conversation-reference-target')).backgroundColor") != 'rgba(0, 0, 0, 0)'
     wait("!document.querySelector('.conversation-reference-target')", 4)
+
+
+@pytest.mark.parametrize('theme', ['dark', 'light'])
+def test_user_bubble_text_aligns_at_start_while_bubble_stays_right(phone, theme):
+    _, js, _, _ = phone
+    if theme == 'light':
+        js("document.getElementById('mobile-theme').click()")
+    numbered = '1. First check\n2. Second longer check with English and 日本語\n3. Done'
+    publish(phone,
+            event('short', '了解', 'user'),
+            event('list', numbered, 'user'),
+            event('reply', reply('result', 'The signed package is ready.', '1. OK\n2. Next step'), 'user'))
+    assert js("getComputedStyle(document.querySelector('[data-id=short]')).textAlign") == 'start'
+    assert js("getComputedStyle(document.querySelector('[data-id=list]')).textAlign") == 'start'
+    assert js("getComputedStyle(document.querySelector('[data-id=reply] .conversation-reference-body')).textAlign") == 'start'
+    # The bubbles themselves stay aligned to the right edge together.
+    assert js("""(()=>{const list=document.querySelector('.conversation-list').getBoundingClientRect();
+      const rights=['short','list','reply'].map(id=>document.querySelector('[data-id='+id+']').getBoundingClientRect().right);
+      return rights[0]>list.left+list.width/2 && rights.every(r=>Math.abs(r-rights[0])<=1);})()""")

@@ -383,7 +383,7 @@ async function load(r,view,signal){
   view.replaceChildren(text);
   if(value.truncated)view.prepend(make('p','sticker-notice','Showing the start of the file.'));
  }else if(value.ok&&['pdf','video'].includes(value.kind)){
-  const native=tools.nativeDocumentMedia?.(value,label,undefined,{prefix:r.source.prefix,targetName:r.name});
+  const native=tools.nativeDocumentMedia?.(value,label,undefined,{prefix:r.source.prefix,targetName:r.name,signal,host:document.body});
   if(native)view.replaceChildren(native);
   else view.replaceChildren(make('p','sticker-notice','Preview unavailable right now.'));
  }else view.replaceChildren(make('p','sticker-notice',value.error==='preview_expired'?'No longer available. Reopen the stickers.':tools.previewError(value.error)));
@@ -504,7 +504,7 @@ function card(r,compact){
   }
   list.classList.toggle('is-many',pick.many);list.classList.toggle('is-sent',sent);send.prepend(count);
   answer.classList.add('is-sheet');answer.append(list,also);sync();
- }else if(!closed)answer.append(ok);
+ }else if(!closed&&!r.human_wait)answer.append(ok);  // OK would not allow what the agent waits for.
  answer.append(field);box.append(answer);return box;
 }
 function render(){

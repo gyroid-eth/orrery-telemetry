@@ -344,7 +344,8 @@ def roster_request(fixture, monkeypatch):
     monkeypatch.setattr(server, "_roster_scope", lambda: {"scope_mode": "project"})
 
     @contextmanager
-    def display_scope():
+    def display_scope(*, tmux_reader=None):
+        assert tmux_reader is None
         yield
 
     monkeypatch.setattr(server, "_display_observation_scope", display_scope)

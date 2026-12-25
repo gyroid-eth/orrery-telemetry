@@ -79,6 +79,10 @@ _BASE_TOOL_DEFINITIONS = message_tools('message', MAIL_INSTANCE.pattern)
 class MessageRequests:
     """Preview, claim and expose local send evidence for a fixed Mail authority."""
     tool_definitions = _BASE_TOOL_DEFINITIONS
+    kind = 'message'
+    announcement = 'sends are explicitly enabled. ' + NOTE
+    authority = 'delegated send authority'
+    preview_seconds = PREVIEW_SECONDS
 
     def public_policy(self) -> dict:
         return {'mail_instance_id': self.instance, 'sender_agent_id': self.sender_id,
@@ -101,17 +105,17 @@ class MessageRequests:
     def invoke(self, name: str, args: object) -> dict:
         definition = next((d for d in self.tool_definitions if d['name'] == name), None)
         if definition is None:
-            raise ToolError('unknown_tool', 'unknown message tool')
+            raise ToolError('unknown_tool', f'unknown {self.kind} tool')
         if not isinstance(args, dict) or set(args) != set(definition['inputSchema']['required']):
             raise ToolError('invalid_arguments', 'supply exactly the documented fields')
         key = args.get('idempotency_key')
         if not isinstance(key, str) or not KEY.fullmatch(key):
             raise ToolError('invalid_arguments', 'invalid idempotency key')
         key_hash = digest(key)
-        if name == 'orrery_message_status':
+        if name.endswith('_status'):
             return self._public(self._record(key_hash))
         self.check()
-        if name == 'orrery_message_preview':
+        if name.endswith('_preview'):
             return self.preview(key_hash, self._envelope(args))
         if (not isinstance(args['preview_id'], str) or not isinstance(args['content_digest'], str)
                 or len(args['preview_id']) != 36 or not re.fullmatch(r'[a-f0-9]{64}', args['content_digest'])):
@@ -122,25 +126,36 @@ class MessageRequests:
         return str(uuid5(NAMESPACE_URL, 'urn:orrery:mcp:message:' + canonical(
             [self.instance, self.sender_id, key_hash])))
 
+    def _check_saved(self, envelope: dict) -> None:
+        """Refuse a saved envelope that would not be accepted as a new one."""
+        if (not isinstance(envelope, dict) or set(envelope) != {'recipients', 'subject', 'body_md'}
+                or not isinstance(envelope['recipients'], list) or len(envelope['recipients']) != 1):
+            raise ValueError
+        recipient = envelope['recipients'][0]
+        if (not isinstance(recipient, dict)
+                or set(recipient) != {'target_agent_id', 'expected_target_name', 'kind'}
+                or recipient['kind'] != 'to'):
+            raise ValueError
+        self._envelope(dict(mail_instance_id=self.instance,
+            target_agent_id=recipient['target_agent_id'], expected_target_name=recipient['expected_target_name'],
+            subject=envelope['subject'], body_md=envelope['body_md']))
+
+    def _verify(self, envelope: dict) -> None:
+        """Ask outside this process whether a new request could be carried out now."""
+        try:
+            self.verify_target(envelope['recipients'][0])
+        except Exception:
+            raise ToolError('recipient_unavailable', 'Mail could not verify the active recipient; nothing sent') from None
+
     def _bound(self, record: dict, key_hash: str) -> dict:
         if (not isinstance(record, dict) or set(record) != {'binding', 'preview_id', 'request_id',
                 'content_digest', 'envelope', 'created_at', 'expires_at', 'state', 'receipt'}):
-            raise ToolError('message_state_invalid', 'saved message evidence is inconsistent; preserve state and do not retry')
+            raise ToolError(f'{self.kind}_state_invalid', f'saved {self.kind} evidence is inconsistent; preserve state and do not retry')
         if record.get('binding') != self.binding:
-            raise ToolError('message_binding_changed', 'request belongs to a different fixed authority')
+            raise ToolError(f'{self.kind}_binding_changed', 'request belongs to a different fixed authority')
         try:
             envelope = record['envelope']
-            if (not isinstance(envelope, dict) or set(envelope) != {'recipients', 'subject', 'body_md'}
-                    or not isinstance(envelope['recipients'], list) or len(envelope['recipients']) != 1):
-                raise ValueError
-            recipient = envelope['recipients'][0]
-            if (not isinstance(recipient, dict)
-                    or set(recipient) != {'target_agent_id', 'expected_target_name', 'kind'}
-                    or recipient['kind'] != 'to'):
-                raise ValueError
-            self._envelope(dict(mail_instance_id=self.instance,
-                target_agent_id=recipient['target_agent_id'], expected_target_name=recipient['expected_target_name'],
-                subject=envelope['subject'], body_md=envelope['body_md']))
+            self._check_saved(envelope)
             expected_digest = digest({'instance': self.instance, 'sender': self.sender_id,
                                       'message': envelope})
             if (record['content_digest'] != expected_digest or record['request_id'] != self._request_id(key_hash)
@@ -148,7 +163,7 @@ class MessageRequests:
                     or record['state'] not in ('previewed', 'sending', 'unknown', 'accepted')
                     or any(type(record[key]) not in (int, float) or not math.isfinite(record[key])
                            for key in ('created_at', 'expires_at'))
-                    or record['expires_at'] != record['created_at'] + PREVIEW_SECONDS):
+                    or record['expires_at'] != record['created_at'] + self.preview_seconds):
                 raise ValueError
             if record['state'] == 'accepted':
                 verified = self._receipt_projection(record['receipt'])
@@ -157,7 +172,7 @@ class MessageRequests:
             elif record['receipt'] is not None:
                 raise ValueError
         except (KeyError, TypeError, ValueError, AttributeError, OverflowError, ToolError):
-            raise ToolError('message_state_invalid', 'saved message evidence is inconsistent; preserve state and do not retry') from None
+            raise ToolError(f'{self.kind}_state_invalid', f'saved {self.kind} evidence is inconsistent; preserve state and do not retry') from None
         return record
 
     def _record(self, key_hash: str) -> dict:
@@ -172,16 +187,12 @@ class MessageRequests:
                 if old['content_digest'] != content_digest:
                     raise ToolError('idempotency_conflict', 'this key already belongs to different content')
                 return self._public(old, preview=True)
-        recipient = envelope['recipients'][0]
-        try:
-            self.verify_target(recipient)
-        except Exception:
-            raise ToolError('recipient_unavailable', 'Mail could not verify the active recipient; nothing sent') from None
+        self._verify(envelope)
         now = time.time()
         record = {'binding': self.binding, 'preview_id': str(uuid4()),
                   'request_id': self._request_id(key_hash),
                   'content_digest': content_digest, 'envelope': envelope,
-                  'created_at': now, 'expires_at': now + PREVIEW_SECONDS, 'state': 'previewed', 'receipt': None}
+                  'created_at': now, 'expires_at': now + self.preview_seconds, 'state': 'previewed', 'receipt': None}
         with self.state.transaction() as db:
             old = self.state.get(db, key_hash)
             if old is not None:
@@ -191,7 +202,7 @@ class MessageRequests:
                 record = old
             else:
                 if db.execute('SELECT count(*) FROM intents').fetchone()[0] >= MAX_INTENTS:
-                    raise ToolError('message_ledger_full', 'local ledger is full; do not delete unresolved send evidence')
+                    raise ToolError(f'{self.kind}_ledger_full', 'local ledger is full; do not delete unresolved send evidence')
                 self.state.put(db, key_hash, record)
         return self._public(record, preview=True)
 
@@ -226,16 +237,19 @@ class MessageRequests:
                 self.state.put(db, key_hash, record)
         return self._public(record)
 
+    @staticmethod
+    def _status(record: dict) -> str:
+        if record['state'] == 'previewed' and not record['created_at'] <= time.time() < record['expires_at']:
+            return 'expired'
+        return 'unknown' if record['state'] == 'sending' else record['state']
+
     def _public(self, record: dict, *, preview: bool = False) -> dict:
-        state = 'unknown' if record['state'] == 'sending' else record['state']
-        result = {'status': state, 'preview_id': record['preview_id'], 'content_digest': record['content_digest'],
+        result = {'status': self._status(record), 'preview_id': record['preview_id'], 'content_digest': record['content_digest'],
                   'request_id': record['request_id'], 'mail_instance_id': self.instance,
                   'sender_agent_id': self.sender_id, 'expires_at': record['expires_at'],
                   'recipients': json.loads(canonical(record['envelope']['recipients'])),
                   'receipt': record['receipt'], 'execution_status': 'unobserved',
                   'automatic_resend': False, 'note': NOTE}
-        if state == 'previewed' and not record['created_at'] <= time.time() < record['expires_at']:
-            result['status'] = 'expired'
         if preview:
             result['message'] = json.loads(canonical(record['envelope']))
         return result
