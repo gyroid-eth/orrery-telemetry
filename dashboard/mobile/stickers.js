@@ -357,7 +357,7 @@ async function act(r,action,words){
 function stickerCreatedLabel(seconds) {
   if (!Number.isSafeInteger(seconds) || seconds <= 0 || seconds > 253402300799) return '';
   return new Intl.DateTimeFormat('ja-JP', {
-    timeZone: 'Asia/Tokyo', month: '2-digit', day: '2-digit',
+    month: '2-digit', day: '2-digit',
     hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
   }).format(seconds * 1000);
 }

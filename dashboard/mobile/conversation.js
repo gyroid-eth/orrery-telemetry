@@ -508,7 +508,7 @@ let recordVersion=0,recordConfirmed=false,replySelection=null;
 let latestPage=[];
 let spoken=null;  // The prompt whose replies are being read aloud.
 const referenceCards=new WeakMap();
-const referenceClock=new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Tokyo',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
+const referenceClock=new Intl.DateTimeFormat('en-GB',{hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
 const missingReference='The quoted message is not in the loaded part of this conversation.';
 let referenceSerial=0,referenceJump=null,referenceFlash=null,referenceTimer=0;
 function dismissReferenceSelection(){replySelection?.remove();replySelection=null;}

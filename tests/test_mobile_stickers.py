@@ -602,6 +602,21 @@ global.MutationObserver=class{
 """
 
 
+@pytest.mark.parametrize('tz,expected', [('America/New_York', '12/20 18:25'), ('Asia/Tokyo', '12/21 08:25')])
+def test_sticker_created_label_follows_device_timezone(tz, expected):
+    import os
+    import subprocess
+    from pathlib import Path
+    script = Path(__file__).parents[1] / 'dashboard/mobile/stickers.js'
+    env = dict(os.environ, TZ=tz)
+    subprocess.run(['node', '-e', DECK_PAGE + """
+eval(fs.readFileSync(process.argv[1],'utf8').replace('={observe,peers};', '={card};'));
+const row={key:'a'.repeat(32),revision:2,created:1797809100,name:'SampleAgent',question:'Question?',color:'gold',origin_instance:'b'.repeat(32),source:{}};
+const dated=window.OrreryStickers.card(row,false);
+assert.equal(dated.querySelector('.sticker-created').textContent,process.argv[2]);
+""", str(script), expected], check=True, env=env)
+
+
 def test_deck_actions_and_an_earlier_relays_dots():
     import subprocess
     from pathlib import Path
@@ -634,7 +649,8 @@ eval(fs.readFileSync(process.argv[1],'utf8').replace('={observe,peers};',
  for(const compact of [true,false]){
   assert.equal(makeCard(legacy,compact).querySelector('.sticker-created'),null);
   const dated=makeCard({...legacy,created:1797809100},compact);
-  assert.equal(dated.querySelector('.sticker-created').textContent,'12/21 08:25');
+  const expected=new Intl.DateTimeFormat('ja-JP',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(1797809100*1000);
+  assert.equal(dated.querySelector('.sticker-created').textContent,expected);
  }
  const arrive=async revision=>{
   observe({origin_instance:origin,revision,count:activeRows.length},'demo-host');await new Promise(r=>setTimeout(r,20));
