@@ -4114,6 +4114,9 @@ function netPatchNode(name){
   if(!o||!g)return false;
   const grp=o.grp;
   grp.setAttribute('class',netNodeClass(name,g));
+  // The mark is an element of its own: a new class neither draws it nor clears it.
+  const mark=grp.querySelector('.askbub,.qbub')?.getAttribute('class')||'';
+  if(mark!==({ask:'askbub',question:'qbub'}[g.actState]||''))renderLiveStateBubble(grp,g.actState);
   const dot=grp.querySelector('.dot');
   if(dot)dot.setAttribute('r',g.running?8:g.deg>3?7:6);
   const hasCtx=typeof g.ctxUsed==='number';
@@ -7535,11 +7538,14 @@ function renderUsagePill(providers){
       }
       continue;
     }
-    const b=usageBinding(pv.provider,pv.buckets);
+    const buckets=pv.provider==='claude'
+      ?pv.buckets.filter(w=>!/^(?:claude\s+)?fable\b/i.test(w.label))
+      :pv.buckets;
+    const b=usageBinding(pv.provider,buckets);
     const degraded=pv.degraded===true||pv.status==='degraded';
     const partial=pv.partial===true||(pv.partial==null&&pv.status==='degraded');
     if(!b){
-      const last=Math.max(...pv.buckets.map(w=>w.observed_at||0));
+      const last=Math.max(0,...buckets.map(w=>w.observed_at||0));
       parts.push(`<span class="up-p stale">${usageLogo(pv.provider)}<b>—</b>${degraded?'<i class="up-flag">!</i>':''}</span>`);
       tips.push(`${usageName(pv.provider)} current value unknown${last?` · last read ${usageClock(last)}`:''}${degraded?` · ${partial?'partial':'degraded'}${pv.reason?' · '+usageReason(pv.reason):''}`:''}`);
       continue;

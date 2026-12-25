@@ -3,6 +3,7 @@ import json
 import threading
 import urllib.request
 from http.server import ThreadingHTTPServer
+from unittest.mock import ANY
 
 import pytest
 
@@ -31,7 +32,7 @@ def test_partial_update_keeps_other_fields_and_explicit_clear_keeps_task(annotat
     server._write_annotation('BuilderFixture', 'builder', 'fixtures', task='Original override')
     server._write_annotation('BuilderFixture', role='reviewer')
     assert server._annotations()['BuilderFixture'] == {
-        'role': 'reviewer', 'group': 'fixtures', 'task': 'Original override',
+        'role': 'reviewer', 'group': 'fixtures', 'task': 'Original override', 'role_updated_at': ANY,
     }
     server._write_annotation('BuilderFixture', '', '')
     assert server._annotations()['BuilderFixture']['task'] == 'Original override'
@@ -53,7 +54,7 @@ def test_legacy_role_emoji_is_ignored_on_read_and_dropped_on_write(annotations):
     }
     server._write_annotation('BuilderFixture', role='reviewer')
     stored = json.loads(annotations.read_text())['BuilderFixture']
-    assert stored == {'role': 'reviewer', 'group': 'fixtures'}
+    assert stored == {'role': 'reviewer', 'group': 'fixtures', 'role_updated_at': ANY}
 
 
 def test_task_bound_is_unicode_characters_and_empty_override_is_removed(annotations):
@@ -76,7 +77,7 @@ def test_http_partial_update_preserves_omitted_fields(annotations):
         with urllib.request.urlopen(request) as response:
             result = json.load(response)
         assert result['annot'] == {'name': 'BuilderFixture', 'role': 'builder',
-                                   'group': 'fixtures', 'task': 'User summary'}
+                                   'group': 'fixtures', 'task': 'User summary', 'role_updated_at': ANY}
         with urllib.request.urlopen(f'http://127.0.0.1:{http.server_port}/api/annotations') as response:
             stored = json.load(response)['annotations']['BuilderFixture']
         assert stored == {key: value for key, value in result['annot'].items() if key != 'name'}
@@ -161,7 +162,7 @@ def test_independent_concurrent_partial_updates_keep_both_fields(annotations):
         thread.join(timeout=3)
     assert len(results) == 2 and all(result['ok'] for result in results)
     assert server._annotations()['BuilderFixture'] == {
-        'role': 'reviewer', 'group': 'fixtures', 'task': 'User summary',
+        'role': 'reviewer', 'group': 'fixtures', 'task': 'User summary', 'role_updated_at': ANY,
     }
 
 
@@ -179,3 +180,25 @@ def test_graph_returns_task_override_alongside_registered_description(annotation
     row = server.graph_payload(1, True)['nodes'][0]
     assert row['task'] == 'Registered description'
     assert row['annot']['task'] == 'User summary'
+
+
+def test_role_write_records_the_time_and_other_writes_keep_it(annotations, monkeypatch):
+    monkeypatch.setattr(server.time, 'time', lambda: 1000.9)
+    assert server._write_annotation('BuilderFixture', 'builder')['annot']['role_updated_at'] == 1000
+    monkeypatch.setattr(server.time, 'time', lambda: 2000)
+    server._write_annotation('BuilderFixture', group='fixtures')
+    server._write_annotation('BuilderFixture', task='User summary')
+    assert server._annotations()['BuilderFixture']['role_updated_at'] == 1000
+    # Writing the same role again is a fresh statement of it.
+    server._write_annotation('BuilderFixture', role='builder')
+    assert server._annotations()['BuilderFixture']['role_updated_at'] == 2000
+    server._write_annotation('BuilderFixture', role='')
+    assert 'role_updated_at' not in json.loads(annotations.read_text())['BuilderFixture']
+
+
+def test_entry_without_a_role_time_is_not_given_one_by_other_writes(annotations):
+    annotations.parent.mkdir(parents=True)
+    annotations.write_text(json.dumps({'BuilderFixture': {'role': 'builder', 'group': ''}}))
+    assert 'role_updated_at' not in server._annotations()['BuilderFixture']
+    server._write_annotation('BuilderFixture', group='fixtures', task='User summary')
+    assert 'role_updated_at' not in server._annotations()['BuilderFixture']

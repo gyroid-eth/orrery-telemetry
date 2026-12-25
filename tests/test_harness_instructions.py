@@ -36,6 +36,17 @@ def test_rendered_helper_commands_use_installed_executables():
             assert command.is_file() and os.access(command, os.X_OK)
 
 
+@pytest.mark.parametrize('instance', [False, True], ids=['project', 'instance'])
+@pytest.mark.parametrize('provider', ['claude', 'codex', 'gemini', 'harness'])  # dsh and Hermes share harness
+def test_every_agent_is_asked_to_acknowledge_a_task_from_mail(provider, instance):
+    template = (ROOT / 'claude/CLAUDE.md').read_bytes() if provider == 'claude' else SHARED
+    if instance and provider in ('claude', 'codex'):
+        catalog = json.loads((ROOT / 'bin/lib/instruction_templates.json').read_bytes())
+        template = renderer._instance_provider_template(catalog, provider, template)
+    block = renderer.render(provider, template, '/fixture/install', '/fixture/project', instance=instance)
+    assert block.count(b'\nWhen starting a task from Mail, call `acknowledge_message` once.\n') == 1
+
+
 def test_native_task_rules_are_short_and_omit_orrery_child_creation_procedures():
     output = render()
     # A compact launch document, without changing native helper capabilities.

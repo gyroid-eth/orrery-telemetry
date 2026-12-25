@@ -868,6 +868,8 @@ response は `{ok, session, actions}` です。既存 tmux session は configure
 
 Claude は保存済み owner credential で同じ project・数値 ID・name・program の登録を検証し、credential 付き再登録と unretire が成功してから端末を起動します。Claude child の state / credential も既定30日保持し、resume 時は子専用 Mail proxy config を再生成します。top-level Claude は既存 owner token を使います。旧 cleanup で credential が消えた場合は `credential_missing`、期限切れは `retention_expired`、明示 purge 後は `purged` で起動を拒否します。認証・unretire の失敗でも端末を開きません。credential を自動発行したり別名で登録したりはしません。Codex top-level resume も unretire の対象です。
 
+Claude Code は、最後の返事のモデルを確かめられたとき、止める前の effort で再開します。モデルを確かめられないとき、そのモデルで使えない effort のとき、effort が記録に無いときは、Claude Code の既定になります。
+
 dsh / Hermes の子は、本人の session 作成イベントで保存した native ID だけで再開します。最新の履歴を探すことはせず、ID が無ければ `no_history` です。同じ登録・保持期限・owner credential を検査し、元の `harness_state_dir` と native profile を維持します。元の task は再送しません。Mail の再開と tmux の起動ゲートの解放より先に config / MCP を生成し、profile の変更や生成失敗では元の husk・state・資格を残します。内部の `--resume-native` は既存 pane の foreground で実行し、新しい tmux や登録は作りません。
 
 Claude の起動準備が失敗した場合、元の husk を残し、元が retired だった Mail を再 retire します。元から active の identity は retire しません。復元にも失敗した場合は `rollback_errors` を返し、成功したようには報告しません。CLI は tmux と窓の準備が成功するまで待機します。
@@ -975,9 +977,11 @@ response:
 ```json
 {
   "ok":true,
-  "annot":{"name":"WindyFermi","role":"docs","group":"release","task":"Review release documentation"}
+  "annot":{"name":"WindyFermi","role":"docs","group":"release","task":"Review release documentation","role_updated_at":1797984000}
 }
 ```
+
+`role` を指定して保存すると、保存した時刻を `annot.role_updated_at`（Unix 秒）に残します。同じ role の保存でも更新し、`group` や `task` だけの保存では変えません。role がない記録と、この時刻を残す前の記録にはこの項目がありません。
 
 API 38から、省略した欄は現在の値を維持します。`role`・`group`・`task`は、明示的な空文字または`null`でその欄だけを外し、3欄がすべて空のときだけannotation全体を削除します。`role`・`group`・`task`は前後の空白を除き、それぞれ40・24・200 Unicode文字まで保存します。空でない`task`は利用者による表示の上書きで、空文字または`null`で保存すると登録時の説明へ戻ります。`/api/agents`の`task`は元の登録値を維持し、上書きは`annot.task`で返します。`/api/annotations`とgraphの`annot`も同じ形式で、上書きがなければ`annot.task`を省略します。表示側は`annot.task`を優先します。Mailの登録値は変えません。`emoji`は旧cockpitとの互換のため受け付けますが、保存も表示もしません。保存済みの記録に残る`emoji`は読み取り時に無視し、移行は行いません。既存のspawn・delegateからrole / groupを送る呼び出しはその値を保存し、省略したtask上書きは維持します。以前のAPI世代では省略した旧欄は空で置き換わり、task上書きは扱えません。
 

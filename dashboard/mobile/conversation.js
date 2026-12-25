@@ -539,7 +539,7 @@ function selectionReply(){
 document.addEventListener('selectionchange',selectionReply);
 window.addEventListener('resize',selectionReply);
 window.visualViewport?.addEventListener('resize',selectionReply);
-let mailResize=null,mailWidth=0;
+let mailResize=null,mailWidth=0,recordHeight=0;
 let toolGroups=[],toolGroupFor=new Map(),toolSerial=0;
 let stepView=null,provider='';
 function stepContext(a=window.OrreryMobileAgent?.forName(name)){
@@ -1040,7 +1040,7 @@ function mailCard(raw,ts,images){
     closedNote='Tap to show the full Mail';
     if(!detail.hidden)note.textContent=openNote();
     loadThumbnails();
-    layoutMailThread(card);
+    layoutMailThread(card);following=atBottom();
    }catch(err){
     if(g!==gen||!card.isConnected||(controller.signal.aborted&&!late))return;
     fullBtn.disabled=false;fullBtn.removeAttribute('aria-busy');
@@ -2023,7 +2023,7 @@ function append(page,replySince){
   if(event.mail?.length)motion.revealMail(node);
  }
  if(follow){following=true;if(!replyMotion()?.keepReplyInView())list.scrollTop=list.scrollHeight;}
- else if(fresh.length)setStatus('New messages below · paused while you read');
+ else if(fresh.length){following=false;setStatus('New messages below · paused while you read');}
  flyLandings(landings);
  loadThumbnails();
 }
@@ -2170,6 +2170,8 @@ function mount(n,options={}){
  olderButton=make('button','conversation-older','Show older');olderButton.type='button';olderButton.hidden=true;olderButton.onclick=loadOlder;
  list=make('div','conversation-list');list.tabIndex=-1;list.setAttribute('aria-label','Conversation record for '+baseName);
  list.addEventListener('scroll',()=>{if(!list.isConnected)return;following=atBottom();savedTop=list.scrollTop;if(following&&/paused/.test(status.textContent))setStatus('Read-only record · updating');selectionReply();},{passive:true});
+ // Opening a Mail or a long output grows the list below without a scroll event.
+ list.addEventListener('click',()=>setTimeout(()=>{if(list?.isConnected)following=atBottom();}),true);
  for(const type of ['touchstart','wheel'])list.addEventListener(type,()=>replyMotion()?.stopFollowing(),{passive:true});
  list.addEventListener('keydown',event=>{
   if(['ArrowUp','ArrowDown','PageUp','PageDown','Home','End',' '].includes(event.key))replyMotion()?.stopFollowing();
@@ -2180,7 +2182,16 @@ function mount(n,options={}){
  stepView=window.OrreryMobileSteps.mount({host:list,loadDetail:loadStepDetail,previewImage:openPreview,
   mutate:(fn,button)=>{const top=button.getBoundingClientRect().top;fn();list.scrollTop+=button.getBoundingClientRect().top-top;following=atBottom();savedTop=list.scrollTop;},
   onFocusLost:()=>list.focus?.({preventScroll:true})});
- if(typeof ResizeObserver==='function'){mailResize=new ResizeObserver(()=>{if(list&&list.clientWidth!==mailWidth){mailWidth=list.clientWidth;layoutMailRoutes();}});mailResize.observe(list);}
+ if(typeof ResizeObserver==='function'){mailResize=new ResizeObserver(([{contentRect:{height}}])=>{
+  if(!list)return;
+  const turned=list.clientWidth!==mailWidth;if(turned){mailWidth=list.clientWidth;layoutMailRoutes();}
+  // The keyboard makes the list shorter and a taller input bar its bottom padding
+  // longer, both without a scroll event. Keep the tail only if it was in view before.
+  const lost=recordHeight-height;recordHeight=height;
+  // A new width wraps every row again, so only the place from before it counts.
+  const tail=turned?following:list.scrollHeight-list.clientHeight-list.scrollTop-lost<=24;
+  if(tail&&!selectionInRecord()&&!replyMotion()?.keepReplyInView())list.scrollTop=list.scrollHeight;
+ });mailResize.observe(list);}
  const g=gen;document.fonts?.ready?.then(()=>{if(g===gen)layoutMailRoutes();});poll();return root;
 }
 function element(){return root;}
@@ -2299,7 +2310,7 @@ function unmount(){
  stepView?.reset();stepView=null;provider='';
  recordVersion++;recordConfirmed=false;lastRecordPoll=null;referenceJump=null;clearReferenceFlash();dismissReferenceSelection();
  gen++;clearTimeout(timer);timer=0;closePreview();forgetThumbnails();abortMailFull();for(const k in controllers){controllers[k]?.abort();controllers[k]=null;}
- mailResize?.disconnect();mailResize=null;mailWidth=0;
+ mailResize?.disconnect();mailResize=null;mailWidth=recordHeight=0;
  clearToolGroups();
  root?.replaceChildren();root?.remove();root=list=status=olderButton=retryButton=null;
  loadWatch.stop();waitingForModel=false;playbackButton=null;latestPage=[];events=[];seen=new Set();older=null;eventRows.clear();shownBoxes.clear();renderedFiles.clear();keepPending(()=>false);failures=0;olderLoad=null;following=true;savedTop=0;name='';baseName='';relayPrefix='';machineSlug='';

@@ -12,6 +12,7 @@ import time
 import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
+from unittest.mock import ANY
 
 import pytest
 
@@ -105,12 +106,12 @@ def test_legacy_annotation_is_read_then_migrated_on_write(monkeypatch, tmp_path)
     assert result["ok"] is True
     migrated = json.loads(path.read_text(encoding="utf-8"))
     assert migrated["WiseFaraday"] == {
-        "role": "runtime maintainer", "group": "runtime",
+        "role": "runtime maintainer", "group": "runtime", "role_updated_at": ANY,
     }
     assert migrated["ProOpus"] == legacy_data["ProOpus"]
     assert json.loads(legacy.read_text(encoding="utf-8")) == legacy_data
     assert server._annotations() == {
-        "WiseFaraday": {"role": "runtime maintainer", "group": "runtime"},
+        "WiseFaraday": {"role": "runtime maintainer", "group": "runtime", "role_updated_at": ANY},
         "ProOpus": {"role": "parent", "group": "runtime"},
     }
 

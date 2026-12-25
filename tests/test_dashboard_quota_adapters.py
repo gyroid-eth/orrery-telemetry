@@ -487,10 +487,10 @@ def test_antigravity_unstarted_window_has_no_reset_time():
     def runner(argv, **_):
         if argv[-1] == '--version':
             return subprocess.CompletedProcess(argv, 0, '1.5.20\n', '')
-        groups = [{'name': 'Claude and GPT models', 'buckets': [
-            {'id': 'other-weekly', 'name': 'Weekly Limit Remaining', 'window': 'weekly',
+        groups = [{'name': 'Gemini Models', 'buckets': [
+            {'id': 'gemini-weekly', 'name': 'Weekly Limit Remaining', 'window': 'weekly',
              'remaining_fraction': 1, 'reset_time': '1970-01-01T00:00:00Z'},
-            {'id': 'other-5h', 'name': 'Five Hour Limit Remaining', 'window': '5h',
+            {'id': 'gemini-5h', 'name': 'Five Hour Limit Remaining', 'window': '5h',
              'remaining_fraction': 1, 'reset_time': 0},
         ]}]
         payload = {'status': 'SUCCESS', 'command': {'name': 'usage', 'data': {'groups': groups}}}
@@ -500,6 +500,73 @@ def test_antigravity_unstarted_window_has_no_reset_time():
     assert snapshot.status == 'ok'
     assert [bucket.resets_at for bucket in snapshot.buckets] == [None, None]
     assert [bucket.remaining_percent for bucket in snapshot.buckets] == [100, 100]
+
+
+@pytest.mark.parametrize("gemini_fraction", [0.15964733064174652, 0.0])
+def test_antigravity_usage_isolates_gemini_from_third_party_windows(gemini_fraction):
+    from dashboard import mobile_usage
+    from dashboard.quotas.service import QuotaService
+    now = int(time.time())
+    groups = [
+        {'name': 'Gemini Models', 'buckets': [
+            {'id': 'gemini-5h', 'window': '5h', 'remaining_fraction': gemini_fraction,
+             'reset_time': now + 3600},
+            {'id': 'gemini-weekly', 'window': 'weekly', 'remaining_fraction': 0.4553894102573395},
+        ]},
+        {'name': 'Claude and GPT models', 'buckets': [
+            {'id': '3p-5h', 'window': '5h', 'remaining_fraction': 0, 'reset_time': now - 1},
+            {'id': '3p-weekly', 'window': 'weekly', 'remaining_fraction': 0.01},
+        ]},
+        {'name': 'Gemini 4 Argon', 'buckets': [
+            {'id': 'gemini-argon-weekly', 'window': 'weekly', 'remaining_fraction': 0.7},
+        ]},
+    ]
+
+    def runner(argv, **_):
+        stdout = '1.5.20\n' if argv[-1] == '--version' else json.dumps({'groups': groups})
+        return subprocess.CompletedProcess(argv, 0, stdout, '')
+
+    provider = AntigravityQuotaProvider(command='/fixture/agy', runner=runner)
+    payload = QuotaService([provider]).read_all()
+    snapshot = payload['providers'][0]
+    assert snapshot['status'] == 'ok'  # The third-party reset must not mark Gemini stale.
+    assert [b['id'] for b in snapshot['buckets']] == [
+        'gemini-5h', 'gemini-weekly', 'gemini-argon-weekly',
+    ]
+    windows = mobile_usage.project(payload, now=now + 1)['providers'][0]['windows']
+    assert [(w['window_seconds'], w['remaining_percent']) for w in windows] == [
+        (18000, round(gemini_fraction * 100, 3)), (604800, 45.539),
+    ]
+
+
+@pytest.mark.parametrize("name, kept", [
+    ("Gemini Models", True), ("Gemini-4 Models", True), ("Google Gemini Models", True), ("GEMINI", True),
+    ("Claude and GPT models", False), ("Claude Models", False), ("GPT-6 models", False), (None, False),
+])
+def test_antigravity_usage_finds_gemini_anywhere_in_the_group_name(name, kept):
+    group = {'buckets': [{'id': '5h', 'window': '5h', 'remaining_fraction': 0.8}], **({'name': name} if name else {})}
+
+    def runner(argv, **_):
+        stdout = '1.5.20\n' if argv[-1] == '--version' else json.dumps({'groups': [group]})
+        return subprocess.CompletedProcess(argv, 0, stdout, '')
+
+    snapshot = AntigravityQuotaProvider(command='/fixture/agy', runner=runner).read()
+    assert [bucket.id for bucket in snapshot.buckets] == (['5h'] if kept else [])
+
+
+def test_antigravity_usage_does_not_substitute_third_party_for_missing_gemini():
+    groups = [{'name': 'Claude and GPT models', 'buckets': [
+        {'id': '3p-5h', 'window': '5h', 'remaining_fraction': 0.8},
+    ]}]
+
+    def runner(argv, **_):
+        stdout = '1.5.20\n' if argv[-1] == '--version' else json.dumps({'groups': groups})
+        return subprocess.CompletedProcess(argv, 0, stdout, '')
+
+    snapshot = AntigravityQuotaProvider(command='/fixture/agy', runner=runner).read()
+    assert snapshot.status == 'unavailable'
+    assert snapshot.reason == 'no_gemini_quota_buckets'
+    assert snapshot.buckets == ()
 
 
 @pytest.mark.parametrize("code,stdout,stderr", [

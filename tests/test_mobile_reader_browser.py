@@ -596,6 +596,145 @@ def test_open_long_mail_refresh_and_poll_keep_reader_position(phone):
     js('threadObserver.disconnect()')
 
 
+@pytest.mark.parametrize('place', ['end', 'earlier', 'paused', 'selected'])
+def test_only_a_reader_at_the_end_follows_a_growing_input_bar(phone, place):
+    client, js, wait, state = phone
+
+    def record(key, text):
+        state['events'].append(dict(id=key, kind='text', role='assistant', text=text, ts=''))
+
+    def arrive(key):
+        record(key, 'The run finished and every check passed.')
+        wait(f"document.querySelector('[data-id={key}]')!==null", 8)
+
+    def look():
+        time.sleep(.5)  # The bar grows over a few frames.
+        return js("""(()=>{const list=document.querySelector('.conversation-list');return {top:list.scrollTop,
+          covered:[...list.querySelectorAll(':scope>[data-id]')].at(-1).getBoundingClientRect().bottom
+            -document.querySelector('.reader-input-bar').getBoundingClientRect().top};})()""")
+
+    def type_text(text):
+        js("(()=>{const f=document.querySelector('#terminal-text');f.value=" + json.dumps(text)
+           + ";f.dispatchEvent(new Event('input',{bubbles:true}))})()")
+
+    def visible_height(pixels):
+        js(f"Object.defineProperty(visualViewport,'height',{{configurable:true,value:{pixels}}});visualViewport.dispatchEvent(new Event('resize'))")
+
+    def slow_notice(shown):
+        state['error'] = 'history_slow' if shown else None
+        wait(f"document.querySelector('.conversation-retry').hidden==={json.dumps(not shown)}", 8)
+
+    for number in range(20):
+        record(f'long{number}', 'A recorded message that fills the screen. ' * 4)
+    wait("document.querySelector('[data-id=long19]')!==null", 8)
+    js("(()=>{const l=document.querySelector('.conversation-list');l.scrollTop=l.scrollHeight})()")
+    if place == 'earlier':
+        js("document.querySelector('.conversation-list').scrollTop-=200")
+    elif place in ('paused', 'selected'):  # A reply that arrives during a text selection is not followed.
+        js("getSelection().selectAllChildren(document.querySelector('[data-id=long19] .conversation-text'))")
+        arrive('unread')
+        if place == 'paused':
+            js('getSelection().removeAllRanges()')
+    before = look()
+    assert (before['covered'] <= 0) == (place == 'end'), before
+    for change in [
+        lambda: slow_notice(True),  # Takes the place of the paused note and makes the record shorter.
+        lambda: type_text('One\nTwo\nThree\nFour\nFive'),
+        lambda: visible_height(460),  # The phone keyboard.
+        lambda: slow_notice(False),
+        lambda: arrive('reply'),
+        lambda: visible_height(844),
+        lambda: type_text(''),
+        # Without motion, the bar takes several lines at once.
+        lambda: client.call('Emulation.setEmulatedMedia', features=[dict(name='prefers-reduced-motion', value='reduce')]),
+        lambda: type_text('One\nTwo\nThree\nFour\nFive'),
+        lambda: arrive('later'),
+    ]:
+        change()
+        after = look()
+        if place == 'end':
+            assert after['covered'] <= 0, after
+        else:
+            assert abs(after['top'] - before['top']) <= 1, (before, after)
+
+
+@pytest.mark.parametrize('place', ['end', 'near the end', 'earlier', 'unread below'])
+def test_turning_the_phone_keeps_the_end_or_the_place_being_read(phone, place):
+    client, js, wait, state = phone
+    for number in range(20):
+        state['events'].append(dict(id=f'long{number}', kind='text', role='assistant', text='A recorded message that fills the screen. ' * 8, ts=''))
+    wait("document.querySelector('[data-id=long19]')!==null", 8)
+    js("(()=>{const l=document.querySelector('.conversation-list');l.scrollTop=l.scrollHeight})()")
+    time.sleep(.3)
+    if place == 'unread below':  # A reply that arrives during a text selection is not followed.
+        js("getSelection().selectAllChildren(document.querySelector('[data-id=long19] .conversation-text'))")
+        state['events'].append(dict(id='unread', kind='text', role='assistant', text='The run finished. ' * 40, ts=''))
+        wait("document.querySelector('[data-id=unread]')!==null", 8)
+        js('getSelection().removeAllRanges()')
+    elif place != 'end':
+        js(f"document.querySelector('.conversation-list').scrollTop-={200 if place == 'near the end' else 1500}")
+
+    def look():
+        time.sleep(.5)
+        return js("""(()=>{const rows=[...document.querySelectorAll('.conversation-list>[data-id]')],top=document.querySelector('.reader-bar').getBoundingClientRect().bottom;
+          return {reading:rows.find(r=>r.getBoundingClientRect().bottom>top+1).dataset.id,
+            covered:rows.at(-1).getBoundingClientRect().bottom-document.querySelector('.reader-input-bar').getBoundingClientRect().top};})()""")
+    before = look()
+    assert (before['covered'] <= 0) == (place == 'end'), before
+    for width, height in [(844, 390), (390, 844)]:
+        client.call('Emulation.setDeviceMetricsOverride', width=width, height=height, deviceScaleFactor=2, mobile=True)
+        wait(f"innerWidth==={width}")
+        after = look()
+        if place == 'end':
+            assert after['covered'] <= 0, after
+        else:
+            assert after['reading'] == before['reading'], (before, after)
+    if place == 'end':  # A press on what is shown does not stop the following.
+        js("document.querySelector('[data-id=long19] .conversation-text').click()")
+        state['events'].append(dict(id='next', kind='text', role='assistant', text='The run finished. ' * 40, ts=''))
+        wait("document.querySelector('[data-id=next]')!==null", 8)
+        assert look()['covered'] <= 0
+
+
+@pytest.mark.parametrize('opened', ['mail', 'full mail', 'output'])
+def test_turning_the_phone_stays_in_what_was_opened_at_the_end(phone, opened):
+    client, js, wait, state = phone
+    long = 'A recorded line to read.\n\n' * 80
+    for number in range(8):
+        state['events'].append(dict(id=f'long{number}', kind='text', role='assistant', text='A recorded message that fills the screen. ' * 8, ts=''))
+    if opened == 'output':
+        state['events'].append(dict(id='last', kind='text', role='user', ts='', text=f'<bash-stdout>{long}</bash-stdout><bash-stderr></bash-stderr>'))
+    else:
+        state['events'].append(dict(id='last', kind='mail', role='assistant', text='', ts='2026-01-01T08:45:00Z', mail=[dict(
+            direction='received', sender='OtherAgent', recipients=['SampleAgent'], importance='normal', subject='Generated subject',
+            body=long if opened == 'mail' else 'A short preview', message_id=7, incomplete=opened == 'full mail',
+            coverage='complete' if opened == 'mail' else 'preview', truncated=False)]))
+    wait("document.querySelector('[data-id=last]')!==null", 8)
+
+    def to_the_end():
+        js("(()=>{const l=document.querySelector('.conversation-list');l.scrollTop=l.scrollHeight})()")
+        time.sleep(.3)
+
+    def covered():
+        time.sleep(.5)
+        return js("document.querySelector('[data-id=last]').getBoundingClientRect().bottom-document.querySelector('.reader-input-bar').getBoundingClientRect().top")
+    to_the_end()
+    if opened == 'full mail':  # The rest of the Mail arrives after the press.
+        js("document.querySelector('[data-id=last] .conversation-mail').click()")
+        to_the_end()
+        js("(()=>{const real=fetch,mail={subject:'Generated subject',body:" + json.dumps(long) + "},event={key:'k',event_at:Date.parse('2026-01-01T08:45:00Z')/1000};"
+           "window.fetch=(url,options)=>/^\\/view\\/(mail|message)\\?/.test(url)?new Promise(done=>setTimeout(()=>done(new Response(JSON.stringify("
+           "url.includes('/mail?')?{events:[event]}:mail))),100)):real(url,options)})()")
+    assert covered() <= 0
+    js("document.querySelector('[data-id=last] " + {'mail': '.conversation-mail', 'full mail': '.conversation-mail-full',
+                                                     'output': '.conversation-output-toggle'}[opened] + "').click()")
+    assert covered() > 500
+    for width, height in [(844, 390), (390, 844)]:
+        client.call('Emulation.setDeviceMetricsOverride', width=width, height=height, deviceScaleFactor=2, mobile=True)
+        wait(f"innerWidth==={width}")
+        assert covered() > 500
+
+
 def test_tool_group_keyboard_keeps_position_open_state_and_nodes_on_poll(phone):
     client, js, wait, state = phone
     # A working agent's current tools are rendered as Steps. This fixture

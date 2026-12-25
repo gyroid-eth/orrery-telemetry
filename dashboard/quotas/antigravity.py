@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import time
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -51,7 +52,25 @@ class AntigravityQuotaProvider:
             raise RuntimeError("agy /usage returned invalid JSON") from exc
         if not isinstance(payload, Mapping):
             raise RuntimeError("agy /usage returned a non-object payload")
-        return parse_antigravity_usage(payload, observed_at=observed_at)
+        snapshot = parse_antigravity_usage(payload, observed_at=observed_at)
+        # The Antigravity usage indicator represents native Gemini capacity,
+        # not the separate Claude/GPT pool. Filter before caching so that a
+        # third-party reset or exhaustion cannot affect Gemini freshness either.
+        if snapshot.status != "ok":
+            return snapshot
+        buckets = tuple(bucket for bucket in snapshot.buckets
+                        if _is_gemini_quota(bucket.label))
+        if not buckets:
+            return replace(snapshot, status="unavailable", buckets=(),
+                           reason="no_gemini_quota_buckets")
+        return replace(snapshot, buckets=buckets)
+
+
+def _is_gemini_quota(label: str) -> bool:
+    # Use the CLI's reported group identity, not the window duration or the
+    # lowest remaining value. Keep native model-specific groups (e.g. Argon).
+    group, separator, _ = label.partition(" · ")
+    return bool(separator and re.search(r"\bgemini", group, re.IGNORECASE))
 
 
 def parse_antigravity_usage(payload: Mapping[str, Any], *, observed_at: int) -> QuotaSnapshot:

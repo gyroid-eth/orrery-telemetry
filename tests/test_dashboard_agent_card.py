@@ -114,10 +114,10 @@ def _assistant(session_id, model, effort, **fields):
                 effort=effort, **fields)
 
 
-def _effort_receipt(level, detail="OK"):
+def _effort_receipt(level, detail="OK", scope="this session only"):
     return dict(type="user", sessionId="session", rowSource="local", isSidechain=False,
                 message={"content": f"<local-command-stdout>Set effort level to {level} "
-                                    f"(this session only): {detail}</local-command-stdout>"})
+                                    f"({scope}): {detail}</local-command-stdout>"})
 
 
 @pytest.mark.parametrize("detail", ["OK", "Maximum reasoning effort"])
@@ -125,6 +125,14 @@ def test_claude_effort_receipt_before_first_turn(tmp_path, detail):
     path = tmp_path / "session.jsonl"
     path.write_text(json.dumps(_effort_receipt("max", detail)) + "\n")
     assert agent_card.claude_turn(path, "session") == (None, "max", None)
+
+
+def test_claude_effort_receipt_that_also_saves_the_default(tmp_path):
+    path = tmp_path / "session.jsonl"
+    records = [_assistant("session", "claude-opus-5-5", "max"),
+               _effort_receipt("high", scope="saved as your default for new sessions")]
+    path.write_text("".join(json.dumps(record) + "\n" for record in records))
+    assert agent_card.claude_turn(path, "session") == ("claude-opus-5-5", "high", None)
 
 
 def test_claude_card_uses_newest_local_effort_until_next_turn(tmp_path, monkeypatch):

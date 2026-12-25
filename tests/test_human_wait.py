@@ -641,6 +641,8 @@ def test_shared_legacy_sweep_observes_children_before_the_first_turn(monkeypatch
     native = human_wait.PROGRAMS[program]
     text = next(case["active"] for case in NATIVE_WAITS["cases"] if case["program"] == native)
     session = dict(created=101, session_id="$1", pane_pid=17, server_pid="23")
+    # Without this, a tmux server on the machine answers in place of tmux_state.
+    monkeypatch.setattr(server, "_display_tmux_identity", lambda: None)
     monkeypatch.setattr(server, "tmux_state", lambda: {"ChildCurie": session, "Standalone": session})
     monkeypatch.setattr(server, "agentmail_state", lambda: ({
         name: {"program": program} for name in ("ChildCurie", "Standalone")}, {}))

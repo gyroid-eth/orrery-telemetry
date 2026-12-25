@@ -258,11 +258,14 @@ def test_success_keeps_exact_stdout_and_cleans_temporary_files(tmp_path: pathlib
     assert completed.returncode == 0, completed.stderr
     assert completed.stdout == f"agentstack-reregister: registered {AGENT_NAME}\n"
     assert completed.stderr == ""
-    assert [call["tool"] for call in calls] == ["ensure_project", "register_agent"]
-    assert all(call["output_mode"] == 0o600 for call in calls)
-    assert all(call["diag_mode"] == 0o600 for call in calls)
-    assert len({call["output_path"] for call in calls}) == len(calls)
-    assert len({call["diag_path"] for call in calls}) == len(calls)
+    # whois reads the registered task_description so that registering again
+    # does not overwrite it; its failure does not stop registration.
+    assert [call["tool"] for call in calls] == ["ensure_project", "whois", "register_agent"]
+    diagnosed = [call for call in calls if call["tool"] != "whois"]
+    assert all(call["output_mode"] == 0o600 for call in diagnosed)
+    assert all(call["diag_mode"] == 0o600 for call in diagnosed)
+    assert len({call["output_path"] for call in diagnosed}) == len(diagnosed)
+    assert len({call["diag_path"] for call in diagnosed}) == len(diagnosed)
     _assert_no_secrets(completed)
 
 
@@ -274,7 +277,7 @@ def test_supported_project_response_shapes_reach_registration(
     assert completed.returncode == 0, completed.stderr
     assert completed.stdout == f"agentstack-reregister: registered {AGENT_NAME}\n"
     assert completed.stderr == ""
-    assert [call["tool"] for call in calls] == ["ensure_project", "register_agent"]
+    assert [call["tool"] for call in calls] == ["ensure_project", "whois", "register_agent"]
     _assert_no_secrets(completed)
 
 
@@ -295,6 +298,7 @@ def test_contact_policy_response_never_leaks_raw_stderr_from_successful_registra
     assert completed.stderr == ""
     assert [call["tool"] for call in calls] == [
         "ensure_project",
+        "whois",
         "register_agent",
         *("set_contact_policy" for _ in range(policy_calls)),
     ]
@@ -483,7 +487,7 @@ def test_register_failures_are_classified_without_server_text(
         f"agentstack-reregister: stage={stage} reason={reason} "
         f"credential_source=runtime-file{extra}\n"
     )
-    assert [call["tool"] for call in calls] == ["ensure_project", "register_agent"]
+    assert [call["tool"] for call in calls] == ["ensure_project", "whois", "register_agent"]
     _assert_no_secrets(completed)
 
 

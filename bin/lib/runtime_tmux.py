@@ -379,8 +379,16 @@ def compact_refusal(readiness):
 
 
 EXIT_INPUT_UNCONFIRMED = (
-    "Cannot confirm an empty agent input. Close any selection or approval, "
-    "clear the draft, and try Exit again.")
+    "Cannot confirm an empty agent input (reason unknown). Check the terminal, "
+    "then try Exit again only when the input is empty.")
+EXIT_VIEW_OPEN = (
+    "A status or selection screen is open. Close it manually (Esc), then try Exit again.")
+EXIT_DRAFT_PRESENT = (
+    "An unsent input is still present. Save or clear it manually, then try Exit again.")
+EXIT_APPROVAL_WAITING = (
+    "An approval or question is waiting for your response. Review it in the terminal, then try Exit again.")
+# do_exit() then looks for a limit screen, which it can close itself.
+EXIT_INPUT_REFUSALS = (EXIT_INPUT_UNCONFIRMED, EXIT_VIEW_OPEN, EXIT_DRAFT_PRESENT, EXIT_APPROVAL_WAITING)
 EXIT_COMMAND_UNCONFIRMED = (
     "Cannot confirm /exit in the agent input. Check the terminal before trying Exit again.")
 EXIT_NEEDS_TMUX_38 = (
@@ -429,6 +437,51 @@ def terminal_exit_guard(view, plain, *, activity=None, modal_activity=None,
     return None
 
 
+def exit_input_diagnostic(view, plain, modal_activity, *, state=None):
+    """Explain a captured refusal; never use this to authorize terminal input."""
+    # A complete native modal may have no parseable composer. The existing
+    # provider activity classifier already distinguishes current Hermes/DSH
+    # approval and question chrome from transcript output.
+    if state in ('ask', 'question'):
+        return EXIT_APPROVAL_WAITING
+    if view is None:
+        return None
+    # Codex /status can be parsed as a nonempty editor from an earlier prompt.
+    # Require both the native title and the current footer, not just a word
+    # from scrollback. OSC8 is stripped by the caller.
+    rows = [row.strip() for row in plain if row.strip()]
+    if (rows and rows[-1].endswith('esc close')
+            and rows[-1].startswith('←/→ tabs · ↑/↓/j/k select · c copy all ·')
+            and any(re.fullmatch(r'>_ Session status(?:\s+v[0-9][\w.\-]*)?', row)
+                    for row in rows)):
+        return EXIT_VIEW_OPEN
+    # A verified current model picker is a selection, not an approval.
+    # Only match the full numbered menu and its closing controls, never
+    # a title or a historical picker followed by a normal input.
+    if rows and rows[-1] == 'Enter to select · Esc to cancel':
+        picker = next((i for i in range(len(rows) - 2, max(-1, len(rows) - 40), -1)
+                       if rows[i] == 'Select a model'), None)
+        if picker is not None:
+            choices = rows[picker + 1:-1]
+            if (len(choices) >= 2
+                    and all(re.fullmatch(r'[>›❯]?\s*[1-9]\d*\.\s+\S.*', row)
+                            for row in choices)
+                    and sum(row.startswith(('>', '›', '❯')) for row in choices) == 1):
+                return EXIT_VIEW_OPEN
+    if modal_activity(plain) in ('ask', 'question'):
+        return EXIT_APPROVAL_WAITING
+    if view.slash_view:
+        return EXIT_VIEW_OPEN
+    # A nonempty parsed composer is sufficient even if the command picker is
+    # visible below it. Never expose the draft itself in an API error.
+    if (view.editor and view.draft and not view.waiting and not view.scrolled
+            and not view.draft_continues and not view.dsh_clipped and not view.bottom_clipped):
+        return EXIT_DRAFT_PRESENT
+    if view.editor and view.selected:
+        return EXIT_VIEW_OPEN
+    return None
+
+
 def submit_terminal_exit(command, admit, pane, *, interrupt_key=None, activity=None, on_refusal=None,
                          on_submit_key=None):
     """Authorize the submission key before dispatch and report a proven guard refusal."""
@@ -439,12 +492,14 @@ def submit_terminal_exit(command, admit, pane, *, interrupt_key=None, activity=N
     last_capture = refused_capture = None
     last_view_has_generation = last_view_editor = None
     refused_has_generation = refused_editor = None
+    last_diagnostic = refused_diagnostic = None
 
     def guarded_command(*args, **kwargs):
         nonlocal entered, running, last_capture
-        nonlocal last_view_has_generation, last_view_editor
-        if on_refusal and args[0] == 'display-message':
+        nonlocal last_view_has_generation, last_view_editor, last_diagnostic
+        if args[0] == 'display-message':
             last_capture = None
+            last_diagnostic = None
         key = None
         if len(args) == 4 and args[:3] == ('send-keys', '-t', pane):
             key = args[3]
@@ -481,6 +536,8 @@ def submit_terminal_exit(command, admit, pane, *, interrupt_key=None, activity=N
             last_view_editor = view.editor if view is not None else None
             plain = [submission['SGR'].sub('', line) for line in lines]
             state = activity('\n'.join(plain)) if activity else None
+            last_diagnostic = lambda: exit_input_diagnostic(  # Asked only once Exit is refused.
+                view, [submission['OSC8'].sub('', line) for line in plain], modal_activity, state=state)
             running = bool(view and view.running) or state == 'work'
             refused = terminal_exit_guard(
                 view, plain, activity=activity, modal_activity=modal_activity,
@@ -512,11 +569,12 @@ def submit_terminal_exit(command, admit, pane, *, interrupt_key=None, activity=N
         return True
 
     def on_wait(value):
-        nonlocal reason, refused_capture, refused_has_generation, refused_editor
+        nonlocal reason, refused_capture, refused_has_generation, refused_editor, refused_diagnostic
         reason = value
         refused_capture = last_capture
         refused_has_generation = last_view_has_generation
         refused_editor = last_view_editor
+        refused_diagnostic = last_diagnostic
 
     def prepare_submit_key():
         return on_submit_key(True)
@@ -541,6 +599,9 @@ def submit_terminal_exit(command, admit, pane, *, interrupt_key=None, activity=N
         return EXIT_COMMAND_UNCONFIRMED, interrupted
     if reason == 'pane_locked':
         return "The agent input is in use. Try Exit again.", interrupted
+    if (status == 'refused' and reason in {'input_not_found', 'editor_not_empty', 'editor_waiting'}
+            and refused_diagnostic and (explained := refused_diagnostic())):
+        return explained, interrupted
     if running:
         return "The agent is working. Wait for its input prompt and try Exit again.", interrupted
     if (reason == 'completion_generation_unavailable'

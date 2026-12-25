@@ -104,6 +104,8 @@ def test_standalone_core_uses_only_stdlib_and_defers_fcntl(tmp_path):
         from pathlib import Path
 
         path = Path("pane_submission_core.py")
+        # Since Python 3.14, pathlib itself loads fcntl where it exists.
+        sys.modules.pop("fcntl", None)
         api = runpy.run_path(str(path))
         assert "fcntl" not in sys.modules
         assert not {"mobile_input", "question_screen", "agentstack_mail"} & sys.modules.keys()

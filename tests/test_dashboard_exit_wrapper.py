@@ -214,6 +214,52 @@ def test_unavailable_exit_capture_is_reported_without_sending_keys(monkeypatch, 
     assert not list(tmp_path.rglob("*.ansi"))
 
 
+# What a person reads when Exit is refused, written out so a changed sentence fails here.
+VIEW_OPEN = "A status or selection screen is open. Close it manually (Esc), then try Exit again."
+DRAFT_PRESENT = "An unsent input is still present. Save or clear it manually, then try Exit again."
+APPROVAL_WAITING = ("An approval or question is waiting for your response. "
+                    "Review it in the terminal, then try Exit again.")
+UNKNOWN_REASON = ("Cannot confirm an empty agent input (reason unknown). Check the terminal, "
+                  "then try Exit again only when the input is empty.")
+
+
+@pytest.mark.parametrize(("screen", "expected"), [
+    (("› /status\n? for shortcuts\n", 0, 2), DRAFT_PRESENT),
+    (("› /status\n\n  >_ Session status                 v0.177.1\n"
+      "  Overview   Configuration   Session\n  Model: fixture\n"
+      "  Context window: fixture\n"
+      "  ←/→ tabs · ↑/↓/j/k select · c copy all · esc close\n", 6, 1),
+     VIEW_OPEN),
+    (("Would you like to run the following command?\n"
+      "  $ printf fixture\n› 1. Yes, proceed (y)\n"
+      "  2. No, and tell Codex what to do differently (esc)\n"
+      "  Press enter to confirm or esc to cancel\n", 4, 1),
+     APPROVAL_WAITING),
+    (("Select Model and Effort\n› 1. fixture\nenter select · esc back\n", 1, 1),
+     VIEW_OPEN),
+    (("Unknown screen\n", 0, 0), UNKNOWN_REASON),
+])
+def test_exit_explains_captured_refusal_without_sending_keys(monkeypatch, screen, expected):
+    server = _load_server()
+    result, sent = _run_exit(monkeypatch, server, "bash", _WSL_TREE, "agent", screen=screen)
+    assert not result["ok"] and sent == []
+    assert result["error"] == expected, result
+
+
+def test_exit_model_picker_diagnostic_requires_current_complete_menu():
+    from types import SimpleNamespace
+    runtime = _load_server()._runtime_tmux_api()
+    view = SimpleNamespace(slash_view=False, editor=False)
+    diagnostic = runtime["exit_input_diagnostic"]
+    picker = ["Select a model", "> 1. Model A", "2. Model B",
+              "Enter to select · Esc to cancel"]
+    assert diagnostic(view, picker, lambda _: "ask") == VIEW_OPEN
+    for screen in (picker[1:], picker[:-1], picker + ["› "],
+                   [picker[0], picker[1], picker[-1]],
+                   [picker[0], "1. Model A", picker[2], picker[-1]]):
+        assert diagnostic(view, screen, lambda _: None) is None
+
+
 def test_exit_keeps_slash_exit_for_a_live_agent_the_classifier_called_finished(monkeypatch):
     # #19 made the "finished" category authoritative for Codex, but Claude is
     # still classified from pane_current_command + title glyph, and every
@@ -394,7 +440,45 @@ while True:
                 assert ("❯ /exit user draft" in capture.stdout) is (screen == "hermes-edited")
                 assert ("/exit" in capture.stdout) is not restored
             else:
-                assert result["error"] == api["EXIT_INPUT_UNCONFIRMED"], result
+                expected = APPROVAL_WAITING if screen == "approval" else VIEW_OPEN
+                assert result["error"] == expected, result
                 assert received.read_bytes() == b""
         finally:
             subprocess.run([*tmux, "kill-server"], env=env, capture_output=True, timeout=5)
+
+
+@pytest.mark.parametrize("cursor", ["draft", "menu"])
+@pytest.mark.parametrize("program", ["antigravity", "claude-code"])
+def test_a_draft_beside_a_limit_screen_does_not_stop_exit(monkeypatch, tmp_path, program, cursor):
+    """The limit screen decides what Exit does, whichever refusal the captured input gave."""
+    from types import SimpleNamespace
+    from _exit_terminal import ExitTerminal
+    from test_agy_quota_limit import REAL_QUOTA_PANE
+    from test_switch_provider import MENU
+
+    server, rule, killed = _load_server(), "─" * 60, []
+    agy = program == "antigravity"
+    limit = REAL_QUOTA_PANE[REAL_QUOTA_PANE.index("Antigravity CLI"):] if agy else MENU + "\n"
+    screen = f"{rule}\n{'>' if agy else '❯'} keep this draft\n{rule}\n{limit}"
+    choice = next(row for row, line in enumerate(screen.splitlines())
+                  if row > 2 and line.strip().startswith((">", "❯")))
+    terminal = ExitTerminal(monkeypatch, server, "FixtureHelium", editor="agy" if agy else "claude",
+                            screen=(screen, 1 if cursor == "draft" else choice, 2))
+    monkeypatch.setattr(server, "RUNTIME_DIR", str(tmp_path))
+    monkeypatch.setattr(server.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(server, "lookup_agent", lambda _: {"category": "agent", "attached": False})
+    monkeypatch.setattr(server, "_agent_program", lambda _: program)
+    monkeypatch.setattr(server, "_tmux_session_env", lambda *_: "1")
+    monkeypatch.setattr(server, "_fresh_agent_process_pid", lambda *_: 73010)
+    monkeypatch.setattr(server, "os", SimpleNamespace(**{
+        **vars(server.os), "kill": lambda pid, number: killed.append((pid, number))}))
+
+    result = server.do_exit("FixtureHelium")
+
+    assert result["ok"], result
+    if agy:
+        assert result["actions"] == ["quota-limit", "terminate-sent"] and [pid for pid, _ in killed] == [73010]
+        assert terminal.mutations == []
+    else:
+        assert terminal.mutations[0] == ("send-keys", "-t", "%41", "Escape")
+        assert terminal.mutations[1] == ("paste", "/exit") and not killed

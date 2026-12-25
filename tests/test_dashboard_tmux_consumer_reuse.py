@@ -216,6 +216,69 @@ def test_provider_monitor_reads_one_fresh_inventory_per_sample(endpoint, monkeyp
     assert set(sample()) == {"Alpha"}
 
 
+def test_turn_monitor_uses_two_fresh_inventories(isolated_provider_stall_runtime, endpoint, monkeypatch):
+    tmux = endpoint["tmux"]
+    consumer = server._legacy_tmux_consumer()
+    run = consumer.transport.run
+    commands, rosters = [], []
+
+    def count_command(argv, **kwargs):
+        if ";" in argv:
+            commands.append("inventory")
+        elif argv[3].startswith("list-"):
+            commands.append(argv[3])
+        return run(argv, **kwargs)
+
+    def record_roster(sessions, _classifications):
+        assert not server._fresh_roster_observation()
+        rosters.append(sessions)
+        return {}, {}
+
+    monkeypatch.setattr(consumer.transport, "run", count_command)
+    monkeypatch.setattr(server, "_roster_tmux_observations", record_roster)
+    monkeypatch.setattr(server, "_process_tree_snapshot", lambda: {})
+    monkeypatch.setattr(server, "_resume_registration", lambda *_: {"agent_id": 2, "project_key": "/fixture"})
+    monkeypatch.setattr(server, "_stalled_turn_fields", lambda *_: {"act_state": "stalled", "stall_at": 1})
+
+    def sample(expected):
+        commands.clear()
+        samples = {row["name"]: row["generation"] for row in server._stalled_turn_samples()}
+        assert commands == expected
+        assert samples == {name: server._provider_generation(session) for name, session in rosters[-1].items()}
+        return samples
+
+    ordinary = ["list-sessions", "list-panes", "list-clients"]
+    batched = ["inventory", "inventory"]
+    with monkeypatch.context() as old_helper:
+        old_helper.setattr(server, "_display_tmux_identity", lambda: None)
+        before = sample(ordinary * 2)
+    assert sample(batched) == before
+    assert set(before) == {"Alpha"}
+
+    tmux("split-window", "-d", "-t", "=Alpha:", "sleep 600")
+    tmux("select-pane", "-t", "=Alpha:.1")
+    after_pane_switch = sample(batched)
+    assert after_pane_switch["Alpha"] != before["Alpha"]
+    tmux("new-session", "-d", "-s", "Beta", "sleep 600")
+    added = sample(batched)
+    assert set(added) == {"Alpha", "Beta"}
+    tmux("kill-session", "-t", "=Beta")
+    tmux("new-session", "-d", "-s", "Beta", "sleep 600")
+    assert sample(batched)["Beta"] != added["Beta"]
+    tmux("kill-session", "-t", "=Beta")
+    assert sample(batched) == after_pane_switch
+
+    inventory = consumer.dashboard_inventory
+
+    def missing_panes(*formats):
+        rows = inventory(*formats)
+        rows["list-panes"] = None
+        return rows
+
+    monkeypatch.setattr(consumer, "dashboard_inventory", missing_panes)
+    assert server._stalled_turn_samples() == []
+
+
 def test_display_retries_a_mismatched_batched_inventory(endpoint, monkeypatch):
     expected = _initial_inventory(endpoint)
     consumer = endpoint["built"][-1]

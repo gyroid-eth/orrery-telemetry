@@ -828,13 +828,13 @@ _TMUX_CLIENT_SESSION_WITNESS = "#{session_id}/#{pid}"
 
 
 @contextlib.contextmanager
-def _display_observation_scope():
-    previous = getattr(_DISPLAY_OBSERVATION_CONTEXT, "active", False)
-    _DISPLAY_OBSERVATION_CONTEXT.active = True
+def _display_observation_scope(*, tmux_reader=None):
+    previous = getattr(_DISPLAY_OBSERVATION_CONTEXT, "tmux_reader", None)
+    _DISPLAY_OBSERVATION_CONTEXT.tmux_reader = tmux_reader or _cached_display_tmux_state
     try:
         yield
     finally:
-        _DISPLAY_OBSERVATION_CONTEXT.active = previous
+        _DISPLAY_OBSERVATION_CONTEXT.tmux_reader = previous
 
 
 @contextlib.contextmanager
@@ -909,8 +909,11 @@ def _observe_display_tmux() -> tuple[dict, bool]:
 
 
 def _display_tmux_state() -> dict:
-    if not getattr(_DISPLAY_OBSERVATION_CONTEXT, "active", False):
-        return tmux_state()
+    reader = getattr(_DISPLAY_OBSERVATION_CONTEXT, "tmux_reader", None)
+    return (reader or tmux_state)()
+
+
+def _cached_display_tmux_state() -> dict:
     return _DISPLAY_SESSION_OBSERVATION.read(
         _observe_display_tmux, identity=_display_tmux_identity, fallback=tmux_state,
         allow_reuse=not _fresh_roster_observation(),
@@ -3526,7 +3529,7 @@ def _agent_card_fields(row, session, runtime, registration, codex_catalog, *, sc
                     "effort": status.get("effort") or plan.get("effort"),
                     "efforts": levels,
                     "effort_live": bool(levels and row.get("running") is True),
-                    "act_state": status.get("activity"),
+                    "act_state": runtime["act_state"] if runtime.get("waits_on_pane") else status.get("activity"),
                     "parent_state": "top" if plan.get("standalone") is True else "child",
                     "parent_agent": state.get("parent_agent"),
                     "permission_resume_supported": not reason, "permission_resume_reason": reason,
@@ -4768,7 +4771,9 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
             row.update(_FINISHED_CARDS.get(stopped.key, stopped.version_reader(stopped.card_version), read_card))
         else:
             row.update(read_card())
-        row.update(_stalled_turn_fields(row, observed_now))
+        # A usage-limit menu waits for a choice, but a turn that the limit ended is still a stop.
+        at_limit = runtime_by_name.get(name, {}).get("at_usage_limit")
+        row.update(_stalled_turn_fields({**row, "act_state": "wait"} if at_limit else row, observed_now))
         row.setdefault("permission_resume_supported", False)
         row.setdefault("permission_resume_reason", _PERMISSION_UNSUPPORTED)
         # A deferred answer may overlap a state change. Do not publish its
@@ -5495,6 +5500,9 @@ def _annotations() -> dict:
                 data[name] = {"role": role, "group": group}
                 if task:
                     data[name]['task'] = task
+                stamp = v.get("role_updated_at")
+                if role and type(stamp) is int:
+                    data[name]["role_updated_at"] = stamp
     _ANNOT_CACHE.update(path=path, version=version, data=data)
     return data
 
@@ -5624,6 +5632,12 @@ def _write_annotation(name: str, role=_ANNOT_UNSET, group=_ANNOT_UNSET,
             # Preserve the legacy shape when no task override is present.
             if not annotation['task']:
                 annotation.pop('task')
+            # Only a write that names the role renews its time; older entries
+            # without one stay without one.
+            stamp = (previous.get("role_updated_at") if role is _ANNOT_UNSET
+                     else int(time.time()))
+            if annotation["role"] and type(stamp) is int:
+                annotation["role_updated_at"] = stamp
             store[name] = annotation
         else:
             store.pop(name, None)
@@ -7104,6 +7118,16 @@ def _claude_resume_tools(session: str, sid: str, cwd: str,
     return spec, plan, ""
 
 
+def _claude_effort_flag(path: str, sid: str) -> list[str]:
+    """The effort of the last turn: a bare --resume starts at Claude Code's default."""
+    model, effort, _cwd = agent_card.claude_turn(path, sid)
+    try:
+        effort = claude_models_mod.resolve_effort(model or "", effort or "")
+    except ValueError:  # Not a level this model takes.
+        effort = ""
+    return ["--effort", effort] if effort else []
+
+
 def _claude_resume_tools_capability(session: str, sid: str, transcript: str, *, read_settings=None) -> str | None:
     """The forecast's view of _claude_resume_tools: None or a reason code.
 
@@ -7274,7 +7298,8 @@ def do_resume(session: str, *, open_terminal: bool | None = None, replace_husk: 
             allowed = _child_tools_module().claude_chrome_allowed_tools()
             inner += ' --allowed-tools ' + shlex.quote(','.join(allowed))
     if launch_model:
-        inner = _CLAUDE_KEEP_ALL + inner + " " + shlex.join(launch_model)
+        inner = _CLAUDE_KEEP_ALL + inner
+    inner += "".join(f" {shlex.quote(flag)}" for flag in launch_model or _claude_effort_flag(path, sid))
 
     mail_was_retired = False
     mail_restore_attempted = False
@@ -8225,7 +8250,7 @@ def _launch_claude_conversation(session: str, sid: str, path: str, cwd: str, rea
                 index = flags.index("--settings")
                 settings.update(json.loads(flags[index + 1]))
                 flags = flags[:index] + flags[index + 2:]
-            command = [ABS_CLAUDE, "--resume", sid, "-n", session, *(launch_model or ()),
+            command = [ABS_CLAUDE, "--resume", sid, "-n", session, *(launch_model or _claude_effort_flag(path, sid)),
                        "--strict-mcp-config", "--mcp-config", config,
                        "--settings", json.dumps(settings, separators=(",", ":")), *flags,
                        *(["--chrome"] if chrome else []), "--append-system-prompt", prompt]
@@ -11324,7 +11349,7 @@ def _provider_capacity_now(name: str, session: dict) -> bool:
     if not captured:
         return False
     generation, at, evidence = captured
-    if generation != _runtime_generation(session.get("created"), session.get("session_id")):
+    if generation != _runtime_generation(*_runtime_cache_args(session)):
         return False
     if time.monotonic() - at > 30:
         return False
@@ -11414,7 +11439,7 @@ def _provider_stall_samples(human_samples=None):
                             else _resume_registration(name, {program}))
             if not registration:
                 continue
-            args = (name, session.get("created"), session.get("session_id"))
+            args = (name, *_runtime_cache_args(session))
             if program in harness_runtime.HARNESSES:
                 _native_context_runtime(*args, program)
             else:
@@ -11423,7 +11448,7 @@ def _provider_stall_samples(human_samples=None):
                 captured = _provider_captures.get(name)
                 observed = _human_wait_captures.get(name)
                 cached_rt = _rt_cache.get(name)
-            generation = _runtime_generation(session.get("created"), session.get("session_id"))
+            generation = _runtime_generation(*_runtime_cache_args(session))
             owner = dict(name=name, agent_id=registration["agent_id"],
                          project_key=registration["project_key"], parent=parent)
             if native == "codex" and captured and captured[0] == generation:
@@ -11521,13 +11546,28 @@ def _stalled_turn_send(row: dict) -> str:
     return _child_observation_mail(row, *turn_stalls.message(row), stalled=True)
 
 
+def _stalled_turn_tmux_state() -> dict:
+    if _display_tmux_identity() is None:
+        return tmux_state()
+    sessions, complete = _observe_display_tmux()
+    if not complete:
+        # A missing active-pane witness cannot support a turn observation.
+        return {name: row for name, row in sessions.items() if row["pane_pid"]}
+    return sessions
+
+
 def _stalled_turn_samples(rows=None) -> list[dict]:
     """Rows #680 already marked stalled, with their current owner material."""
-    sessions = tmux_state()
+    sessions = _stalled_turn_tmux_state()
     if rows is None and not sessions:
         return []
+    roster_rows = rows
+    if roster_rows is None:
+        # Keep the second observation fresh without changing pane capture policy.
+        with _display_observation_scope(tmux_reader=_stalled_turn_tmux_state):
+            roster_rows = build_agents(defer_history=True)
     samples = []
-    for row in build_agents(defer_history=True) if rows is None else rows:
+    for row in roster_rows:
         if row.get("act_state") != "stalled" or row.get("stall_at") is None:
             continue
         name, session = row.get("name"), sessions.get(row.get("name"))
@@ -12562,12 +12602,17 @@ def _runtime_generation(created: int | None, session_id: str | None) -> str:
     return f"{int(created or 0)}:{session_id or ''}"
 
 
+def _runtime_cache_args(session: dict) -> tuple[int | None, str | None]:
+    """Scope cached screens to the active pane without changing persisted monitor IDs."""
+    sid, pid = session.get("session_id"), session.get("server_pid")
+    pane = session.get("pane_pid") or 0
+    return session.get("created"), f"{pid}/{sid}/{pane}" if pid and sid else sid
+
+
 def _prune_runtime_cache(sessions: dict[str, dict]) -> None:
     """終了または同名で再作成された tmux session の runtime を破棄する。"""
     generations = {
-        name: _runtime_generation(
-            record.get("created"), record.get("session_id")
-        )
+        name: _runtime_generation(*_runtime_cache_args(record))
         for name, record in sessions.items()
     }
     with _rt_lock:
@@ -12607,7 +12652,7 @@ def _roster_tmux_observations(sessions, classifications):
                 variables[name] = ("PARENT_AGENT",)
             if not running:
                 continue
-            generation = _runtime_generation(session.get("created"), session.get("session_id"))
+            generation = _runtime_generation(*_runtime_cache_args(session))
             cache = _rt_cache
             if program in harness_runtime.HARNESSES:
                 cache, generation = _NATIVE_CONTEXT_CACHE, (program, generation)
@@ -12626,7 +12671,7 @@ def _roster_tmux_observations(sessions, classifications):
 
 
 def _roster_runtime(name, session, program, screens):
-    args = (name, session.get("created"), session.get("session_id"))
+    args = (name, *_runtime_cache_args(session))
     captured = {"screen": screens[name]} if name in screens else {}
     if program in harness_runtime.HARNESSES:
         return _native_context_runtime(*args, program, **captured)
@@ -12638,6 +12683,11 @@ def _roster_runtime(name, session, program, screens):
         observed = _human_wait_captures.get(name)
         evidence = (observed[2].get(native)
                     if observed and observed[0] == _runtime_generation(*args[1:]) else None)
+    if native == "agy" and isinstance(evidence, human_wait.Screen):
+        # The status file of an interactive child does not report every menu on its pane.
+        state = "question" if evidence.kind == "question" else "ask"
+        return {**runtime, "act_state": state, "waits_on_pane": True,
+                "at_usage_limit": evidence.kind == "quota_limit"}
     if human_wait.choice_wait(evidence):
         return {**runtime, "act_state": "ask"}
     idle_composer = runtime.get("act_state") == "wait" and evidence == "clear"
@@ -17720,7 +17770,7 @@ def _do_exit(session: str, *, sessions=None, verified_program=None, expected_sta
         activity=lambda screen: harness_activity.parse_activity(screen, program),
         on_refusal=lambda reason, frame: _write_exit_refusal_frame(
             session, reason, frame, harness=program))
-    if menu and program in {"claude", "claude-code"} and error and error == tmux_api.get('EXIT_INPUT_UNCONFIRMED'):
+    if menu and program in {"claude", "claude-code"} and error in tmux_api.get('EXIT_INPUT_REFUSALS', ()):
         # Claude opens this menu by itself when a limit is reached. Escape only closes it and keeps a draft.
         screen = _tmux_run(['capture-pane', '-p', '-t', pane], timeout=3, capture_output=True, text=True)
         if (terminal_state.claude_limit_menu(screen.stdout or "") and observed_target() == observed and same_launch()
@@ -17730,7 +17780,7 @@ def _do_exit(session: str, *, sessions=None, verified_program=None, expected_sta
                             interrupt=interrupt, menu=False)
     if error:
         if (program.startswith("antigravity")
-                and error == tmux_api['EXIT_INPUT_UNCONFIRMED']):
+                and error in tmux_api['EXIT_INPUT_REFUSALS']):
             quota_capture = _tmux_run(
                 ['capture-pane', '-p', '-t', pane],
                 timeout=3, capture_output=True, text=True,
@@ -18623,8 +18673,13 @@ def _resolve_peer_spawn_parent(name: str, label: str) -> tuple[tuple[str, int] |
         return None, missing
     if type(parent_id) is not int or parent_id <= 0:
         return None, f"remote parent Mail upgrade required on machine '{label}'"
+    # A project-scope dashboard row has no mail_agent_id at all, so Peer Mail puts
+    # the name in ``id``; the recipient lookup alone supplies the number then.
+    # Instance-scope rows carry the field, null while unbound, except in the shorter
+    # roster of a Mail-only peer. The live roster holds no unbound rows.
     if not any(isinstance(row, dict) and row.get("name") == canonical_name
-               and str(row.get("mail_agent_id") or row.get("id")) == str(parent_id) for row in agents):
+               and ("mail_agent_id" not in row and row.get("id") == canonical_name
+                    or str(row.get("mail_agent_id") or row.get("id")) == str(parent_id)) for row in agents):
         return None, missing
     return (f"{canonical_name}@{peer['label']}", parent_id), None
 

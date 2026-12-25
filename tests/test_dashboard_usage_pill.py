@@ -132,6 +132,21 @@ def test_a_complete_reading_carries_no_partial_marks():
     assert "partial" not in rendered["title"]
 
 
+def test_claude_fable_appears_only_in_expanded_usage():
+    provider = _provider("ok")
+    provider["buckets"].append({
+        "id": "model-fable", "label": "Fable", "remaining_percent": 4.0,
+        "window_seconds": 604800,
+    })
+
+    compact = _render([provider])
+    assert "<b>57%</b>" in compact["html"] and "<b>4%</b>" not in compact["html"]
+    assert "Fable" not in compact["title"]
+
+    detail = _render_popover([provider])
+    assert 'title="Fable · 4% left"' in detail["html"]
+
+
 def test_a_partial_reading_is_marked_dated_and_explained():
     rendered = _render([_provider("degraded", "fallback_rate_limited")])
 

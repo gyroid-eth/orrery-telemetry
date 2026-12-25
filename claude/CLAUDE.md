@@ -258,10 +258,11 @@ keeps firing stale events. Both happened. Pick one of three patterns:
 
 ## Reading Notifications
 
-- `Body (complete; no inbox fetch needed): ...` — the whole message is there.
-  Act on it directly; a fetch is wasted.
+- `Body (complete; no inbox fetch needed): ...` — act on it directly.
 - `Body preview: ... Call the ORRERY Mail fetch_inbox tool to read the rest.` — fetch the rest before acting.
 - `Please call the ORRERY Mail fetch_inbox tool to read it.` — fetch the body before acting.
+
+When starting a task from Mail, call `acknowledge_message` once.
 
 Always use the ORRERY Mail `fetch_inbox` tool for these notifications because
 Claude Code's built-in `FetchInboxMessage` reads the Remote Control `session-inbox`.

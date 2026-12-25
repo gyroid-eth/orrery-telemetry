@@ -14,6 +14,12 @@ from _dashboard_http_fixture import dashboard_http_fixture
 NOW = 1_800_000_000
 
 
+@pytest.fixture(autouse=True)
+def _no_tmux_server(monkeypatch):
+    # Without this, a tmux server on the machine answers in place of the fixture's tmux_state.
+    monkeypatch.setattr(server, "_display_tmux_identity", lambda: None)
+
+
 def sample(**changes):
     row = dict(name="ChildCurie", parent="ParentNewton", generation="101:$1:17",
                program="claude", agent_id=2, project_key="/fixture",
