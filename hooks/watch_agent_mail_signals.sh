@@ -258,7 +258,7 @@ elif signal_path.parent.name == "agents" and signal_path.name == f"{agent_name}.
     if signal_path.parent.parent.parent.name == "projects":
         sig_slug = signal_path.parent.parent.name
 
-bindings = runtime / "bindings"
+bindings = runtime / "identity" / "bindings"
 matched = False
 try:
     for path in bindings.glob("*.json"):
