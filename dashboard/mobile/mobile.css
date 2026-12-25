@@ -991,6 +991,7 @@ html[data-color-theme=light] .mobile .conversation-tabs button[aria-selected=tru
 .conversation-reply-reference-icon{flex:none;margin-inline-start:auto;font:15px/1 system-ui,sans-serif}
 .conversation-reply-reference[aria-disabled=true] .conversation-reply-reference-icon{visibility:hidden}
 .conversation-text p{margin:0 0 6px;white-space:pre-wrap}.conversation-text p:last-child{margin-bottom:0}
+.conversation-bubble.user .conversation-text{white-space:pre-wrap}
 .mobile .conversation-code{margin:4px 0 6px;padding:7px 8px;background:color-mix(in srgb,var(--shade) 25%,transparent);border-radius:6px;font:10.5px/1.6 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
 .conversation-table-wrap{overflow-x:auto;margin:4px 0 6px}.conversation-table{border-collapse:collapse;font:10.5px/1.5 var(--mono)}
 .conversation-table th,.conversation-table td{border:1px solid var(--hair);padding:3px 7px;text-align:left;vertical-align:top}.conversation-table th{color:var(--ink-dim);font-weight:500}

@@ -94,6 +94,24 @@ def test_body_line_endings_are_normalized_to_lf_and_reviewed_as_one_input(phone,
     assert sum(op=='commit' for op,_ in state['calls'])==1
 
 
+def test_line_breaks_show_in_the_bubble_of_the_person_who_sent_them(phone):
+    _,js,wait,state=phone
+    text='first line\nsecond line\n\nlast line'
+    paste(js,text)
+    js("document.querySelector('#terminal-review').click()")
+    wait("document.querySelector('.terminal-exact')!==null")
+    js("[...document.querySelectorAll('button')].find(b=>b.textContent==='Send once').click()")
+    wait("document.querySelector('.conversation-pending')!==null")
+    assert js("document.querySelector('.conversation-pending .conversation-text').innerText")==text
+    quoted='Reference: SampleAgent · assistant\nRecorded message: result\n> The short runs stay stable.\n\n'+text
+    state['events']+=[dict(id=id,kind='text',role='user',text=value,ts='2026-01-01T09:00:00Z') for id,value in dict(sent=text,reply=quoted).items()]
+    js("document.dispatchEvent(new Event('visibilitychange'))")
+    wait("document.querySelector('[data-id=reply]')!==null&&document.querySelector('.conversation-pending')===null")
+    assert js("['sent','reply'].map(id=>document.querySelector('[data-id='+id+'] .conversation-text').innerText)")==[text,text]
+    # An agent's text lays out its own blocks.
+    assert js("getComputedStyle(document.querySelector('[data-id=result] .conversation-text')).whiteSpace")=='normal'
+
+
 def test_enter_inserts_a_line_break_and_the_button_sends(phone):
     client,js,wait,state=phone
     paste(js,'first line')
