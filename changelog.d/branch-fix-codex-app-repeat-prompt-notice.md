@@ -1,1 +1,0 @@
-- Codex アプリで未読 Mail が残っている間、`UserPromptSubmit` は毎回知らせるようにし（直後の `PostToolUse` は同じ指紋で抑制）、通知文を短く「この返事の中でも確認する」表現に変更
