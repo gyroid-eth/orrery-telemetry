@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import subprocess
 import threading
 import time
 
@@ -122,7 +123,7 @@ class PendingExits:
                     elif self.final(result.get("error")):
                         self.mark(current[0], None)
                         return
-                except (OSError, RuntimeError, ValueError):
+                except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
                     pass  # tmux can be briefly unavailable; the end time still holds.
                 if self.clock() >= end + SETTLE:
                     return

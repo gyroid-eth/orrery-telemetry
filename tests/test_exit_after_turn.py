@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import pathlib
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -160,6 +161,7 @@ WORKING = {
 def server(monkeypatch, tmp_path):
     module = _load_server()
     monkeypatch.setattr(module, "RUNTIME_DIR", str(tmp_path))
+    module.real_lookup = module.lookup_agent
     monkeypatch.setattr(module, "lookup_agent", lambda *_a, **_k: {"category": "agent", "attached": False})
     return module
 
@@ -327,6 +329,7 @@ def test_stopping_needs_the_same_launch_and_a_known_harness(monkeypatch, server)
 def test_a_message_that_comes_back_to_the_input_is_kept_and_explained(monkeypatch, server):
     marks = []
     monkeypatch.setattr(server, "_stop_present_turn", lambda *_: True)
+    monkeypatch.setattr(server, "_pending_exit_gone", lambda _: False)
     monkeypatch.setattr(server, "_pending_exit_state", lambda _: "draft")
     monkeypatch.setattr(server, "_pending_exit_launch", lambda _: ("$1", "a" * 32, ""))
     monkeypatch.setattr(server, "_mark_pending_exit", lambda *args: marks.append(args) or True)
@@ -412,6 +415,63 @@ def test_an_agent_that_ended_first_is_answered(tmux, ask, seen):
     assert ask(after_turn=True, stop_now=seen) == (200, {"ok": True, "session": NAME, "actions": ["exit-sent"]})
     for fields in ({}, {"after_turn": True}, {"after_turn": True, "stop_now": seen}):
         assert ask("NoSuchAgent", **fields) == (400, {"ok": False, "error": "agent 'NoSuchAgent' not found"})
+
+
+def test_a_roster_that_could_not_be_read_is_not_an_agent_that_ended(monkeypatch, server, ask, tmp_path):
+    with sqlite3.connect(tmp_path / "mail.db") as mail:
+        mail.executescript(f"""
+            CREATE TABLE projects (id INTEGER, human_key TEXT);
+            CREATE TABLE agents (id INTEGER, project_id INTEGER, name TEXT, model TEXT, program TEXT, last_active_ts TEXT);
+            INSERT INTO projects VALUES (1, 'fixture');
+            INSERT INTO agents VALUES (1, 1, '{NAME}', 'm', 'hermes', '2026-01-01');
+        """)
+    monkeypatch.setattr(server, "_db", lambda *_a, **_k: sqlite3.connect(tmp_path / "mail.db"))
+    monkeypatch.setattr(server, "_project_key", lambda *_a, **_k: "fixture")
+    monkeypatch.setattr(server, "lookup_agent", server.real_lookup)
+    run = server._tmux_run
+
+    def busy(args, **kwargs):
+        if args[0] == "list-sessions":
+            raise subprocess.TimeoutExpired(args, 5)
+        return run(args, **kwargs)
+
+    monkeypatch.setattr(server, "_tmux_run", busy)
+    status, reply = ask(after_turn=True, stop_now="working")
+    assert ask.alive() and status == 400 and "only running/finished" in reply["error"]
+    # The same after a key was sent.
+    monkeypatch.setattr(server, "_stop_present_turn", lambda *_: True)
+    monkeypatch.setattr(server, "_pending_exit_launch", lambda *_a, **_k: None)
+    status, reply = ask(after_turn=True, stop_now="working")
+    assert ask.alive() and status == 400 and reply["interrupted"] == "working"
+
+
+def test_an_agent_that_changes_during_the_checks_is_answered(monkeypatch, server, ask):
+    def changed(*_a, **_k):
+        raise RuntimeError("TMUX_TARGET_CHANGED")
+
+    monkeypatch.setattr(server, "do_exit", changed)
+    assert ask(after_turn=True) == (400, {"ok": False, "error": "TMUX_TARGET_CHANGED"})
+
+
+def test_a_mark_that_could_not_be_removed_is_tried_again(monkeypatch, server):
+    def busy(args, **_k):
+        raise subprocess.TimeoutExpired(args, 3)
+
+    monkeypatch.setattr(server, "_tmux_run", busy)
+    assert server._mark_pending_exit("$1", f"{KEY}|1800000000") is False
+    with pytest.raises(subprocess.TimeoutExpired):
+        server._mark_pending_exit("$1", None)
+    agent = Agent(["ready"], results=[{"ok": False, "error": "old tmux"}])
+    mark, failed = agent.mark, []
+
+    def once(session_id, value):
+        if value is None and not failed:
+            failed.append(True)
+            raise subprocess.TimeoutExpired(["tmux"], 3)
+        return mark(session_id, value)
+
+    agent.run(agent.exits(mark=once, final=lambda error: error == "old tmux"))
+    assert failed and agent.value == ""
 
 
 def test_a_hermes_that_closes_on_the_key_is_a_finished_exit(tmux, ask, tmp_path):

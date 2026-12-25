@@ -17847,9 +17847,20 @@ def _pending_exit_leave(name, key):
     return do_exit(name, expected_start=revision)
 
 
+def _pending_exit_gone(name):
+    """The session list was read and does not have it. Unread is not absent."""
+    try:
+        return not _has_session(name)
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        return False
+
+
 def _mark_pending_exit(session_id, value):
-    change = ["-t", session_id, exit_after_turn.MARK, value] if value else ["-u", "-t", session_id, exit_after_turn.MARK]
-    return _pending_exit_tmux("set-option", *change)
+    if value:
+        return _pending_exit_tmux("set-option", "-t", session_id, exit_after_turn.MARK, value)
+    # A failure is raised, so the waiting thread tries again: Mail is held while the mark stays.
+    return _tmux_run(["set-option", "-u", "-t", session_id, exit_after_turn.MARK],
+                     timeout=3, capture_output=True, text=True).returncode == 0
 
 
 _PENDING_EXITS = exit_after_turn.PendingExits(
@@ -17882,13 +17893,14 @@ def do_exit_after_turn(session: str, *, expected_start=_TOOLS_UNSET, stop_now=No
     """
     if stop_now and _stop_present_turn(session, stop_now, expected_start):
         result = do_exit_after_turn(session, expected_start=expected_start)
-        if not result.get("ok") and _pending_exit_launch(session) is None:
+        if not result.get("ok") and _pending_exit_gone(session):
             result = {"ok": True, "session": session, "actions": ["exit-sent"]}  # The waiting request left first.
         if result.get("error") == _runtime_tmux_api()["EXIT_DRAFT_PRESENT"]:
             # Claude puts the message back when it is stopped before its first word. Never clear it for the person.
             launch = _pending_exit_launch(session)
             if launch:
-                _mark_pending_exit(launch[0], None)
+                with contextlib.suppress(RuntimeError, subprocess.SubprocessError):
+                    _mark_pending_exit(launch[0], None)
             result = {**result, "error": "Stopped. Your message is back in the input. Send or clear it, then Exit"}
         return {**result, "interrupted": stop_now}
     program = _agent_program(session)
@@ -17899,8 +17911,11 @@ def do_exit_after_turn(session: str, *, expected_start=_TOOLS_UNSET, stop_now=No
             and (expected_start is _TOOLS_UNSET or _expected_action_launch(session, expected_start, program))
             and _PENDING_EXITS.request(session)):
         return booked
-    result = do_exit(session, expected_start=expected_start)
-    if stop_now and result.get("category") in ("gone", "retired"):
+    try:
+        result = do_exit(session, expected_start=expected_start)
+    except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+        result = {"ok": False, "error": str(exc)}  # It ended or changed during the checks.
+    if stop_now and result.get("category") in ("gone", "retired") and _pending_exit_gone(session):
         return {"ok": True, "session": session, "actions": ["exit-sent"]}  # It ended before this second press.
     api = _runtime_tmux_api()
     if result.get("error") == api["EXIT_APPROVAL_WAITING"]:
