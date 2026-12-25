@@ -763,9 +763,9 @@ function body(text,assistant=false,images){
 function replyReference(text,withAttachments=false){
  if(typeof text!=='string'||!text.startsWith('Reference: '))return null;
  // A passage of a document. formatQuote leaves no bar in a field, so the first marker starts the reply.
- const passage=/^Reference: .+? · document \| File: ("[^|]+")(?: \| Heading: "[^|]+")? \| Quote: ("[^|]+")(?: \(shortened\))? \| Reply:(?: ([^]*))?$/.exec(text);
+ const passage=/^Reference: [^|\n]+? · document \| File: ("[^|]+")(?: \| Heading: "[^|]+")? \| Quote: ("[^|]+")(?: \(shortened\))? \| Reply:(?: ([^]*)|(\r?\n[^]*))?$/.exec(text);
  if(passage){
-  const reply=passage[3]??'';
+  const reply=passage[3]??passage[4]??'';
   try{return reply.trim()||withAttachments?{path:JSON.parse(passage[1]),quote:JSON.parse(passage[2]),reply}:null;}catch(_){return null;}
  }
  const lines=text.replace(/\r\n?/g,'\n').split('\n');
