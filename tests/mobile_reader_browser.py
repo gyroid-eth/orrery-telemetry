@@ -262,11 +262,14 @@ def serve_reader(session=None, root=None):
                                          reason='', observation='', unavailable={'personal':'My Browser is unavailable'}),
                     )
                     features = {'permission_batch':True} if state.get('permission_batch') else {}
+                    if 'exit_after_turn' in state:features['exit_after_turn'] = state['exit_after_turn']
                     resume_fields = {} if not payload.get('resume') else dict(
                         can_resume=stopped and not state.get('resume_reason'), resume_reason=state.get('resume_reason',''))
                     return self.send(dict(response, controls=controls, can_exit=not stopped, ticket='a'*32,
                                           managed_launch=False, **features, **resume_fields))
                 state['gate'].wait(5)
+                if action == 'exit' and 'exit_reply' in state:
+                    return self.send({**response, **state['exit_reply']})
                 if action == 'exit':
                     return self.send(dict(response, ok=False, error='The session no longer exists'))
                 if state.get('resume') and not agent['running']:
