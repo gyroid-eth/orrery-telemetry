@@ -1449,10 +1449,12 @@ function stopPreviewMedia(host){
  for(const media of host.querySelectorAll('iframe,video')){
   media.removeAttribute('src');if(media.tagName==='VIDEO')media.load();
  }
+ for(const pdf of host.querySelectorAll('.conversation-pdf-viewer'))pdf.close?.();
 }
 function closePreview(restoreFocus=false){
  controllers.preview?.abort();controllers.preview=null;documentReading?.abort();documentReading=null;dropSave();
  documentQuoting?.abort();documentQuoting=null;
+ if(previewPdfAbort){previewPdfAbort.abort();previewPdfAbort=null;}
  previewRequest=null;previewRetry=false;
  if(panel){stopPreviewMedia(panel);panel.replaceChildren();panel.remove();window.OrreryMobileBack?.sync();}
  panel=null;
@@ -1460,6 +1462,8 @@ function closePreview(restoreFocus=false){
 }
 function dismissPreview(){
  if(!panel)return false;
+ const pdf=panel.querySelector('.conversation-pdf-viewer');
+ if(pdf){pdf.close();return true;}
  const zoom=panel.querySelector('.conversation-image-zoom');
  if(zoom)zoom.close();else closePreview(true);
  return true;
@@ -1519,7 +1523,66 @@ async function pathRequest(body,signal){
  }finally{signal?.removeEventListener('abort',stop);clearTimeout(timer);}
 }
 
-function nativeDocumentMedia(value,label,page,{prefix=relayPrefix,targetName=baseName}={}){
+let previewPdfAbort=null,pdfModulePromise=null;
+function useInAppPdf(){
+ const ua=navigator.userAgent||'';
+ return /\b(?:Android|iPhone|iPad|iPod)\b/i.test(ua)||(/\bMacintosh\b/i.test(ua)&&(navigator.maxTouchPoints||0)>1);
+}
+function ensurePdfStyles(){
+ if(document.querySelector('link[data-pdf-viewer-css]'))return;
+ const link=make('link');link.rel='stylesheet';link.href='/pdf_viewer.css';
+ link.dataset.pdfViewerCss='1';document.head.append(link);
+}
+function loadPdfViewer(){
+ ensurePdfStyles();
+ if(!pdfModulePromise){
+  pdfModulePromise=import('/pdf_viewer.js').catch(err=>{pdfModulePromise=null;throw err;});
+ }
+ return pdfModulePromise;
+}
+function mountPdfInto(container,{url,label,page,signal}){
+ const loading=make('p','conversation-preview-status','Loading PDF…');loading.setAttribute('role','status');
+ container.replaceChildren(loading);
+ loadPdfViewer().then(mod=>{
+  if(signal?.aborted||!container.isConnected)return;
+  loading.remove();
+  mod.mountPdfViewer(container,{url,label,page,signal});
+ }).catch(err=>{
+  if(signal?.aborted||!container.isConnected)return;
+  loading.textContent=err?.name==='SyntaxError'
+   ?'This device is too old to show PDFs here. Open it on the computer.'
+   :'PDF unavailable right now.';
+ });
+}
+function openPdfViewer({url,label,page,host,signal}){
+ if(signal?.aborted)return;
+ ensurePdfStyles();
+ const returnFocus=document.activeElement;
+ const dialog=make('dialog','conversation-pdf-viewer');
+ dialog.setAttribute('aria-label',label||'PDF preview');
+ const head=make('div','pdf-viewer-head');
+ const title=make('strong','pdf-viewer-title',label||'PDF');
+ const close=make('button','conversation-preview-close','Close');close.type='button';
+ const viewerAbort=new AbortController();
+ const closeDialog=()=>{if(dialog.open)dialog.close();else dialog.remove();};
+ close.onclick=closeDialog;
+ const onAbort=()=>closeDialog();
+ dialog.onclose=()=>{
+  viewerAbort.abort();
+  signal?.removeEventListener('abort',onAbort);
+  dialog.remove();
+  if(returnFocus?.isConnected)returnFocus.focus?.({preventScroll:true});
+ };
+ signal?.addEventListener('abort',onAbort,{once:true});
+ head.append(title,close);
+ const bodyHost=make('div','pdf-viewer-body');
+ dialog.append(head,bodyHost);
+ (host||panel||document.body).append(dialog);
+ dialog.showModal();
+ close.focus?.({preventScroll:true});
+ mountPdfInto(bodyHost,{url,label,page,signal:viewerAbort.signal});
+}
+function nativeDocumentMedia(value,label,page,{prefix=relayPrefix,targetName=baseName,signal,host}={}){
  if(!REF.test(value.media_ref??''))return null;
  const url=prefix+'/view/conversation/document-media?name='+encodeURIComponent(targetName)+'&ref='+value.media_ref;
  if(value.kind==='video'&&/^video\/(?:mp4|quicktime|webm)$/.test(value.mime)){
@@ -1527,16 +1590,20 @@ function nativeDocumentMedia(value,label,page,{prefix=relayPrefix,targetName=bas
   return video;
  }
  if(value.kind!=='pdf'||value.mime!=='application/pdf')return null;
- const destination=url+(/^[1-9]\d{0,8}$/.test(page??'')?'#page='+page:'');
+ const safePage=/^[1-9]\d{0,8}$/.test(page??'')?page:undefined;
  const holder=make('span','conversation-markdown-embed-pdf');
- /* Android Chrome's PDF iframe shows only an empty box with an Open button and
-    downloads the file before the user taps. Offer the direct link alone there. */
- if(/\bAndroid\b/i.test(navigator.userAgent||'')){
-  const open=make('a','conversation-pdf-link','Open PDF'+(label?' · '+label:''));
-  open.href=destination;open.target='_blank';open.rel='noopener noreferrer';
+ if(useInAppPdf()){
+  const open=make('button','conversation-pdf-link','Open PDF'+(label?' · '+label:''));
+  open.type='button';
+  open.onclick=event=>{
+   event.preventDefault();event.stopPropagation();
+   openPdfViewer({url,label,page:safePage,host,signal});
+  };
   holder.append(open);
   return holder;
  }
+ /* Desktop browsers keep the native PDF viewer for text selection, copy, search, and print. */
+ const destination=url+(safePage?'#page='+safePage:'');
  const frame=window.OrreryConversationDocument.mediaElement('pdf',label);frame.loading='lazy';
  const expand=make('a','conversation-markdown-expand','Full screen PDF');
  expand.href=destination;expand.target='_blank';expand.rel='noopener noreferrer';
@@ -1588,7 +1655,7 @@ function showDocumentImages(doc,reference,signal){
      content=documentView.mediaElement('image',embed.alt);
      content.width=value.width;content.height=value.height;paintImage(content,value);
      enableDocumentZoom(content,signal);
-    }else content=nativeDocumentMedia(value,embed.alt,embed.page);
+    }else content=nativeDocumentMedia(value,embed.alt,embed.page,{signal});
     if(!content)throw Error('preview_unavailable');
     documentView.sizeMedia(content,embed);
     node.replaceChildren(content);node.style.minHeight='';
@@ -1749,6 +1816,12 @@ async function openPreview(x,options={}){
   const img=make('img','conversation-preview-image');img.alt=label;img.width=v.width;img.height=v.height;
   paintImage(img,v);state.textContent='';view.append(img);
   const data=v.data,blob=()=>new Blob([pngBytes(data)],{type:'image/png'});blob.image=true;saveButton(head,close,label,blob);
+ }else if(v?.ok===true&&v.kind==='pdf'&&v.mime==='application/pdf'&&REF.test(v.media_ref??'')&&useInAppPdf()){
+  const url=relayPrefix+'/view/conversation/document-media?name='+encodeURIComponent(baseName)+'&ref='+v.media_ref;
+  const page=heading?.startsWith('page=')&&/^[1-9]\d{0,8}$/.test(heading.slice(5))?heading.slice(5):undefined;
+  state.textContent='';view.classList.add('is-pdf-preview');
+  previewPdfAbort=new AbortController();
+  mountPdfInto(view,{url,label,page,signal:previewPdfAbort.signal});
  }else if(v?.ok===true&&['pdf','video'].includes(v.kind)){
   const native=nativeDocumentMedia(v,label,heading?.startsWith('page=')?heading.slice(5):undefined);
   if(native){state.textContent='';view.append(native);}

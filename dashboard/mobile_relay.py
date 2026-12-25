@@ -636,6 +636,8 @@ def static_assets(root=HERE):
         '/conversation_document_quote.js': (root/'mobile/conversation_document_quote.js', 'text/javascript; charset=utf-8'),
         '/conversation_document.js': (root/'mobile/conversation_document.js', 'text/javascript; charset=utf-8'),
         '/conversation.js': (root/'mobile/conversation.js', 'text/javascript; charset=utf-8'),
+        '/pdf_viewer.js': (root/'mobile/pdf_viewer.js', 'text/javascript; charset=utf-8'),
+        '/pdf_viewer.css': (root/'mobile/pdf_viewer.css', 'text/css; charset=utf-8'),
         '/reader_reply_motion.js': (root/'mobile/reader_reply_motion.js', 'text/javascript; charset=utf-8'),
         '/reader_reply_motion.css': (root/'mobile/reader_reply_motion.css', 'text/css; charset=utf-8'),
         '/reader_send_motion.js': (root/'mobile/reader_send_motion.js', 'text/javascript; charset=utf-8'),
@@ -661,10 +663,30 @@ def static_assets(root=HERE):
     for p in (root/'portraits_64').glob('*.png'):
         if re.fullmatch(r'[A-Za-z]+',p.stem) and not p.is_symlink():
             fixed['/portraits/'+p.name]=(p,'image/png')
+    pdfjs_root = root/'mobile/vendor/pdfjs'
+    for name in ('pdf.min.mjs', 'pdf.worker.min.mjs'):
+        p = pdfjs_root/name
+        if p.is_file() and not p.is_symlink():
+            fixed['/vendor/pdfjs/'+name] = (p, 'text/javascript; charset=utf-8')
+    for name in ('jbig2_nowasm_fallback.js', 'openjpeg_nowasm_fallback.js'):
+        p = pdfjs_root/'wasm'/name
+        if p.is_file() and not p.is_symlink():
+            fixed['/vendor/pdfjs/wasm/'+name] = (p, 'text/javascript; charset=utf-8')
+    cmaps_dir = pdfjs_root/'cmaps'
+    if cmaps_dir.is_dir() and not cmaps_dir.is_symlink():
+        for p in sorted(cmaps_dir.iterdir()):
+            if re.fullmatch(r'[A-Za-z0-9_.-]+\.bcmap', p.name) and p.is_file() and not p.is_symlink():
+                fixed['/vendor/pdfjs/cmaps/'+p.name] = (p, 'application/octet-stream')
+    sfonts_dir = pdfjs_root/'standard_fonts'
+    if sfonts_dir.is_dir() and not sfonts_dir.is_symlink():
+        for p in sorted(sfonts_dir.iterdir()):
+            if re.fullmatch(r'[A-Za-z0-9_.-]+\.(?:pfb|ttf)', p.name) and p.is_file() and not p.is_symlink():
+                mime = 'font/ttf' if p.suffix == '.ttf' else 'application/octet-stream'
+                fixed['/vendor/pdfjs/standard_fonts/'+p.name] = (p, mime)
     return fixed
 
 
-STATIC_REVALIDATE_EXTENSIONS = ('.js', '.css', '.svg', '.woff2')
+STATIC_REVALIDATE_EXTENSIONS = ('.js', '.mjs', '.css', '.svg', '.woff2', '.bcmap', '.pfb', '.ttf')
 COMPRESSIBLE_MIME_PREFIXES = ('text/', 'application/javascript', 'application/json', 'image/svg+xml', 'application/manifest+json')
 GZIP_MIN_BYTES = 256
 

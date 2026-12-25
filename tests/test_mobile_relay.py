@@ -3645,6 +3645,49 @@ def test_static_assets_use_no_cache_etag_304_and_gzip_while_apis_stay_no_store(r
     assert status_root == 200 and headers_root['Cache-Control'] == 'no-store'
 
 
+def test_pdfjs_vendor_assets_served_with_strict_csp_etag_gzip_and_allowlist(reader):
+    import gzip
+
+    port, _store = reader
+    base_headers = {'Host': 'viewer.example.ts.net:9443', 'Tailscale-User-Login': 'owner@example.test'}
+    for path, mime, expect_gzip in [
+        ('/pdf_viewer.js', 'text/javascript; charset=utf-8', True),
+        ('/pdf_viewer.css', 'text/css; charset=utf-8', True),
+        ('/vendor/pdfjs/pdf.min.mjs', 'text/javascript; charset=utf-8', True),
+        ('/vendor/pdfjs/pdf.worker.min.mjs', 'text/javascript; charset=utf-8', True),
+        ('/vendor/pdfjs/wasm/jbig2_nowasm_fallback.js', 'text/javascript; charset=utf-8', True),
+        ('/vendor/pdfjs/wasm/openjpeg_nowasm_fallback.js', 'text/javascript; charset=utf-8', True),
+        ('/vendor/pdfjs/cmaps/UniJIS-UTF16-H.bcmap', 'application/octet-stream', False),
+        ('/vendor/pdfjs/standard_fonts/LiberationSans-Regular.ttf', 'font/ttf', False),
+    ]:
+        status, headers, raw = request(port, path, headers=base_headers)
+        assert status == 200, path
+        assert headers['Content-Type'] == mime, path
+        assert headers['Cache-Control'] == 'no-cache', path
+        assert headers.get('ETag'), path
+        csp = headers['Content-Security-Policy']
+        csp_parts = {part.strip().split()[0]: part.strip() for part in csp.split(';') if part.strip()}
+        assert csp_parts['script-src'] == "script-src 'self'"
+        assert csp_parts['worker-src'] == "worker-src 'self'"
+        assert 'unsafe-eval' not in csp and 'wasm-unsafe-eval' not in csp
+        status_304, _, body_304 = request(port, path, headers={**base_headers, 'If-None-Match': headers['ETag']})
+        assert status_304 == 304 and body_304 == b'', path
+        if expect_gzip:
+            st_gz, h_gz, b_gz = request(port, path, headers={**base_headers, 'Accept-Encoding': 'gzip'})
+            assert st_gz == 200 and h_gz.get('Content-Encoding') == 'gzip', path
+            assert gzip.decompress(b_gz) == raw and len(b_gz) < len(raw), path
+
+    for denied in (
+        '/vendor/pdfjs/SOURCE.md',
+        '/vendor/pdfjs/LICENSE',
+        '/vendor/pdfjs/wasm/quickjs-eval.wasm',
+        '/vendor/pdfjs/pdf.sandbox.min.mjs',
+        '/vendor/pdfjs/../mobile.js',
+    ):
+        status, _, _ = request(port, denied, headers=base_headers)
+        assert status in (403, 404), (denied, status)
+
+
 def test_maybe_warm_snapshot_waits_for_fresh_roster_and_joins_inflight_swr():
     import threading
     inst = 'a' * 32
