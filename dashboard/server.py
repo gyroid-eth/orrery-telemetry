@@ -5771,9 +5771,9 @@ def _write_annotation(name: str, role=_ANNOT_UNSET, group=_ANNOT_UNSET,
 DECLARED_WAITS_PATH = os.path.join(RUNTIME_DIR, "declared-waits.json")
 
 
-def _running_session_revisions(names, *, fresh: bool = False) -> dict:
+def _running_session_revisions(names, *, sessions: dict | None = None, fresh: bool = False) -> dict:
     """{name: generation} of the agents running now. A resumed or reused name gets another one."""
-    sessions = _display_tmux_state()
+    sessions = _display_tmux_state() if sessions is None else sessions
     tree = _process_tree_snapshot(fresh=fresh)
     launches = {}
     for name in names:
@@ -6067,6 +6067,9 @@ def graph_payload(days: float, show_all: bool, reader: bool = False) -> dict:
 
     didx = _deliverables_index()  # {agent: [...]}（60秒キャッシュ）
     annots = _annotations()       # {agent: {role, group, task?}}（mtime キャッシュ）
+    # Phones do not get declared waits (#1080).
+    waits = {} if reader else declared_waits.current(
+        DECLARED_WAITS_PATH, lambda names: _running_session_revisions(names, sessions=sessions)) or {}
     substitutions = _name_substitutions()  # {registered: requested}
     fn = [
         {**{k: v for k, v in n.items() if k != "_mail_agent_id"},
@@ -6090,6 +6093,8 @@ def graph_payload(days: float, show_all: bool, reader: bool = False) -> dict:
         if n["name"] in keep
     ]
     for row in fn:
+        if row.get("act_state") == "wait" and row["name"] in waits:
+            row["declared_wait"] = waits[row["name"]]
         row.update(harness_runtime.metadata(RUNTIME_DIR, row["name"], row.get("program")))
         category = (
             "retired"
