@@ -2272,7 +2272,7 @@ function settleJoinedImages(event){
    if(files.length){
     if(files.some(f=>f.kind!=='image'||!f.marker)||!p.text.endsWith(files.map(f=>f.marker).join(' ')))break;
     images=true;
-   }else if(!p.queueAction&&!p.queueHint)break;
+   }
    text+=(j===i?'':'\n')+p.text;
    if(!event.text.startsWith(text))break;
    if(images&&event.text===text){

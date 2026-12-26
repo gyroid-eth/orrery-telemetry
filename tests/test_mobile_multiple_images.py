@@ -64,10 +64,11 @@ def capture(client, theme, step):
 
 @pytest.mark.parametrize('phone', [dict(provider='antigravity', native_queue=True, steer=True,
                                        images=True, block_quota=True)], indirect=True)
-def test_joined_image_receipts(phone):
+@pytest.mark.parametrize('queued', [True, False], ids=['queued', 'unmarked'])
+def test_joined_image_receipts(phone, queued):
     client, js, wait, state = phone
     client.call('Emulation.setTouchEmulationEnabled', enabled=True)
-    state['snapshot']['agents'][0]['harness'] = 'antigravity'
+    state['snapshot']['agents'][0].update(harness='antigravity', act_state='work' if queued else 'wait')
     js('OrreryMobileAgents.refresh()')
     wait("OrreryMobileAgent.forName('SampleAgent')?.harness==='antigravity'")
 
@@ -93,6 +94,9 @@ def test_joined_image_receipts(phone):
         wait(f"document.querySelectorAll('.conversation-pending[data-state=accepted]').length==={i}")
     second = caption + " [image: '/workspace/.orrery-input-images/" + 'a'*32 + ".png']"
     assert state['draft'] == second
+    if not queued:
+        assert js("Array.from(document.querySelectorAll('.conversation-pending .conversation-time'), el=>el.textContent)") == [
+            'Sent to terminal · not yet in the record'] * 2
     stamp = js('new Date().toISOString()')
     state['events'].extend([
         dict(id='joined', role='user', kind='text', text=first+'\n'+second, ts=stamp),
@@ -103,8 +107,8 @@ def test_joined_image_receipts(phone):
         js("new Promise(resolve=>setTimeout(()=>resolve(true),900))")
         capture(client, 'joined', 'phone')
     assert js("document.querySelectorAll('.conversation-pending').length") == 0
-    assert [body['text'] for op, body in state['calls'] if op == 'queue' and body['action'] == 'queue'] == [first]
-    assert sum(op == 'commit' for op, _ in state['calls']) == 1
+    assert [body['text'] for op, body in state['calls'] if op == 'queue' and body['action'] == 'queue'] == ([first] if queued else [])
+    assert sum(op == 'commit' for op, _ in state['calls']) == (1 if queued else 2)
 
 
 @pytest.mark.parametrize('theme', ['dark', 'light'])

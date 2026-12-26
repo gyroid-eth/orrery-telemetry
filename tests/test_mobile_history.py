@@ -723,7 +723,7 @@ def test_unbound_reason_is_shown_without_any_record():
 
 @pytest.mark.parametrize('case', [
     'joined', 'early', 'three', 'two-images', 'duplicate-first', 'duplicate-last', 'ambiguous',
-    'other-pane', 'other-path', 'truncated', 'seen', 'old', 'refused', 'remote',
+    'other-pane', 'other-path', 'gap', 'truncated', 'seen', 'old', 'refused', 'remote',
     'claude', 'codex', 'dsh', 'hermes',
 ])
 def test_joined_image_receipts(case):
@@ -743,13 +743,12 @@ def test_joined_image_receipts(case):
       const root=C.mount('Vega',scenario==='remote'?{relayPrefix:'/view/peer-relay/other'}:{});
       body.append(root);await settle();
       const rows=()=>root.querySelectorAll('.conversation-pending').length;
-      let at=now;
-      function submit(text){
-        const p=C.beginPending(text,null,{choice:'pane'},true,at++);
-        p.queueHint=true;
-      }
+      let at=now-5000;
+      const submit=text=>C.beginPending(text,null,{choice:'pane'},true,at++);
       if(scenario==='duplicate-first')submit(first);
       submit(first);
+      if(scenario==='gap')C.finishPending(C.beginPending('Cancelled',null,{choice:'pane'},false,at++),false);
+      at=now-1000;
       const early=['early','refused'].includes(scenario);
       const image=C.beginPending(second,null,{choice:scenario==='other-pane'?'other':'pane',
         attachments:markers.map(marker=>({kind:'image',label:'Tile',marker}))},!early,at++);
