@@ -28,7 +28,7 @@ def open_file(tab, name, prior=False, **preview):
     if prior:
         js("""localStorage.setItem(OrreryMobileTerminal.pinKey(),JSON.stringify({notes:[
           {id:'previous',storagePath:'other',path:'other.md',text:'Previous',comment:'Keep',attachments:[]}]}))""")
-    js("q('.conversation-chip.previewable').click()")
+    js("window.beginPreview=performance.now();q('.conversation-chip.previewable').click()")
 
 
 def draw(tab, selector):
@@ -82,5 +82,51 @@ def test_video_frame(phone):
     assert sent.width==320 and sent.height>180
     red,green,*_ = sent.getpixel((5,5))
     assert red>green and float(re.search(r'Video frame at ([0-9.]+)',state['draft'])[1])<.7
+    js("q('.terminal-confirm').click()")
+    wait("!!q('.reader-receipt.accepted')")
+
+
+@pytest.mark.parametrize('fmt',['obj','stl'])
+def test_mesh_touch(phone,fmt):
+    import base64
+    client, js, wait, state = phone
+    obj=b'v -5 -5 2\nv 5 -5 2\nv 5 5 2\nv -5 5 2\nf 1 2 3 4\n'
+    if fmt=='stl':
+        import struct
+        n=80
+        obj=b' '.ljust(80)+struct.pack('<I',2*n*n)+b''.join(
+            struct.pack('<12fH',0,0,1,x,y,0,*mid,x+1,y+1,0,0)
+            for x in range(n) for y in range(n) for mid in [(x+1,y,0),(x,y+1,0)])
+    open_file(phone,'part.'+fmt,kind='mesh',format=fmt,mesh_version='b'*64,
+              data=base64.b64encode(obj).decode())
+    wait("!!q('.conversation-preview-add-mesh-note')")
+    canvas='.conversation-preview-body canvas'
+    js("""window.canvas=q('.conversation-preview-body canvas');
+      const realFetch=window.fetch;
+      window.fetch=(url,...args)=>String(url).includes('/conversation/preview') ?
+        Promise.reject(TypeError('offline')) : realFetch(url,...args);
+      window.restoreNetwork=()=>{window.fetch=realFetch};
+      document.documentElement.dataset.demo='on'""")
+    print(fmt,len(obj),'mesh opening ms',js("performance.now()-beginPreview"))
+    x,y = js("(()=>{const r=canvas.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]})()")
+    js("""window.stamps=[];const gl=canvas.getContext('webgl2');
+    const draw=gl.drawArrays.bind(gl);gl.drawArrays=(...a)=>{stamps.push(performance.now());return draw(...a)}""")
+    client.call('Input.dispatchTouchEvent',type='touchStart',touchPoints=[dict(x=x,y=y)])
+    for i in range(22):
+        client.call('Input.dispatchTouchEvent',type='touchMove',touchPoints=[dict(x=x+3*i,y=y)])
+    client.call('Input.dispatchTouchEvent',type='touchEnd',touchPoints=[])
+    print('rotation frames, ms', js("[stamps.length/2,stamps.at(-1)-stamps[0]]"))
+    assert js('stamps.length>3')
+    js("q('.conversation-preview-add-mesh-note').click();q('.conversation-mesh-mode').click()")
+    draw(phone,canvas)
+    wait("!!q('.mesh-pin')")
+    js("q('.mesh-pin').click()")
+    wait("!q('.doc-comment-popover').hidden")
+    js("restoreNetwork();delete document.documentElement.dataset.demo")
+    js("q('.conversation-preview-close').click()")
+    wait("!!q('.pin-line')")
+    js("q('#terminal-review').click()")
+    wait("!!q('.terminal-confirm')")
+    assert all(s in state['draft'] for s in ('Model XYZ (','Eye direction','Frame: ','Check detail'))
     js("q('.terminal-confirm').click()")
     wait("!!q('.reader-receipt.accepted')")

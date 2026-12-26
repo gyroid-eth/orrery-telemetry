@@ -1025,9 +1025,11 @@ class Handler(BaseHTTPRequestHandler):
             except (OSError, ValueError):
                 self._send(503, {'error':'unavailable'});return
             self._send(200, data, 'text/javascript; charset=utf-8');return
-        if parts.path == '/view/visual/conversation_video_region.js':
+        if parts.path in {'/view/visual/conversation_video_region.js','/view/visual/conversation_mesh.js',
+                          '/view/visual/conversation_mesh_worker.js'}:
             config = self.server.mobile_config
-            if self.command != 'GET' or parts.query or not config.history_enabled or not config.input_enabled or not self.server.mobile_can_send():
+            if (self.command != 'GET' or parts.query or not config.history_enabled or
+                    (parts.path.endswith('video_region.js') and (not config.input_enabled or not self.server.mobile_can_send()))):
                 self._send(404, {'error':'not_found'});return
             try:
                 data = Upstream(config.cockpit_port)._read('/'+parts.path.rsplit('/',1)[1],

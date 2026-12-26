@@ -1863,7 +1863,7 @@ async function openPreview(x,options={}){
      x={label:x.label,path:options.pinPath};v=null;
     }
    }
-   if(x.path&&!/\.(?:pdf|docx|pptx|xlsx|mp4|mov|webm)$/i.test(x.path))v=await pathRequest({path:x.path},c.signal);
+   if(x.path&&!/\.(?:pdf|docx|pptx|xlsx|mp4|mov|webm|stl|obj)$/i.test(x.path))v=await pathRequest({path:x.path},c.signal);
    else if(x.path){
     // Only a recorded card grants media access. A basename alone is ambiguous.
     const tried=new Set(),label=Array.from(x.path.split('/').pop()).slice(0,160).join('');
@@ -2044,6 +2044,11 @@ async function openPreview(x,options={}){
     });
    });
   }
+ }else if(v?.ok===true&&v.kind==='mesh'){
+  state.textContent='';
+  box.visual=window.OrreryMobileVisual.mount({box,head,close,view,state,x,v,label,agent:name,pngBytes,
+   editable:!record&&window.OrreryMobileTerminal?.inputAvailable?.(),current:()=>panel===box&&gen===g,
+   loadDocComments,previewButton,openDocCommentSession});
  }else if(v?.ok===true&&['pdf','video'].includes(v.kind)){
   const native=cache?.video||nativeDocumentMedia(v,label,heading?.startsWith('page=')?heading.slice(5):undefined);
   if(cache&&native?.tagName==='VIDEO')cache.video=native;

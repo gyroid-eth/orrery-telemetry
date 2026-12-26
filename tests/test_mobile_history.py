@@ -76,6 +76,39 @@ def reader(enabled=True, client=None, store=None, *, terminal=False):
 
 # --- opt-in gate -----------------------------------------------------------
 
+def test_visual_script_allowlist(monkeypatch):
+    calls = []
+    def script(self,path,*args):
+        calls.append(path)
+        return b'/* viewer */'
+    monkeypatch.setattr(relay.Upstream,'_read',script)
+    server=reader(client=Recorder(),terminal=True)
+    server.mobile_can_send=lambda:True
+    with serving(server) as port:
+        for part in ['mesh','mesh_worker','video_region']:
+            path='/conversation_'+part+'.js'
+            assert get(port,'/view/visual'+path)==(200,b'/* viewer */')
+            assert calls[-1]==path
+        assert get(port,'/view/visual/conversation_mesh.js?q=1')[0]==404
+        assert get(port,'/view/visual/conversation.js')[0]==404
+        assert get(port,'/view/visual/conversation_mesh.js',{})[0]==403
+        assert len(calls)==3
+
+
+def test_model_only_from_authorized_card():
+    client = history.HistoryClient(1)
+    raw = dict(ok=True,kind='mesh',format='obj',document_path='/work/sample.obj',
+               mesh_version='a'*64,data='YWJj',label='sample.obj',private='omit')
+    view = client._project_file('Sample',raw)
+    assert view['data']=='YWJj' and 'private' not in view
+    for options in [dict(documents=False),dict(sticker_key='abc')]:
+        with pytest.raises(history.HistoryUnavailable):
+            client._project_file('Sample',raw,**options)
+    for change in [dict(format='html'),dict(mesh_version='x'),dict(data='!'),dict(document_path='')]:
+        with pytest.raises(history.HistoryUnavailable):
+            client._project_file('Sample',{**raw,**change})
+
+
 def test_history_needs_the_policy_acknowledgement(monkeypatch):
     # Phone access turns history on by default once the policy is reviewed
     # (tests/test_mobile_settings.py); without the review it stays off.

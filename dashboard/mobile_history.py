@@ -897,6 +897,22 @@ class HistoryClient:
         raise HistoryUnavailable(error if known else 'preview_unavailable')
 
     def _project_file(self, name, raw, *, documents=True, issue_document=True, sticker_key=None):
+        if raw.get('kind') == 'mesh':
+            data = raw.get('data')
+            if (not documents or sticker_key is not None or not _document_path(raw.get('document_path'))
+                    or raw.get('format') not in ('stl','obj') or not isinstance(raw.get('mesh_version'),str)
+                    or not re.fullmatch('[0-9a-f]{64}',raw['mesh_version']) or not isinstance(data,str)):
+                raise HistoryUnavailable('preview_type_denied')
+            if len(data)>MAX_PREVIEW_PNG*4//3+4:
+                raise HistoryUnavailable('preview_too_large')
+            try:
+                length=len(base64.b64decode(data, validate=True))
+            except ValueError:
+                raise HistoryUnavailable('preview_type_denied') from None
+            if length>MAX_PREVIEW_PNG:
+                raise HistoryUnavailable('preview_too_large')
+            return dict(ok=True,kind='mesh',format=raw['format'],mesh_version=raw['mesh_version'],
+                        document_path=raw['document_path'],data=data,label=_label(raw.get('label')))
         if raw.get('kind') == 'workbook' and documents and not sticker_key:
             if not isinstance(raw.get('sheets'), list) or not _document_path(raw.get('document_path')):
                 raise HistoryUnavailable('preview_type_denied')
