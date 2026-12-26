@@ -1,4 +1,4 @@
-// Source: gyroid-eth/orrery bridge/conversation_find.js @ blob f8910687a2570c2c8b9559b029011cf661fd427c (shared with the desktop Reader)
+// Source: gyroid-eth/orrery bridge/conversation_find.js @ blob e71204266af0e255fef321cfd1fc08afb8ad2eea (shared with the desktop Reader)
 (function(root){
   'use strict';
   const PAUSE=220,EASE='cubic-bezier(.22,1,.36,1)';
@@ -220,7 +220,15 @@
     }
     async function choose(hit,element=null){
       const from=element?.getBoundingClientRect().top;current=hit;origin||=place();if(touch)input.blur();else input.focus({preventScroll:true});
-      const target=await reveal(hit,{flash:true,travel:!element&&!still()});
+      const noteTarget=row=>{
+        const box=row.querySelector('.sent-notes');
+        if(!box?.setExpanded)return row;
+        const match=ranges(box,words)[0];
+        if(!match?.startContainer.parentElement.closest('.sent-extra'))return row;
+        box.setExpanded(true);
+        return match;
+      };
+      const target=await reveal(hit,{flash:true,travel:!element&&!still(),noteTarget});
       if(!open||current!==hit)return;
       if(!target){current=null;result={...result,error:'This message could not be opened.'};drawList();return;}
       view='talk';list.hidden=true;list.replaceChildren();paint();

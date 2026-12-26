@@ -61,6 +61,38 @@ def talk(phone):
     return client, js, wait
 
 
+def test_find_twentieth_sent_note(talk):
+    client, js, wait = talk
+    js("""record[10].text=Array.from({length:20},(_,i)=>
+        'Note '+(i+1)+': File: "draft.md" | Quote: "Paragraph" | Instruction: "amendment'+(i+1)+'"').join(' | ')""")
+    tap(client, js, '.reader-icon[data-tab=conversation]')
+    wait("document.activeElement===field()")
+    js("type('amendment20')")
+    wait("hits().length===1")
+    js("hits()[0].click()")
+    wait("!!document.querySelector('.sent-notes button[aria-expanded=true]')")
+    wait("""(()=>{const rect=document.querySelectorAll('.sent-notes b')[19].getBoundingClientRect();
+        const view=rows().getBoundingClientRect();return rect.top>view.top && rect.bottom<view.bottom})()""")
+
+
+def test_twentieth_note_in_another_record_does_not_expand_the_same_id_here(talk):
+    client, js, wait = talk
+    js("""old[340]={...record[340],role:'user',text:Array.from({length:20},(_,i)=>
+        'Note '+(i+1)+': File: "draft.md" | Quote: "Paragraph" | Instruction: "amendment'+(i+1)+'"').join(' | ')};
+        record.length=341;record[340]={...old[340]};""")
+    tap(client, js, '.reader-icon[data-tab=conversation]')
+    wait("document.activeElement===field()")
+    js("type('amendment20')")
+    wait("hits().length===1")
+    js("found().querySelector('.conversation-find-more:last-child').click()")
+    wait("hits().length===3")
+    js("hits().find(h=>h.innerText.includes('CoralHill')&&h.innerText.includes('amendment20')).click()")
+    wait("!!at('m340')?.querySelector('button[aria-expanded=true]')")
+    wait("at('m340').querySelectorAll('b')[19].getBoundingClientRect().bottom<rows().getBoundingClientRect().bottom")
+    js("box().querySelector('.conversation-find-close').click()")
+    wait("!!at('m340')?.querySelector('button[aria-expanded=false]')")
+
+
 def test_the_magnifier_folds_opens_an_old_message_steps_and_goes_back(talk):
     client, js, wait = talk
     js("rows().scrollTop-=700")

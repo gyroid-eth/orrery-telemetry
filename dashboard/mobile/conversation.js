@@ -6,7 +6,7 @@
 (()=>{'use strict';
 const make=(t,c,txt)=>{const e=document.createElement(t);if(c)e.className=c;if(txt!==undefined)e.textContent=txt;return e;};
 // Sent notes. Keep in sync between conversation.js and conversation_view.js.
-function sentNotes(source,raw=source,identity=null,layout=change=>change()){
+function sentNotes(source,raw=source,expanded=null,identity=null,layout=change=>change()){
  if(typeof source!=='string'||!/^(?:Document notes[:\r\n]|Overall(?: attachments)?: "|(?:\r?\n)?Note 1: File: ")/.test(source)||source.length>65536)return null;
  const multiline=/^(?:Document notes\r?\n|\r?\n|Overall: "(?:[^"\\]|\\.)*"\r?\n|Note 1: File: "(?:[^"\\]|\\.)*"\r?\n)/.test(source);
  let s=source.replace(/\r\n/g,'\n').trimStart();
@@ -79,21 +79,19 @@ function sentNotes(source,raw=source,identity=null,layout=change=>change()){
  let previous='',group=box;
  for(const [i,r] of rows.entries()){
   if(i===3){
-   const key=identity&&'sent-notes:'+JSON.stringify(identity);
+   const key=JSON.stringify(identity);
    const more=add(box,'button','','font:inherit;color:inherit;text-decoration:underline;text-underline-offset:3px;background:none;border:0;padding:8px;cursor:pointer');
    more.type='button';
-   group=add(box,'div','');
+   group=add(box,'div','');group.className='sent-extra';
    function show(open){
     group.hidden=!open;
     more.textContent=open?'Show less':'+'+(rows.length-3)+' more';
     more.setAttribute('aria-expanded',String(open));
    }
-   let expanded=false;
-   try{expanded=key&&sessionStorage.getItem(key)==='1';}catch{}
-   show(!!expanded);
+   show(expanded?.has(key)??false);
    box.setExpanded=open=>{
     show(open);
-    if(key)try{if(open)sessionStorage.setItem(key,'1');else sessionStorage.removeItem(key);}catch{}
+    if(open)expanded?.add(key);else expanded?.delete(key);
    };
    more.onclick=e=>{
     e.stopPropagation();
@@ -178,7 +176,7 @@ const WAIT=20000;
 const controllers={poll:null,older:null,newer:null,preview:null};
 let panel=null,saveUrl='',previewFocus=null,previewRequest=null,previewRetry=false,documentReading=null,documentQuoting=null;
 let events=[],seen=new Set(),older=null,pending=[],failures=0,olderLoad=null,following=true,savedTop=0;
-const pendingRows=new WeakMap(),matchedSends=new Set();
+const pendingRows=new WeakMap(),matchedSends=new Set(),expandedNotes=new Set();
 const eventRows=new Map(),shownBoxes=new Map(),renderedFiles=new Map();
 const replyMotion=()=>window.OrreryReaderReplyMotion;
 let lastRecordPoll=null;
@@ -1071,7 +1069,7 @@ function row(e){
    ?stripVoiceTag(reference?reference.reply:visibleText,Boolean(reference))
    :{body:reference?reference.reply:visibleText,voice:false};
   if(e.role==='assistant')r.append(speaker(e));
-  const text=sticker?null:(human&&!e.truncated&&!reference&&sentNotes(e.shown?presentation.body.replace(/^(?:\[Image #\d+\]\s*)+/,'').replace(/\n\[image attachment\]$/,''):presentation.body,e.text,[machineSlug,name,e.id]))||body(presentation.body,e.role==='assistant',e.markdown_images,human);
+  const text=sticker?null:(human&&!e.truncated&&!reference&&sentNotes(e.shown?presentation.body.replace(/^(?:\[Image #\d+\]\s*)+/,'').replace(/\n\[image attachment\]$/,''):presentation.body,e.text,expandedNotes,[source().prefix,source().key,e.id,e.ts]))||body(presentation.body,e.role==='assistant',e.markdown_images,human);
   let wash=r;
   if(sticker)paintSticker(r,sticker);
   else if(reference){
@@ -2722,10 +2720,11 @@ function mountFind(){
    if(row)list.scrollTop+=top(row)-at;else list.scrollTop=list.scrollHeight;
    following=atBottom();savedTop=list.scrollTop;
   },
-  async reveal(hit,{travel}){
+  async reveal(hit,{travel,noteTarget}){
    if(!referenceRow(hit.id)&&hit.page)await openAround(hit);
    const row=list&&referenceRow(hit.id);if(!row)return null;
-   const before=list.scrollTop;list.scrollTop+=top(row)-top(list)-list.clientHeight*.34;const moved=list.scrollTop-before;
+   const offset=top(noteTarget(row))-top(list)-list.clientHeight*.34;
+   const before=list.scrollTop;list.scrollTop+=offset;const moved=list.scrollTop-before;
    following=!detached&&atBottom();savedTop=list.scrollTop;
    clearReferenceFlash();referenceFlash=row;row.classList.add('conversation-find-landed');referenceTimer=setTimeout(clearReferenceFlash,1550);
    if(travel&&moved)for(const node of list.children)node.animate?.([{transform:'translateY('+Math.max(-240,Math.min(240,moved))+'px)',opacity:Math.abs(moved)>400?.2:1},{transform:'none',opacity:1}],{duration:340,easing:'cubic-bezier(.22,1,.36,1)'});
@@ -2883,6 +2882,7 @@ function addPending(text,origin,display,at,queueAction){
  const item=beginPending(text,origin,display,true,at);if(item)finishPending(item,true,queueAction);
 }
 function unmount(){
+ expandedNotes.clear();
  playbackHost().removeEventListener?.('reader-reconnect',reconnect);
  playbackHost().removeEventListener?.('reader-recovered',reconnect);
  forgetPreview();previewOwner='';
