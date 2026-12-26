@@ -21,6 +21,71 @@ const tabletView=matchMedia('(min-width: 740px) and (min-height: 540px)');
 let readingView='graph',tabletLayout=tabletView.matches;
 let snapshot=null,kind='all',agentFilter='',desiredWindow='day',timer=0,active=null,pending=false,receivedAt=0,lastNotices=[];
 let lastRosterObserved=false,lastRosterFresh=false;
+const UI_VER_RE=/^[0-9a-f]{12}$/,UI_GUARD_PREFIX='orrery-ui-guard:';
+const initialUiVersion=(()=>{const v=document.querySelector?.('meta[name="orrery-ui-version"]')?.getAttribute('content')||'';return UI_VER_RE.test(v)?v:'';})();
+let updateBar=null,updateBarObserver=null,dismissedUiVersion='';
+function readUiGuard(){try{const r=window.name||'';return r.startsWith(UI_GUARD_PREFIX)?r.slice(UI_GUARD_PREFIX.length):'';}catch(_){return '';}}
+function writeUiGuard(v){try{const r=window.name||'';if(r&&!r.startsWith(UI_GUARD_PREFIX))return false;const n=v?UI_GUARD_PREFIX+v:'';window.name=n;return window.name===n;}catch(_){return false;}}
+function hasPendingWork(){return Boolean(window.OrreryStickers?.pending?.()||window.OrreryMobileTerminal?.switchPending?.());}
+function hasUnsentLoss(){return Boolean(hasPendingWork()||document.querySelector('#terminal-text')?.value?.trim()||document.querySelector('#spawn-task')?.value?.trim());}
+function isSafeAutoReload(){
+ if(document.hidden||document.querySelector('dialog[open],.workspace-card')||hasPendingWork())return false;
+ if(document.querySelector('#settings')?.hidden===false||document.activeElement?.matches?.('input,textarea,[contenteditable]')||document.querySelector('#spawn-task')?.value?.trim())return false;
+ try{if(window.getSelection?.()?.isCollapsed===false)return false;}catch(_){}
+ return true;
+}
+function placeUpdateBar(){
+ if(!updateBar)return;
+ // Modal order survives blur and can differ from DOM order.
+ const host=window.OrreryMobileBack.topDialog()||document.body;
+ if(updateBar.parentElement!==host)host.append(updateBar);
+ try{
+  if(updateBar.showPopover&&updateBar.matches(':popover-open'))updateBar.hidePopover();
+  updateBar.showPopover?.();
+ }catch(_){}
+}
+document.addEventListener('toggle',event=>{
+ if(updateBar&&event.target!==updateBar&&event.newState==='open'&&event.target.hasAttribute('popover'))placeUpdateBar();
+},true);
+function reloadFromBar(version){
+ if(document.querySelector('dialog.sticker-deck[open]'))history.replaceState(history.state,'',location.pathname+location.search+'#stickers');
+ else if(document.querySelector('#terminal-sheet[open]')){
+  const n=window.OrreryMobileTerminal?.current?.()||'';
+  let writable=false;try{sessionStorage.setItem('orrery-p','1');writable=sessionStorage.getItem('orrery-p')==='1';sessionStorage.removeItem('orrery-p');}catch(_){}
+  if(!writable&&/^[A-Za-z][A-Za-z0-9_-]{0,95}$/.test(n))history.replaceState(history.state,'',location.pathname+location.search+'#notify='+n);
+ }
+ writeUiGuard(version);window.location.reload();
+}
+function hideUpdateBar(){
+ delete document.documentElement.dataset.uiUpdate;
+ updateBarObserver?.disconnect();updateBarObserver=null;
+ if(updateBar){try{if(updateBar.matches?.(':popover-open'))updateBar.hidePopover();}catch(_){}updateBar.remove();updateBar=null;}
+}
+function showUpdateBar(version){
+ if(dismissedUiVersion===version)return;
+ if(!updateBar){
+  updateBar=node('div','ui-update-bar');updateBar.setAttribute('role','status');
+  if(typeof updateBar.showPopover==='function')updateBar.setAttribute('popover','manual');
+  const label=node('span','','ORRERY was updated'),btn=node('button','ui-update-reload','Reload'),close=node('button','ui-update-dismiss','×');
+  btn.type=close.type='button';close.setAttribute('aria-label','Dismiss update notice');
+  btn.onclick=()=>reloadFromBar(updateBar.dataset.version||'');
+  close.onclick=()=>{dismissedUiVersion=updateBar?.dataset.version||'';hideUpdateBar();};
+  updateBar.append(label,btn,close);
+  updateBarObserver=new MutationObserver(rs=>{if(!updateBar.isConnected||rs.some(r=>r.attributeName==='open'&&r.target.tagName==='DIALOG'))placeUpdateBar();});
+  updateBarObserver.observe(document.body,{subtree:true,childList:true,attributeFilter:['open']});
+ }
+ updateBar.dataset.version=version;document.documentElement.dataset.uiUpdate='1';
+ const loss=hasUnsentLoss();
+ updateBar.children[0].textContent=loss?'Unsent text will be lost':'ORRERY was updated';
+ updateBar.children[1].textContent=loss?'Reload anyway':'Reload';
+ placeUpdateBar();
+}
+function noteUiVersion(version){
+ if(!initialUiVersion||!UI_VER_RE.test(version||'')){hideUpdateBar();return;}
+ if(version===initialUiVersion){if(readUiGuard())writeUiGuard('');hideUpdateBar();return;}
+ if(!readUiGuard()&&isSafeAutoReload()&&writeUiGuard(version)){window.location.reload();return;}
+ showUpdateBar(version);
+}
 const mailRef=a=>a&&typeof a.mail_instance_id==='string'&&/^(?:[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/.test(a.mail_instance_id)&&Number.isSafeInteger(a.mail_agent_id)&&a.mail_agent_id>0?{mail_instance_id:a.mail_instance_id,mail_agent_id:a.mail_agent_id}:null;
 function markRef(element,value){if(typeof value?.name==='string')element.dataset.agentName=value.name;const ref=mailRef(value);if(ref){element.dataset.mailInstanceId=ref.mail_instance_id;element.dataset.mailAgentId=String(ref.mail_agent_id);}}
 let network=null;
@@ -914,6 +979,7 @@ async function poll(){
   }else{
    retryCount=0;refreshCount=0;fastRefresh=false;
   }
+  noteUiVersion(data.ui_version);
   render(data);
   if(switched.size)nextDelay=2000;
  }catch(_){
@@ -1371,7 +1437,7 @@ window.addEventListener('popstate',event=>{
  if(count()>depth())event.stopImmediatePropagation();
  for(let n;(n=count())>depth();){dismiss();if(count()===n)break;}
 },true);
-window.OrreryMobileBack={enter,leave,sync:()=>queueMicrotask(sync)};
+window.OrreryMobileBack={enter,leave,topDialog:()=>open().at(-1),sync:()=>queueMicrotask(sync)};
 sync();
 })();
 
@@ -3652,7 +3718,7 @@ document.addEventListener('visibilitychange',()=>{if(document.hidden)pauseView()
 // Read the roster now: the Reader opens from a fresh one, never from the last.
 window.addEventListener('hashchange',()=>{if(/^#notify=/.test(window.location.hash))window.OrreryMobileAgents?.refresh();});
 window.addEventListener('pagehide',()=>{rememberView();close(true,true);},true);
-window.OrreryMobileTerminal={open,close,store,dismissLayer,handlesBack:()=>sheet.open&&backEntry,layers,current:()=>name,switchingModel:key=>modelSwitch?.switching(key)===true,mail,restore:restoreSavedView,available:()=>enabled||history,inputAvailable:()=>enabled,reference:addReference,refreshReference,refreshAgent:()=>{q('.reader-input-bar')?.refreshPrimary?.();sendOptions?.refresh();modelSwitch?.refresh();},canReference:()=>phase==='editing'&&tab==='conversation'&&previewOK&&!!target,
+window.OrreryMobileTerminal={open,close,store,dismissLayer,handlesBack:()=>sheet.open&&backEntry,layers,current:()=>name,switchingModel:key=>modelSwitch?.switching(key)===true,switchPending:()=>modelSwitch?.pending?.()===true,mail,restore:restoreSavedView,available:()=>enabled||history,inputAvailable:()=>enabled,reference:addReference,refreshReference,refreshAgent:()=>{q('.reader-input-bar')?.refreshPrimary?.();sendOptions?.refresh();modelSwitch?.refresh();},canReference:()=>phase==='editing'&&tab==='conversation'&&previewOK&&!!target,
  stopVoice:()=>voice?.close(),canLeave:()=>!busy()&&phase!=='unknown'&&!attachmentController};entries();
 const historyChecked=window.OrreryMobileConversation?window.OrreryMobileConversation.enabled():Promise.resolve(false);
 historyChecked.then(value=>{if(value!==true)return;history=true;const mode=document.querySelector('body>header>span');if(mode)mode.textContent=enabled?'History · Terminal':'History enabled';entries();});

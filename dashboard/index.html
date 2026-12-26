@@ -3904,6 +3904,7 @@ async function netTick(){
         requested_name:n.requested_name||'',
         surface:n.surface||'',
         mail_status:n.mail_status||'',mail_reason:n.mail_reason||'',mail_message:n.mail_message||'',
+        declared_wait:n.declared_wait||null,
         resume_mode:n.resume_mode||'',
         resumeCapability:n.resume_capability||'provenance_missing'});
       if(peerActive&&n.machineId){
@@ -4088,6 +4089,7 @@ function netNodeShapeKey(g){
     g.annot&&g.annot.role||'',
     g.mail_status||'', g.mail_reason||'', g.mail_message||'',
     g.provider_stall?.kind||'', g.provider_stall?.notification_status||'',
+    g.declared_wait?.until||'', g.declared_wait?.overdue?1:0,
     g.machineId||'', g.machineName||'', g.machineSlug||'', g.machineGlyph||'',
     g.machineGlyphId||'', g.machineEmoji||'', g.machineColor||'',
     g.machineTone||'', g.displayName||'', g.isRemote?1:0,
@@ -6812,6 +6814,9 @@ function renderPanelSummary(name, a, g){
       `<span class="ts-gauge ts-gauge-${tier}">`+
       `<i style="width:${hpv}%"></i></span>`+
       `${hpv}% left <span class="ts-empty">(${ctxUsed}% used${win})</span></span></div>`);
+  }
+  const wait=g.declared_wait;
+  if(typeof ctxUsed==='number'||wait){
     const STL={work:'⚙ working',wait:'Zz waiting',ask:'! approval',question:'? question',stalled:'! stalled'};
     const tm=actState==='stalled'
       ? ` <span class="ts-empty">· ${esc(a.stall_reason||g.stallReason||'the last turn did not finish')}</span>`
@@ -6819,7 +6824,9 @@ function renderPanelSummary(name, a, g){
         ? ` <span class="ts-empty">· ${esc(workDisp)}</span>`
         : (actState!=='work'&&lastDisp
           ? ` <span class="ts-empty">· last ${esc(lastDisp)}</span>`:''));
-    if(actState) rows.push(`<div class="ts-row"><b>state</b><span>${STL[actState]||'—'}${tm}</span></div>`);
+    const due=wait?` · ${window.OrreryNetworkNode.declaredWait(wait).detail}`:'';
+    const why=wait?`<br>${esc(wait.reason)}`:'';
+    if(actState) rows.push(`<div class="ts-row"><b>state</b><span>${STL[actState]||'—'}${due}${tm}${why}</span></div>`);
   }
   const efforts=Array.isArray(a.efforts)?a.efforts:[];
   const running=a.running===true||g.running===true;

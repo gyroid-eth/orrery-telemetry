@@ -671,5 +671,6 @@ function fromPush(){
 }
 window.addEventListener('hashchange',fromPush);
 window.OrreryStickers={observe,peers};
+window.OrreryStickers.pending=()=>busy||[...drafts.values()].some(v=>v?.trim())||[...picked.values()].some(s=>s?.size)||[...parcels.values()].some(p=>p?.items?.length||p?.busy)||operations.size>0;
 fromPush();
 })();

@@ -15,6 +15,7 @@ from types import SimpleNamespace
 import pytest
 
 from dashboard import server
+from test_dashboard_help_map import demo_page  # noqa: F401
 
 
 NAME = "FixtureWaiter"
@@ -45,6 +46,22 @@ def host(store, monkeypatch):
     monkeypatch.setattr(server, "_action_process_births", lambda pids, **_: {pid: state.births[pid] for pid in pids})
     monkeypatch.setattr(server, "_mail_agent_for", lambda name: state.mail)
     return state
+
+
+@pytest.fixture
+def graph(host, monkeypatch):
+    """The sample agent's row in /api/graph. `host.act_state` is what its terminal shows."""
+    host.act_state = "wait"
+    node = {"name": NAME, "program": "codex", "last_active": 0}
+    monkeypatch.setattr(server, "_raw_graph", lambda **_: {"nodes": [node]})
+    monkeypatch.setattr(server, "_graph_keep", lambda *_: ({NAME}, 0, host.sessions, {}, host.tree))
+    monkeypatch.setattr(server, "_roster_runtime", lambda *_: {"act_state": host.act_state})
+    for index in ("_deliverables_index", "_name_substitutions", "_persistent_profiles"):
+        monkeypatch.setattr(server, index, lambda: {})
+    monkeypatch.setattr(server, "_resume_registration", lambda *_: None)
+    monkeypatch.setattr(server, "_resume_capability_for_row", lambda *_, **__: "fixture")
+    monkeypatch.setattr(server, "_claude_row_mail_fields", lambda *_, **__: {})
+    return lambda **options: server.graph_payload(4, True, **options)["nodes"][0]
 
 
 @pytest.fixture
@@ -245,6 +262,67 @@ def test_labels_and_the_roster_never_carry_a_wait(store, host, call, monkeypatch
     row = _build(monkeypatch, NAME, NAME, attached=False)
     assert labels(row["annot"]) == ("builder", "")
     assert "Fixture CI run" not in json.dumps(row)
+
+
+def test_the_graph_has_the_deadline_only_while_the_agent_waits(store, host, call, graph, monkeypatch):
+    with monkeypatch.context() as off:
+        off.setattr(server, "_running_session_revisions", lambda *_, **__: pytest.fail("observed a session"))
+        before = graph()
+        phone = graph(reader=True)
+    store.write_text("{}")
+    assert graph() == before
+    until = call("/api/annotate", name=NAME, wait=WAIT)[1]["wait"]["until"]
+    with monkeypatch.context() as polled:
+        polled.setattr(server, "tmux_state", lambda: pytest.fail("read tmux twice for one graph"))
+        assert graph() == {**before, "declared_wait": {
+            "reason": "Fixture CI run", "until": until, "overdue": False}}
+    assert graph(reader=True) == phone
+    host.act_state = "work"
+    assert "declared_wait" not in graph()
+    host.act_state = "wait"
+    call("/api/annotate", name=NAME, wait=None)
+    assert graph() == before
+
+
+def test_the_network_shows_a_short_label_and_the_panel_the_reason(demo_page):  # noqa: F811
+    _, evaluate, _, open_page = demo_page
+    open_page()
+    evaluate("""(() => {
+      const real = window.fetch;
+      window.fetch = async (url, options) => {
+        const answer = await real(url, options);
+        if (!String(url).startsWith('/api/graph')) return answer;
+        const graph = await answer.json();
+        Object.assign(graph.nodes[0], {running: true, act_state: 'wait', ctx_used: 40, last_disp: '3m',
+                                       ...window.fixtureRow});
+        return new Response(JSON.stringify(graph));
+      };
+    })()""")
+
+    def shown(**row):
+        return evaluate("""(async () => {
+          window.fixtureRow = %s;
+          const {nodes} = await (await fetch('/api/graph?all=1')).json();
+          await netTick();
+          openPanelInner(nodes[0].name);
+          const row = [...document.querySelectorAll('#tm-summary .ts-row')]
+            .find(row => row.querySelector('b').textContent === 'state');
+          return [[...document.querySelectorAll('#net text')].map(text => text.firstChild?.data || '')
+                    .filter(text => /WAIT |MAIL U|Fixture/.test(text)), row.querySelector('span').innerText];
+        })()""" % json.dumps(row))
+
+    plain = shown()
+    assert plain == [[], "Zz waiting · last 3m"]
+    wait = {"reason": "Fixture <b>CI</b> run", "until": 1800000000, "overdue": False}
+    clock = evaluate("new Date(1800000000 * 1000).toTimeString().slice(0, 5)")
+    until = f"Zz waiting · until {clock} · last 3m\nFixture <b>CI</b> run"
+    assert shown(declared_wait=wait) == [[f"WAIT UNTIL {clock}"], until]
+    assert shown(declared_wait={**wait, "overdue": True}) == [
+        [f"WAIT OVERDUE {clock}"], f"Zz waiting · overdue since {clock} · last 3m\nFixture <b>CI</b> run"]
+    assert shown(declared_wait=wait, ctx_used=None) == [[f"WAIT UNTIL {clock}"], until]
+    # A person has to act on this one, so it takes the place of the wait.
+    assert shown(declared_wait=wait, mail_status="unavailable") == [["MAIL UNAVAILABLE"], until]
+    assert shown() == plain
 
 
 def test_a_replaced_process_in_a_real_terminal_drops_the_wait(store, call, monkeypatch):

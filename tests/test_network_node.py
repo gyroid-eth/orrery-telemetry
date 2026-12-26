@@ -1,5 +1,6 @@
 """Shared glyph DOM matches the legacy renderer for all observable states."""
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -66,3 +67,25 @@ process.stdout.write(JSON.stringify({
         'same': None,
         'real': 'nlab-subst',
     }
+
+
+def test_a_declared_wait_is_written_below_the_name():
+    node = shutil.which('node')
+    if not node:
+        pytest.skip('node is unavailable')
+    script = HARNESS + LOCAL_MAKERS_JS + (ROOT / 'dashboard/network_node.js').read_text() + """
+const label=(until,overdue,extra)=>{
+  const g={state:'run',running:true,actState:'wait',declared_wait:{reason:'Fixture CI run',until,overdue},...extra};
+  const texts=window.OrreryNetworkNode.render('Alpha',g,{avatar:()=>null}).children.filter(el=>el.tag==='text');
+  return texts.slice(1).map(el=>[el.textContent,+el.attrs.y,el.attrs.style.split('fill:')[1]]);
+};
+process.stdout.write(JSON.stringify([
+  label(52200,false),label(300,true),label(300,true,{mail_status:'unavailable'})]));
+"""
+    result = subprocess.run([node, '-e', script], capture_output=True, text=True, check=True, timeout=10,
+                            env={**os.environ, 'TZ': 'UTC'})
+    assert json.loads(result.stdout) == [
+        [['WAIT UNTIL 14:30', 43, 'var(--ink-dim)']],
+        [['WAIT OVERDUE 00:05', 43, 'var(--alert)']],
+        [['MAIL UNAVAILABLE', 43, 'var(--ink-dim)']],
+    ]

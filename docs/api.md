@@ -579,7 +579,7 @@ response（`?usage=1` なし）:
 
 ## GET `/api/graph`
 
-`reader=1` はスマホの中継用です。スマホが使わない `edges`、行ごとの `act`、停止中の行の再開の可否を調べないので、これらは空・0・無しの事があります。ほかの項目は同じです。
+`reader=1` はスマホの中継用です。スマホが使わない `edges`、行ごとの `act`、停止中の行の再開の可否を調べないので、これらは空・0・無しの事があります。[待ちの登録](#declared-waits)の `declared_wait` も付けません。ほかの項目は同じです。
 
 `similarity=1` は応答に `similarity` を追加します。`similarity=only` は同じ `similarity` 項目だけを返します。どちらも試験用の `agentstack-selftest` を比較対象から除きます。`eligible` は比較できる稼働中の名前、`pairs` は正の値がある組の `[名前, 名前, コサイン類似度]`、`version` は同じ結果を再利用するための文字列です。`eligible` にある 2 体の組が `pairs` に無ければ、値は 0 です。空の説明など比較できない相手には値がありません。通常の取得と `spawn_only=1` では計算しません。
 
@@ -1042,6 +1042,8 @@ annotate '{"name":"WindyFermi","wait":null}'    # 閉じる
 - 1 人に 1 件です。もう一度登録すると、理由と期限が置き換わります。`role`・`group`・`task` とは別に送ります。
 - 登録は、その時に動いているセッションだけの物です。再開した後や、同じ名前の別のセッションでは一覧に出ません。同じ tmux の別のペインを選んでいる間も出ませんが、登録は残ります。動いている端末のセッションが無ければ登録を断ります。
 - dashboard は、終わったかどうかを調べません。GitHub への照会、新しい timer、エージェントへの入力、Mail の送信もしません。
+
+登録したエージェントが `wait` の間は、NETWORK の名前の下に `WAIT UNTIL 14:30` と出ます。期限を過ぎると、赤い `WAIT OVERDUE 14:30` に変わります。`MAIL UNAVAILABLE` が出ている時は、そちらだけを出します。待つ理由は、期限と一緒に詳細パネルの state の行に出ます。`GET /api/graph` では、その行に `"declared_wait":{"reason","until","overdue"}` が付きます。`/api/agents`、スマホ、ChatGPT、別のコンピューターには渡しません。
 
 ## POST `/api/spawn`
 

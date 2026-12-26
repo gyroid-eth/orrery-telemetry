@@ -18,7 +18,7 @@ Dashboard を更新する前に、同梱 MCP アダプターを先に更新し�
 
 従来の Mail（project scope と instance scope）に送る場合は、[専用登録を使う送信アダプターの手順](BUNDLED_MESSAGES.md)を参照してください。
 
-登録した起動を ChatGPT から確かめ、依頼として残す場合は、[登録した起動を確かめる手順](BUNDLED_LAUNCHES.md)を参照してください。この版では、残した依頼は10分で期限切れになるだけで、エージェントは起動しません。
+登録した起動を ChatGPT から頼み、手元の端末で承認する場合は、[起動の依頼と承認の手順](BUNDLED_LAUNCHES.md)を参照してください。
 
 OpenAI dots を司令塔にした Mail 連携の手動導入は [dot 司令塔ガイド](../../docs/dot-commander.md) を参照してください。
 

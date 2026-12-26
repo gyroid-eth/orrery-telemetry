@@ -304,6 +304,16 @@ def test_pair_refuses_insecure_file_permissions(tmp_path):
         read_secret(config)
 
 
+def test_large_roster_keeps_last_agent():
+    rows = [dict(AGENTS_INSTANCE["agents"][0], mail_agent_id=i, task="x" * 1900)
+            for i in range(1, 5001)]
+    with fake_http_server({"/api/version": LEGACY_INSTANCE,
+                           "/api/agents?days=30": dict(AGENTS_INSTANCE, agents=rows)}) as port:
+        result = invoke("orrery_get_agent", {"mail_instance_id": INSTANCE, "mail_agent_id": 5000},
+                        Dashboard(f"http://127.0.0.1:{port}"), "legacy")
+        assert result["agent"]["mail_agent_id"] == 5000
+
+
 def test_dashboard_client_get_only_and_redirect_rejected():
     with pytest.raises(DashboardError):
         Dashboard("http://localhost:8770")

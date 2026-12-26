@@ -171,6 +171,7 @@
         return state?.stage === 'switching' || !!state?.queued || kept(state, open);
       },
       switching: key => switches.get(key)?.stage === 'switching',
+      pending: () => [...switches.values()].some(s => ['switching', 'failed'].includes(s?.stage) || !!s?.queued || !!s?.text || !!s?.sending),
       // The same agent has a new pane, so its text can still go back into the draft.
       moved(from, to) { for (const state of switches.values()) if (state.pane && state.pane === from) state.pane = to; },
       // Without a new message it continues where it stopped.

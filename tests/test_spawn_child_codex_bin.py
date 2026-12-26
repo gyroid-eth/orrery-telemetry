@@ -297,7 +297,8 @@ def test_the_budgets_fit_inside_the_dashboard_launcher_limit():
     assert watch_end + poll + 5 <= dashboard_limit
 
 
-def test_the_start_watch_ends_by_its_launcher_deadline_after_a_slow_start(tmp_path):
+@pytest.mark.parametrize("checkout", [0, 130])
+def test_the_start_watch_ends_by_its_launcher_deadline_after_a_slow_start(tmp_path, checkout):
     # The launcher has already run 100s (slow registration, probes): the watch
     # may only use what is left before CODEX_WATCH_END_BY, not its full 90s.
     names = ("pane_nonblank_tail", "pane_normalize_nbsp", "codex_trust_screen_up",
@@ -313,13 +314,14 @@ def test_the_start_watch_ends_by_its_launcher_deadline_after_a_slow_start(tmp_pa
         # Each poll's sleep advances the launcher clock by what it sleeps.
         'sleep() { [[ "$1" == 3 ]] && echo poll >> "$POLLS"; SECONDS=$((SECONDS + ${1%%.*})); }\n'
         + functions
-        + "SECONDS=100\nstatus=0; codex_watch_initial_task Child task test /l id || status=$?\n"
+        + f"SPAWN_STARTUP_SECONDS={checkout}\nSECONDS={checkout + 100}\n"
+        + "status=0; codex_watch_initial_task Child task test /l id || status=$?\n"
         'echo "STATUS=$status END=$SECONDS"\n'
     )
     result = subprocess.run(["/bin/bash", "-c", script], capture_output=True, text=True, timeout=30)
     assert "STATUS=3" in result.stdout, result.stdout + result.stderr
     end = int(result.stdout.split("END=")[1])
-    assert end <= 105 + 3
+    assert checkout + 105 <= end <= checkout + 105 + 3
     assert (tmp_path / "polls").read_text().count("poll") <= 2
 
 
