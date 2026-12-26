@@ -62,6 +62,8 @@ class Screen:
 
     def message(self, name):
         quote = "\n".join("> " + line for line in self.lines)
+        if self.lines == ("cli.tui.picker_title_provider",):
+            quote = "Hermes のプロバイダーを選択してください。"
         if not quote:
             quote = "端末の選択肢を確認してください。自動応答はしていません。"
         seconds = wait_seconds(self.kind)

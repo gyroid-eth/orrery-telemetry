@@ -188,6 +188,7 @@ def _launch(tmp_path, screens, *, die_after=0, unknown=False, worktree=False):
 case "$3" in
   rev-parse)
     case "$4" in
+      --verify) echo 1111111111111111111111111111111111111111 ;;
       --git-dir) echo .git ;;
       --show-toplevel) echo "$2" ;;
       --git-common-dir) echo "$FAKE_DIR/work" ;;

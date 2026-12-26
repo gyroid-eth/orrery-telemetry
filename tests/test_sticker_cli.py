@@ -324,6 +324,20 @@ def test_bearer_settings_fail_closed(tmp_path, mode, reason):
     assert received == []
 
 
+@pytest.mark.parametrize("reply", [{"status": "shown"}, {"status": "mac_required", "stored": True}])
+def test_successful_file_sticker_explains_phone_preview(tmp_path, reply):
+    with _server(lambda body: _structured(reply)) as (url, _):
+        home, tool, runtime = _install(tmp_path, url, tmp_path / "project")
+        _store(runtime, "Example", uuid.uuid4().hex)
+        result = _run(tmp_path, home, tool, "--request-id", "one", "--question", "Hi",
+                      "--file", "/example/archive.zip", AGENT_NAME="Example")
+    assert result.returncode == 0
+    note = json.loads(result.stdout)["file_note"]
+    help_text = _run(tmp_path, home, tool, "--help").stdout
+    for fmt in ("UTF-8", "PNG", "JPEG", "GIF", "WebP", "PDF", "MP4", "MOV", "WebM"):
+        assert fmt in note and fmt in help_text
+
+
 def test_another_installations_secrets_stay_home(tmp_path):
     """A shell of installation B runs A's command: nothing of B reaches A's Mail."""
     tokens = {side: uuid.uuid4().hex for side in "ab"}

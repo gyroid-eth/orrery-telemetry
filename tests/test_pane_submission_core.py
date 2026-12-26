@@ -23,6 +23,15 @@ RULE = "─" * 60
 SPINNER = "⣷  Running command... 4s"
 
 
+@pytest.mark.parametrize("editor", ["claude", "codex", "agy", "dsh", "hermes"])
+def test_model_refresh_confirms_only_the_matching_picker(editor):
+    before = SimpleNamespace(identity=1, editor=editor, slash_view=None)
+    after = SimpleNamespace(identity=1, slash_view=(editor, "/model"))
+    assert core.accepted_after_enter(before, after, "/model --refresh")
+    assert not core.accepted_after_enter(before, after, "/models --refresh")
+    assert not core.accepted_after_enter(before, after, "/model\nother")
+
+
 @pytest.mark.parametrize("case", [
     "matched", "wrong", "unmarked", "unstyled", "title-selected", "wrapped", "answer", "gap", "duplicate",
     "misaligned", "short-name", "plugin-selected", "app-selected", "wrapped-aligned", "answer-aligned",

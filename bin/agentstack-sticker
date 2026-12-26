@@ -31,6 +31,7 @@ import urllib.request
 from urllib.parse import urlsplit
 
 PROG = "agentstack-sticker"
+PHONE_PREVIEW = "Phone preview supports UTF-8 text, PNG/JPEG/GIF/WebP, PDF and MP4/MOV/WebM."
 HERE = pathlib.Path(__file__).resolve().parent
 INSTALL = HERE.parent
 # The same sender and request shapes Mail accepts for a sticker.
@@ -227,7 +228,7 @@ def _arguments(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--question")
     parser.add_argument("--detail", help='up to 240 characters; end with "Pick one: A | B" or "Pick any: A | B" for 2-6 choices')
     parser.add_argument("--color", choices=COLORS)
-    parser.add_argument("--file", help="file on this computer to show; the phone can read it, a sticker on another computer cannot")
+    parser.add_argument("--file", help="Local absolute path. " + PHONE_PREVIEW)
     parser.add_argument("--close", action="store_true",
                         help="close your sticker after an answer arrived elsewhere")
     args = parser.parse_args(argv)
@@ -266,13 +267,15 @@ def _send(args: argparse.Namespace) -> int:
     bearer = _bearer_token()
     call["sender_token"] = _owner_token(name)
     shown = _result(_call(url, bearer, call))
-    print(json.dumps(shown))
     if args.close:
         done = (shown["status"] == "closed" and shown.get("state") in ("replied", "dismissed")
                 and shown.get("verified_sender") is True)
     else:
         done = (shown["status"] not in ("closed", "not_found", "conflict")
                 and (shown.get("stored") is True or shown["status"] in SENT))
+    if args.file and done:
+        shown["file_note"] = PHONE_PREVIEW + " File not checked."
+    print(json.dumps(shown))
     return 0 if done else 1
 
 

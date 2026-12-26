@@ -1383,6 +1383,28 @@ def enable_instance_scope(db, monkeypatch):
         project, frozenset(), "synthetic-instance"))
 
 
+def test_live_formats_only_visible_models_and_preserves_response_bytes(roster_world):
+    from unittest.mock import patch
+
+    roster_world(30, running=2)
+    eager = server._AgentsAnswer(30)
+    with patch.object(server, "_agent_model_fields", wraps=server._agent_model_fields) as fields, \
+         patch.object(server, "_display_model", wraps=server._display_model) as display:
+        answer = server._AgentsAnswer(30, live_first=True)
+        assert answer.body("live") == eager.body("live")
+        assert fields.call_count == 2
+        assert display.call_count <= 4
+    # A full follower already inserts observed_active before card metadata.
+    assert json.loads(answer.body("")) == json.loads(eager.body(""))
+
+    switching = server._AgentsAnswer(30, live_first=True)
+    with server._kept_in_roster("Worker0001"):
+        promoted = named_rows(json.loads(switching.body("live")))["Worker0001"]
+    original = named_rows(json.loads(eager.body("")))["Worker0001"]
+    for key in ("model", "model_raw", "provider", "ctx_window"):
+        assert promoted[key] == original[key]
+
+
 def test_instance_live_poll_defers_history_without_losing_full_card_fields(roster_world, http, monkeypatch):
     db, runtime, transcripts, _ = roster_world(2, running=1)
     rollout = transcripts / "rollout.jsonl"

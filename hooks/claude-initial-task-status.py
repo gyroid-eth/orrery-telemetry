@@ -447,20 +447,22 @@ def notice(kind: str, child: str, parent: str, wait: int, text: str, api_error: 
     return subject, first + body
 
 
-def send_notice(kind: str, child: str, parent: str, wait: int, text: str, api_error: str = "") -> str:
-    """Send as the child, with its token. Returns "" or why it could not."""
-    token_file = os.environ.get("CHILD_START_TOKEN_FILE", "")
+def _notice_token() -> str:
+    try:
+        with open(os.environ.get("CHILD_START_TOKEN_FILE", ""), encoding="utf-8") as handle:
+            return handle.read().strip()
+    except (OSError, UnicodeError):
+        return ""
+
+
+def send_notice(kind: str, child: str, parent: str, wait: int, text: str, api_error: str = "",
+                token: str = "") -> str:
     url = os.environ.get("CHILD_START_MCP_URL", "")
     project_key = os.environ.get("CHILD_START_PROJECT_KEY", "")
     if not parent:
         return "no parent to tell"
-    try:
-        with open(token_file, encoding="utf-8") as handle:
-            token = handle.read().strip()
-    except OSError:
-        return f"the child's token is not available ({token_file or 'unset'})"
     if not token:
-        return "the child's token is empty"
+        return "the child's token is not available"
     subject, body = notice(kind, child, parent, wait, text, api_error)
     arguments = {"project_key": project_key, "sender_name": child, "to": [parent_mail_recipient(parent)],
                  "subject": subject, "body_md": body, "sender_token": token,
@@ -551,8 +553,11 @@ def watch(child: str, parent: str, prompt_head: str, launched: float | None = No
     exiting = False  # the last look at the open session found an Exit waiting
     interrupted_at = None
 
+    # Cleanup can remove the file before the final observation (zero retention).
+    token = _notice_token()
+
     def tell(kind: str) -> None:
-        why = send_notice(kind, child, parent, wait, turn.text(), turn.api_error)
+        why = send_notice(kind, child, parent, wait, turn.text(), turn.api_error, token or _notice_token())
         told = f"told {parent} by Mail" if not why else f"could not tell {parent or 'the parent'} by Mail: {why}"
         _note(f"Claude child {child}: {kind}; {told}")
 

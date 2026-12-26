@@ -388,35 +388,30 @@ def _start_pair(tmp_path_factory, peer_dashboards):
 
     deadline = time.monotonic() + 90.0
     nodes: list[_NodeHandle] = []
+
+    def start(index, side, directory, mcp, https, cert):
+        node = _start_mail_node(
+            directory,
+            label=f"peer-{side}",
+            mcp_port=mcp,
+            https_port=https,
+            project_key=f"/work/project-{side}",
+            cert_path=Path(cert["cert_path"]),
+            key_path=Path(cert["key_path"]),
+            cert_sha256=cert["cert_sha256"],
+            dashboard_url=peer_dashboards[index][0],
+            roster=peer_dashboards[index][1],
+            deadline=deadline,
+        )
+        # Track either success even if the other future raises first.
+        nodes.append(node)
+        return node
+
     try:
-        node_a = _start_mail_node(
-            dir_a,
-            label="peer-a",
-            mcp_port=mcp_a,
-            https_port=https_a,
-            project_key="/work/project-a",
-            cert_path=Path(cert_a["cert_path"]),
-            key_path=Path(cert_a["key_path"]),
-            cert_sha256=cert_a["cert_sha256"],
-            dashboard_url=peer_dashboards[0][0],
-            roster=peer_dashboards[0][1],
-            deadline=deadline,
-        )
-        nodes.append(node_a)
-        node_b = _start_mail_node(
-            dir_b,
-            label="peer-b",
-            mcp_port=mcp_b,
-            https_port=https_b,
-            project_key="/work/project-b",
-            cert_path=Path(cert_b["cert_path"]),
-            key_path=Path(cert_b["key_path"]),
-            cert_sha256=cert_b["cert_sha256"],
-            dashboard_url=peer_dashboards[1][0],
-            roster=peer_dashboards[1][1],
-            deadline=deadline,
-        )
-        nodes.append(node_b)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            a = pool.submit(start, 0, "a", dir_a, mcp_a, https_a, cert_a)
+            b = pool.submit(start, 1, "b", dir_b, mcp_b, https_b, cert_b)
+            node_a, node_b = a.result(), b.result()
         yield node_a, node_b
     finally:
         for node in nodes:

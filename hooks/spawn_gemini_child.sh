@@ -248,8 +248,10 @@ cleanup_failure() {
         "$CLEANUP_HELPER" "$CHILD_NAME" >/dev/null 2>&1 || true
     fi
     if [[ "$WORKTREE_CREATED" == true && -n "$WORKTREE_DIR" ]]; then
-      git -C "$SOURCE_REPO" worktree remove --force "$WORKTREE_DIR" >/dev/null 2>&1 || true
-      [[ -n "$BRANCH_NAME" ]] && git -C "$SOURCE_REPO" branch -D "$BRANCH_NAME" >/dev/null 2>&1 || true
+      git -C "$SOURCE_REPO" worktree remove --force "$WORKTREE_DIR" >/dev/null 2>&1 &&
+        [[ -n "$BRANCH_NAME" && -n "$BASE_REV" ]] &&
+        git -C "$SOURCE_REPO" update-ref --no-deref -d "refs/heads/$BRANCH_NAME" "$BASE_REV" 2>/dev/null ||
+        echo "Cleanup incomplete. Check $BRANCH_NAME and its commits before retrying." >&2
     fi
     remove_managed_name
     [[ -n "$MCP_CONFIG" ]] && rm -f "$MCP_CONFIG" 2>/dev/null || true
