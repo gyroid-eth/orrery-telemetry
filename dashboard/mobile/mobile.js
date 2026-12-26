@@ -2005,7 +2005,7 @@ async function sendDocNotes(notes,{agent,path,storageKey,isCurrent,imageRegionTa
  if(attachmentController||pendingAttachmentSelection){onError?.('Another upload is in progress. Wait and try again.');return false;}
  const quoteApi=window.OrreryDocumentQuote;
  if(!quoteApi){onError?.('Note formatter unavailable.');return false;}
- const cropCount=notes.filter(n=>n.imageVersion&&Array.isArray(n.box)&&(n.region||imageRegionTarget)?.body).length;
+ const cropCount=notes.filter(n=>n.visual||n.imageVersion&&Array.isArray(n.box)&&(n.region||imageRegionTarget)?.body).length;
  const held=draftText();
  if(pins){
   const stale=window.OrreryMobileDocComments.expiredAttachment({notes,attachments});
@@ -2027,12 +2027,12 @@ async function sendDocNotes(notes,{agent,path,storageKey,isCurrent,imageRegionTa
   // Re-verify SHA-256 and crop+upload once right before review (handles reopen & stale images).
   for(const note of prepared){
    const region=note.region||imageRegionTarget;
-   if(!note.imageVersion||!Array.isArray(note.box)||!region?.body)continue;
+   if(!note.visual&&(!note.imageVersion||!Array.isArray(note.box)||!region?.body))continue;
    if(!stillOk()){onError?.('Target changed before sending.');return false;}
-   const cropped=await cropRegion(region,note,controller.signal,stillOk);
+   const cropped=note.visual?await window.OrreryMobileVisual.prepare(note,controller.signal):await cropRegion(region,note,controller.signal,stillOk);
    if(!stillOk())return false;
    if(cropped.error){onError?.(cropped.error);return false;}
-   const cropFile=new File([pngBytes(cropped.data)],'crop.png',{type:'image/png'});
+   const cropFile=new File([pngBytes(cropped.data)],note.visual?'frame.png':'crop.png',{type:'image/png'});
    const marker=await storeAttachment(cropFile,{kind:'image'},()=>({epoch:capability.epoch,choice:target.choice,revision:target.revision}),controller);
    if(!stillOk()){onError?.('Target changed before sending.');return false;}
    const px=Array.isArray(cropped.pixels)&&cropped.pixels.length===4?cropped.pixels:null;
@@ -2040,6 +2040,7 @@ async function sendDocNotes(notes,{agent,path,storageKey,isCurrent,imageRegionTa
     const fmt=quoteApi.formatImageAreaNote({x0:px[0],y0:px[1],x1:px[2],y1:px[3],width:cropped.orig_width,height:cropped.orig_height,sha256:note.imageVersion,cropRef:marker,cropLabel:quoteApi.markerBase(marker)||'crop.png'});
     if(fmt){note.heading=fmt.heading;note.text=fmt.text;}
    }
+   if(note.visual)note.text+=' Frame: '+quoteApi.markerBase(marker)+'.';
    note.cropRef=marker;
    if(pins)cropPreviews.push({kind:'image',file:cropFile,label:'Crop'});
   }

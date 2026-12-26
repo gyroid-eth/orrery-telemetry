@@ -1213,14 +1213,14 @@ function stopPreviewMedia(host){
  for(const pdf of host.querySelectorAll('.conversation-pdf-viewer'))pdf.close?.();
 }
 let docCommentSession=null,docCommentsPromise=null,pinJump=null;
-function openDocCommentSession({agent,path,source,storagePath=path,host,head,getScrollHost,getDocEl,getMarksHost,getPageMarksHost,getPageDocEl,onQuote,onJump,isCurrent,onError,imageRegionTarget,pngBytesFn}){
+function openDocCommentSession({agent,path,source,storagePath=path,host,head,getScrollHost,getDocEl,getMarksHost,getPageMarksHost,getPageDocEl,onQuote,onJump,onChange,visible,isCurrent,onError,imageRegionTarget,pngBytesFn}){
  return loadDocComments().then(api=>{
   if(!host?.isConnected)return null;
   if(!docCommentSession){
    docCommentSession=api.createSession({
     agent,source:source&&{label:source.label,path:source.path,ref:source.ref,note:source.note},incarnation:window.OrreryMobileTerminal?.currentIncarnation?.()||'',path,storagePath,
     host,head,getScrollHost,getDocEl,getMarksHost,getPageMarksHost,getPageDocEl,
-    terminal:window.OrreryMobileTerminal,onQuote,onJump,
+    terminal:window.OrreryMobileTerminal,onQuote,onJump,onChange,visible,
     onSend:(notes,meta)=>window.OrreryMobileTerminal?.sendDocNotes?.(notes,{agent,path,storageKey:meta?.storageKey,isCurrent,imageRegionTarget,pngBytes:pngBytesFn,onError:meta?.onError||onError}),
    });
   }
@@ -1326,6 +1326,7 @@ function forgetPreview(){
 }
 function closePreview(restoreFocus=false){
  if(panel&&recent?.video&&panel.contains(recent.video)){recent.video.pause();recent.video.remove();}
+ panel?.visual?.dispose();
  panel?.stopFollowing?.();
  if(panel)stopReading();
  const edited=!!docCommentSession;pinJump=null;
@@ -2046,7 +2047,15 @@ async function openPreview(x,options={}){
  }else if(v?.ok===true&&['pdf','video'].includes(v.kind)){
   const native=cache?.video||nativeDocumentMedia(v,label,heading?.startsWith('page=')?heading.slice(5):undefined);
   if(cache&&native?.tagName==='VIDEO')cache.video=native;
-  if(native){state.textContent='';view.append(native);}
+  if(native){
+   state.textContent='';view.append(native);
+   if(v.kind==='video'&&!record&&window.OrreryMobileTerminal?.inputAvailable?.()){
+    native.playsInline=true;
+    const visual=window.OrreryMobileVisual;
+    box.visual=visual?.mount({viewer:native,box,head,close,view,state,x,v,label,agent:name,
+     current:()=>panel===box&&gen===g,loadDocComments,previewButton,openDocCommentSession});
+   }
+  }
   else state.textContent='Preview unavailable right now.';
  }else{
   if(x.markdown)for(const item of thumbnails.values())if(item.x.markdown&&item.x.ref===x.ref){

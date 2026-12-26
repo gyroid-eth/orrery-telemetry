@@ -689,6 +689,7 @@ def static_assets(root=HERE):
         '/mail_comets.js': (root/'mobile/mail_comets.js', 'text/javascript; charset=utf-8'),
         '/conversation_markdown.js': (root/'mobile/conversation_markdown.js', 'text/javascript; charset=utf-8'),
         '/conversation_document_quote.js': (root/'mobile/conversation_document_quote.js', 'text/javascript; charset=utf-8'),
+        '/conversation_visual.js': (root/'mobile/conversation_visual.js', 'text/javascript; charset=utf-8'),
         '/conversation_doc_comments.js': (root/'mobile/conversation_doc_comments.js', 'text/javascript; charset=utf-8'),
         '/conversation_doc_comments.css': (root/'mobile/conversation_doc_comments.css', 'text/css; charset=utf-8'),
         '/conversation_document.js': (root/'mobile/conversation_document.js', 'text/javascript; charset=utf-8'),
@@ -1021,6 +1022,16 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 data = Upstream(self.server.mobile_config.cockpit_port)._read(
                     '/conversation_workbook.js' if parts.path.endswith('/workbook.js') else '/conversation_document_changes.js', ('text/javascript','application/javascript'), 128 * 1024)
+            except (OSError, ValueError):
+                self._send(503, {'error':'unavailable'});return
+            self._send(200, data, 'text/javascript; charset=utf-8');return
+        if parts.path == '/view/visual/conversation_video_region.js':
+            config = self.server.mobile_config
+            if self.command != 'GET' or parts.query or not config.history_enabled or not config.input_enabled or not self.server.mobile_can_send():
+                self._send(404, {'error':'not_found'});return
+            try:
+                data = Upstream(config.cockpit_port)._read('/'+parts.path.rsplit('/',1)[1],
+                    ('text/javascript','application/javascript'), 128 * 1024)
             except (OSError, ValueError):
                 self._send(503, {'error':'unavailable'});return
             self._send(200, data, 'text/javascript; charset=utf-8');return

@@ -68,6 +68,7 @@
   }
   function writeDraft(key,draft,keepInMemory=true){
     const before=draft.version;
+    let previous;
     const keep=draft.notes.length||draft.summary||draft.attachments?.length||draft.pending;
     try{
       if(draft.unreadable)throw Error();
@@ -75,12 +76,14 @@
       if(durable(key)){
         const stored=JSON.parse(storage.getItem(key)||'{}');
         if(stored.version!==draft.version)return false;
+        previous=stored.notes;
         draft.version=Date.now()+'-'+Math.random();
       }
       // Files already live on the agent's computer. Never persist a File or blob URL.
       if(keep)storage.setItem(key,JSON.stringify(durable(key)?draft:draft.notes,
         (k,v)=>k==='attachments'?v?.map(({kind,marker,label,uploaded})=>({kind,marker,label,uploaded})):v));
       else storage.removeItem(key);
+      root.OrreryMobileVisual?.prune(previous,draft.notes);
       unsaved.delete(key);
       return true;
     }catch(_){
@@ -319,7 +322,7 @@
     }};
   }
 
-  function createSession({agent,source,incarnation='',path,storagePath=path,host,head,getScrollHost,getDocEl,getMarksHost,getPageMarksHost,getPageDocEl,onSend,onQuote,onJump,onChange,terminal}){
+  function createSession({agent,source,incarnation='',path,storagePath=path,host,head,getScrollHost,getDocEl,getMarksHost,getPageMarksHost,getPageDocEl,onSend,onQuote,onJump,onChange,visible,terminal}){
     const legacy=safeKey({agent,incarnation,storagePath});
     let storageKey=terminal?.pinKey?.()||legacy;
     const warningEl=make('div','doc-comment-status pin-warning');
@@ -358,8 +361,8 @@
     if(head)head.insertBefore(badge,head.querySelector('strong')?.nextSibling??null);
 
     const totalAttachments=draft=>{
-      const staged=(durable(storageKey)?batch.notes:notes).reduce((s,n)=>s+(n.attachments?.length||0)+(n.imageVersion&&n.kind==='area'?1:0),0);
-      const draftExtra=draft?draft.attachments.filter(a=>!(notes.find(n=>n.id===draft.editingId)?.attachments||[]).includes(a)).length+((!draft.editingId&&draft.imageVersion&&draft.kind==='area')?1:0):0;
+      const staged=(durable(storageKey)?batch.notes:notes).reduce((s,n)=>s+(n.attachments?.length||0)+((n.imageVersion||n.visual)&&n.kind==='area'?1:0),0);
+      const draftExtra=draft?draft.attachments.filter(a=>!(notes.find(n=>n.id===draft.editingId)?.attachments||[]).includes(a)).length+((!draft.editingId&&(draft.imageVersion||draft.visual)&&draft.kind==='area')?1:0):0;
       const extra=terminal?.composerAttachmentCount?.()||0;
       return extra+staged+draftExtra;
     };
@@ -384,7 +387,7 @@
             id:'dn-'+Date.now()+'-'+Math.random().toString(36).slice(2,7),
             agent,path,storagePath,source,kind:saved.kind||'text',heading:saved.heading||'',text:saved.text,
             comment:saved.comment,page:saved.page,box:saved.box,offsets:saved.offsets||null,
-            imageVersion:saved.imageVersion||undefined,attachments:saved.attachments,
+            visual:saved.visual,imageVersion:saved.imageVersion||undefined,attachments:saved.attachments,
           });
         }
         persist();return notes.at(-1)?.id;
@@ -426,6 +429,7 @@
       const usedPinY=new Map();
       notes.forEach((n,idx)=>{
         if(durable(storageKey))idx=batch.notes.indexOf(n);
+        if(visible&&!visible(n))return;
         const layer=getPageMarksHost&&n.page?getPageMarksHost(n.page):getMarksHost?.();
         if(!layer)return;
         if(n.kind==='area'&&Array.isArray(n.box)){
@@ -505,8 +509,8 @@
       const scope=getPageDocEl&&page?getPageDocEl(page):getDocEl?.();
       popover.open({kind:'text',heading,text,page,offsets:scope?locateRangeOffsets(scope,range):null,rect:range.getBoundingClientRect(),getRect:()=>range.getBoundingClientRect()});
     }
-    function openForArea({box,heading,text,page,rect,imageVersion}){
-      popover.open({kind:'area',box,heading,text,page,rect,imageVersion,getRect:()=>rect});
+    function openForArea({box,heading,text,page,rect,imageVersion,visual}){
+      popover.open({kind:'area',box,heading,text,page,rect,imageVersion,visual,getRect:()=>rect});
     }
     function dismissLayer(){if(sheetEl){closeSheet();return true;}if(popover.isOpen()){popover.close();return true;}return false;}
     function destroy(){popover.destroy();closeSheet();badge.remove();warningEl.remove();for(const n of notes)for(const att of n.attachments||[])revokeUrl(att);syncBack();}
@@ -528,6 +532,7 @@
       if(local.length&&store())writeDraft(legacy,{notes:[]});
       syncBadge();paintMarks();
     }
+    onChange?.(notes);
     return {identify,openForRange,openForArea,paintMarks,relocate,dismissLayer,destroy,jump,
       hasDraft:()=>popover.isOpen()||!!sheetEl||notes.length>0};
   }
@@ -605,7 +610,9 @@
         const label=btn('pin-file',null,'Open '+note.path,jump);
         label.textContent=note.path.split('/').pop();
         body.append(label);
-        if(note.imageVersion){
+        if(note.visual){
+          row.append(preview);root.OrreryMobileVisual.thumbnail(preview,note);
+        }else if(note.imageVersion){
           row.append(preview);thumbnail(preview,note);
         }else row.classList.add('text-only');
         row.append(items);body.append(row);

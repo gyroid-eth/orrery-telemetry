@@ -220,6 +220,8 @@ def serve_reader(session=None, root=None):
                 if state.get('steer') and self.headers.get('X-ORRERY-Mobile-Steer')=='1':features['steer']=True
                 return self.send(dict(terminal_contract(), api=31, supported='legacy-managed-pane',
                                       enabled=not state.get('read_only'), ack='tmux-command-accepted', **features))
+            if path in state.get('visual_assets', {}):
+                return self.send(state['visual_assets'][path], 'text/javascript')
             if path == '/view/conversation/document-media' and state.get('silent_video'):
                 return self.send(state['silent_video'], 'video/webm')
             if path == '/view/conversation/document-media' and state.get('pdf_bytes'):
