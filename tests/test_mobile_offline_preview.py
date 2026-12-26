@@ -351,6 +351,39 @@ def test_browser_document_selection(html_reader):
     assert page.locator('.doc-comment-pop-title').inner_text()=='Overview'
 
 
+@pytest.mark.parametrize('html_reader,gesture',[(1,'tap'),(1,'hold'),(1,'scroll'),(2,'wide')],indirect=['html_reader'])
+def test_browser_document_touch_text(html_reader,gesture):
+    page,state=html_reader
+    style='font:140px monospace;white-space:nowrap;margin:0' if gesture=='wide' else ''
+    state['file_preview']['text']=f'<section style="height:220vh;padding-top:30vh"><p style="{style}">Slide details</p></section>'
+    page.locator('.conversation-chip').first.click()
+    doc=page.frame_locator('.conversation-preview-body iframe').frame_locator('iframe').frame_locator('iframe')
+    page.get_by_role('button',name='Add notes').tap()
+    paragraph=doc.locator('p[data-reader-ink]')
+    paragraph.wait_for()
+    box=paragraph.bounding_box()
+    if gesture=='wide':
+        assert paragraph.evaluate('p=>p.scrollWidth>innerWidth')
+    cdp=page.context.new_cdp_session(page)
+    def touch(kind,dy=0):
+        points=[] if kind=='End' else [dict(x=box['x']+25,y=box['y']+box['height']/2-dy)]
+        cdp.send('Input.dispatchTouchEvent',dict(type='touch'+kind,touchPoints=points))
+    touch('Start')
+    if gesture=='hold':
+        page.wait_for_timeout(800)
+    if gesture=='scroll':
+        for dy in (12,36,60,84):
+            touch('Move',dy)
+    touch('End')
+    if gesture=='scroll':
+        page.wait_for_timeout(250)
+        assert paragraph.evaluate('()=>scrollY')>0
+        assert not page.locator('.doc-comment-input').is_visible()
+    else:
+        page.locator('.doc-comment-input').wait_for(timeout=1800)
+        assert page.locator('.doc-comment-pop-title').inner_text()=='Slide details'
+
+
 def test_browser_document_demo_and_isolation(html_reader):
     from test_mobile_demo_sync import ON
     page,state=html_reader
