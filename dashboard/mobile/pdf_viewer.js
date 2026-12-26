@@ -77,7 +77,7 @@ function errorKeyFromPayload(text) {
   return null;
 }
 
-async function fetchPdfBytes(url, signal, onProgress, fetch) {
+export async function fetchPdfBytes(url, signal, onProgress, fetch) {
   let response;
   try {
     response = await fetch(url, {

@@ -1799,7 +1799,7 @@ function markdownPreview(text,head,close,view,{source:origin,reference,follow,sa
  return read;
 }
 function pngBytes(data){const raw=atob(data),out=new Uint8Array(raw.length);for(let i=0;i<raw.length;i++)out[i]=raw.charCodeAt(i);return out;}
-async function openPreview(x,options={}){
+async function openPreview(x,options={},renewed=null){
  stopReading();
  const {trail=[],saved,heading,wiki,focus=document.activeElement}=options;
  closePreview();if(!root)return;
@@ -1825,7 +1825,7 @@ async function openPreview(x,options={}){
  const view=make('div','conversation-preview-body');box.append(head,state,view);root.append(box);window.OrreryMobileBack?.sync();
  close.focus?.({preventScroll:true});
  const c=new AbortController();controllers.preview=c;let late=false;const t=setTimeout(()=>{late=true;c.abort();},office?100000:WAIT);
- let v=null;
+ let v=null,card;
  try{
   if(saved)v=saved.data;
   else if(x.note){
@@ -1834,9 +1834,9 @@ async function openPreview(x,options={}){
   }
   else{
    const target=source(),url=target.prefix+'/view/conversation/preview?name='+encodeURIComponent(target.key)+'&ref=';
-   const once=async (ref,asHtml=html)=>{
+   const once=async (ref,asHtml=html,signal=c.signal)=>{
     const r=await fetch(url+ref+(asHtml?'&html=1':''),
-     {credentials:'same-origin',cache:'no-store',referrerPolicy:'no-referrer',signal:c.signal});
+     {credentials:'same-origin',cache:'no-store',referrerPolicy:'no-referrer',signal});
     if(r.status===401||r.status===403)throw Error('denied');
     const raw=await r.text();if(raw.length>(asHtml?16*1024*1024:MAX_PREVIEW_BYTES))throw Error('preview_too_large');
     const value=r.status===410?{error:'preview_expired'}:JSON.parse(raw);
@@ -1848,17 +1848,17 @@ async function openPreview(x,options={}){
     }
     return value;
    };
-   const card=async ref=>{
-    let value=await once(ref);
-    while(value.error==='office_pending'&&!c.signal.aborted){
+   card=async (ref,signal=c.signal)=>{
+    let value=await once(ref,html,signal);
+    while(value.error==='office_pending'&&!signal.aborted){
      await new Promise(resolve=>setTimeout(resolve,400));
-     value=await once(ref);
+     value=await once(ref,html,signal);
     }
     return value;
    };
    let expiredRef;
    if(!x.path){
-    v=await card(x.ref);
+    v=renewed?.data??await card(x.ref);
     if(options.pinPath&&v?.error==='preview_expired'){
      expiredRef=x.ref;
      x={label:x.label,path:options.pinPath};v=null;
@@ -1888,6 +1888,7 @@ async function openPreview(x,options={}){
  else if(!saved&&(v?.ok===true||recent?.key===key))forgetPreview();
  if(!saved&&!offline&&v?.ok===true)recent={key,data:v};
  const cache=saved?null:recent;
+ if(renewed&&cache)cache.bytes=renewed.bytes;
  const label=(x.note||x.path)&&v?.label?v.label:x.label;
  const visualOptions=()=>{
   const version=recordVersion,agent=name;
@@ -2011,7 +2012,8 @@ async function openPreview(x,options={}){
    state.textContent='Animated images cannot be framed.';
   }
  }else if(v?.ok===true&&v.kind==='pdf'&&v.mime==='application/pdf'&&REF.test(v.media_ref??'')&&useInAppPdf()){
-  const url=source().prefix+'/view/conversation/document-media?name='+encodeURIComponent(source().key)+'&ref='+v.media_ref;
+  const mediaBase=source().prefix+'/view/conversation/document-media?name='+encodeURIComponent(source().key)+'&ref=';
+  const url=mediaBase+v.media_ref;
   const page=heading?.startsWith('page=')&&/^[1-9]\d{0,8}$/.test(heading.slice(5))?heading.slice(5):undefined;
   state.textContent='';view.classList.add('is-pdf-preview');
   previewPdfAbort=new AbortController();
@@ -2031,13 +2033,29 @@ async function openPreview(x,options={}){
     due=false;checking=true;
     try{
      const response=await fetch(url,{method:'HEAD',cache:'no-store',signal});
-     if(response.status!==400)return;
+     if(response.status!==400&&response.status!==410)return;
      if(!ready()){due=true;return;}
+     let fresh;
+     if(response.status===410){
+      // The media token expires independently of the original conversation card.
+      const controller=new AbortController(),stop=()=>controller.abort();
+      const timer=setTimeout(stop,office?100000:WAIT);
+      signal.addEventListener('abort',stop,{once:true});
+      try{
+       const data=await card(x.ref,controller.signal);
+       if(!data.ok||data.kind!=='pdf'||data.mime!=='application/pdf'||!REF.test(data.media_ref??'')||
+          !v.document_path||data.document_path!==v.document_path)throw Error('preview_expired');
+       const viewer=await loadPdfViewer();
+       const bytes=await viewer.fetchPdfBytes(mediaBase+data.media_ref,controller.signal,null,fetch);
+       fresh={data,bytes};
+      }finally{clearTimeout(timer);signal.removeEventListener('abort',stop);}
+     }
      if(!window.OrreryDocumentChanges)await import('/view/conversation/document-changes.js').catch(()=>{});
      if(!ready()){due=true;return;}
      const pdfResume=pdfHandle?.snapshot?.();
-     void openPreview(x,{...options,focus:previewFocus,pdfResume,heading:'page='+(pdfResume?.page||1)});
-    }catch{}finally{checking=false;}
+     void openPreview(x,{...options,focus:previewFocus,pdfResume,heading:'page='+(pdfResume?.page||1)},fresh);
+    }catch{if(!signal.aborted)state.textContent='Could not refresh. Still showing the earlier file.';}
+    finally{checking=false;}
    };
   }
   if(!canComment){

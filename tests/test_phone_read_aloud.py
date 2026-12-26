@@ -243,6 +243,9 @@ def document(kind, size, remote, pdf=None, *, media=None):
     state = _make_state(pdf or make_text_pdf(2), label='report.'+kind)
     if media is not None:
         media.update(state['media'])
+        media['preview']=state['previews']['b'*32]
+        media['preview']['document_path']='/work/report.'+kind
+        state['media']['c'*32]=media['a'*32]
     state['block_quota'] = True
     if kind == 'md':
         state['previews']['b'*32].update(kind='text', text='# Reading notes\n\nFirst sentence.\n\nSecond sentence.',
@@ -301,7 +304,7 @@ def test_selected_document(kind,width,remote):
         js("""(()=>{const el=document.querySelector('.pdf-text-span,.conversation-preview-markdown p').firstChild;
           getSelection().setBaseAndExtent(el,1,el,6);window.expected=getSelection().toString().trim()})()""")
         wait("!!document.querySelector('.read-selection')")
-        if kind=='pdf' or width==360:
+        if kind in ('pdf','docx','pptx') or width==360:
             wait("""(()=>{const b=document.querySelector('.read-selection').getBoundingClientRect();
                 return [...document.querySelectorAll('.doc-comment-trigger:not([hidden])')].some(el=>{
                   const r=el.getBoundingClientRect();return Math.abs(r.top-b.top)<2&&Math.abs(b.left-r.right)<=6
@@ -375,7 +378,8 @@ def test_selected_document(kind,width,remote):
 
 
 @pytest.mark.parametrize('kind', ['pdf','docx','pptx'])
-def test_pdf_saved_words(kind, monkeypatch):
+@pytest.mark.parametrize('status', [400, 410])
+def test_pdf_saved_words(kind, status, monkeypatch):
     import test_mobile_pdf_viewer_browser as reader
     from test_mobile_pdf_viewer_browser import make_text_pdf
     bridge = os.getenv('ORRERY_GRAPH_EFFECTS_BRIDGE_ROOT')
@@ -395,9 +399,11 @@ def test_pdf_saved_words(kind, monkeypatch):
           document.querySelector('.pdf-page[data-page="2"] .pdf-text-span')""")
         before=js("placePdf()")
         media['a'*32]['data']=make_text_pdf(pages,title_prefix='Amount 45')
+        media['preview']['media_ref']='c'*32
+        js(f'window.headStatus={status}')
         js("""(()=>{const prior=window.fetch;
           window.fetch=(url,opts)=>opts?.method==='HEAD'&&String(url).includes('document-media')?
-           Promise.resolve(new Response(null,{status:400})):prior(url,opts);
+           Promise.resolve(new Response(null,{status:headStatus})):prior(url,opts);
           document.querySelector('.conversation-preview').look?.();
         })()""")
         wait("""[...CSS.highlights.get('pdf-changed')||[]].some(r=>r.toString()==='45' &&
@@ -410,6 +416,23 @@ def test_pdf_saved_words(kind, monkeypatch):
           [...CSS.highlights.get('pdf-changed')].every(r=>r.toString()==='45')""")
         tap(client,js,'.pdf-viewer-scroll')
         wait("!CSS.highlights.has('pdf-changed')")
+
+
+@pytest.mark.parametrize('failure', ['different-path','missing-media'])
+def test_pdf_expired_keeps_original(failure):
+    media={}
+    with document('docx', (412,915), False, media=media) as (_,js,wait):
+        if failure=='different-path':
+            media['preview']['document_path']='/other/report.docx'
+        else:
+            media['preview']['media_ref']='e'*32
+        js("""(()=>{const prior=window.fetch;
+          window.originalPage=document.querySelector('.pdf-viewer');
+          window.fetch=(url,opts)=>opts?.method==='HEAD'?Promise.resolve(new Response(null,{status:410})):prior(url,opts);
+          document.querySelector('.conversation-preview').look();
+        })()""")
+        wait("document.querySelector('.conversation-preview-status').textContent.includes('Could not refresh')")
+        assert js("originalPage.isConnected && readPaths.filter(p=>p.includes('conversation/preview?')).length===2")
 
 
 def test_late_comment_badge_keeps_read_button_under_finger(monkeypatch):
