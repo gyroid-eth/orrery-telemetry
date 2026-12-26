@@ -39,7 +39,7 @@ export function phone({page=40,poll=5000,steps=false,scientists,voices,name='Atl
  const refresh=async()=>{
   if(online&&history&&!page_.document.hidden){
    const at=now,start=Math.max(0,record.length-page);
-   reader.latestPage=await reader.joinedPage({events:record.slice(start),older:start||null});historyAt=at;
+   reader.latestPage=await reader.joinedPage({events:record.slice(start),older:start||null},()=>true);historyAt=at;
   }
   setTimeout(refresh,poll);
  };
@@ -114,10 +114,12 @@ export function phone({page=40,poll=5000,steps=false,scientists,voices,name='Atl
   track={muted,getSettings:()=>({echoCancellation:true}),stop(){if(live)microphones--;live=false}};
   return {getTracks:()=>[track],getAudioTracks:()=>[track]};
  };
- const listeners={},on=(name,f)=>(listeners[name]??=[]).push(f),fire=name=>{for(const f of listeners[name]||[])f({type:name})};
+ const listeners={},on=(name,f)=>(listeners[name]??=[]).push(f);
+ const dispatchEvent=event=>{for(const f of listeners[event.type]||[])f(event);return !event.defaultPrevented};
+ const fire=name=>dispatchEvent(new Event(name));
  const saved=new Map(language?[['orrery.mobile.voice-language',language]]:[]);
  const page_={localStorage:{getItem:key=>saved.get(key)??null,setItem:(key,value)=>saved.set(key,value)},
-  document:{hidden:false,createElement:()=>new Element(),addEventListener:on},
+  Event,document:{hidden:false,createElement:()=>new Element(),addEventListener:on,dispatchEvent},
   navigator:{userAgent,vibrate(){buzzes++},mediaDevices:{getUserMedia:async()=>open(),addEventListener:on,
    enumerateDevices:async()=>devices.map(label=>({kind:'audioinput',label})),
    removeEventListener(name,f){listeners[name]=listeners[name]?.filter(x=>x!==f)}},
@@ -184,6 +186,11 @@ export function phone({page=40,poll=5000,steps=false,scientists,voices,name='Atl
  return {
   mic,tones,look(){ui.check()},leave(){ui.close('Recipient changed','reader')},get buzzes(){return buzzes},set asking(v){asking=v},set devices(v){devices=v},set denied(v){denied=v},set muted(v){muted=v},get opened(){return opened},
   pass,agent,log,order,volumes,heard,started,spoke,sent,record,sound,write,commands,
+  startReading(){
+   page_.readerPlayback=new AbortController();
+   vm.runInContext(conversation.slice(conversation.indexOf('const playbackHost='),conversation.indexOf('function stopReading(')),page_);
+   return page_.readerPlayback.signal;
+  },
   get screen(){return texts(dock)},
   has:title=>!!(find(dock,title)||find(row,title)),
   tell:value=>listen(JSON.stringify({generation:capture.generation,...value})),
@@ -486,7 +493,10 @@ const cases={
   p.tell({hearing:null});await p.pass(20000);assert.deepEqual(p.heard,['Checking now.','It is done.']);
  },
  async single(){
-  const p=phone();await p.open();p.agent.plan([[2400,'say','It is done.']]);
+  const p=phone(),reading=p.startReading();
+  assert.equal(reading.aborted,false);
+  await p.open();assert.equal(reading.aborted,true);
+  p.agent.plan([[2400,'say','It is done.']]);
   await p.talk('How is it?');await p.pass(30000);assert.deepEqual(p.heard,['It is done.']);assert.equal(p.play,null);
  },
  // The two replies of the report: 3 s apart, so both can be on one page.

@@ -233,6 +233,7 @@
       const displayed = revision;
       const {action, value, effect} = change;
       const target = subject;
+      const owner = target.settingsOwner?.();
       const payload = {action, ticket:catalog.ticket};
       if (value !== undefined) payload.value = value;
       if (action === 'exit' && catalog.exit_after_turn) Object.assign(payload, {after_turn:true}, again() && {stop_now:again()});
@@ -256,7 +257,7 @@
           restarted:'The conversation resumed with the new permissions.',
           resumed:'The conversation resumed with the new permissions.'}[reply.result];
         notice(title, [message, reply.warning].filter(Boolean).join(' '), {label:'Done', run:() => close()});
-        if (reply.result !== 'booked') target.refresh?.(effect);
+        if (reply.result !== 'booked') target.refresh?.(effect, change, owner);
       } else {
         notice(reply.stopped ? 'Session stopped' : offered ? 'Waiting for your answer' : 'Action could not be confirmed',
           offered ? 'Exit again to decline it and close.' : reply.error, {label:'Refresh controls', run:load});

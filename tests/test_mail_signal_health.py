@@ -722,6 +722,7 @@ def test_two_unconfirmed_notifications_for_one_recipient_notify_once(tmp_path, m
         'FixtureChild:7': (7, 90, 'prior_delivery_unconfirmed'),
         'FixtureChild:8': (8, 30, 'prior_delivery_unconfirmed'),
     })
+    monkeypatch.setattr(server.time, 'time', lambda: now)
     server._scan_stuck_mail_drafts()
     server._scan_stuck_mail_drafts()
     assert len(alerts) == 1

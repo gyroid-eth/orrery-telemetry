@@ -357,7 +357,8 @@ def roster_request(fixture, monkeypatch):
         if cross_site:
             headers["Sec-Fetch-Site"] = "cross-site"
         replies = []
-        request = SimpleNamespace(path=path, headers=headers, _send=lambda *reply: replies.append(reply),
+        request = SimpleNamespace(path=path, headers=headers, client_address=("127.0.0.1", 12345),
+                                  _send=lambda *reply: replies.append(reply),
                                   _display_answer=lambda _cache, _key, _compute, *, project: project())
         server.Handler.do_GET(request)
         status, body, _ = replies[0]

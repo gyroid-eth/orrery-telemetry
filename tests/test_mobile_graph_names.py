@@ -40,6 +40,57 @@ def test_overview_keeps_the_focus_name_below_the_75_percent_boundary(phone,scope
     assert js("getComputedStyle(testNetwork.elements.node.get('Agent0').lbl.querySelector('text:not([class])')).fontSize")=='10px'
 
 
+@pytest.mark.parametrize('pinch',[False,True])
+def test_moving_graph_paints_the_working_rings_inline_then_releases_them(phone,pinch):
+    client,js,wait,state=phone
+    client.call('Emulation.setTouchEmulationEnabled',enabled=True,maxTouchPoints=5)
+    named_graph(js,wait,state)
+    x,y=js("""(()=>{
+      const n=testNetwork,box=n.svg.getBoundingClientRect();
+      n.view={vx:0,vy:0,k:1};n.applyView();
+      window.ring=n.svg.querySelector('.act-work .motion-ring');
+      window.spin=ring.getAnimations().find(a=>a.animationName==='motion-spin');
+      window.inlineRing=()=>getComputedStyle(ring).willChange==='contents';
+      return [box.x+box.width/2,box.y+box.height*.65];
+    })()""")
+    wait("!inlineRing()")  # Let the fixture's zoom settle before the gesture.
+    assert js("!!spin")
+    for phase,d in [('Start',35),('Move',60),('Move',75)]:
+        points=[dict(x=x-d,y=y,id=1)]
+        if pinch:
+            points.append(dict(x=x+d,y=y,id=2))
+        client.call('Input.dispatchTouchEvent',type='touch'+phase,touchPoints=points)
+    wait('inlineRing()')
+    assert js("ring.getAnimations().includes(spin)&&spin.playState==='running'")
+    assert js("testNetwork.view.k>1" if pinch else "testNetwork.view.vx>0")
+    client.call('Input.dispatchTouchEvent',type='touchCancel' if pinch else 'touchEnd',touchPoints=[])
+    wait('!inlineRing()')
+    assert js("ring.getAnimations().includes(spin)&&spin.playState==='running'")
+
+
+def test_touch_highlights_edges_and_portraits_without_fading(phone):
+    client,js,wait,state=phone
+    client.call('Emulation.setTouchEmulationEnabled',enabled=True,maxTouchPoints=2)
+    named_graph(js,wait,state)
+    point=js("""(()=>{
+      const n=testNetwork,g=n.map.get('Agent0'),{w,h}=n.dimensions();
+      OrreryNetworkCore.paint(n.map,n.elements,n.params.NSIZE);
+      n.view={vx:g.x-w/2,vy:g.y-h/2,k:1};n.applyView();
+      const m=n.elements.node.get('Agent0').grp.getScreenCTM();
+      return {x:m.e,y:m.f,id:1};
+    })()""")
+    client.call('Input.dispatchTouchEvent',type='touchStart',touchPoints=[point])
+    try:
+        wait("testNetwork.highlighted==='Agent0'")
+        for selector in ['.edge.hl','.node.hl circle','.node.hl .portrait-shade','.node-labels-layer .node text']:
+            assert js(f"""(()=>{{
+              const els=[...document.querySelectorAll('#gsvg {selector}')];
+              return els.length>0&&els.every(el=>getComputedStyle(el).transitionDuration==='0s');
+            }})()"""),selector
+    finally:
+        client.call('Input.dispatchTouchEvent',type='touchCancel',touchPoints=[])
+
+
 def test_overview_retains_the_selected_peer_name(phone):
     _,js,wait,state=phone
     named_graph(js,wait,state,'focus')
@@ -68,6 +119,30 @@ def test_large_all_view_uses_the_same_mobile_zoom_boundary(phone):
     assert js("[...document.querySelectorAll('#gsvg>.node>.annot-lab')].filter(n=>getComputedStyle(n).display!=='none').length")==301
     js('testNetwork.view.k=.749;testNetwork.applyView()')
     assert js("[...document.querySelectorAll('#gsvg .node-labels-layer .node>text:not([class]),#gsvg>.node>.annot-lab,#gsvg>.node>.annot-pill')].every(n=>getComputedStyle(n).display==='none')")
+
+
+def test_role_pills_measure_each_final_label_once_without_replacing_text_nodes(phone):
+    _,js,wait,state=phone
+    graph(js,wait,state,42)
+    assert js("""(()=>{
+      const n=testNetwork,d=structuredClone(n.snapshot);
+      d.agents.forEach((a,i)=>a.role=i+' 日本語と英語の長い役割を確認する Test');
+      n.update(d);n.pause();n.view.k=1;n.applyView();
+      const labels=[...n.svg.querySelectorAll('.annot-lab')];
+      let reads=0;
+      const nodes=labels.map(label=>{
+        const measure=label.getBBox.bind(label);
+        label.getBBox=()=>{reads++;return measure()};
+        return label.firstChild;
+      });
+      n.fitRolePills();
+      n.fitRolePills();
+      return labels.length===42&&reads===42&&labels.every((label,i)=>{
+        const rect=label.previousElementSibling,box=label.getBBox();
+        return label.firstChild===nodes[i]&&label.textContent.endsWith('…')&&
+          +rect.getAttribute('width')===box.width+10&&+rect.getAttribute('x')===box.x-5;
+      });
+    })()""")
 
 
 def test_role_pills_fit_after_zoom_and_fonts_load(phone):

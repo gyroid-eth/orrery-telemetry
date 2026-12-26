@@ -17,6 +17,7 @@
 <link rel="icon" type="image/svg+xml" href="/assets/orbit.svg">
 <link rel="stylesheet" href="/network.css">
 <link rel="stylesheet" href="/network_graph.css">
+<link rel="stylesheet" href="/conversation_find.css">
 <link rel="stylesheet" href="/mobile.css">
 <link rel="stylesheet" href="/mobile-session-controls.css">
 <link rel="stylesheet" href="/reader_reply_motion.css">
@@ -37,6 +38,8 @@
 <script defer src="/reader_reply_motion.js"></script>
 <script defer src="/model-load.js"></script>
 <script defer src="/conversation_steps.js"></script>
+<script defer src="/conversation_find.js"></script>
+<script defer src="/conversation_visual.js"></script>
 <script defer src="/conversation.js"></script>
 <script defer src="/push.js"></script>
 <script defer src="/reader_send_motion.js"></script>
@@ -79,9 +82,19 @@
   <symbol id="icon-recipient" viewBox="0 0 24 24"><path d="M6 4v7a4 4 0 0 0 4 4h9m-4-4 4 4-4 4"/></symbol>
   <symbol id="icon-forward" viewBox="0 0 24 24"><path d="M5 12h14m-5-5 5 5-5 5"/></symbol>
   <symbol id="icon-attachment" viewBox="0 0 24 24"><path d="m9 13.8 6.3-6.3a2.1 2.1 0 0 1 3 3l-8 8a4 4 0 1 1-5.7-5.7l8.2-8.2a2.8 2.8 0 0 1 4 0"/></symbol>
+  <symbol id="icon-mic" viewBox="0 0 24 24"><path d="M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0ZM5 10v2a7 7 0 0 0 14 0v-2M12 19v3"/></symbol>
+  <symbol id="icon-pencil" viewBox="0 0 24 24"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/><path d="m15 5 4 4"/></symbol>
   <symbol id="icon-photo" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><circle cx="9" cy="9" r="1.3"/><path d="m4 17 4.5-4 3 2.5 4-4.5 5 5"/></symbol>
   <symbol id="icon-file" viewBox="0 0 24 24"><path d="M7 3.5h6.5l4 4V19a1.5 1.5 0 0 1-1.5 1.5H7A1.5 1.5 0 0 1 5.5 19V5A1.5 1.5 0 0 1 7 3.5Z M13 4v4h4 M9 12h5m-5 4h5"/></symbol>
   <symbol id="icon-plus" viewBox="0 0 24 24"><path d="M5 12h14m-7-7v14"/></symbol>
+  <symbol id="icon-download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></symbol>
+  <symbol id="icon-comments" viewBox="0 0 24 24"><path d="M4 4h16v13H9l-5 4zM8 9h8m-8 4h5"/></symbol>
+  <symbol id="icon-reply" viewBox="0 0 24 24"><path d="M10 5 4 11l6 6M4 11h9q7 0 7 8"/></symbol>
+  <symbol id="icon-trash" viewBox="0 0 24 24"><path d="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15m-8 4v7m4-7v7"/></symbol>
+  <symbol id="icon-check" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></symbol>
+  <symbol id="icon-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+  <symbol id="icon-pin" viewBox="0 0 24 24"><path d="M8 4h8l-1 7 3 4H6l3-4zM12 15v6"/></symbol>
+  <symbol id="icon-model-host" viewBox="0 0 24 24"><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9z"/></symbol>
   <symbol id="icon-close" viewBox="0 0 24 24"><path d="m6 6 12 12m0-12L6 18"/></symbol>
   <symbol id="icon-chevron" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
   <symbol id="icon-chevron-up" viewBox="0 0 24 24"><path d="m6 15 6-6 6 6"/></symbol>
@@ -101,6 +114,7 @@
   <div class="mobile-brand"><img src="/assets/orbit.svg" width="30" height="30" alt=""><strong>ORRERY</strong></div>
   <span class="sr-only" role="status">View only</span>
   <div class="mobile-header-actions">
+    <button id="model-open" class="icon-button" type="button" title="Machine resources" aria-label="Machine resources" aria-controls="model-sheet" aria-haspopup="dialog" hidden><svg class="mobile-icon" aria-hidden="true"><use href="#icon-model-host"/></svg></button>
     <button id="mobile-new-agent" class="icon-button" type="button" title="New agent" aria-label="New agent" aria-haspopup="dialog" hidden><svg class="mobile-icon" aria-hidden="true"><use href="#icon-new-agent"/></svg></button>
     <button id="mobile-theme" class="icon-button" type="button" title="Use light theme" aria-label="Use light theme"><svg class="mobile-icon" aria-hidden="true"><use href="#icon-sun"/></svg></button>
   </div>
@@ -191,6 +205,15 @@
   </aside>
   <p id="snapshot-note" class="sr-only">Graph arcs show agent context remaining.</p>
 </main>
+<dialog id="model-sheet" aria-labelledby="model-title">
+  <div class="usage-sheet-head">
+    <h2 id="model-title">Machine resources</h2>
+    <button id="model-close" class="icon-button" type="button" title="Close machine resources" aria-label="Close machine resources"><svg class="mobile-icon" aria-hidden="true"><use href="#icon-close"/></svg></button>
+  </div>
+  <div id="model-list"></div>
+  <p class="model-note">Agents on other computers and external users may be hidden.</p>
+</dialog>
+<div id="model-result" popover="manual" role="status"></div>
 <dialog id="usage-sheet" aria-labelledby="usage-title">
   <div class="usage-sheet-head">
     <h2 id="usage-title" tabindex="-1" autofocus>Provider usage</h2>
@@ -229,7 +252,11 @@
   </header>
   <p id="spawn-notice" role="status" hidden></p>
   <form id="spawn-editor" class="spawn-body" hidden>
-    <textarea id="spawn-task" rows="4" maxlength="4000" aria-label="Agent task" placeholder="What should this agent do?"></textarea>
+    <div class="spawn-input">
+      <textarea id="spawn-task" rows="4" maxlength="4000" aria-label="Agent task" placeholder="What should this agent do?"></textarea>
+      <button class="icon-button" id="spawn-mic" type="button" title="Dictate task" aria-label="Dictate task" aria-pressed="false"><svg class="mobile-icon" aria-hidden="true"><use href="#icon-mic"/></svg></button>
+    </div>
+    <div id="spawn-voice-warning" role="alert" hidden></div>
     <div id="spawn-machines" class="spawn-machines" role="radiogroup" aria-label="Machine" hidden></div>
     <div class="spawn-folder-area">
       <div class="spawn-context">

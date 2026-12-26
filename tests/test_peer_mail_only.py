@@ -22,14 +22,16 @@ from test_peer_mail_pair import _free_port, _join, _pair, nodes  # noqa: F401
 # Every path a joined computer can reach past Mail. A new one fails here until
 # someone decides what a Mail only computer gets from it.
 REFUSED_GET = {
+    "/api/model-inventory",
     "/api/machine-resources", "/api/edge-messages", "/view/history", "/view/mail", "/view/stickers",
     "/view/message", "/view/conversation", "/view/conversation/preview", "/view/conversation/diff",
     "/view/conversation/detail", "/view/conversation/document-media", "/view/terminal", "/view/portrait",
     "/reader-pane", "/view/spawn", "/view/spawn/dirs", "/view/spawn/dir-search", "/view/spawn/status",
 }
 REFUSED_POST = {
-    "/api/agent-role", "/api/machine-resources/browsers/close", "/view/conversation/document",
-    "/view/conversation/path", "/view/terminal/targets", "/view/terminal/preview", "/view/terminal/prepare",
+    "/api/agent-role", "/api/machine-resources/browsers/close", "/api/model-control", "/view/conversation/document",
+    "/view/conversation/image-region",
+    "/view/conversation/path", "/view/conversation/find", "/view/find", "/view/terminal/targets", "/view/terminal/preview", "/view/terminal/prepare",
     "/view/terminal/commit", "/view/terminal/cancel", "/view/terminal/status", "/view/terminal/image",
     "/view/terminal/file", "/view/terminal/keys", "/view/terminal/interrupt", "/view/terminal/steer",
     "/view/terminal/queue", "/view/terminal/approve", "/view/terminal/answer", "/view/terminal/escape",
@@ -45,6 +47,11 @@ PRIVATE_ROW = {
 
 
 def test_every_relay_path_has_a_decided_level():
+    from dashboard import mobile_relay
+    assert mobile_relay.PEER_RELAY_ALLOWED_GET_PATHS <= REFUSED_GET
+    assert mobile_relay.PEER_RELAY_ALLOWED_POST_PATHS <= REFUSED_POST
+    assert "/api/model-control" in mobile_relay.PEER_RELAY_ALLOWED_POST_PATHS
+    assert "/api/model-inventory" in mobile_relay.PEER_RELAY_ALLOWED_GET_PATHS
     assert peer_mail.RELAY_ALLOWED_GET_PATHS == REFUSED_GET
     assert peer_mail.RELAY_ALLOWED_POST_PATHS == REFUSED_POST
     assert set(voice_relay.PATHS) == REFUSED_VOICE

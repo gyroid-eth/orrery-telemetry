@@ -94,6 +94,57 @@ def test_preview_calls_the_fixed_cockpit_route_for_a_mobile_rendition():
                       'truncated': False, 'notice': 'Current file · may differ from the recorded edit'}
 
 
+def test_html_preview_only_forwards_the_bound_ref_and_optional_image():
+    calls = []
+    def post(payload):
+        calls.append(payload)
+        if 'image' in payload:
+            return 200, dict(ok=True, png='AAAA')
+        return 200, dict(ok=True, kind='html', mime='text/html', text='<h1>Title</h1>',
+                         document_path='/tmp/deck.html', editable=['Title'], version='hidden')
+    with cockpit(lambda _: (200, dict(ok=True, events=[event(1, references=[
+            dict(id=COCKPIT_REF, label='deck.html', kind='file', format='html')])]))) as port:
+        Cockpit.post_reply = staticmethod(post)
+        with serving(reader(client=history.HistoryClient(port))) as relay:
+            ref = chip_ref(json.loads(get(relay, '/view/conversation?name=Vega')[1]))
+            url = '/view/conversation/preview?name=Vega&ref=' + ref + '&html=1'
+            assert get(relay, url, headers={'Host': OWNER['Host']})[0] == 403
+            assert get(relay, url.replace('Vega', 'Atlas'))[0] == 410
+            for extra in ('&edit=x', '&path=/tmp/a', '&thumbnail=1', '&image=a&image=b'):
+                assert get(relay, url + extra)[0] == 400
+            assert json.loads(get(relay, url)[1]) == dict(
+                ok=True, kind='html', text='<h1>Title</h1>', document_path='/tmp/deck.html')
+            image = 'p/図 1.png'
+            assert json.loads(get(relay, url + '&image=' + image.encode().hex())[1]) == dict(ok=True, png='AAAA')
+            assert calls == [{'ref': COCKPIT_REF}, {'ref': COCKPIT_REF, 'image': image}]
+            assert get(relay, '/view/conversation/html-host')[0] == 200
+
+
+def test_html_legacy_requires_the_missing_route_and_a_valid_read_grant(monkeypatch):
+    def missing(self):
+        self.send_response(404)
+        self.send_header('Content-Type', 'text/plain; charset=utf-8')
+        self.end_headers()
+        self.wfile.write(b'404: Not Found')
+
+    answer = dict(ok=True, kind='html', mime='text/html', text='<p>Deck</p>')
+    with cockpit(lambda query: (200 if answer['ok'] else 400, answer)) as port:
+        api = history.HistoryClient(port)
+        ref = api._issue_ref('Vega', COCKPIT_REF)
+        # A JSON 404 from a handler is not the missing aiohttp route.
+        with pytest.raises(history.HistoryUnavailable, match='history_unavailable'):
+            api.html_document('Vega', ref)
+        monkeypatch.setattr(Cockpit, 'do_POST', missing)
+        assert api.html_document('Vega', ref)['error'] == 'html_update_required'
+        assert api.preview('Vega', ref, html=True) == b'<p>Deck</p>'
+        answer = dict(ok=False, error='reference_expired')
+        with pytest.raises(LookupError):
+            api.html_document('Vega', ref)
+        answer = dict(ok=False, error='preview_too_large')
+        with pytest.raises(history.HistoryUnavailable, match='preview_too_large'):
+            api.html_document('Vega', ref)
+
+
 def test_html_navigation_is_full_length_sandboxed_and_owner_authenticated():
     import http.client
 
@@ -474,7 +525,7 @@ def test_phone_shows_a_text_preview_as_text_and_closes_it():
       assert.ok(!p.all().some(e=>['IMG','SCRIPT'].includes(e.tagName)));
       assert.ok(p.textContent.includes('Showing the start of the file'));
       assert.ok(p.textContent.includes('may differ'));
-      p.all().find(e=>e.tagName==='BUTTON'&&e.textContent==='Close').onclick();
+      p.all().find(e=>e.tagName==='BUTTON'&&e.title==='Close').onclick();
       assert.equal(panel(root),undefined);
       C.unmount();
     ''')
@@ -623,7 +674,7 @@ def test_phone_ignores_a_preview_that_answers_after_close():
       reply=url=>url.startsWith('/view/conversation/preview?')?new Promise(r=>release=r):Promise.resolve(withFile([{label:'chart.png',kind:'image',ref:REF}]));
       const root=C.mount('Vega');body.append(root);await settle();
       chip(root).onclick();await settle();
-      panel(root).all().find(e=>e.tagName==='BUTTON'&&e.textContent==='Close').onclick();
+      panel(root).all().find(e=>e.tagName==='BUTTON'&&e.title==='Close').onclick();
       release({body:{ok:true,kind:'image',label:'chart.png',data:PNG64,width:3,height:2,notice:'n'}});await settle();
       assert.equal(panel(root),undefined);assert.ok(!root.all().some(e=>e.tagName==='IMG'));
       C.unmount();
@@ -772,7 +823,7 @@ def test_phone_builds_nothing_from_a_preview_that_answers_after_close():
       reply=url=>url.startsWith('/view/conversation/preview?')?new Promise(r=>release=r):Promise.resolve(withFile([{label:'chart.png',kind:'image',ref:REF}]));
       const root=C.mount('Vega');body.append(root);await settle();
       chip(root).onclick();await settle();
-      panel(root).all().find(e=>e.tagName==='BUTTON'&&e.textContent==='Close').onclick();
+      panel(root).all().find(e=>e.tagName==='BUTTON'&&e.title==='Close').onclick();
       const before=made.length;
       release({body:{ok:true,kind:'image',label:'chart.png',data:PNG64,width:3,height:2,notice:'n'}});await settle();
       assert.equal(made.length,before,'no element is built for a closed preview');
@@ -781,18 +832,21 @@ def test_phone_builds_nothing_from_a_preview_that_answers_after_close():
     ''')
 
 
-def test_a_slow_poll_leaves_an_open_preview_and_a_slow_preview_says_tap_again():
+def test_a_slow_poll_keeps_the_preview_and_a_slow_reopen_uses_the_offline_copy():
     phone(r'''
-      let slowPoll=false,slowPreview=false;
+      let slowPoll=false,slowPreview=true;
       reply=async url=>url.startsWith('/view/conversation/preview?')
         ?(slowPreview?{status:503,body:{ok:false,error:'history_slow'}}:{body:{ok:true,kind:'text',label:'notes.md',text:'kept text',truncated:false,notice:'n'}})
         :slowPoll?{status:503,body:{ok:false,error:'history_slow',reason_code:''}}:withFile([{label:'notes.md',kind:'file',ref:REF}]);
       const root=C.mount('Vega');body.append(root);await settle();
       await chip(root).onclick();await settle();
+      assert.ok(panel(root).textContent.includes('Tap the file again'),panel(root).textContent);
+      slowPreview=false;await chip(root).onclick();await settle();
       slowPoll=true;await tick();
       assert.ok(panel(root)&&panel(root).textContent.includes('kept text'),'a slow poll is only a delay');
       slowPreview=true;await chip(root).onclick();await settle();
-      assert.ok(panel(root).textContent.includes('Tap the file again'),panel(root).textContent);
+      assert.ok(panel(root).textContent.includes('kept text'));
+      assert.ok(panel(root).all().some(e=>e.title==='Offline copy'));
       C.unmount();
     ''')
 
@@ -805,8 +859,8 @@ def save_phone(body):
       context.Blob=Blob;context.atob=atob;
       context.URL={createObjectURL(b){made.push(b);return 'blob:saved-'+made.length;},revokeObjectURL(u){revoked.push(u);}};
       El.prototype.click=function(){clicks.push({download:this.download,href:this.href,attached:this.isConnected,tag:this.tagName});};
-      const save=root=>panel(root)?.all().find(e=>e.tagName==='BUTTON'&&e.textContent==='Save');
-      const close=root=>panel(root).all().find(e=>e.tagName==='BUTTON'&&e.textContent==='Close');
+      const save=root=>panel(root)?.all().find(e=>e.tagName==='BUTTON'&&e.title==='Download file');
+      const close=root=>panel(root).all().find(e=>e.tagName==='BUTTON'&&e.title==='Close');
       ''' + body)
 
 

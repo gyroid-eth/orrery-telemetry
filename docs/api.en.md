@@ -48,8 +48,10 @@ with HTTP 400. A media-type mismatch is HTTP 415, a cross-origin POST is HTTP 40
 | GET | `/api/machine-resources` | none | [Machine resources and browsers](#machine-resources) |
 | POST | `/api/machine-resources/browsers/close` | `{id}` | Request local automation browser termination (`machine_resources: true`) |
 | GET | `/api/peer-snapshot` | none | Peer machines, agents, messages, and `parent_party` (API 73) |
+| GET | `/api/peer-waiting` | none | `{version, machines}`: a short answer for phone notifications with only the state of agents on other computers. A computer out of reach has `fresh: false` and no agent rows |
 | GET / POST | `/api/computer-use` | Operator capability | [Launch permission](#computer-use-api) |
-| GET | `/api/agents/<name>/history-binding` | none | `{ok, agent}` (one agent's conversation-record binding, API 36) |
+| GET | `/api/agents/<name>/history-binding` | none | `{ok, agent}` (one agent's conversation-record binding, API 36). With a `record` returned by `/api/find` as `<name>`, the binding of an ended conversation |
+| POST | `/api/find` | `{words, next?}` | `{ok, hits, next, back, unnamed, unread}` (searches this computer's recorded conversations. Loopback only. Stops after about 4 seconds; continue with `next`) |
 | POST | `/api/switch` | JSON | continues an agent under the same name on another provider |
 | GET | `/api/graph` | `days`, `all`, `reader`, `similarity`, `similar_to` | `{nodes, edges, spawn, timestamp_diagnostics, degraded, ts}` |
 | GET | `/api/history` | `session`, `limit` | transcript events |
@@ -72,6 +74,8 @@ with HTTP 400. A media-type mismatch is HTTP 415, a cross-origin POST is HTTP 40
 | POST | `/api/peer-relay/<machine>/api/agent-role` | `{name, role}` | save or clear a peer agent's role (API 73) |
 | GET | `/api/peer-relay/<machine>/api/machine-resources` | none | read peer pressure and automation browsers (`machine_resources: true`) |
 | POST | `/api/peer-relay/<machine>/api/machine-resources/browsers/close` | `{id}` | request peer automation browser termination (`machine_resources: true`) |
+| GET | `/api/peer-relay/<machine>/api/model-inventory` | none | read peer local model inventory and usage (when `ORRERY_MODEL_COMMAND` is set, direct HTTP detection is disabled and cannot be mixed) |
+| POST | `/api/peer-relay/<machine>/api/model-control` | `{token}` | request peer local model load or unload (512-byte limit) |
 | POST | `/api/spawn` | spawn payload | child launch result |
 
 ## Machine resources

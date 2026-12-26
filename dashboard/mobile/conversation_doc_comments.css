@@ -1,0 +1,116 @@
+/* Bottom-docked inline document/PDF/image comment UI — inherits Reader tokens & fonts. */
+.mobile .doc-comment-badge{position:relative}
+.doc-comment-badge span{position:absolute;right:0;top:0;padding:1px 4px;border-radius:9px;background:var(--amber);color:var(--bg);font:600 11px/1.2 var(--mono)}
+.mobile .doc-comment-trigger{position:fixed;z-index:10;background:var(--panel);color:var(--amber);box-shadow:0 2px 8px var(--hair)}
+.mobile .doc-comment-trigger[hidden],.doc-comment-popover[hidden]{display:none}
+.doc-region-layer{position:absolute;inset:0;pointer-events:none;z-index:4}
+.doc-region-layer.is-active{pointer-events:auto;touch-action:none;cursor:crosshair}
+.doc-comment-marks{position:absolute;inset:0;pointer-events:none;z-index:6}
+.conversation-preview-markdown:has(> .doc-comment-marks){padding-right:48px}
+.doc-comment-hl{position:absolute;background:color-mix(in srgb,var(--amber) 28%,transparent);border-radius:2px;pointer-events:none}
+.mobile .doc-comment-num{
+  background:var(--amber);color:var(--bg);font:600 11px/22px var(--mono);text-align:center;min-width:22px;height:22px;padding:0 6px;
+}
+/* Keep every visible number above neighboring hit areas in the marks layer.
+   A transform on the button would isolate the number in a stacking context. */
+.mobile .doc-comment-tag{position:absolute;pointer-events:auto;margin-top:-22px}
+.mobile .doc-comment-box .doc-comment-tag{margin:-33px 0 0 -11px}
+.mobile .doc-comment-tag .doc-comment-num{position:relative;z-index:1;padding:0}
+.mobile .doc-comment-num{border-radius:999px;flex:none}
+.doc-comment-box{position:absolute;border:2px solid var(--amber);background:rgba(242,182,90,.16);border-radius:3px;pointer-events:auto}
+.doc-comment-box.is-draft{border-style:dashed;background:rgba(242,182,90,.22);pointer-events:none}
+.doc-comment-popover,.doc-comment-sheet{
+  background:var(--panel);color:var(--ink);border:1px solid var(--hair);
+  box-shadow:0 10px 28px rgba(0,0,0,.48);font:14px/1.45 var(--reader-sans,system-ui,sans-serif);
+}
+.doc-comment-popover{
+  position:fixed;z-index:30;box-sizing:border-box;
+  left:max(12px,env(safe-area-inset-left));right:max(12px,env(safe-area-inset-right));
+  bottom:calc(12px + env(safe-area-inset-bottom) + var(--doc-kb-offset,0px));
+  max-width:640px;margin:0 auto;padding:8px 10px;border-radius:22px;
+}
+.doc-comment-pop-meta,.doc-comment-card-top,.doc-comment-pop-bar,.doc-comment-sheet-actions{display:flex;align-items:center;gap:4px}
+.doc-comment-pop-meta{margin-bottom:2px;font:500 11px/1.3 var(--mono);color:var(--ink-dim)}
+.doc-comment-pop-title,.doc-comment-meta{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.doc-comment-voice-pill{
+  display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:999px;
+  background:color-mix(in srgb,var(--amber) 18%,var(--bg));border:1px solid color-mix(in srgb,var(--amber) 55%,transparent);
+  color:var(--amber);font:600 11px/1.3 var(--reader-sans,system-ui,sans-serif);
+}
+.doc-comment-voice-dot{width:7px;height:7px;border-radius:50%;background:var(--alert,#ff6a5d)}
+.mobile .doc-comment-input,.mobile .doc-comment-edit{
+  display:block;width:100%;border:0;background:transparent;color:var(--ink);
+  font:16px/1.45 var(--reader-sans,system-ui,sans-serif);resize:none;outline:none;
+}
+.mobile .doc-comment-input{height:36px;min-height:36px;max-height:132px;padding:6px 4px}
+.mobile .doc-comment-edit{min-height:44px;padding:7px 9px;border:1px solid var(--hair);border-radius:8px;background:var(--bg);resize:vertical}
+.doc-comment-att-row{display:flex;flex-wrap:wrap;gap:6px;margin:2px 0 6px}
+.doc-comment-att{
+  display:inline-flex;align-items:center;gap:5px;max-width:100%;padding:3px 6px 3px 8px;
+  border:1px solid var(--hair);border-radius:8px;background:var(--panel-2);font-size:11.5px;
+}
+.doc-comment-att-thumb{width:18px;height:18px;object-fit:cover;border-radius:3px;flex:none}
+.doc-comment-pop-bar{gap:4px;border-top:1px solid var(--hair-2,var(--hair));padding-top:6px}
+.doc-comment-spacer{flex:1}
+.mobile .doc-comment-act.is-primary{border-color:var(--amber);background:var(--amber);color:var(--bg)}
+.doc-comment-status{margin:4px 2px 0;font-size:11.5px;color:var(--alert,#ff6a5d)}
+.doc-comment-status:empty{display:none}
+.doc-comment-sheet-backdrop{position:fixed;inset:0;z-index:35;background:rgba(0,0,0,.5);display:flex;flex-direction:column;justify-content:flex-end}
+.doc-comment-sheet{
+  max-height:90vh;max-height:90dvh;display:flex;flex-direction:column;border-width:1px 0 0;
+  border-radius:18px 18px 0 0;padding:10px 14px calc(14px + env(safe-area-inset-bottom));
+}
+.doc-comment-sheet-head{flex:none;display:flex;align-items:center;justify-content:space-between;gap:4px;margin-bottom:8px}
+.doc-comment-sheet-head h3{margin:0;font:500 18px/1.25 var(--serif,Georgia,serif)}
+.doc-comment-sheet-head small{display:block;font:11px/1.3 var(--mono);color:var(--ink-dim);overflow-wrap:anywhere}
+.doc-comment-sheet-list{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:8px;padding-bottom:8px}
+.doc-comment-card{padding:9px 10px;border:1px solid var(--hair);border-radius:10px;background:var(--panel-2);display:flex;flex-direction:column;gap:6px}
+.doc-comment-meta{font:11px/1.3 var(--mono);color:var(--ink-dim)}
+.doc-comment-quote{
+  margin:0;padding-left:8px;border-left:2px solid var(--amber);font-size:12.5px;overflow-wrap:anywhere;
+  display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;
+}
+.doc-comment-sheet-actions{flex:none;gap:4px;margin-top:8px;justify-content:flex-end}
+html[data-color-theme=light] .mobile .doc-comment-num,html[data-color-theme=light] .mobile .doc-comment-act.is-primary{color:var(--panel)}
+html[data-color-theme=light] .mobile .doc-comment-popover,html[data-color-theme=light] .mobile .doc-comment-sheet{border-color:var(--theme-border-control)}
+@media (max-height:520px){.doc-comment-popover{max-height:70vh;max-height:70dvh;overflow:auto}}
+
+.pin-warning{position:absolute;top:52px;left:12px;right:12px;z-index:40;background:var(--panel);padding:8px}
+
+.pin-card{order:10;align-self:flex-end;width:84%;box-sizing:border-box;border:1px dashed color-mix(in srgb,var(--amber) 58%,transparent);border-radius:18px;background:var(--panel);color:var(--ink);padding:9px 12px 12px;min-width:0;font:14px/1.45 var(--reader-sans,system-ui,sans-serif)}
+.pin-head,.pin-line{display:flex;align-items:center;gap:4px}
+.pin-head strong{flex:1;color:var(--amber);font-size:13px}
+.mobile .pin-card button{color:var(--ink);border:0;background:none;padding:0;margin:0;min-width:0}
+.mobile .pin-card .pin-icon{background:transparent;display:grid;place-items:center;width:44px;height:44px;flex:none;border-radius:50%;color:var(--ink-dim)}
+.pin-group{display:grid;grid-template-columns:minmax(0,36%) minmax(0,1fr);align-items:start;gap:10px;margin:6px 0 12px}
+.mobile .pin-card .pin-preview{width:100%;height:auto;position:relative;display:grid;place-items:center;overflow:hidden;min-height:44px;border:1px solid var(--hair);border-radius:9px;overflow-wrap:anywhere;font:12px/1.4 var(--mono)}
+.mobile .pin-preview img{width:100%;height:auto;display:block}
+.pin-box{position:absolute;border:1.5px solid #e69828;background:#f5ae4220}
+.pin-box span{position:absolute;top:-4px;left:50%;transform:translateX(-50%);color:white;text-shadow:0 1px 3px #000,0 0 3px #000;font:bold 11px/1.2 var(--mono)}
+.pin-line{align-items:flex-start}
+.mobile .pin-card .pin-number{display:grid;place-items:center;width:30px;height:36px;min-height:36px;flex:none}
+.mobile .pin-card textarea{display:block;resize:none;box-sizing:border-box;width:100%;min-width:0;background:none;border:1px solid transparent;color:var(--ink);font:500 16px/1.42 var(--reader-sans,system-ui,sans-serif);padding:6px 0;border-radius:6px}
+.mobile .pin-card textarea:focus{outline:none;border-color:var(--amber)}
+.pin-card .pin-body p{overflow-wrap:anywhere;white-space:pre-wrap}
+.mobile .pin-card .pin-check{color:var(--amber);min-height:40px;width:auto}
+.pin-card .doc-comment-att{max-width:100%;overflow-wrap:anywhere}
+
+.pin-group.text-only{display:block}
+.mobile .pin-card .pin-file,.mobile .pin-card .pin-mini{font:12px/1.4 var(--reader-sans);color:var(--ink-dim);display:block;min-height:24px;max-width:100%;text-align:left;width:auto;height:auto;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;border-radius:0}
+.mobile .pin-card .pin-mini{display:none}
+.mobile .pin-card.is-folded .pin-mini{display:flex;gap:6px;align-items:center;min-width:0;flex:1}
+.pin-head strong,.mobile .pin-head .pin-icon{flex:none}
+.pin-head strong{margin-right:auto}
+.pin-head strong small{display:block;font-size:11px;font-weight:500}
+.pin-mini-image{position:relative;width:40px;flex:none}
+.pin-mini-image img{width:100%;border-radius:4px;display:block}
+.pin-mini-image b{position:absolute;top:-4px;left:0;background:var(--amber);color:var(--bg);border-radius:50%;padding:0 4px;font-size:10px}
+@media(max-width:355px){.mobile .pin-card.is-folded .pin-mini{display:none}}
+
+.pin-head [aria-expanded=true] svg{transform:rotate(180deg)}
+.mobile .pin-card .pin-remove{display:none;flex:none;width:34px;height:36px;min-height:36px;color:var(--ink-dim)}
+.mobile .pin-card .pin-line:focus-within .pin-remove{display:grid}
+@media(hover:hover){.mobile .pin-card .pin-line:hover .pin-remove{display:grid}}
+
+.mobile .reader-input-send[data-pins]{position:relative}
+.reader-input-send[data-pins]::after{content:attr(data-pins);position:absolute;top:-5px;right:-4px;min-width:11px;padding:1px 3px;border-radius:10px;background:var(--panel);color:var(--amber);border:1px solid currentColor;font:600 11px/15px var(--reader-sans)}

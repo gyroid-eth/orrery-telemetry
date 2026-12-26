@@ -113,6 +113,27 @@ def test_working_ring_is_visible_with_the_selection_ring(phone, mode):
     ]
 
 
+def test_working_ring_pauses_under_reader_and_stickers(phone):
+    _,js,wait,state=phone
+    graph(js,wait,state)
+    for selector in ['#terminal-sheet','.sticker-deck']:
+        set_decode(js,64)
+        js(f"document.querySelector('{selector}').showModal()")
+        for fresh in [False,True]:
+            if fresh:
+                set_decode(js,act_state='wait')
+                set_decode(js)  # No measured speed yet. Synchronizing must not restart a covered ring.
+            js("""window.rotor=testNetwork.elements.node.get('Agent0').grp.querySelector('.motion-ring');
+                  window.rotation=rotor.getAnimations().find(a=>a.animationName==='motion-spin')""")
+            assert js("rotor instanceof HTMLElement&&rotor.querySelector('circle').getAttribute('pathLength')==='100'")
+            wait("rotation.playState==='paused'&&!rotation.pending")
+            paused=js("rotation.currentTime")
+            js("new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(1))))")
+            assert js("rotation.currentTime")==paused
+        js(f"document.querySelector('{selector}').close()")
+        wait(f"rotation.playState==='running'&&rotation.currentTime>{paused}")
+
+
 def test_working_ring_preserves_phase_when_the_phone_graph_updates(phone):
     client, js, wait, state = phone
     client.call('Emulation.setEmulatedMedia', features=[dict(name='prefers-reduced-motion', value='no-preference')])

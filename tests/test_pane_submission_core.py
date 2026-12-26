@@ -340,6 +340,29 @@ def test_agy_running_matches_spinners_tool_rows_and_footer(above, tail, menu, ex
     assert core.agy_running(above, tail, menu=menu) is expected
 
 
+@pytest.mark.parametrize("count", [1, 2, 3, 4, "wrapped"])
+def test_agy_timers_do_not_hide_a_running_tool(count):
+    if count == "wrapped":
+        timers = ["● [22:02:55] 11h 12m timer", "  running"]
+    else:
+        timers = ["● [12:00:00] 20m timer running", "● [12:01:00] 5s timer running",
+                  "● [22:02:55] 11h 12m timer running", "● [23:59:59] 1h 2m 3s timer running"][:count]
+
+    def running(rows):
+        rule = "─" * (28 if count == "wrapped" else 60)
+        pane = submission["frame"]("/unused/tmux.sock\t100\t%1\t200\t1\t0\t2\t1\tagy",
+                                   [rule, "> ", rule, *rows, rule, "plan"], "%1")
+        assert pane.editor == "agy" and pane.empty
+        return pane.running
+
+    assert not running(timers)
+    for index in range(len(timers) + 1):
+        if index == len(timers) or timers[index].startswith("●"):
+            assert running([*timers[:index], "● [12:00:00] shell running", *timers[index:]])
+    if count == 1:
+        assert running(["● [12:00:00] start timer running"])
+
+
 @pytest.mark.parametrize("row,line,expected", [
     ("• Working (3s • esc to interrupt)", "\x1b[2m(3s • esc to interrupt)\x1b[0m", True),
     ("• Reconnecting... 3/5 (12s • esc to interrupt)", "\x1b[0;2m(12s • esc to interrupt)\x1b[0m", True),

@@ -86,7 +86,7 @@ def test_only_pane_descendants_count(monkeypatch, command, returncode, expected,
 
     monkeypatch.setattr(server.subprocess, 'run', ps)
     assert server._agent_process_alive(10, tree, 'dsh') is expected
-    assert calls == [['ps', '-p', '11', '-o', 'args=']]
+    assert calls == [['ps', '-p', '11', '-ww', '-o', 'args=']]
     assert server.classify('FixtureAgent', 'node', '', True, 'dsh', expected) == (
         'finished' if expected is False else 'agent')
 

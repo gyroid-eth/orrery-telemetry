@@ -40,6 +40,31 @@ def test_tool_name_in_text_or_notification_is_not_an_explicit_display(kind,role)
     assert 'shown' not in result
 
 
+@pytest.mark.parametrize('ext',['pdf','docx','pptx'])
+@pytest.mark.parametrize('provider,phase,status',[
+    ('claude','result','done'), ('dsh','result','done'), ('hermes','result','done'),
+    ('codex','complete','done'), ('antigravity','complete','observed')])
+def test_shown_pdf_without_call_on_page(ext,provider,phase,status):
+    tool='mcp__orrery_mail__show_files'
+    raw=event(1,kind='tool_result' if phase=='result' else 'tool',text='' if phase=='result' else tool,
+              step=dict(id='a'*32,phase=phase,status=status,tool=tool),
+              references=[dict(id=COCKPIT_REF,label='brief.'+ext,kind='file',pdf_pin_key='c'*64)])
+    if phase=='result':
+        del raw['step']['tool']
+    result,=history.project_page(dict(ok=True,provider=provider,events=[raw]),lambda _: 'b'*32)[0]
+    assert result['shown'] and 'pdf_pin_key' not in json.dumps(result)
+    assert result['text']==raw['text'] and result['files'][0]['ref']=='b'*32
+
+
+@pytest.mark.parametrize('status,proof',[('failed',True),('observed',True),('done',False)])
+def test_unconfirmed_or_unrelated_pdf_result_is_not_shown(status,proof):
+    ref=dict(id=COCKPIT_REF,label='file.pdf',kind='file')
+    if proof:
+        ref['pdf_pin_key']='c'*64
+    raw=event(1,kind='tool_result',text='',step=dict(id='a'*32,phase='result',status=status),references=[ref])
+    assert 'shown' not in history.project_event(raw,issue=lambda _: 'b'*32)
+
+
 def test_thumbnail_is_small_plain_png_and_full_preview_stays_full_size():
     from PIL import Image
     original=image(png(640,320),width=640,height=320)

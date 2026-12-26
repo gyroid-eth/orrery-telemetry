@@ -46,7 +46,7 @@ def page(phone):  # noqa: F811
     return js, wait
 
 
-session = pytest.mark.parametrize('phone', [{'session': True}], indirect=True)
+session = pytest.mark.parametrize('phone', [{'session': True, 'block_quota': True}], indirect=True)
 
 
 @session
@@ -731,8 +731,16 @@ def test_the_receipt_of_an_earlier_message_does_not_stay_on_a_switch(phone, page
 
 
 @session
-@pytest.mark.parametrize('up,error', [(False, 'history_changed'), (True, 'history_changed'), (True, 'agent_unavailable'), (True, '')],
-                         ids=['at-the-end', 'reading-further-up', 'reading-while-closed', 'no-error-between'])
+@pytest.mark.parametrize('up,error', [
+    pytest.param(False, 'history_changed', id='at-the-end'),
+    pytest.param(True, 'history_changed', id='reading-further-up'),
+    pytest.param(True, 'agent_unavailable', id='reading-while-closed'),
+    pytest.param(True, '', id='no-error-between'),
+    (True, 'history_unconfirmed'),
+    (True, 'history_unavailable'),
+    (True, 'dashboard_unavailable'),
+    (True, 'peer_relay_unavailable'),
+])
 def test_the_conversation_stays_when_the_record_changes_during_a_switch(phone, page, up, error):  # noqa: F811
     _, _, _, state = phone
     js, wait = page
@@ -801,7 +809,12 @@ SLOW = """window.limits=[];window.E=[];window.views=[];
    const fetched=window.fetch;window.fetch=(url,options)=>{
     const body=String(url)==='/view/terminal/session'&&JSON.parse(options.body);
     const reply=value=>new Response(JSON.stringify({contract,epoch:body.epoch,...value}));
-    if(body?.action==='effort'){E.push(body.value);return Promise.resolve(reply({ok:true,result:'effort',value:body.value,pending:false}));}
+    if(body?.action==='effort'){
+     E.push(body.value);
+     const applied=reply({ok:true,result:'effort',value:body.value,pending:!!window.deferEffort});
+     if(window.deferEffort)return new Promise(done=>window.ack=()=>done(applied));
+     return Promise.resolve(applied);
+    }
     if(body?.action!=='view')return fetched(url,options);
     return new Promise((done,lost)=>{views.push(value=>done(reply(value)));
      options.signal.addEventListener('abort',()=>lost(new DOMException('signal is aborted without reason','AbortError')));});}}
@@ -836,13 +849,120 @@ def test_switch_and_effort_wait_for_a_roster_that_takes_12_seconds(page):
     js("effort('ArrowRight');effort('ArrowRight');effort('Enter')")
     wait("views.length===2")
     js("answer({ok:true,ticket:'a'.repeat(32)})")
-    wait("E.length&&toast()===''")
+    wait("E.length&&toast()==='Changing effort…'")
     assert js("E.join()") == 'high'
     js("effort('ArrowLeft');effort('Enter')")
     wait("views.length===1")
     js("answer({ok:false,error:'Could not verify the session in Telemetry'})")
     wait("toast()==='Could not verify the session in Telemetry'")
     assert js("E.join()") == 'high'
+
+
+@session
+@pytest.mark.parametrize('roster_first', [True, False])
+def test_open_effort_detail_follows_only_the_roster(page, roster_first):
+    js, wait = page
+    js(SLOW)
+    js("""window.deferEffort=true;
+      Object.assign(roster,{efforts:['low','medium','high'],effort:'low',effort_count:3,effort_index:0,effort_live:true});
+      document.querySelector('.reader-summary').click();
+      window.level=()=>document.querySelector('.reader-detail[data-open] .reader-effort .reader-detail-word')?.textContent;
+      window.refresh=()=>OrreryMobileProfile.paintRuntime(document.querySelector('.reader-summary'));
+      effort('ArrowRight');effort('Enter')""")
+    wait("views.length===1")
+    js("answer({ok:true,ticket:'a'.repeat(32)})")
+    wait("E.length===1")
+    assert js("toast()==='Changing effort…' && level()==='medium'")
+    thumb = "document.querySelector('.reader-scrubber').getAttribute('aria-valuenow')"
+    js("refresh()")
+    assert js(thumb) == '2'
+    if not roster_first:
+        js("ack()")
+        js('refresh()')
+        assert js("level()==='medium'")
+        assert js(thumb) == '2'
+    js("roster.effort='medium';roster.effort_index=1;refresh()")
+    wait("toast()==='' && level()==='medium'")
+    assert js(thumb) == '2'
+    js("roster.effort='high';roster.effort_index=2;refresh()")
+    if roster_first:
+        js("ack()")
+    wait("level()==='high' && document.querySelector('.reader-scrubber').getAttribute('aria-valuenow')==='3'")
+    js("delete roster.effort;delete roster.effort_index;refresh()")
+    assert js("level()") == '' and js(thumb) is None
+    assert js("!!document.querySelector('.reader-scrubber-thumb.is-off')")
+
+
+@session
+@pytest.mark.parametrize('end', ['timeout', 'replacement', 'close', 'denied', 'undo'])
+def test_pending_effort_is_scoped_to_the_latest_choice(phone, page, end):
+    client = phone[0]
+    js, wait = page
+    js(SLOW)
+    js("""Object.assign(roster,{efforts:['low','medium','high'],effort:'low',effort_count:3,effort_index:0,effort_live:true});
+      document.querySelector('.reader-summary').click();
+      window.level=()=>document.querySelector('.reader-effort .reader-detail-word')?.textContent;
+      window.refresh=()=>OrreryMobileProfile.paintRuntime(document.querySelector('.reader-summary'))""")
+    js("Promise.all(document.querySelector('.reader-detail').getAnimations().map(a=>a.finished)).then(()=>true)")
+    client.call('Emulation.setTouchEmulationEnabled', enabled=True)
+    for fraction in (.5, .02 if end == 'undo' else .98):
+        rect = js("document.querySelector('.reader-scrubber').getBoundingClientRect().toJSON()")
+        point = dict(x=rect['left'] + rect['width'] * fraction, y=rect['top'] + rect['height'] / 2)
+        client.call('Input.dispatchTouchEvent', type='touchStart', touchPoints=[point])
+        client.call('Input.dispatchTouchEvent', type='touchEnd', touchPoints=[])
+        wait("views.length===1")
+        if end == 'denied' and fraction > .5:
+            js("answer({ok:false,error:'Session changed'})")
+            wait("toast()==='Session changed' && level()==='low'")
+            return
+        js("answer({ok:true,ticket:'a'.repeat(32)})")
+        wait("!!OrreryMobileTerminal.checkingSettings()")
+    js("roster.effort='medium';roster.effort_index=1;refresh()")
+    if end == 'undo':
+        assert js("level()") == 'low'
+        js("roster.effort='low';roster.effort_index=0;refresh()")
+        assert js("level()==='low' && toast()===''")
+        return
+    assert js("level()") == 'high'
+    if end == 'close':
+        js("OrreryMobileTerminal.close()")
+        assert not js("!!OrreryMobileTerminal.checkingSettings()")
+        return
+    if end == 'timeout':
+        js("Date.now=()=>new Date().getTime()+60000;refresh()")
+        assert 'could not be confirmed' in js('toast()')
+    else:
+        js("roster.mail_agent_id=9999;refresh()")
+        assert js('toast()') == ''
+    assert js("level()") == 'medium'
+
+
+@session
+def test_effort_drag_survives_roster_update(phone, page):
+    client, _, _, _ = phone
+    js, wait = page
+    js(SLOW)
+    js("""Object.assign(roster,{efforts:['low','medium','high'],effort:'low',effort_count:3,effort_index:0,effort_live:true});
+      document.querySelector('.reader-summary').click();
+      window.slider=document.querySelector('.reader-scrubber')""")
+    js("Promise.all(document.querySelector('.reader-detail').getAnimations().map(a=>a.finished)).then(()=>true)")
+    rect = js("slider.getBoundingClientRect().toJSON()")
+    client.call('Emulation.setTouchEmulationEnabled', enabled=True)
+
+    def touch(event, fraction):
+        point = dict(x=rect['left'] + rect['width'] * fraction, y=rect['top'] + rect['height'] / 2)
+        client.call('Input.dispatchTouchEvent', type=event, touchPoints=[point])
+
+    touch('touchStart', .10)
+    touch('touchMove', .40)
+    wait("slider.getAttribute('aria-valuetext')==='medium'")
+    js("roster.effort='medium';roster.effort_index=1;OrreryMobileProfile.paintRuntime(document.querySelector('.reader-summary'))")
+    touch('touchMove', .95)
+    client.call('Input.dispatchTouchEvent', type='touchEnd', touchPoints=[])
+    wait("views.length===1")
+    js("answer({ok:true,ticket:'a'.repeat(32)})")
+    wait("E.length && toast()==='Changing effort…'")
+    assert js("E") == ['high']
 
 
 @session

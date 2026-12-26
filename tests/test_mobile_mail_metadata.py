@@ -250,6 +250,12 @@ def test_batch_distinct_2000_boundary_and_actual_json_escape_budget(mail):
         assert pages<64
     assert pages==63 and len(items)==2000 and len({x['fingerprint'] for x in items})==2000
     assert page['complete'] is False and page['reason']=='count_limit'
+    large=[];cursor=None
+    for _ in range(4):
+        page=graph_data.mobile_mail_cache_page(con,1,cursor,now=now,cursors=registry,bulk=True)
+        large.extend(page['items'])
+        cursor=page['next_cursor']
+    assert cursor is None and page['reason']=='count_limit' and large==items
     # Delete the oldest extra message: exact 2000 must be complete, recipients
     # never double body count. The final page has sixteen distinct messages.
     con.execute('DELETE FROM messages WHERE id=1');cursor=None;count=0
@@ -257,6 +263,16 @@ def test_batch_distinct_2000_boundary_and_actual_json_escape_budget(mail):
         page=graph_data.mobile_mail_cache_page(con,1,cursor,now=now,cursors=registry);count+=len(page['items']);cursor=page['next_cursor']
         if not cursor:break
     assert count==2000 and page['complete'] is True and len(page['items'])==16
+    # A byte-limited page can end between two legacy 32-message boundaries.
+    bounded=[]
+    for _ in range(63):
+        page=graph_data.mobile_mail_cache_page(con,1,cursor,now=now,cursors=registry,bulk=True,max_bytes=20000)
+        assert page['reason'] is None
+        bounded.extend(page['items'])
+        cursor=page['next_cursor']
+        if not cursor:break
+        assert 32<len(page['items'])<64
+    assert page['complete'] and bounded==items
     con.execute('UPDATE messages SET body_md=?',('\x00'*65536,))
     escaped=graph_data.mobile_mail_cache_page(con,1,now=now)
     assert 0<len(escaped['items'])<32 and escaped['next_cursor'] and not escaped['complete']
@@ -289,7 +305,8 @@ def test_real_loopback_content_page_and_batch_routes_keep_global_fail_closed(mai
         assert status==200 and 'shadow' not in json.dumps(mixed)
         status,_,page=get('/api/mobile-mail-page?window=all&a=Alpha&b=Beta&direction=both')
         assert status==200 and all(e['target']=='Beta' for e in page['events']) and 'NEVER' not in json.dumps(page)
-        status,_,batch=get('/api/mobile-cache-page');assert status==200 and len(batch['items'])<=32
+        status,headers,batch=get('/api/mobile-cache-page');assert status==200 and len(batch['items'])<=32
+        assert int(headers['Content-Length'])==len(json.dumps(batch,separators=(',',':')).encode())
         assert con.execute('SELECT count(*) FROM message_recipients WHERE read_ts IS NOT NULL OR ack_ts IS NOT NULL').fetchone()[0]==0
     finally:httpd.shutdown();httpd.server_close();worker.join(3);assert not worker.is_alive()
 

@@ -74,7 +74,7 @@ def _mobile_req(port: int, path: str, *, method: str = "GET", body: bytes | None
 
 
 @contextmanager
-def _serve_remote_mobile_fixture():
+def _serve_remote_mobile_fixture(session=None):
     assets = relay.static_assets(ROOT / "dashboard")
     css = re.search(
         r'<style id="agentstack-dashboard-styles">(.*?)</style>',
@@ -194,6 +194,8 @@ def _serve_remote_mobile_fixture():
         "messages": [],
     }
     remote_events = [
+        dict(id="notes", kind="text", role="user", ts="2026-01-01T08:59:00Z",
+             text='Note 1: File: "/peer/notes.md" | Quote: "引用" | Instruction: "見直して"'),
         {
             "id": "rem1",
             "kind": "text",
@@ -209,6 +211,15 @@ def _serve_remote_mobile_fixture():
             "ts": "2026-01-01T09:00:15Z",
         },
     ]
+    if session:
+        from dashboard.mobile_projection import project_agent
+        details = dict(program="claude", effort="low", efforts=["low", "high"],
+                       effort_live=True, computer_use="off", browser_use=False)
+        local_agent.update(project_agent({**local_agent, **details}))
+        peer_snapshot["agents"][0].update(details, mail_instance_id="e" * 32, mail_agent_id=9)
+        relay._project_peer_profiles(peer_snapshot)
+        # A local namesake must never satisfy a peer request.
+        snapshot["agents"].append(dict(local_agent, name="CalmGauss", mail_agent_id=11))
     state = {
         "peer_portrait_mode": "404",  # "404" or "200"
         "local_portrait_agents": {"CalmGauss", "LocalAlpha"},
@@ -250,7 +261,7 @@ def _serve_remote_mobile_fixture():
                         "enabled": True,
                         "ack": "tmux-command-accepted",
                         "epoch": "b" * 32,
-                        "steer": True,
+                        "steer": True, "session_controls": bool(session),
                     }
                 )
             if path == "/view/snapshot":
@@ -294,7 +305,7 @@ def _serve_remote_mobile_fixture():
                             "enabled": True,
                             "ack": "tmux-command-accepted",
                             "epoch": "c" * 32,
-                            "steer": True,
+                            "steer": True, "session_controls": bool(session),
                         }
                     )
                 if sub == "/view/conversation":
@@ -342,6 +353,8 @@ def _serve_remote_mobile_fixture():
                     "mail_instance_id": "e" * 32,
                     "mail_agent_id": 9,
                 }
+                if op == "session" and session:
+                    return self._send(session(payload, peer_snapshot))
                 if op == "targets":
                     return self._send({"contract": "orrery-mobile-pane-v1", "epoch": "c" * 32, "targets": [target], "truncated": False})
                 if op == "preview":
@@ -435,6 +448,7 @@ def test_chromium_phone_remote_reader_conversation_and_portrait_fallback(tmp_pat
                         const dot = document.querySelector('.reader-state');
                         return {
                             text: conv ? conv.textContent : '',
+                            card: conv?.querySelector('.sent-notes')?.innerText,
                             status: document.querySelector('.conversation-status')?.textContent || '',
                             activityText: activity ? activity.textContent : '',
                             dotState: dot ? dot.dataset.state : '',
@@ -447,6 +461,7 @@ def test_chromium_phone_remote_reader_conversation_and_portrait_fallback(tmp_pat
                         };
                     })()"""
                 )
+                assert "見直して" in reader_a["card"] and "/peer/" not in reader_a["card"]
                 assert "Inspect the remote dataset checksum." in reader_a["text"]
                 assert "Remote dataset checksum verified on peer." in reader_a["text"]
                 assert "This agent is not in the current record list." not in reader_a["text"]
@@ -723,3 +738,193 @@ def test_mobile_peer_relay_reader_allowlist_and_strict_rejection() -> None:
     assert ("GET", f"/api/peer-relay/beta/view/conversation/document-media?name=CalmGauss&ref={ref}", "bytes=0-4") in seen
     assert ("POST", "/api/peer-relay/beta/view/conversation/document", doc_body.decode("utf-8")) in seen
     assert ("POST", "/api/peer-relay/beta/view/spawn", spawn_body.decode("utf-8")) in seen
+
+
+@pytest.mark.parametrize("program", ["claude", "codex", "antigravity", "dsh", "hermes"])
+def test_peer_reader_projection(program):
+    row = dict(name="Example", isLocal=False, program=program, running=True,
+               effort="low", efforts=["low", "high"], effort_live=True)
+    relay._project_peer_profiles({"agents": [row]})
+    assert row["harness"] == program
+    assert row["effort_index"] == 0 and row["effort_count"] == 2
+    assert row["effort_live"] is True
+
+
+def test_peer_effort_click(tmp_path, monkeypatch):
+    from test_peer_relay_bridge import _http_req, _make_bridge_stack, _teardown_bridge_stack
+
+    stack = _make_bridge_stack(tmp_path, monkeypatch)
+    calls = []
+
+    def session(payload, snapshot):
+        status, _, data = _http_req(stack["dash_httpd"].server_port, "POST",
+                                    "/api/peer-relay/node-b/view/terminal/session",
+                                    body=json.dumps(payload).encode())
+        assert status == 200
+        received = json.loads(data)["echo"]
+        calls.append(received)
+        if received["action"] == "effort":
+            # Give the Reader the reply before the peer publishes its next roster.
+            state["held_snapshot"] = snapshot
+            return dict(contract="orrery-mobile-pane-v1", epoch="c" * 32, ok=True,
+                        result="effort", value=received["value"], pending=True)
+        return dict(contract="orrery-mobile-pane-v1", epoch="c" * 32, ok=True, ticket="test")
+
+    try:
+        with _cdp_endpoint(tmp_path) as cdp:
+            with _serve_remote_mobile_fixture(session) as (origin, state):
+                tab = client = None
+                old_timeout = socket.getdefaulttimeout()
+                socket.setdefaulttimeout(30)
+                try:
+                    tab = json.load(
+                        urllib.request.urlopen(urllib.request.Request(cdp + "/json/new?about:blank", method="PUT"))
+                    )
+                    client = _WebSocket(tab["webSocketDebuggerUrl"])
+                    for method in ("Page.enable", "Runtime.enable", "Network.enable"):
+                        client.call(method)
+                    client.call("Network.setCacheDisabled", cacheDisabled=True)
+                    client.call("Network.setBlockedURLs", urls=["*/view/quotas*"])
+                    client.call("Emulation.setFocusEmulationEnabled", enabled=True)
+                    client.call(
+                        "Emulation.setDeviceMetricsOverride",
+                        width=412,
+                        height=915,
+                        deviceScaleFactor=1,
+                        mobile=True,
+                    )
+                    client.call("Page.addScriptToEvaluateOnNewDocument", source="""
+                      Object.defineProperty(window, 'OrreryMobileModelSwitch', {
+                        set(api) {this.api = {create: hooks => {
+                          window.switchHooks = hooks;
+                          const picker=api.create(hooks);
+                          return {...picker, moved(...args) {
+                            picker.moved(...args);
+                            window.followed = true;
+                          }};
+                        }}}, get(){return this.api}
+                      });
+                    """)
+                    client.call("Page.navigate", url=origin + "/")
+
+                    def js(expr: str):
+                        res = client.call(
+                            "Runtime.evaluate",
+                            expression=expr,
+                            returnByValue=True,
+                            awaitPromise=True,
+                        )
+                        assert not res.get("exceptionDetails"), res
+                        return res.get("result", {}).get("value")
+
+                    def wait(expr: str, timeout: float = 10.0) -> None:
+                        deadline = time.monotonic() + timeout
+                        while time.monotonic() < deadline:
+                            if js("Boolean(" + expr + ")"):
+                                return
+                            time.sleep(0.03)
+                        raise AssertionError(f"Timed out waiting for: {expr}")
+
+                    # Wait until multi-machine popover buttons (including CalmGauss@beta) render.
+                    wait(
+                        "Boolean(document.querySelector('#graph-working-agents .graph-status-agent[data-name=\"CalmGauss@beta\"]'))"
+                    )
+
+
+                    parts = '''(() => {
+                      const root = document.querySelector('#terminal-sheet');
+                      return ['.reader-harness','.reader-scrubber','.reader-effort-note',
+                              '.reader-detail-chev','.reader-push-bell','[aria-label^="Add "]'].map(q=>root.querySelectorAll(q).length);
+                    })()'''
+                    js("OrreryMobileTerminal.open('LocalAlpha')")
+                    wait("document.querySelector('.reader-harness')")
+                    js("document.querySelector('.reader-summary').click()")
+                    wait("document.querySelector('.reader-detail-chev')")
+                    local = js(parts)
+                    js("OrreryMobileTerminal.open('CalmGauss@beta')")
+                    wait("document.querySelector('#terminal-output')?.textContent.includes('remote pane output ok') || OrreryMobileTerminal.current()==='CalmGauss@beta' && document.querySelector('.conversation-bubble')")
+                    js("document.querySelector('.reader-summary').click()")
+                    wait("document.querySelector('.reader-detail-chev')")
+                    assert js(parts) == local == [1, 1, 1, 3, 1, 1]
+                    js("new Promise(resolve=>setTimeout(resolve,400))")
+                    point = js("(()=>{const r=document.querySelector('.reader-scrubber').getBoundingClientRect();return {x:r.right-2,y:r.top+r.height/2}})()")
+                    client.call("Emulation.setTouchEmulationEnabled", enabled=True)
+                    client.call("Input.dispatchTouchEvent", type="touchStart", touchPoints=[point])
+                    client.call("Input.dispatchTouchEvent", type="touchEnd", touchPoints=[])
+                    level = "document.querySelector('.reader-detail[data-open] .reader-effort .reader-detail-word')?.textContent"
+                    wait("performance.getEntriesByType('resource').filter(r=>r.name.endsWith('/terminal/session')).length>=2")
+                    for _ in range(40):
+                        time.sleep(.5)
+                        assert js(level) == 'high'
+                        assert js("document.querySelector('.reader-scrubber').getAttribute('aria-valuenow')") == '2'
+                    assert js("OrreryMobileProfile.agent('CalmGauss@beta').effort") == 'low'
+                    snapshot = state["held_snapshot"]
+                    snapshot["agents"][0]["effort"] = 'high'
+                    relay._project_peer_profiles(snapshot)
+                    wait("OrreryMobileProfile.agent('CalmGauss@beta').effort==='high'", 6)
+                    wait(f"{level}==='high'")
+                    assert js("OrreryMobileProfile.agent('LocalAlpha').effort") == "low"
+                    assert calls[0]["name"] == "CalmGauss" and calls[0]["mail_agent_id"] == 9
+                    assert calls[1]["action"] == "effort" and calls[1]["value"] == "high"
+                    assert js("OrreryMobileProfile.agent('CalmGauss').mail_agent_id") == 11
+                    # Exercise the real activity and switch-follow callbacks without launching a model.
+                    js("""const original = OrreryMobileAgent.forName;
+                        OrreryMobileAgent.forName = n => ({...original(n), harness:'dsh'});
+                        const profile = OrreryMobileProfile.agent;
+                        OrreryMobileProfile.agent = n => ({...profile(n), locality:'local'});
+                        OrreryMobileConversation.refreshActivity()""")
+                    js("switchHooks.landed(switchHooks.current(),true,{})")
+                    wait("window.followed || "
+                         "performance.getEntriesByType('resource').some(r=>r.name.includes('/view/agent-identity?name='))")
+                    wrong = [url for _, url in state['requests']
+                             if url.startswith(('/view/model-load?name=', '/view/agent-identity?name='))]
+                    assert wrong == []
+                    assert js("window.followed")
+                    js("document.querySelector('#terminal-sheet [aria-label^=Add]').click()")
+                    wait("document.querySelector('.workspace-agent-choice input[data-agent=\"CalmGauss@beta\"]')")
+                finally:
+                    socket.setdefaulttimeout(old_timeout)
+                    if client is not None:
+                        try:
+                            client.close()
+                        except Exception:
+                            pass
+                    if tab is not None:
+                        try:
+                            urllib.request.urlopen(cdp + "/json/close/" + tab["id"], timeout=2).read()
+                        except Exception:
+                            pass
+    finally:
+        _teardown_bridge_stack(stack)
+
+
+@pytest.mark.parametrize('payload', [None, [], {'agents': None}, {'agents': 3}, {'agents': ['bad']}])
+def test_invalid_peer_rosters_are_rejected(payload):
+    with pytest.raises(ValueError):
+        relay._project_peer_profiles(payload)
+
+
+def test_invalid_peer_profiles_cannot_keep_raw_controls():
+    row = dict(name='bad name', isLocal=False, harness='bad', effort_step=99, effort_live=True,
+               efforts=['low'], computer_use='control', browser_mode='bad')
+    huge = dict(row, name='Valid', running=True, efforts=['low'] * 5000)
+    relay._project_peer_profiles({'agents': [row, huge]})
+    assert not set(row).intersection({'harness', 'effort_step', 'effort_live', 'efforts', 'computer_use', 'browser_mode'})
+    assert not huge.get('efforts') and not huge.get('effort_live')
+
+
+def test_peer_catalog_is_loaded_once_per_snapshot(monkeypatch):
+    from dashboard import mobile_projection as projection
+    from types import SimpleNamespace
+
+    calls = []
+    def resolve(**kwargs):
+        calls.append(kwargs)
+        return SimpleNamespace(efforts={})
+
+    monkeypatch.setattr(projection, '_CODEX_MODELS', SimpleNamespace(
+        resolve_catalog=resolve, LauncherPolicy=lambda: None))
+    agents = [dict(name=name, isLocal=False, program='codex', effort='low')
+              for name in ('First', 'Second')]
+    relay._project_peer_profiles({'agents': agents})
+    assert len(calls) == 1
