@@ -2236,6 +2236,25 @@ def test_one_named_agent_does_not_read_every_registration(mixed_roster, http, mo
         assert len(rows) < 15, name
 
 
+def test_bulk_scan_yields_once_even_when_readers_keep_arriving(monkeypatch):
+    calls = []
+    real_wait = server.wait
+
+    def observe(readers, *, timeout):
+        calls.append((len(readers), timeout))
+        return real_wait(readers, timeout=timeout)
+
+    monkeypatch.setattr(server, "wait", observe)
+    checkpoint = server._bulk_checkpoint()
+    checkpoint()  # A reader may arrive after the scan has started.
+    with ThreadPoolExecutor(1) as pool, server._interactive_read():
+        pool.submit(checkpoint).result(timeout=2)
+        for _ in range(5):
+            with server._interactive_read():
+                checkpoint()
+    assert calls == [(1, 0.3)]
+
+
 def test_a_read_of_one_registration_does_not_answer_for_another(roster_world):
     roster_world(stopped=3, running=0)
     with server._registration_batch(snapshot=server._RegistrationIndex("Worker0001")):

@@ -1662,6 +1662,40 @@ def _switching_row(row: dict) -> dict:
     return row
 
 
+_interactive_reads = set()
+_interactive_lock = threading.Lock()
+
+
+@contextlib.contextmanager
+def _interactive_read():
+    done = Future()
+    with _interactive_lock:
+        _interactive_reads.add(done)
+    try:
+        yield
+    finally:
+        done.set_result(None)
+        with _interactive_lock:
+            _interactive_reads.remove(done)
+
+
+def _bulk_checkpoint():
+    # SQLite and file reads hand off the interpreter on nearly every row.
+    # Give only the readers already present one head start per scan.
+    yielded = False
+
+    def checkpoint():
+        nonlocal yielded
+        if not yielded and _interactive_reads:
+            with _interactive_lock:
+                readers = _interactive_reads.copy()
+            if readers:
+                yielded = True
+                wait(readers, timeout=0.3)
+
+    return checkpoint
+
+
 def _roster_reuse_key(reuse, history_days, scope, name=None):
     if name is not None:
         return ("agents", history_days, "name", name)
@@ -1758,7 +1792,8 @@ class _AgentsAnswer:
                 read_panes=_rotation_active_panes, clock=time.time,
             )
         reader = self._startup_tmux if defer and _turn_stall_startup is not None else None
-        with _display_observation_scope(tmux_reader=reader):
+        priority = _interactive_read() if defer or name is not None else contextlib.nullcontext()
+        with priority, _display_observation_scope(tmux_reader=reader):
             self.payload = {"ts": int(time.time()), "history_days": history_days}
             if name is not None:
                 # The echoed name tells a client that the list was limited: no row means no such agent.
@@ -3125,7 +3160,7 @@ def history_binding_row(name: str) -> dict | None:
     when the name is not a live roster row (the cockpit treats that as
     agent_unavailable).
     """
-    with _registration_batch(snapshot=_RegistrationIndex(name)):
+    with _interactive_read(), _registration_batch(snapshot=_RegistrationIndex(name)):
         return _history_binding_row(name)
 
 
@@ -4404,6 +4439,8 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
     within `history_days` (None = every agent ever registered).
 
     `only` builds the row of that one name, the same as in the whole roster."""
+    checkpoint = _bulk_checkpoint() if not defer_history and only is None else lambda: None
+    checkpoint()
     started = phase_start = time.perf_counter()
     timings = defaultdict(float)
 
@@ -4436,6 +4473,7 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
         mail_agents, mail_instr = agentmail_state(instruction_names=panes, **selection)
     except TypeError:
         mail_agents, mail_instr = agentmail_state()
+    checkpoint()
     registrations = _batched_registrations()
     record_timing("mail")
     # One `ps` snapshot per refresh (4.5s TTL) shared by every registered
@@ -4865,6 +4903,7 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
     record_timing("inputs")
     def enrich(row, *, deferred=False):
         nonlocal claude_history_index, browser_catalog_loaded
+        checkpoint()
         owner = history_owners.get(id(row))
         if deferred:
             row = dict(row)
@@ -6051,7 +6090,10 @@ def graph_payload(days: float, show_all: bool, reader: bool = False) -> dict:
 
     The phone's Reader shows neither the edges (it reads its own Mail window)
     nor whether a row can be resumed, so `reader` leaves both out."""
+    checkpoint = _bulk_checkpoint()
+    checkpoint()
     g = _raw_graph(lineage_only=True) if reader else _raw_graph()
+    checkpoint()
     graph_health = _graph_health(g)
     graph_scope = (
         {"scope_mode": "instance", "mail_instance_id": g["mail_instance_id"]}
@@ -6204,6 +6246,7 @@ def graph_payload(days: float, show_all: bool, reader: bool = False) -> dict:
         if n["name"] in keep
     ]
     for row in fn:
+        checkpoint()
         if row.get("act_state") == "wait" and row["name"] in waits:
             row["declared_wait"] = waits[row["name"]]
         row.update(harness_runtime.metadata(RUNTIME_DIR, row["name"], row.get("program")))
