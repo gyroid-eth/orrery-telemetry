@@ -47,6 +47,7 @@ function voiceTagDisplay(){
   provider:'Claude',terminalCSI:/$^/,
   list,pending:[],pendingRows:new WeakMap(),document:{activeElement:null,createElementNS:()=>new Element()},
   keepPending:noop,activity:noop,paintQueueAction:noop,updateReferenceCards:noop,
+  expandedNotes:new Set(),source:()=>({prefix:'',key:''}),
   chip:()=>new Element(),File:class{}};
  const start=conversation.indexOf('const VOICE_TAG=');
  assert.ok(start>=0,'conversation.js must define VOICE_TAG');
