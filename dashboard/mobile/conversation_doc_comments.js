@@ -353,6 +353,7 @@
 
     const badge=btn('doc-comment-badge','');
     const syncBadge=()=>{
+      onChange?.(notes,durable(storageKey)?batch.notes:notes);
       decorate(badge,'comments',notes.length+' staged comments. Open list.');
       if(notes.length)badge.append(make('span','',String(notes.length)));
     };
@@ -366,7 +367,7 @@
       const extra=terminal?.composerAttachmentCount?.()||0;
       return extra+staged+draftExtra;
     };
-    const persist=()=>{store();syncBadge();paintMarks();terminal?.invalidateDocNotes?.(storageKey);onChange?.(notes);};
+    const persist=()=>{store();syncBadge();paintMarks();terminal?.invalidateDocNotes?.(storageKey);};
 
     const popover=mountPopover(host,{
       getScrollHost,
@@ -532,7 +533,7 @@
       if(local.length&&store())writeDraft(legacy,{notes:[]});
       syncBadge();paintMarks();
     }
-    onChange?.(notes);
+
     return {identify,openForRange,openForArea,paintMarks,relocate,dismissLayer,destroy,jump,
       hasDraft:()=>popover.isOpen()||!!sheetEl||notes.length>0};
   }

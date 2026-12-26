@@ -9,7 +9,7 @@ from mobile_reader_browser import phone
 from test_mobile_show_files_browser import shown
 
 
-def open_file(tab, name, **preview):
+def open_file(tab, name, prior=False, **preview):
     client, js, wait, state = tab
     bridge = os.getenv('VISUAL_BRIDGE')
     if not bridge:
@@ -25,6 +25,9 @@ def open_file(tab, name, **preview):
     client.call('Emulation.setTouchEmulationEnabled', enabled=True)
     js("window.q=s=>document.querySelector(s);OrreryMobileTerminal.close();OrreryMobileTerminal.open('SampleAgent',"+json.dumps(identity)+")")
     wait("q('#terminal-image-add')?.disabled===false&&!!q('.conversation-chip.previewable')")
+    if prior:
+        js("""localStorage.setItem(OrreryMobileTerminal.pinKey(),JSON.stringify({notes:[
+          {id:'previous',storagePath:'other',path:'other.md',text:'Previous',comment:'Keep',attachments:[]}]}))""")
     js("q('.conversation-chip.previewable').click()")
 
 
@@ -55,7 +58,7 @@ def test_video_frame(phone):
       recorder.stop();stream.getTracks().forEach(t=>t.stop());
       return btoa(String.fromCharCode(...new Uint8Array(await (await data).arrayBuffer())))
     })()"""))
-    open_file(phone,'sample.webm',kind='video',mime='video/webm',media_ref='a'*32)
+    open_file(phone,'sample.webm',prior=True,kind='video',mime='video/webm',media_ref='a'*32)
     wait("q('video')?.readyState>=2&&!!q('.conversation-preview-add-video-note')")
     js("q('video').play()")
     wait("q('video').currentTime>.08")
@@ -63,6 +66,7 @@ def test_video_frame(phone):
     wait("!!q('.doc-region-layer.is-active')")
     draw(phone,'.doc-region-layer')
     wait("!!q('.conversation-video-pins button')")
+    assert js("q('.conversation-video-pins button').textContent")==js("q('.doc-comment-tag').textContent")=='2'
     js("q('.conversation-preview-add-video-note').click();q('.conversation-video-pins button').click()")
     wait("!!q('.doc-region-layer.is-active')&&!q('.doc-comment-popover').hidden")
     js("q('.conversation-preview-close').click()")

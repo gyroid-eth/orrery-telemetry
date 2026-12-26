@@ -63,9 +63,10 @@
   image.before(wrap);wrap.append(image,marks,layer);wrap.hidden=true;
   marks.className='doc-comment-marks';layer.className='doc-region-layer';
   let active=false,api,ticket=0;
-  function redraw(list){
+  function redraw(list,batch){
    const entries=[];
-   list.forEach((n,index)=>{
+   list.forEach(n=>{
+    const index=batch.indexOf(n);
     if(n.visual)entries.push({index,note:{imageRegionProof:n.id},item:{frame:n.visual}});
    });
    video.pins(entries,id=>api.jump(id));
