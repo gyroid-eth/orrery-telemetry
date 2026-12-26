@@ -242,7 +242,8 @@ export function mountPdfViewer(container, options = {}) {
   let loadingTask = null;
   let pdfDoc = null;
   let numPages = 0;
-  let zoom = 1;
+  const resume = options.resume;
+  let zoom = resume?.zoom ?? 1;
   let fitWidth = 0;
   let defaultRatio = 1.414;
   let currentPage = 1;
@@ -318,6 +319,60 @@ export function mountPdfViewer(container, options = {}) {
     entry.el.style.height = `${h}px`;
   };
 
+  // Only retain text already drawn by PDF.js. Never fetch extra pages for a comparison.
+  const before = resume?.words ?? new Map();
+  function snapshot() {
+    updateCurrentPage();
+    const here = entries[currentPage - 1];
+    if (!here) return;
+    const words = new Map();
+    for (const entry of entries) {
+      if (!entry.textLayer.childElementCount) continue;
+      const text = before.get(entry.num) ?? entry.textLayer.textContent;
+      if (text.length <= 24000) words.set(entry.num, text);
+    }
+    return {page:currentPage, zoom, left:scroller.scrollLeft, top:scroller.scrollTop - here.el.offsetTop, words};
+  }
+  const marks = before.size && CSS.highlights && new Highlight();
+  function clearChanges() {
+    before.clear();
+    if (marks && CSS.highlights.get('pdf-changed') === marks) CSS.highlights.delete('pdf-changed');
+    if (marks) marks.clear();
+  }
+  let pressed;
+  scroller.addEventListener('pointerdown', e => { pressed = e; }, true);
+  scroller.addEventListener('click', e => {
+    if (pressed && Math.hypot(e.clientX-pressed.clientX, e.clientY-pressed.clientY)<4) clearChanges();
+    pressed = null;
+  }, true);
+  function highlight(entry) {
+    const old = before.get(entry.num), layer = entry.textLayer;
+    if (!marks || old === undefined) return;
+    const text = layer.textContent;
+    if (text === old || text.length > 24000) return;
+    const pairs = window.OrreryDocumentChanges?.common(old, text, 500);
+    if (!pairs) return;
+    const changed = new Uint8Array(text.length).fill(1);
+    for (const [,i] of pairs) changed[i] = 0;
+    let at = 0;
+    for (const {firstChild:node} of layer.children) {
+      for (let i=0; i<node.length;) {
+        if (!changed[at+i]) { i++; continue; }
+        const start=i;
+        while (i<node.length && changed[at+i]) i++;
+        const range = new Range();
+        range.setStart(node,start); range.setEnd(node,i);
+        marks.add(range);
+        (entry.changes ??= []).push(range);
+      }
+      at += node.length;
+    }
+    if (marks.size) CSS.highlights.set('pdf-changed',marks);
+  }
+  function clearRanges(entry) {
+    for (const range of entry.changes || []) marks.delete(range);
+    entry.changes = null;
+  }
   const clearEntryCanvas = entry => {
     if (entry.renderTask) {
       try { entry.renderTask.cancel(); } catch { /* already finished */ }
@@ -333,6 +388,7 @@ export function mountPdfViewer(container, options = {}) {
       entry.linkLayer.replaceChildren();
     }
     if (entry.textLayer) {
+      clearRanges(entry);
       entry.textLayer.replaceChildren();
     }
     entry.renderedZoom = 0;
@@ -477,7 +533,9 @@ export function mountPdfViewer(container, options = {}) {
       }
       frag.append(span);
     }
+    clearRanges(entry);
     entry.textLayer.replaceChildren(frag);
+    highlight(entry);
     onPageRendered?.(entry.num);
   };
 
@@ -787,6 +845,7 @@ export function mountPdfViewer(container, options = {}) {
   const destroy = () => {
     if (destroyed) return;
     destroyed = true;
+    clearChanges();
     abortController.abort();
     clearTimeout(resizeTimer);
     if (selFrame) cancelAnimationFrame(selFrame);
@@ -952,7 +1011,9 @@ export function mountPdfViewer(container, options = {}) {
       setStatus('');
       updateToolbar();
 
-      if (initialPage > 1) {
+      if (resume?.page === initialPage) {
+        scroller.scrollTo(resume.left, entries[initialPage - 1].el.offsetTop + resume.top);
+      } else if (initialPage > 1) {
         const target = entries[initialPage - 1];
         if (target) scroller.scrollTop = Math.max(0, target.el.offsetTop - 8);
       }
@@ -1077,5 +1138,5 @@ export function mountPdfViewer(container, options = {}) {
       },
     };
   }
-  return { destroy, jumpToPage, speechViewer };
+  return { destroy, jumpToPage, speechViewer, snapshot };
 }

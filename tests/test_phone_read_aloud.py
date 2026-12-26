@@ -235,12 +235,14 @@ def test_video_requests_reach_both_routes(phone):
 
 
 @contextmanager
-def document(kind, size, remote, pdf=None):
+def document(kind, size, remote, pdf=None, *, media=None):
     from test_mobile_pdf_viewer_browser import _make_state, serve_pdf_reader, make_text_pdf, ANDROID_UA, IPAD_UA
     url = os.environ.get('ORRERY_CDP_URL')
     if not url:
         pytest.skip('requires CDP')
     state = _make_state(pdf or make_text_pdf(2), label='report.'+kind)
+    if media is not None:
+        media.update(state['media'])
     state['block_quota'] = True
     if kind == 'md':
         state['previews']['b'*32].update(kind='text', text='# Reading notes\n\nFirst sentence.\n\nSecond sentence.',
@@ -370,6 +372,44 @@ def test_selected_document(kind,width,remote):
         else:
             tap(client,js,'.conversation-preview-close')
         wait('window.stopped')
+
+
+@pytest.mark.parametrize('kind', ['pdf','docx','pptx'])
+def test_pdf_saved_words(kind, monkeypatch):
+    import test_mobile_pdf_viewer_browser as reader
+    from test_mobile_pdf_viewer_browser import make_text_pdf
+    bridge = os.getenv('ORRERY_GRAPH_EFFECTS_BRIDGE_ROOT')
+    if not bridge:
+        pytest.skip('needs the paired cockpit bridge')
+    assets=reader.static_assets
+    monkeypatch.setattr(reader, 'static_assets', lambda root: {**assets(root),
+        '/view/conversation/document-changes.js': (Path(bridge)/'conversation_document_changes.js','text/javascript')})
+    pages=120 if kind=='pdf' else 4
+    media={}
+    with document(kind, (412,915), False, make_text_pdf(pages, title_prefix='Amount 12'), media=media) as (client,js,wait):
+        tap(client,js,'.pdf-viewer-zoom button[aria-label="Zoom in"]')
+        js("""window.scrollPdf=()=>document.querySelector('.pdf-viewer-scroll');
+          window.placePdf=()=>[scrollPdf().scrollLeft,scrollPdf().scrollTop,document.querySelector('.pdf-viewer').dataset.zoom];
+          scrollPdf().scrollTo(29,820)""")
+        wait("""document.querySelector('.pdf-viewer').dataset.page==='2' &&
+          document.querySelector('.pdf-page[data-page="2"] .pdf-text-span')""")
+        before=js("placePdf()")
+        media['a'*32]['data']=make_text_pdf(pages,title_prefix='Amount 45')
+        js("""(()=>{const prior=window.fetch;
+          window.fetch=(url,opts)=>opts?.method==='HEAD'&&String(url).includes('document-media')?
+           Promise.resolve(new Response(null,{status:400})):prior(url,opts);
+          document.querySelector('.conversation-preview').look?.();
+        })()""")
+        wait("""[...CSS.highlights.get('pdf-changed')||[]].some(r=>r.toString()==='45' &&
+           r.startContainer.parentElement.closest('.pdf-page').dataset.page==='2')""")
+        assert js('placePdf()') == before
+        js("window.oldText=document.querySelector('.pdf-page[data-page=\\\"2\\\"] .pdf-text-span')")
+        tap(client,js,'.pdf-viewer-zoom button[aria-label="Zoom in"]')
+        wait("!oldText.isConnected")
+        assert js("""CSS.highlights.get('pdf-changed').size<=12 &&
+          [...CSS.highlights.get('pdf-changed')].every(r=>r.toString()==='45')""")
+        tap(client,js,'.pdf-viewer-scroll')
+        wait("!CSS.highlights.has('pdf-changed')")
 
 
 def test_late_comment_badge_keeps_read_button_under_finger(monkeypatch):

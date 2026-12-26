@@ -1428,13 +1428,13 @@ function loadPdfViewer(){
  }
  return pdfModulePromise;
 }
-function mountPdfInto(container,{url,page,signal,onRegion,onTextSelect,onQuote,bindRegionDraw,onPageRendered,onReady,cache}){
+function mountPdfInto(container,{url,page,resume,signal,onRegion,onTextSelect,onQuote,bindRegionDraw,onPageRendered,onReady,cache}){
  const loading=make('p','conversation-preview-status','Loading PDF…');loading.setAttribute('role','status');
  container.replaceChildren(loading);
  loadPdfViewer().then(mod=>{
   if(signal?.aborted||!container.isConnected)return;
   loading.remove();
-  const handle=mod.mountPdfViewer(container,{url,page,signal,onRegion,onTextSelect,onQuote,bindRegionDraw,onPageRendered,cache,fetch});
+  const handle=mod.mountPdfViewer(container,{url,page,resume,signal,onRegion,onTextSelect,onQuote,bindRegionDraw,onPageRendered,cache,fetch});
   const host=container.closest('.conversation-preview,.conversation-pdf-viewer');
   const head=host?.querySelector('.conversation-preview-head,.pdf-viewer-head');
   if(head&&window.OrreryMobileTerminal?.inputAvailable?.()){
@@ -2016,7 +2016,9 @@ async function openPreview(x,options={}){
   state.textContent='';view.classList.add('is-pdf-preview');
   previewPdfAbort=new AbortController();
   const canComment=!record&&window.OrreryMobileTerminal?.inputAvailable?.()===true;
-  if(office&&x.ref&&!saved){
+  let pdfHandle=null;
+  const resume=options.pdfResume;
+  if(x.ref&&!saved){
    const {signal}=previewPdfAbort;
    let due=false,checking=false;
    const ready=()=>!signal.aborted&&box===panel&&!document.hidden&&box.getClientRects().length&&
@@ -2031,19 +2033,20 @@ async function openPreview(x,options={}){
      const response=await fetch(url,{method:'HEAD',cache:'no-store',signal});
      if(response.status!==400)return;
      if(!ready()){due=true;return;}
-     const at=parseInt(view.querySelector('.pdf-viewer-page-info')?.textContent,10)||1;
-     void openPreview(x,{...options,focus:previewFocus,heading:'page='+at});
+     if(!window.OrreryDocumentChanges)await import('/view/conversation/document-changes.js').catch(()=>{});
+     if(!ready()){due=true;return;}
+     const pdfResume=pdfHandle?.snapshot?.();
+     void openPreview(x,{...options,focus:previewFocus,pdfResume,heading:'page='+(pdfResume?.page||1)});
     }catch{}finally{checking=false;}
    };
   }
   if(!canComment){
-   mountPdfInto(view,{url,page,signal:previewPdfAbort.signal,cache});
+   mountPdfInto(view,{url,page,resume,signal:previewPdfAbort.signal,cache,onReady:h=>{pdfHandle=h;}});
   }else{
    const pdfPath=v.document_path||x.path||v.label||x.label||label;
    const pdfStorage=v.document_path||x.path||(x.ref?'ref:'+x.ref:label);
    const heldAgent=name,heldRoot=root,heldVersion=recordVersion;
    const currentPdf=()=>root===heldRoot&&recordConfirmed&&recordVersion===heldVersion&&name===heldAgent;
-   let pdfHandle=null;
    const ensureSession=()=>openDocCommentSession({
     agent:heldAgent,source:x,path:pdfPath,storagePath:pdfStorage,host:panel,head,
     getScrollHost:()=>view.querySelector('.pdf-viewer-scroll')||view,
@@ -2057,7 +2060,7 @@ async function openPreview(x,options={}){
    ensureSession().then(s=>{
     if(previewPdfAbort?.signal.aborted||!panel)return;
     mountPdfInto(view,{
-     url,page,signal:previewPdfAbort.signal,cache,
+     url,page,resume,signal:previewPdfAbort.signal,cache,
      bindRegionDraw:window.OrreryMobileDocComments?.bindRegionDraw,
      onPageRendered:()=>docCommentSession?.paintMarks?.(),
      onReady:h=>{pdfHandle=h;docCommentSession?.paintMarks?.();},
