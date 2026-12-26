@@ -198,6 +198,10 @@ closed, no probe result is added.
 - With `since_id`, `fetch_inbox` returns only messages with a greater ID.
   When `include_bodies` is `false` (the default), bodies are not read from the
   database.
+- With `before_id`, it returns only messages with a smaller ID, in descending ID
+  order. To read everything, start with `9007199254740991`, then pass the
+  smallest ID you received until the result is empty. It can be combined with
+  `since_id`.
 - `fetch_inbox` clears only the notifications of the messages it returns.
   Checks made while `agentstack-await-reply` waits clear none.
 - By default no message is removed from the database. Pass

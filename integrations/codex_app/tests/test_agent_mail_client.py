@@ -70,6 +70,15 @@ def test_fetch_inbox_accepts_signed_64_bit_maximum_and_rejects_larger_ids():
     assert len(transport.payloads) == 1
 
 
+def test_fetch_inbox_rejects_invalid_upper_bounds_before_transport():
+    transport = FakeTransport({"result": {"structuredContent": {"result": []}}})
+    client = AgentMailClient(transport)
+    for invalid in (-1, True, 1.0, "1", 2**63):
+        with pytest.raises(AgentMailError, match="before_id"):
+            client.fetch_inbox(project_key="/workspace/example", agent_name="CalmNoether", before_id=invalid)
+    assert transport.payloads == []
+
+
 NAME_SCOPED_TOOLS = (
     "fetch_inbox",
     "whois",

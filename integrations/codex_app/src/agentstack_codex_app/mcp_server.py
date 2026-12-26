@@ -23,6 +23,7 @@ if __package__ in {None, ""}:
     from agentstack_codex_app.agent_mail_client import (  # type: ignore
         AgentMailClient,
         AgentMailError,
+        BEFORE_ID_ERROR,
         HttpJsonRpcTransport,
         INBOX_CURSOR_ERROR,
         INBOX_CURSOR_MAX,
@@ -42,6 +43,7 @@ else:
     from .agent_mail_client import (
         AgentMailClient,
         AgentMailError,
+        BEFORE_ID_ERROR,
         HttpJsonRpcTransport,
         INBOX_CURSOR_ERROR,
         INBOX_CURSOR_MAX,
@@ -252,6 +254,7 @@ class AgentStackProxy:
         since_ts: str | None = None,
         topic: str | None = None,
         since_id: int | None = None,
+        before_id: int | None = None,
     ) -> list[dict[str, Any]]:
         binding, owner_token = self._resolve(session_id, agent_id)
         if not _is_integer(limit) or not 1 <= limit <= 100:
@@ -260,6 +263,8 @@ class AgentStackProxy:
         _optional_text(topic, "topic", 64)
         if not valid_inbox_cursor(since_id):
             raise ProxyError(INBOX_CURSOR_ERROR)
+        if not valid_inbox_cursor(before_id):
+            raise ProxyError(BEFORE_ID_ERROR)
         messages = self.agent_mail.fetch_inbox(
             project_key=binding["project_key"],
             agent_name=binding["agent_name"],
@@ -270,6 +275,7 @@ class AgentStackProxy:
             since_ts=since_ts,
             topic=topic,
             since_id=since_id,
+            before_id=before_id,
         )
         # Clear only per-message signals for messages actually returned to a
         # Codex App binding; tmux/direct children keep Mail's 10s grace window.
@@ -1382,7 +1388,11 @@ TOOL_DEFINITIONS = [
     },
     {
         "name": "fetch_inbox",
-        "description": "Fetch this bound agent's inbox without exposing credentials.",
+        "description": (
+            "Fetch this bound agent's inbox without exposing credentials. "
+            "For descending ID order, start with before_id=9007199254740991, "
+            "then pass the smallest ID received. Both ID bounds are exclusive."
+        ),
         "inputSchema": _schema(
             {
                 "limit": {"type": "integer", "minimum": 1, "maximum": 100},
@@ -1390,6 +1400,7 @@ TOOL_DEFINITIONS = [
                 "include_bodies": {"type": "boolean"},
                 "since_ts": {"type": ["string", "null"]},
                 "since_id": {"type": ["integer", "null"], "minimum": 0, "maximum": INBOX_CURSOR_MAX},
+                "before_id": {"type": ["integer", "null"], "minimum": 0, "maximum": INBOX_CURSOR_MAX},
                 "topic": {"type": ["string", "null"]},
             },
             [],

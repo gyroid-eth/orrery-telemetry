@@ -465,6 +465,25 @@ def test_raw_whois_treats_agent_name_as_the_agent_to_look_up(tmp_path):
     assert looked_up and looked_up[0]["agent_name"] == "Blue-Lake"
 
 
+def test_bound_inbox_paging_sends_only_requested_bounds(tmp_path):
+    proxy, transport = _proxy(tmp_path)
+    schema = next(tool["inputSchema"] for tool in proxy.tool_definitions() if tool["name"] == "fetch_inbox")
+    assert schema["properties"]["before_id"] == schema["properties"]["since_id"]
+    assert "before_id" not in schema["required"]
+    _dispatch(proxy, "fetch_inbox", {})
+    assert "before_id" not in transport.calls[-1][1]
+    for bound in (0, 2**63 - 1):
+        _dispatch(proxy, "fetch_inbox", {"since_id": 0, "before_id": bound, "limit": 100})
+        _, sent = transport.calls[-1]
+        assert sent["before_id"] == bound and sent["since_id"] == 0
+        assert sent["agent_name"] == AGENT and sent["project_key"] == PROJECT
+        assert sent["registration_token"] == TOKEN
+    for invalid in (-1, True, 1.0, "1", 2**63):
+        with pytest.raises(ProxyError, match="before_id"):
+            _dispatch(proxy, "fetch_inbox", {"before_id": invalid})
+    assert len(transport.calls) == 3
+
+
 def test_raw_fetch_inbox_never_forwards_a_model_supplied_token(tmp_path):
     proxy, transport = _proxy(tmp_path)
     result = _call(proxy, "fetch_inbox", {
