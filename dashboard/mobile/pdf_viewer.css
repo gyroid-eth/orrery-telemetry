@@ -150,6 +150,7 @@
   inset:0;
   pointer-events:none;
 }
+::highlight(pdf-changed){background-color:rgba(255,214,0,.48)}
 .pdf-text-layer{
   position:absolute;
   inset:0;

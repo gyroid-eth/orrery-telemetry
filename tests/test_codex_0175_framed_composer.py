@@ -178,3 +178,82 @@ def test_named_work_quoted_or_separated_controls_stay_waiting(history, queue):
     assert server._runtime_activity(screen) == ("wait", "")
     parsed = server._parse_runtime(screen)
     assert (parsed["act_state"], parsed["work_secs"]) == ("wait", None)
+
+
+_PERSISTENT_CONTROL = "  ← for agents · esc to interrupt      ∞ Persistent (2h 06m 11s) · ⚠ 3 · f2"
+_PERSISTENT_IDLE = _PERSISTENT_CONTROL.replace("esc to interrupt", "? for shortcuts")
+
+
+@pytest.mark.parametrize("control", [
+    _NARROW_FOOTER.partition("  ←")[0] + _PERSISTENT_CONTROL,
+    _PERSISTENT_CONTROL.replace("2h 06m 11s", "10h 00m 05s").replace("⚠ 3", "⚠ 12") + "  \n\n",
+], ids=["compact-warning", "padding"])
+def test_persistent_interrupt_between_spinner_frames_is_work_without_a_turn_clock(control):
+    screen = _narrow_frame(footer=control)
+    assert server._runtime_activity(screen, unknown=None) == ("work", "")
+    parsed = server._parse_runtime(screen)
+    assert (parsed["act_state"], parsed["work_secs"]) == ("work", None)
+    assert server._exit_activity("codex-cli")(screen) == "work"
+
+
+def test_persistent_timer_neither_replaces_turn_time_nor_keeps_a_finished_turn_working():
+    parsed = server._parse_runtime(_narrow_frame(_NARROW_SPINNER, _PERSISTENT_CONTROL))
+    assert (parsed["act_state"], parsed["work_secs"]) == ("work", 1899)
+    idle = _narrow_frame(_NARROW_SPINNER + "• Finished.\n", _PERSISTENT_IDLE)
+    assert server._runtime_activity(idle, unknown=None) == ("wait", "")
+    assert server._exit_activity("codex-cli")(idle) is None
+
+
+@pytest.mark.parametrize("control", [
+    _PERSISTENT_CONTROL.replace("06m", "60m"),
+    _PERSISTENT_CONTROL.replace("11s", "64s"),
+    _PERSISTENT_CONTROL.replace("⚠ 3", "⚠ many"),
+    _PERSISTENT_CONTROL.removesuffix(" · f2"),
+    _PERSISTENT_CONTROL + " in the log",
+    _PERSISTENT_CONTROL + "\n  More output",
+], ids=["minutes", "seconds", "count", "clipped", "prose", "later-output"])
+def test_persistent_interrupt_needs_a_complete_last_control(control):
+    assert server._runtime_activity(_narrow_frame(footer=control), unknown=None)[0] != "work"
+
+
+def test_persistent_interrupt_in_text_is_not_a_live_control():
+    unframed = "› Ask Codex to do anything\n" + _PERSISTENT_CONTROL
+    draft = _narrow_frame(footer=_PERSISTENT_IDLE).replace(
+        "Ask Codex to do anything", "Example\n" + _PERSISTENT_CONTROL)
+    for text in (unframed, draft, _narrow_frame(_PERSISTENT_CONTROL, _PERSISTENT_IDLE)):
+        assert server._runtime_activity(text, unknown=None)[0] != "work"
+
+
+# An 80-column Codex 0.179 capture without the box, using a synthetic task and path.
+def _persistent_screen(history, left, right):
+    return (history + "\n› Ask Codex to do anything\n\n"
+            "  GPT-6.3-Astra persistent · ~/.agentstack/worktrees/FixtureABCD · Fetch the\n"
+            "  canonical task\n"
+            f"  {left}{right:>{77 - len(left)}}\n")
+
+
+@pytest.mark.parametrize("left,right", [
+    ("← for agents", "∞ Persistent (31m 39s) · ⚠ 5 warnings · f2 to view"),
+    ("← for agents · ? for shortcuts", "∞ Persistent (31m 39s)"),
+    ("? for shortcuts", "  Persistent (31m 39s)"),
+    ("? for shortcuts", "∞ Sleeping"),
+], ids=["captured", "no-warning", "blank-infinity", "sleeping"])
+def test_persistent_state_beside_the_controls_keeps_the_live_turn(left, right):
+    parsed = server._parse_runtime(_persistent_screen(_NARROW_SPINNER + _NARROW_TIP, left, right))
+    assert (parsed["act_state"], parsed["work_secs"]) == ("work", 1899)
+
+
+def test_persistent_interrupt_without_the_box_is_work_between_spinner_frames():
+    screen = _persistent_screen(
+        "  2 background terminals running · /ps to view · /stop to close\n",
+        "← for agents · esc to interrupt", "∞ Persistent (31m 39s) · ⚠ 5 · f2")
+    assert server._runtime_activity(screen, unknown=None) == ("work", "")
+    assert server._exit_activity("codex-cli")(screen) == "work"
+
+
+def test_idle_persistent_session_stays_waiting_and_names_its_effort():
+    screen = _persistent_screen(
+        _NARROW_SPINNER + "• Finished.\n",
+        "← for agents · ? for shortcuts", "∞ Persistent · ⚠ 5 warnings · f2 to view")
+    assert server._runtime_activity(screen, unknown=None) == ("wait", "")
+    assert server.codex_model_effort(screen) == ("GPT-6.3-Astra", "persistent")

@@ -97,7 +97,7 @@ def wait_for_tabs(proc, port, profile, *, timeout=DEFAULT_TIMEOUT):
         try:
             with urllib.request.urlopen(
                 f"http://127.0.0.1:{port}/json",
-                timeout=min(1.0, remaining),
+                timeout=min(5.0, remaining),
             ) as response:
                 tabs = json.load(response)
             if tabs:

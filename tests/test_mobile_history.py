@@ -721,6 +721,54 @@ def test_unbound_reason_is_shown_without_any_record():
     ''')
 
 
+@pytest.mark.parametrize('case', [
+    'joined', 'early', 'three', 'two-images', 'duplicate-first', 'duplicate-last', 'ambiguous',
+    'other-pane', 'other-path', 'gap', 'truncated', 'seen', 'old', 'refused', 'remote',
+    'claude', 'codex', 'dsh', 'hermes',
+])
+def test_joined_image_receipts(case):
+    run('const scenario='+json.dumps(case)+';'+r'''
+      context.File=class {};
+      const provider=['claude','codex','dsh','hermes'].includes(scenario)?scenario:'antigravity';
+      const first='Count these tiles.', last='Look closer.';
+      const markers=['a','b'].slice(0,scenario==='two-images'?2:1)
+        .map(c=>"[image: '/work/.orrery-input-images/"+c.repeat(32)+".png']");
+      const second='Which\none? '+markers.join(' '), now=Date.now();
+      const tail=['three','duplicate-last'].includes(scenario);
+      const record={...ev(2),text:[first, second, ...(tail?[last]:[])].join('\n'),
+        ts:new Date(now-(scenario==='old'?60000:0)).toISOString(),truncated:scenario==='truncated'};
+      if(scenario==='other-path')record.text=record.text.replace('aaaa','cccc');
+      let events=scenario==='seen'?[record]:[];
+      reply=async()=>({body:{...page(events).body,provider}});
+      const root=C.mount('Vega',scenario==='remote'?{relayPrefix:'/view/peer-relay/other'}:{});
+      body.append(root);await settle();
+      const rows=()=>root.querySelectorAll('.conversation-pending').length;
+      let at=now-5000;
+      const submit=text=>C.beginPending(text,null,{choice:'pane'},true,at++);
+      if(scenario==='duplicate-first')submit(first);
+      submit(first);
+      if(scenario==='gap')C.finishPending(C.beginPending('Cancelled',null,{choice:'pane'},false,at++),false);
+      at=now-1000;
+      const early=['early','refused'].includes(scenario);
+      const image=C.beginPending(second,null,{choice:scenario==='other-pane'?'other':'pane',
+        attachments:markers.map(marker=>({kind:'image',label:'Tile',marker}))},!early,at++);
+      if(tail)submit(last);
+      if(scenario==='duplicate-last')submit(last);
+      if(scenario==='ambiguous'){
+        submit(first+'\nWhich');
+        C.beginPending('one? '+markers[0],null,{choice:'pane',
+          attachments:[{kind:'image',label:'Tile',marker:markers[0]}]},true,at++);
+      }
+      const count=rows();
+      events=[record,{...ev(3),role:'assistant',text:'Reply'}];
+      await tick();
+      if(early){assert.equal(rows(),2);C.finishPending(image,scenario==='early');}
+      await tick();
+      assert.equal(rows(),['joined','early','three','two-images'].includes(scenario)?0:scenario==='refused'?1:count);
+      C.unmount();
+    ''')
+
+
 def test_pending_row_is_local_and_settles_when_the_record_has_it():
     run(r'''
       let events=[];

@@ -10,7 +10,8 @@ import re
 try:
     from dashboard.terminal_state import (
         _ASK_CODEX_RE, _ASK_Q_RE, _CTX_CODEX_LEFT_RE, _CTX_CODEX_USED_RE, _CTX_RE, _QUESTION_RE,
-        _WORK_CLAUDE_TASK_RE, _WORK_CODEX_RE, _CODEX_WEEKLY_CONTINUATION_RE, CODEX_PROMPT_ROWS,
+        _WORK_CLAUDE_TASK_RE, _WORK_CODEX_RE, _CODEX_DISPLAY_SHORTCUT_RE, _CODEX_WEEKLY_CONTINUATION_RE,
+        CODEX_PROMPT_ROWS,
         _codex_empty_prompt, CODEX_STATUS_MODEL_RE as _CODEX_MODEL_FOOTER_RE, CodexFooter,
         codex_composer_footer, codex_composer_frame, codex_inline_weekly_valid, current_modal_activity,
         pane_fenced_rows as _pane_fenced_rows,
@@ -18,7 +19,8 @@ try:
 except ModuleNotFoundError:  # direct `python dashboard/server.py`
     from terminal_state import (
         _ASK_CODEX_RE, _ASK_Q_RE, _CTX_CODEX_LEFT_RE, _CTX_CODEX_USED_RE, _CTX_RE, _QUESTION_RE,
-        _WORK_CLAUDE_TASK_RE, _WORK_CODEX_RE, _CODEX_WEEKLY_CONTINUATION_RE, CODEX_PROMPT_ROWS,
+        _WORK_CLAUDE_TASK_RE, _WORK_CODEX_RE, _CODEX_DISPLAY_SHORTCUT_RE, _CODEX_WEEKLY_CONTINUATION_RE,
+        CODEX_PROMPT_ROWS,
         _codex_empty_prompt, CODEX_STATUS_MODEL_RE as _CODEX_MODEL_FOOTER_RE, CodexFooter,
         codex_composer_footer, codex_composer_frame, codex_inline_weekly_valid, current_modal_activity,
         pane_fenced_rows as _pane_fenced_rows,
@@ -426,11 +428,11 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
         # in arbitrary output. This is display evidence, not compact readiness.
         interrupted = False
         end = next((i for i in range(len(rows) - 1, -1, -1) if rows[i].strip()), None)
-        if frame_width and end is not None and re.fullmatch(
-                r"  ← for agents · esc to interrupt(?: +⚠ \d+ warnings? · f2 to view)?",
-                rows[end].rstrip()):
-            rows[end] = rows[end].replace("esc to interrupt", "? for shortcuts", 1)
-            interrupted = True
+        if end is not None and rows[end].startswith("  ← for agents · esc to interrupt"):
+            shortcut = rows[end].replace("esc to interrupt", "? for shortcuts", 1)
+            interrupted = _CODEX_DISPLAY_SHORTCUT_RE.fullmatch(shortcut.strip()) is not None
+            if interrupted:
+                rows[end] = shortcut
         footer = codex_composer_footer(rows, prompt, frame_width=frame_width)
         if not footer and frame_width and end is not None and all(
                 not row.strip() or row.startswith("  ") for row in rows):
