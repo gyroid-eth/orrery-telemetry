@@ -274,6 +274,8 @@ def project_agent(row, *, retain_decode_at=False, codex_catalog=None):
             'ctx_used': number(row.get('ctx_used'), maximum=100) if running is True else None,
             # HTTP observation time does not prove a context sampling time.
             'context_sampled_at': None, 'last_active': number(row.get('last_active'))}
+    if row.get('program') in ('orrery-dot', 'orrery-muse') and row.get('terminal') is not True:
+        result['mail_only'] = True
     if row.get('terminal') is False and row.get('lifecycle') == 'persistent':
         result['terminal'] = False
     # Harness and effort are the model facts the desktop card already shows.

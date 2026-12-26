@@ -277,6 +277,97 @@ def test_expanded_graph_fits_both_orientations_and_back_closes_reader_first(phon
     wait("!document.documentElement.classList.contains('graph-fullscreen')")
 
 
+@pytest.mark.parametrize('phone', [(360, 780)], indirect=True)
+@pytest.mark.parametrize('peer', [False, True], ids=['local', 'peer'])
+def test_mail_only_node_opens_filtered_mail(phone, peer):
+    from dashboard.mobile_projection import project_agent
+
+    client, js, wait, state = phone
+    name = 'Muse@beta' if peer else 'Agent0'
+    if not peer:
+        state['snapshot']['agents'][0] = project_agent(dict(
+            name='Agent0', program='orrery-dot', running=True, terminal=False, lifecycle='persistent'))
+    event = dict(key='a'*32, source=name, target='Reader', kind='to', event_at=time.time())
+    state['mail_page'] = state['snapshot']['timeline']['mail'] = [
+        event, dict(event, key='b'*32, source='Muse' if peer else 'Other')]
+    graph(js, wait, state, 1)
+    if peer:
+        snap = dict(configured=True, machines=[
+            dict(id='a', name='Alpha', slug='alpha', isLocal=True),
+            dict(id='b', name='Beta', slug='beta', isLocal=False)],
+            agents=[dict(name='Muse', qualified_name=name, machine_id='b', machine_slug='beta',
+                         isLocal=False, program='orrery-muse', running=True)], messages=[])
+        state['peer_snapshot'] = snap
+        state['peer_relay'] = {'beta': {'mail': [dict(event, key='c'*32, source='Muse')]}}
+        js('testNetwork.peerSnap='+json.dumps(snap)+';testNetwork.update(testNetwork.snapshot)')
+    js('testNetwork.pause();testNetwork.fit()')
+    point = node_point(js, wait, name)
+    state['get_calls'].clear()
+    client.call('Input.dispatchTouchEvent', type='touchStart', touchPoints=[dict(point, id=1)])
+    client.call('Input.dispatchTouchEvent', type='touchEnd', touchPoints=[])
+    wait("document.querySelector('#terminal-sheet').open || !document.querySelector('#activity').hidden")
+    js('document.fonts.ready.then(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))))')
+    capture(client, 'mail-only-'+('peer' if peer else 'local'))
+    assert not js("document.querySelector('#terminal-sheet').open")
+    assert js("document.querySelector('#agent-filter').textContent") == name+' ×'
+    assert js("document.querySelector('[data-kind=mail]').getAttribute('aria-pressed')") == 'true'
+    expected = [event['key']] + (['c'*32] if peer else [])
+    wait("document.querySelectorAll('.activity-mail').length==="+str(len(expected)))
+    assert sorted(js("Array.from(document.querySelectorAll('.activity-mail'),b=>b.dataset.event)")) == expected
+    assert not any('/conversation?' in url or '/terminal/' in url for url in state['get_calls'])
+
+
+@pytest.mark.parametrize('route', ['roster', 'workspace', 'notification', 'search'])
+def test_mail_only_entry_points(phone, route):
+    client, js, wait, state = phone
+    state['snapshot']['agents'][0].update(mail_only=True, provider='dot')
+    graph(js, wait, state, 1)
+
+    def tap(selector):
+        element = 'document.querySelector('+json.dumps(selector)+')'
+        wait(element+'?.getBoundingClientRect().width>0')
+        js('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))')
+        point = js('(()=>{const b='+element+'.getBoundingClientRect();return {x:b.x+b.width/2,y:b.y+b.height/2}})()')
+        client.call('Input.dispatchTouchEvent', type='touchStart', touchPoints=[dict(point, id=1)])
+        client.call('Input.dispatchTouchEvent', type='touchEnd', touchPoints=[])
+
+    if route == 'roster':
+        tap('.graph-count.working')
+        tap('#graph-working-agents [data-name=Agent0]')
+    elif route == 'workspace':
+        tap('[aria-label="Open agent workspace"]')
+        tap('.workspace-agent-choice')
+    elif route == 'notification':
+        js("location.hash='notify=Agent0'")
+    else:
+        tap('.goo-trigger')
+        wait("document.querySelector('.graph-toolbar-actions').classList.contains('is-open')")
+        js("Promise.all(document.querySelector('.graph-toolbar-actions').getAnimations({subtree:true}).map(a=>a.finished))")
+        tap('#graph-search-toggle')
+        client.call('Input.insertText', text='Agent0')
+        tap('.agent-result-open')
+    wait("!document.querySelector('#activity').hidden && !document.querySelector('#agent-filter').hidden")
+    assert js("document.querySelector('#agent-filter').textContent") == 'Agent0 ×'
+    assert js("!document.querySelector('#terminal-sheet').open && !location.hash")
+
+
+def test_ordinary_notification_stays_closed_without_terminal_or_history(phone):
+    client, js, wait, state = phone
+    js("OrreryMobileTerminal.close(true);sessionStorage.clear()")
+    state.update(read_only=True, history_enabled=False)
+    state['calls'].clear()
+    state['get_calls'].clear()
+    client.call('Page.addScriptToEvaluateOnNewDocument', source=(
+        "document.addEventListener('orrery-mobile-input-ready',()=>window.inputChecked=true)"))
+    client.call('Page.navigate', url=js('location.origin')+'/?cold=1#notify=SampleAgent')
+    wait("window.inputChecked && OrreryMobileIdentity.roster()?.[0]?.name==='SampleAgent'")
+    assert not js("OrreryMobileTerminal.available()")
+    assert js("location.hash==='#notify=SampleAgent' && !document.querySelector('#terminal-sheet').open"
+              " && document.querySelector('#activity').hidden")
+    assert not any(op == 'targets' for op, _ in state['calls'])
+    assert not any(url.startswith('/view/conversation?') for url in state['get_calls'])
+
+
 def capture(client,name):
     folder=os.environ.get('MOBILE_GRAPH_CAPTURE_DIR')
     if folder:

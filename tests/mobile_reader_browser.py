@@ -156,6 +156,8 @@ def serve_reader(session=None, root=None):
                 slug, _, tail = path[len('/view/peer-relay/'):].partition('/')
                 entry = state.get('peer_relay', {}).get(slug, {})
                 tail = '/' + tail
+                if tail == '/view/mail' and 'mail' in entry:
+                    return self.send(dict(window='day', events=entry['mail'], next_cursor=None))
                 if tail == '/view/spawn':
                     catalog = entry.get('catalog')
                     return self.send(catalog or {'error': 'launch_unavailable'},

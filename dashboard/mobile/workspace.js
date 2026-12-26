@@ -187,6 +187,14 @@
     const rows = showPast ? previous.sort((a,b) => b.last_active - a.last_active) : current;
     for (const agent of rows) {
       if (!(agent.name + ' ' + (agent.role || '')).toLocaleLowerCase().includes(term)) continue;
+      if (OrreryMobileProfile.mailOnly(agent)) {
+        const row = node('button', 'workspace-agent-choice');
+        row.type = 'button';
+        row.append(OrreryMobileProfile.face(agent.name), node('span', 'name', agent.name), 'Mail');
+        row.onclick = () => OrreryMobileProfile.showAgentActivity(agent.name, 'mail');
+        roster.append(row);
+        continue;
+      }
       const row = node('label', 'workspace-agent-choice');
       const mark = node('input');
       mark.type = 'checkbox';
@@ -248,6 +256,10 @@
     }
   }
   function toggleAgent(name) {
+    if (OrreryMobileProfile.mailOnly(OrreryMobileProfile.agent(name))) {
+      OrreryMobileProfile.showAgentActivity(name, 'mail');
+      return;
+    }
     if (draft.has(name)) {draft.delete(name); selectedRefs.delete(name);}
     else draft.add(name);
     paintGraphChecks();
@@ -617,6 +629,15 @@
   });
   window.OrreryMobileWorkspace = Object.freeze({
     viewFor(frame){return bindings.get(frame);},
+    showActivity(){
+      if (picker.open) picker.close();
+      if (readerSelection && $('#terminal-sheet').open) window.OrreryMobileTerminal.close();
+      readerSelection = null;
+      if (!active && !picking && !graphOnly) return;
+      if (picking) stopGraphPick(true);
+      active = graphOnly = false;
+      render();
+    },
     refresh(){
       if (picker.open) refreshPicker();
       for (const card of cards.values()) {

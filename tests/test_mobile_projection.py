@@ -6,6 +6,20 @@ import pytest
 from dashboard.mobile_projection import SnapshotStore, project_agents, project_graph, project_mail
 
 
+@pytest.mark.parametrize('program,terminal,expected', [
+    ('orrery-dot', False, True), ('orrery-muse', None, True),
+    ('orrery-dot', True, False), ('orrery-muse', True, False),
+    ('claude', False, False), ('codex', None, False), ('dsh', False, False),
+    ('hermes', False, False), ('antigravity', False, False),
+])
+def test_only_mail_programs_without_a_terminal_use_mail(program, terminal, expected):
+    agent = dict(name='Sample', program=program, provider='dot', running=False)
+    if terminal is not None:
+        agent['terminal'] = terminal
+    row, = project_agents({'agents': [agent]})
+    assert row.get('mail_only', False) is expected
+
+
 def test_phone_projects_open_code_go_provider_for_graph_and_list():
     agents = [dict(name='ProbeCurie', provider='opencode-go', program='dsh', model='deepseek-v4.1-flash'),
               dict(name='ProbeNewton', provider='opencode-go', program='hermes', model='gpt-6-luna')]
