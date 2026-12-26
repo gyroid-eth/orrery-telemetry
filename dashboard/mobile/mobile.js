@@ -36,11 +36,17 @@ function isSafeAutoReload(){
 }
 function placeUpdateBar(){
  if(!updateBar)return;
- // A modal makes even visible popovers outside it inert. Focus follows showModal().
- const host=document.activeElement?.closest('dialog[open]')||[...document.querySelectorAll('dialog[open]')].at(-1)||document.body;
+ // Modal order survives blur and can differ from DOM order.
+ const host=window.OrreryMobileBack.topDialog()||document.body;
  if(updateBar.parentElement!==host)host.append(updateBar);
- updateBar.showPopover?.();
+ try{
+  if(updateBar.showPopover&&updateBar.matches(':popover-open'))updateBar.hidePopover();
+  updateBar.showPopover?.();
+ }catch(_){}
 }
+document.addEventListener('toggle',event=>{
+ if(updateBar&&event.target!==updateBar&&event.newState==='open'&&event.target.hasAttribute('popover'))placeUpdateBar();
+},true);
 function reloadFromBar(version){
  if(document.querySelector('dialog.sticker-deck[open]'))history.replaceState(history.state,'',location.pathname+location.search+'#stickers');
  else if(document.querySelector('#terminal-sheet[open]')){
@@ -1431,7 +1437,7 @@ window.addEventListener('popstate',event=>{
  if(count()>depth())event.stopImmediatePropagation();
  for(let n;(n=count())>depth();){dismiss();if(count()===n)break;}
 },true);
-window.OrreryMobileBack={enter,leave,sync:()=>queueMicrotask(sync)};
+window.OrreryMobileBack={enter,leave,topDialog:()=>open().at(-1),sync:()=>queueMicrotask(sync)};
 sync();
 })();
 

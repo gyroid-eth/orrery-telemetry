@@ -433,6 +433,39 @@ def test_draft_and_background_workspace_card_show_bar_without_auto_reload(tmp_pa
             wait("!document.querySelector('.ui-update-bar')")
 
 
+@pytest.mark.parametrize("case", ["message", "terminal", "popover"])
+def test_update_bar_stays_above_new_layers(tmp_path, case):
+    with _serve_phone(tmp_path) as (origin, state):
+        with _open_tab(origin) as (client, js, wait):
+            wait("window.__testBundleVersion==='v1' && window.OrreryMobileIdentity?.roster()?.length===1")
+            if case == "terminal":
+                js("location.hash='#stickers'")
+                wait("!!document.querySelector('dialog.sticker-deck[open]')")
+            elif case == "message":
+                js("location.hash='#notify=SampleAgent'")
+                wait("!!document.querySelector('#terminal-sheet[open]')")
+            else:
+                js("document.querySelector('#spawn-sheet').showModal()")
+            state["set_bundle"]("v2")
+            _trigger_return(js, wait, state)
+            wait("!!document.querySelector('.ui-update-bar')")
+            js("""window.raises=0;
+                document.querySelector('.ui-update-bar').addEventListener('beforetoggle', () => raises++)""")
+            if case == "popover":
+                js("""window.menu=document.createElement('div');
+                    menu.popover='manual';
+                    menu.style.cssText='position:fixed;inset:0;width:100vw;height:100vh;margin:0';
+                    document.querySelector('#spawn-sheet').append(menu);
+                    menu.showPopover()""")
+            else:
+                js(f"document.querySelector('#{case}-sheet').showModal(); document.activeElement.blur()")
+                assert js("document.activeElement===document.body")
+            js("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))")
+            assert js("raises") <= 2
+            _press(client, js, "dismiss")
+            wait("!document.querySelector('.ui-update-bar')")
+
+
 def test_tablet_workspace_update_bar(tmp_path):
     with _serve_phone(tmp_path) as (origin, state):
         with _open_tab(origin) as (client, js, wait):
