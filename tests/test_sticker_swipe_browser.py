@@ -250,8 +250,12 @@ def press_while_the_first_is_sent(deck):
     deck.wait('window.sent.length===1')
     deck.swipe(-150)
     deck.rest()
+    # Sending the first answer no longer locks the second. Composition still does.
+    assert not deck.js(CARD + ".querySelector('.sticker-ok').disabled")
+    deck.js(CARD + ".querySelector('input').oncompositionstart()")
     assert deck.js(CARD + ".querySelector('.sticker-ok').disabled")
     deck.touch('touchStart', *deck.at('.sticker-ok'))
+    deck.js(CARD + ".querySelector('input').oncompositionend()")
     deck.wait("!%s.querySelector('.sticker-ok').disabled" % CARD)
     time.sleep(.1)
     deck.touch('touchEnd')

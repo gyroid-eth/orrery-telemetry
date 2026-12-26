@@ -40,6 +40,37 @@ def test_overview_keeps_the_focus_name_below_the_75_percent_boundary(phone,scope
     assert js("getComputedStyle(testNetwork.elements.node.get('Agent0').lbl.querySelector('text:not([class])')).fontSize")=='10px'
 
 
+@pytest.mark.parametrize('pinch',[False,True])
+def test_moving_graph_paints_the_working_rings_inline_then_releases_them(phone,pinch):
+    client,js,wait,state=phone
+    client.call('Emulation.setTouchEmulationEnabled',enabled=True,maxTouchPoints=5)
+    named_graph(js,wait,state)
+    x,y=js("""(()=>{
+      const n=testNetwork,box=n.svg.getBoundingClientRect();
+      n.view={vx:0,vy:0,k:1};n.applyView();
+      window.ring=n.svg.querySelector('.act-work .motion-ring');
+      window.spin=ring.getAnimations().find(a=>a.animationName==='motion-spin');
+      window.inlineRing=()=>getComputedStyle(ring).willChange==='contents';
+      return [box.x+box.width/2,box.y+box.height*.65];
+    })()""")
+    wait("!inlineRing()")  # Let the fixture's zoom settle before the gesture.
+    assert js("!!spin")
+    for phase,d in [('Start',35),('Move',60),('Move',75)]:
+        points=[dict(x=x-d,y=y,id=1)]
+        if pinch:
+            points.append(dict(x=x+d,y=y,id=2))
+        client.call('Input.dispatchTouchEvent',type='touch'+phase,touchPoints=points)
+        if phase=='Start':
+            wait('inlineRing()')
+            assert js('testNetwork.view.k===1&&testNetwork.view.vx===0')
+    wait('inlineRing()')
+    assert js("ring.getAnimations().includes(spin)&&spin.playState==='running'")
+    assert js("testNetwork.view.k>1" if pinch else "testNetwork.view.vx>0")
+    client.call('Input.dispatchTouchEvent',type='touchCancel' if pinch else 'touchEnd',touchPoints=[])
+    wait('!inlineRing()')
+    assert js("ring.getAnimations().includes(spin)&&spin.playState==='running'")
+
+
 def test_overview_retains_the_selected_peer_name(phone):
     _,js,wait,state=phone
     named_graph(js,wait,state,'focus')

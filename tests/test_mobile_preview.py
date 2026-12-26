@@ -474,7 +474,7 @@ def test_phone_shows_a_text_preview_as_text_and_closes_it():
       assert.ok(!p.all().some(e=>['IMG','SCRIPT'].includes(e.tagName)));
       assert.ok(p.textContent.includes('Showing the start of the file'));
       assert.ok(p.textContent.includes('may differ'));
-      p.all().find(e=>e.tagName==='BUTTON'&&e.textContent==='Close').onclick();
+      p.all().find(e=>e.tagName==='BUTTON'&&e.title==='Close').onclick();
       assert.equal(panel(root),undefined);
       C.unmount();
     ''')
@@ -623,7 +623,7 @@ def test_phone_ignores_a_preview_that_answers_after_close():
       reply=url=>url.startsWith('/view/conversation/preview?')?new Promise(r=>release=r):Promise.resolve(withFile([{label:'chart.png',kind:'image',ref:REF}]));
       const root=C.mount('Vega');body.append(root);await settle();
       chip(root).onclick();await settle();
-      panel(root).all().find(e=>e.tagName==='BUTTON'&&e.textContent==='Close').onclick();
+      panel(root).all().find(e=>e.tagName==='BUTTON'&&e.title==='Close').onclick();
       release({body:{ok:true,kind:'image',label:'chart.png',data:PNG64,width:3,height:2,notice:'n'}});await settle();
       assert.equal(panel(root),undefined);assert.ok(!root.all().some(e=>e.tagName==='IMG'));
       C.unmount();
@@ -772,7 +772,7 @@ def test_phone_builds_nothing_from_a_preview_that_answers_after_close():
       reply=url=>url.startsWith('/view/conversation/preview?')?new Promise(r=>release=r):Promise.resolve(withFile([{label:'chart.png',kind:'image',ref:REF}]));
       const root=C.mount('Vega');body.append(root);await settle();
       chip(root).onclick();await settle();
-      panel(root).all().find(e=>e.tagName==='BUTTON'&&e.textContent==='Close').onclick();
+      panel(root).all().find(e=>e.tagName==='BUTTON'&&e.title==='Close').onclick();
       const before=made.length;
       release({body:{ok:true,kind:'image',label:'chart.png',data:PNG64,width:3,height:2,notice:'n'}});await settle();
       assert.equal(made.length,before,'no element is built for a closed preview');
@@ -805,8 +805,8 @@ def save_phone(body):
       context.Blob=Blob;context.atob=atob;
       context.URL={createObjectURL(b){made.push(b);return 'blob:saved-'+made.length;},revokeObjectURL(u){revoked.push(u);}};
       El.prototype.click=function(){clicks.push({download:this.download,href:this.href,attached:this.isConnected,tag:this.tagName});};
-      const save=root=>panel(root)?.all().find(e=>e.tagName==='BUTTON'&&e.textContent==='Save');
-      const close=root=>panel(root).all().find(e=>e.tagName==='BUTTON'&&e.textContent==='Close');
+      const save=root=>panel(root)?.all().find(e=>e.tagName==='BUTTON'&&e.title==='Download file');
+      const close=root=>panel(root).all().find(e=>e.tagName==='BUTTON'&&e.title==='Close');
       ''' + body)
 
 

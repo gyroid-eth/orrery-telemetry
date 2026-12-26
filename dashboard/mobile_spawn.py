@@ -632,6 +632,7 @@ class MobileSpawn:
         return {
             'catalog':token,
             'configurable':configurable,
+            **({'model_inventory': True} if source.get('model_inventory') is True else {}),
             'models':[{key:value for key, value in model.items()
                        if key in {'model','provider','provider_label','locality','default','harnesses',
                                   'url_index','workspace_restricted','relayed','label','overflow','unloaded'}} for model in models],

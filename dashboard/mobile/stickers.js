@@ -1,4 +1,4 @@
-/* The deck follows the existing Reader and peer snapshots. No independent clock.
+/* The deck follows Reader and peer snapshots, retrying failed reads while open.
    Demo hides words over the whole page (demo_mode.js), so nothing here depends on it. */
 (()=>{
 'use strict';
@@ -40,7 +40,8 @@ const FEEL={
  lip:10};                   // The bottom of the last choice belongs to the field below it.
 const SETTLE='cubic-bezier(.2,.9,.3,1)';
 let face=null,under=null,swipe=null,swiped=false,press=null,swept=-1e4,edge=null,shown={uid:null,at:0};
-let fresh=null,selected=null,listing=false,busy=false,previous='',loading=false,notice='';
+const sending=new Set();
+let fresh=null,selected=null,listing=false,previous='',loading=false,notice='';
 const total=()=>Array.from(sources.values()).reduce((n,s)=>n+s.count+s.rows.filter(r=>r.closed).length,0);
 const stale=()=>Array.from(sources.values()).some(s=>s.stale&&s.count);
 const title=()=>String(total())+(stale()?' · Stale':'');
@@ -51,9 +52,9 @@ function mount(){
  watch();
 }
 new MutationObserver(mount).observe(reader,{attributes:true,attributeFilter:['open'],childList:true});
-/* The folded pill stays wherever it is dropped. Until then it keeps clear of the reply bar and voice controls. */
+/* A dock can borrow space from the saved position without changing it. */
 const SPOT='orrery.mobile.sticker-spot';
-let spot=null,drag=null,dragged=false,composer=null;
+let spot=null,drag=null,dragged=false,composer=null,comment=null;
 try{
  const saved=JSON.parse(localStorage.getItem(SPOT));
  if(['left','right'].includes(saved?.side)&&Number.isFinite(saved.gap)&&Number.isFinite(saved.top))spot=saved;
@@ -67,27 +68,73 @@ function room(){
  return {left,top,right:Math.max(left,root.clientWidth-inset('Right')-pill.offsetWidth),
   bottom:Math.max(top,above+height-inset('Bottom')-pill.offsetHeight)};
 }
+// Keep the usual badge in the draft's left gutter. For a deliberate drop,
+// observe only the saved rectangle. Scrolling needs no JS layout reads.
+let draftCard=null,overlap=null;
+function avoidDraft(card){
+ if(card===draftCard)return;
+ draftCard=card;
+ pill.classList.toggle('beside-pins',!!card);
+ place();
+}
+function watchDrop(left,top,width,height){
+ overlap?.disconnect();overlap=null;
+ pill.classList.remove('clear-pins');
+ if(!draftCard||!spot||drag||comment||!width)return;
+ const margin=[-top,left+width-innerWidth,top+height-innerHeight,-left].map(n=>n+'px').join(' ');
+ const hits=new Set();
+ overlap=new IntersectionObserver((entries,observer)=>{
+  if(observer!==overlap)return;
+  for(const e of entries)if(e.isIntersecting)hits.add(e.target);else hits.delete(e.target);
+  pill.classList.toggle('clear-pins',hits.size>0);
+ },{rootMargin:margin});
+ for(const el of draftCard.querySelectorAll('button,textarea'))overlap.observe(el);
+}
 function place(){
- if(!pill.offsetWidth)return;
+ if(!pill.offsetWidth){overlap?.disconnect();overlap=null;return;}
  const area=room(),s=pill.style;
+ // In ordinary conversation an intentional drop on the composer wins.
+ const dock=(!spot||draftCard)&&composer?.isConnected?composer:null;
+ const menu=dock?.querySelector('.terminal-send-menu:not([hidden])');
+ const width=pill.offsetWidth;
+ const left=spot?clamp(spot.side==='left'?spot.gap:document.documentElement.clientWidth-width-spot.gap,
+  area.left,area.right):draftCard?area.left:pill.getBoundingClientRect().left;
+ s.visibility='';
+ let bottom=area.bottom;
+ for(const el of [dock,menu,comment]){
+  if(!el?.offsetWidth)continue;
+  const rect=el.getBoundingClientRect();
+  if(left>=rect.right||left+width<=rect.left)continue;
+  // With a shallow keyboard viewport, give the comment controls priority.
+  if(el===comment&&rect.top<area.top+pill.offsetHeight)s.visibility='hidden';
+  const top=el===menu?Math.min(rect.top,dock.getBoundingClientRect().top-8-menu.offsetHeight):rect.top;
+  bottom=Math.min(bottom,top-12-pill.offsetHeight);
+ }
+ bottom=Math.max(area.top,bottom);
+ const top=spot?clamp(spot.top,area.top,bottom):bottom;
+ watchDrop(left,top,width,pill.offsetHeight);
  if(spot){
-  const x=spot.side==='left'?spot.gap:document.documentElement.clientWidth-pill.offsetWidth-spot.gap;
-  s.left=clamp(x,area.left,area.right)+'px';s.top=clamp(spot.top,area.top,area.bottom)+'px';s.right=s.bottom='auto';
+  s.left=left+'px';s.top=top+'px';s.right=s.bottom='auto';
   return;
  }
- s.left=s.top=s.right=s.bottom='';
- let top=composer?.isConnected?composer.getBoundingClientRect().top:innerHeight;
- const menu=composer?.isConnected?composer.querySelector('.terminal-send-menu:not([hidden])'):null;
- if(menu)top=Math.min(top,menu.getBoundingClientRect().top,top-8-menu.offsetHeight);
- const over=composer?.isConnected?innerHeight-top+12:0;
- s.setProperty('--clear',Math.min(over,innerHeight-area.top-pill.offsetHeight)+'px');
+ s.left=draftCard?left+'px':'';
+ s.right=draftCard?'auto':'';s.top=s.bottom='';
+ s.setProperty('--clear',innerHeight-bottom-pill.offsetHeight+'px');
 }
 const resized=window.ResizeObserver&&new ResizeObserver(place);
 const menuObserver=window.MutationObserver&&new MutationObserver(place);
+function avoidComment(pop){
+ if(comment===pop)return;
+ if(comment)resized?.unobserve(comment);
+ comment=pop;
+ if(comment)resized?.observe(comment);
+ place();
+}
 function watch(){
  const next=reader.open?reader.querySelector('.reader-composer'):null;
  if(!resized||next===composer)return;
  resized.disconnect();menuObserver?.disconnect();composer=next;
+ if(comment?.isConnected)resized.observe(comment);
  if(next){
   resized.observe(next);resized.observe(reader);
   menuObserver?.observe(next,{attributes:true,attributeFilter:['class']});
@@ -104,6 +151,7 @@ function drop(cancelled){
  if(dragged&&cancelled){spot=drag.before;place();}
  else if(dragged)try{localStorage.setItem(SPOT,JSON.stringify(spot));}catch{}
  drag=null;
+ if(dragged&&draftCard)place();
 }
 window.addEventListener('pointermove',event=>{
  if(event.pointerId!==drag?.id)return;
@@ -132,7 +180,7 @@ function source(name){
  return sources.get(name);
 }
 function forget(s){
- s.offline=true;sources.delete(s.name);
+ sources.delete(s.name);
  if(fresh?.source===s)fresh=null;
  const prefix=JSON.stringify([s.name,s.origin_instance])+':';
  for(const map of [drafts,picked,operations,results])for(const id of map.keys())if(id.startsWith(prefix))map.delete(id);
@@ -149,7 +197,26 @@ function rows(){
  const all=Array.from(sources.values()).flatMap(s=>s.rows);
  return Array.from(new Map(all.map(r=>[r.uid,r])).values()).sort((a,b)=>(b.created??0)-(a.created??0)||b.revision-a.revision);
 }
+let retryTimer;
+function refreshDeck(){
+ const r=rows().find(item=>item.uid===selected);
+ if(!r||r.closed||face?.row?.uid!==r.uid||face.row.revision!==r.revision||
+    face.querySelector('.sticker-field input:focus:enabled')===null)return render();
+ // Keep the keyboard, caret and composition on an unchanged question.
+ face.querySelector('.sticker-stale').textContent=r.source.stale?' · Stale':'';
+}
+function retryStale(){
+ if(!deck.open||document.hidden)return;
+ for(const s of sources.values())if(s.stale&&!s.pending)read(s).then(()=>{
+  badge();
+  if(!s.stale&&deck.open)refreshDeck();
+ });
+}
+window.addEventListener('online',retryStale);
+document.addEventListener('visibilitychange',retryStale);
 function badge(){
+ if(deck.open&&!document.hidden&&!retryTimer&&Array.from(sources.values()).some(s=>s.stale))
+  retryTimer=setTimeout(()=>{retryTimer=null;retryStale();},3000);
  mount();pill.hidden=deck.open||(!total()&&!previous);
  const back=button('back','Previous Reader',()=>{const name=previous;previous='';visit(name);});
  const launch=button('note','Open stickers',()=>open());
@@ -165,7 +232,7 @@ function badge(){
 }
 function visit(name){
  const terminal=window.OrreryMobileTerminal;
- if(!name||!terminal?.available()||!terminal.canLeave()||busy)return;
+ if(!name||!terminal?.available()||!terminal.canLeave())return;
  if(deck.open&&terminal.current()!==name)previous=terminal.current()||'';
  deck.close();terminal.open(name,window.OrreryMobileIdentity?.forName(name));badge();
 }
@@ -178,10 +245,9 @@ function keep(s,listed,before){
   .map(r=>({...r,closed:r.closed||before==null||r.revision>=before})));
 }
 async function read(s,more=false){
- if(s.offline)return;
  if(s.pending)return s.pending;
  const before=more?s.before:null;
- s.pending=(async()=>{
+ const pending=s.pending=Promise.resolve().then(async()=>{
   try{
    const response=await fetch(s.prefix+'/view/stickers'+(before?'?before='+before:''),
     {cache:'no-store',signal:AbortSignal.timeout(12000)});
@@ -189,8 +255,8 @@ async function read(s,more=false){
    const page=await response.json();
    if(!Array.isArray(page.items)||page.items.length>50||!page.items.every(valid)||!Number.isSafeInteger(page.count)
       ||!Number.isSafeInteger(page.revision)||page.before!=null&&!Number.isSafeInteger(page.before))throw Error();
-   if(s.offline||sources.get(s.name)!==s)return;
-   if(page.count||page.origin_instance){
+   if(s.pending!==pending||sources.get(s.name)!==s)return;
+   if(page.count||page.items.length||page.origin_instance||s.verify){
     if(!/^[a-f0-9]{32}$/.test(page.origin_instance)||page.items.some(r=>r.origin_instance!==page.origin_instance))throw Error();
     if(s.origin_instance&&s.origin_instance!==page.origin_instance)throw Error();
     s.origin_instance=page.origin_instance;
@@ -200,20 +266,20 @@ async function read(s,more=false){
    s.rows=more?s.rows.concat(incoming):keep(s,incoming,page.before);s.rev=page.revision;s.count=page.count;
    for(const [id,file] of files)if(file.source===s&&!s.rows.some(r=>r.uid===id))closeFile(id);
    if(fresh?.source===s&&!s.rows.some(r=>r.uid===fresh.uid))fresh=null;
-   s.before=page.before;s.writable=page.writable===true;s.stale=false;
-  }catch{s.stale=true;}
- })().finally(()=>{s.pending=null;});
+   s.before=page.before;s.writable=page.writable===true;s.stale=false;s.verify=false;
+  }catch{if(s.pending===pending)s.stale=true;}
+ }).finally(()=>{if(s.pending===pending)s.pending=null;});
  return s.pending;
 }
 function observe(stats,name=''){
  let s=source(name);
  if(!stats||!Number.isSafeInteger(stats.revision)||!Number.isSafeInteger(stats.count)){
-  if(!s.stale){s.stale=true;badge();if(deck.open&&s.count)render();}
+  if(!s.stale){s.stale=true;badge();if(deck.open&&s.count)refreshDeck();}
   return;
  }
  if(stats.origin_instance&&/^[a-f0-9]{32}$/.test(stats.origin_instance)){
   if(s.origin_instance&&s.origin_instance!==stats.origin_instance){
-   forget(s);s=source(name);if(deck.open)render();
+   forget(s);s=source(name);if(deck.open)refreshDeck();
   }
   s.origin_instance=stats.origin_instance;
  }
@@ -225,30 +291,45 @@ function observe(stats,name=''){
  if(!s.count){s.rows=keep(s,[]);s.before=null;if(fresh?.source===s)fresh=null;}
  if(fresh?.source===s&&changed)fresh=null;
  badge();
- if((deck.open||arrival)&&!loading&&!busy)read(s).then(()=>{
+ if((deck.open||arrival)&&!loading)read(s).then(()=>{
   if(sources.get(name)!==s)return;
   if(arrival&&s.rows[0]?.revision>prior)fresh=s.rows[0];
   badge();
-  if(deck.open&&!busy&&(wasStale||listing||!selected||!rows().some(r=>r.uid===selected&&!r.closed)||s.stale))render();
+  if(deck.open&&(wasStale||listing||!selected||!rows().some(r=>r.uid===selected&&!r.closed)||s.stale))refreshDeck();
  });
+}
+function disconnected(s){
+ s.pending=null;s.verify=true; // Only a newer list can confirm the destination.
+ for(const r of s.rows)parcels.get(r.uid)?.turn?.abort();
+}
+async function confirmSource(s){
+ if(s.verify||!s.writable)await read(s);
+ if(s.verify||sources.get(s.name)!==s)throw Error('Offline · Retry');
+ if(!s.writable)throw Error('Read only · Retry');
 }
 function peers(machines){
  const active=new Set(['']);let removed=false;
  for(const m of machines){
   if(!/^[a-z0-9][a-z0-9._-]{0,63}$/i.test(m.name)||m.name.includes('..'))continue;
-  active.add(m.name);const s=source(m.name);s.offline=!m.online;
+  active.add(m.name);if(!m.online)disconnected(source(m.name));
   observe(m.online?m.stats:null,m.name);
  }
- for(const [name,s] of sources)if(!active.has(name)){forget(s);removed=true;}
- badge();if(removed&&deck.open)render();
+ for(const [name,s] of sources)if(!active.has(name)){
+  if(s.rows.length){disconnected(s);observe(null,name);}
+  else{forget(s);removed=true;}
+ }
+ badge();if(removed&&deck.open)refreshDeck();
 }
 async function open(){
- if(loading||busy)return;
- selected=fresh?.uid;fresh=null;listing=false;notice='';loading=true;
+ selected=fresh?.uid;fresh=null;listing=false;notice='';loading=!rows().length;
  if(!deck.open)deck.showModal();
  badge();render();source('');
- await Promise.all(Array.from(sources.values(),s=>read(s)));
- loading=false;render();badge();
+ await Promise.all(Array.from(sources.values(),async s=>{
+  await read(s);
+  if(s.rows.length)loading=false;
+  badge();if(deck.open&&!loading)refreshDeck();
+ }));
+ if(loading){loading=false;render();badge();}
 }
 function remove(r){
  const all=rows(),at=all.findIndex(x=>x.uid===r.uid);
@@ -257,7 +338,7 @@ function remove(r){
  r.source.rows=r.source.rows.filter(x=>x.uid!==r.uid);
 }
 function discard(r){
- if(busy)return;
+ if(sending.has(r.uid))return;
  remove(r);notice='';badge();render();
  if(!total()&&deck.open)deck.close();
 }
@@ -280,7 +361,10 @@ async function pack(r,chosen,source){
  const p=parcels.get(r.uid),turn=new AbortController();if(!p||p.busy)return;
  p.turn?.abort();p.turn=turn;p.busy=chosen?turn:null;p.open=!chosen;p.note=chosen?'Uploading…':'';p.paint();
  let note='';
- try{await window.OrreryMobileTerminal.store(r.name,r.source.prefix,turn,chosen||[],source,p.items.length,item=>{p.items.push(item);p.paint();});}
+ try{
+  if(chosen)await confirmSource(r.source);
+  await window.OrreryMobileTerminal.store(r.name,r.source.prefix,turn,chosen||[],source,p.items.length,item=>{p.items.push(item);p.paint();});
+ }
  catch(error){note=error.message;}
  if(p.turn!==turn)return;
  if(note)p.open=false;
@@ -320,38 +404,52 @@ function parcel(r,frozen,changed){
  return {p,add,box};
 }
 async function act(r,action,words){
- if(busy||r.source.stale||r.source.offline||!r.source.writable||sources.get(r.source.name)!==r.source)return;
+ if(sending.has(r.uid)||sources.get(r.source.name)!==r.source)return;
  const text=wire(r.uid,words||undefined);
  if(parcels.get(r.uid)?.busy)return;
  if(text.length>2000){results.set(r.uid,'Too long · Shorten the text');render();return;}
  if(action==='reply'&&!text.trim())return;
- if(words)drafts.set(r.uid,words);  // From here on it is a written reply like any other.
  const id=r.uid+action;
- if(!operations.has(id))operations.set(id,crypto.randomUUID());
+ const retry=operations.has(id),draft=drafts.get(r.uid);
+ if(words)drafts.set(r.uid,words);
+ if(!retry)operations.set(id,crypto.randomUUID());
  const payload={key:r.key,origin_instance:r.source.origin_instance,revision:r.revision,operation_id:operations.get(id)};
  if(action==='reply')payload.text=text;
- let answered=false;
- busy=true;notice='';results.delete(r.uid);render();  // A failure is told on its own sticker, wherever the person is by then.
+ let answered=false,posted=false;
+ sending.add(r.uid);notice='';results.set(r.uid,'Sending…');render();
  try{
+  // Recheck the destination before sending any words to a returning peer.
+  await confirmSource(r.source);
+  posted=true;
   const result=await fetch(r.source.prefix+'/view/stickers/'+action,{method:'POST',headers:{'Content-Type':'application/json'},
    body:JSON.stringify(payload),signal:AbortSignal.timeout(18000)});
   const receipt=await result.json();
   if(sources.get(r.source.name)!==r.source)throw Error();
   if(result.status!==receipt.status||![200,409].includes(result.status))throw Error();
   const s=r.source,unsent=!result.ok&&action==='reply';
-  notice=result.ok?(action==='reply'?'Reply sent':'Dismissed'):unsent?'':'Updated elsewhere';
+  if(shown.uid===r.uid)notice=result.ok?(action==='reply'?'Reply sent':'Dismissed'):unsent?'':'Updated elsewhere';
+  results.delete(r.uid);
   operations.delete(id);answered=result.ok&&action==='reply'&&shown.uid===r.uid;
-  if(unsent){r.closed=true;selected=r.uid;}
+  if(unsent)r.closed=true;
   else{
    remove(r);
    if(result.ok&&!r.closed)s.count=Math.max(0,s.count-1);
   }
-  await read(s);
-  if(unsent)results.set(r.uid,'Not sent');
- }catch{results.set(r.uid,'Unconfirmed · Retry');}
- busy=false;badge();
- if(answered&&total())swap(0);
- else{if(answered)await leave(face,0);render();}
+  s.pending=null; // A pre-reply list must not bring the answered sticker back.
+  if(unsent){await read(s);results.set(r.uid,'Not sent');}
+  else read(s).then(()=>{badge();if(deck.open)refreshDeck();});
+ }catch(error){
+  if(!posted&&!retry&&sources.get(r.source.name)===r.source){
+   operations.delete(id); // Keep the chosen words separate until a POST is attempted.
+   if(words)drafts.set(r.uid,draft||'');
+   if(!choices(r.detail)?.many)picked.delete(r.uid);
+  }
+  if(sources.get(r.source.name)===r.source)results.set(r.uid,posted||retry?'Unconfirmed · Retry':error.message);
+ }
+ sending.delete(r.uid);badge();
+ if(!deck.open)return;
+ if(answered&&shown.uid===r.uid&&total())swap(0);
+ else{if(answered&&shown.uid===r.uid)await leave(face,0);refreshDeck();}
  if(!total()&&deck.open)deck.close();
 }
 function stickerCreatedLabel(seconds) {
@@ -426,7 +524,7 @@ function card(r,compact){
   line.append(img);
  }
  label.append(make('b','',r.name||'••••'),make('small','',' · '+(s.name||'Local')));
- if(s.stale)label.append(make('small','',' · Stale'));
+ label.append(make('small','sticker-stale',s.stale?' · Stale':''));
  const stamp=stickerCreatedLabel(r.created);
  if(stamp)label.append(make('time','sticker-created',stamp));
  line.append(label);box.append(line);
@@ -437,25 +535,25 @@ function card(r,compact){
   box.onclick=()=>{listing=false;selected=r.uid;render();};return box;
  }
  if(r.name&&!s.stale&&window.OrreryMobileTerminal?.available())line.append(button('reader','Open sender Reader',()=>visit(r.name+(s.name?'@'+s.name:''))));
- const locked=busy||s.stale||s.offline||!s.writable;
+ const locked=sending.has(r.uid);
  // Without a receipt the same operation can be sent again: the server tells whether it arrived.
  const closed=Boolean(r.closed),unsent=closed&&!operations.has(r.uid+'reply');
  const dismiss=closed?button('close','Discard reply',()=>discard(r)):button('close','Dismiss without replying',()=>act(r,'dismiss'));
- dismiss.disabled=closed?busy:locked;line.append(dismiss);
+ dismiss.disabled=locked;line.append(dismiss);
  box.append(make('h3','',r.question));
  const pick=closed?null:choices(r.detail),said=pick?pick.before:r.detail;
  if(said)box.append(make('p','',said));
  if(r.file)attachment(r,box);
  const field=make('div','sticker-field'),input=make(unsent?'output':'input','');  // An output shows every word.
  if(!unsent)input.type='text';  // Read only on an output.
- input.placeholder=locked&&!busy?'Read only':'Reply…';input.disabled=locked&&!closed;input.readOnly=closed||operations.has(r.uid+'reply');
+ input.placeholder='Reply…';input.disabled=locked;input.readOnly=closed||operations.has(r.uid+'reply');
  input.setAttribute('aria-label','Reply');input.autocomplete='off';input.maxLength=2000-(pick?r.detail.length:0);
  // Chosen words go first, one to a line, then what was written. Once sent they are one reply, repeated as it is.
  const sent=operations.has(r.uid+'reply'),on=picked.get(r.uid)||new Set(),options=[],draft=drafts.get(r.uid)||'';
  input.value=unsent?draft:(pick&&sent&&on.size?draft.split('\n\n').slice(1).join('\n\n'):draft).replace(/\n+/g,' · ');
  let composing=false;
  const note=make('p','sticker-unsent',unsent?'Closed · Not sent':'Unconfirmed · Retry');if(closed)box.append(note);
- const {p,add,box:pocket}=parcel(r,locked||closed||operations.has(r.uid+'reply'),()=>sync());
+ const {p,add,box:pocket}=parcel(r,locked||closed||!s.writable||operations.has(r.uid+'reply'),()=>sync());
  const ok=make('button','sticker-action sticker-ok','OK');ok.type='button';ok.title='Reply OK';ok.setAttribute('aria-label','Reply OK');
  // A finger must go down on this very button while it can be pressed, and stay there. A key must not act in mid-swipe.
   const meant=e=>{
@@ -533,7 +631,7 @@ function render(){
  }else{
   if(ready?.row===all[pos]){  // Already drawn beneath the last one.
    face=ready;face.classList.remove('sticker-loose');face.removeAttribute('style');face.inert=false;
-  }else face=card(all[pos],false);
+  }else{face=card(all[pos],false);face.row=all[pos];}
   deck.append(face);
   if(shown.uid!==selected)shown={uid:selected,at:performance.now()};
   rail.append(button('back','Previous',()=>step(-1)),make('small','',(pos+1)+' / '+all.length),
@@ -665,12 +763,12 @@ function fit(){
  deck.style.height=covered||reading&&v.offsetTop?v.height*.94+'px':'';
 }
 for(const type of ['resize','scroll'])window.visualViewport?.addEventListener(type,()=>{fit();requestAnimationFrame(place);});
-deck.addEventListener('close',()=>{swipe=face=under=null;shown={uid:null,at:0};rest();deck.replaceChildren();badge();});
+deck.addEventListener('close',()=>{if(deck.open)return;swipe=face=under=null;shown={uid:null,at:0};rest();deck.replaceChildren();badge();});
 function fromPush(){
  if(location.hash==='#stickers'){history.replaceState(history.state,'',location.pathname);open();}
 }
 window.addEventListener('hashchange',fromPush);
-window.OrreryStickers={observe,peers};
-window.OrreryStickers.pending=()=>busy||[...drafts.values()].some(v=>v?.trim())||[...picked.values()].some(s=>s?.size)||[...parcels.values()].some(p=>p?.items?.length||p?.busy)||operations.size>0;
+window.OrreryStickers={observe,peers,avoidComment,avoidDraft};
+window.OrreryStickers.pending=()=>sending.size>0||[...drafts.values()].some(v=>v?.trim())||[...picked.values()].some(s=>s?.size)||[...parcels.values()].some(p=>p?.items?.length||p?.busy)||operations.size>0;
 fromPush();
 })();

@@ -105,7 +105,10 @@ class NetworkView{
    return;
   }
   if((!force&&Date.now()-this.peerFetchedAt<5000)||typeof fetch!=='function')return;
+  // A busy relay during remote restore can use the next ordinary poll now, once.
+  if(!force&&this.restoreRetry==='advanced'){this.restoreRetry='spent';return;}
   this.peerPending=true;this.peerFetchedAt=Date.now();
+  let busy=false;
   // A peer answer can stall without ever rejecting (one machine's roster is
   // slow while the page is busy). Without a deadline the pending flag would
   // stop every later poll, so the other machines never appear again.
@@ -113,13 +116,17 @@ class NetworkView{
   const timer=controller?setTimeout(()=>controller.abort(),9000):null;
   const settle=()=>{if(timer)clearTimeout(timer);this.peerPending=false;this.peerFetchedAt=Date.now();};
   fetch('/view/peer-snapshot',{cache:'no-store',credentials:'same-origin',referrerPolicy:'no-referrer',
-   signal:controller?controller.signal:undefined}).then(r=>r.ok?r.json():undefined).catch(()=>undefined).then(snap=>{
+   signal:controller?controller.signal:undefined}).then(r=>{busy=r.status===503;return r.ok?r.json():undefined;}).catch(()=>undefined).then(snap=>{
    settle();
    const refresh=this.peerRefreshRequested;
    this.peerRefreshRequested=false;
    if(snap===undefined){
     this.peerFetchedAt=0;
     if(refresh)this.pollPeerSnapshot(true);
+    else if(busy&&!force&&!this.restoreRetry&&window.OrreryMobileTerminal?.restoringPeer?.()){
+     this.restoreRetry='advanced';
+     this.pollPeerSnapshot(true);
+    }
     return;
    }
    const next=snap&&snap.configured===true?snap:null, prev=this.peerSnap;
@@ -623,11 +630,19 @@ class NetworkView{
   if(view)this.view=view;
   this.applyView();
  }
+ prepareViewMotion(delay=180){
+  if(!this.viewTimer)this.net.classList.add('view-moving');
+  clearTimeout(this.viewTimer);
+  this.viewTimer=setTimeout(()=>{this.viewTimer=0;this.net.classList.remove('view-moving');},delay);
+ }
  applyView(){
   const {w,h}=this.dimensions(),v=this.view;
   this.viewport={w,h};
   const box=`${v.vx.toFixed(2)} ${v.vy.toFixed(2)} ${(w/v.k).toFixed(2)} ${(h/v.k).toFixed(2)}`;
-  if(this.svg.getAttribute('viewBox')!==box)this.svg.setAttribute('viewBox',box);
+  if(this.svg.getAttribute('viewBox')!==box){
+   if(this.userView)this.prepareViewMotion();
+   this.svg.setAttribute('viewBox',box);
+  }
   this.comets.placeCaptions();
   this.syncFocusNames();
   const zoom=Math.round(v.k*100)+'%';
@@ -769,6 +784,8 @@ class NetworkView{
   };
   this.svg.addEventListener('pointerdown',e=>{
    if(e.button!==0)return;
+   // Give the compositor a chance to combine rings before the first viewBox change.
+   if(e.pointerType==='touch')this.prepareViewMotion(500);
    const target=e.target.closest('.node'),nodeName=target?.dataset.name;
    // A touch's compatibility mousedown can hit a different node after rebuild.
    if(this.mode==='focus'&&nodeName&&nodeName!==this.selected)e.preventDefault();

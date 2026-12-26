@@ -17,6 +17,7 @@ import os
 from pathlib import Path
 import re
 import socket
+import select
 import sys
 import threading
 import time
@@ -26,7 +27,7 @@ try:
     from dashboard import legacy_http_admission as admission
     from dashboard.local_model_makers import LOCAL_MAKER_ASSETS
     from dashboard.mobile_diagnostics import log_cockpit_read
-    from dashboard.mobile_projection import (SnapshotStore, MobileMailStore, MailMessageMismatch, WINDOWS, NAME,
+    from dashboard.mobile_projection import (_CodexCatalogCache, project_agent, rows, SnapshotStore, MobileMailStore, MailMessageMismatch, WINDOWS, NAME,
                                              EVENT_KEY, MAIL_MESSAGE_ID, normalize_mail_instance_id, png_image, endpoint)
     from dashboard import mobile_input
     from dashboard import mobile_history
@@ -37,7 +38,7 @@ except ModuleNotFoundError:
     import legacy_http_admission as admission
     from local_model_makers import LOCAL_MAKER_ASSETS
     from mobile_diagnostics import log_cockpit_read
-    from mobile_projection import (SnapshotStore, MobileMailStore, MailMessageMismatch, WINDOWS, NAME,
+    from mobile_projection import (_CodexCatalogCache, project_agent, rows, SnapshotStore, MobileMailStore, MailMessageMismatch, WINDOWS, NAME,
                                    EVENT_KEY, MAIL_MESSAGE_ID, normalize_mail_instance_id, png_image, endpoint)
     import mobile_input
     import mobile_history
@@ -92,6 +93,7 @@ def _is_valid_document_media_query(query):
             and NAME.fullmatch(fields['name'][0]) is not None
             and mobile_history.TOKEN.fullmatch(fields['ref'][0]) is not None)
 PEER_RELAY_ALLOWED_GET_PATHS = frozenset({
+    '/api/model-inventory',
     '/api/edge-messages',
     '/view/history',
     '/view/mail',
@@ -111,7 +113,12 @@ PEER_RELAY_ALLOWED_GET_PATHS = frozenset({
     '/view/spawn/status',
 })
 PEER_RELAY_ALLOWED_POST_PATHS = frozenset({
+    '/api/model-control',
     '/view/conversation/document',
+    '/view/conversation/image-region',
+    '/view/conversation/path',
+    '/view/conversation/find',
+    '/view/find',
     '/view/terminal/targets',
     '/view/terminal/preview',
     '/view/terminal/prepare',
@@ -139,6 +146,31 @@ PEER_RELAY_HISTORY_GET_PATHS = frozenset({
     '/view/conversation/detail',
     '/view/conversation/document-media',
 })
+
+
+def _project_peer_profiles(payload):
+    """Use the phone's roster vocabulary without changing desktop or peer APIs."""
+    fields = ('harness', 'model_display', 'effort', 'efforts', 'effort_index',
+              'effort_count', 'effort_step', 'effort_live', 'effort_unavailable',
+              'browser_mode', 'computer_use', 'browser_use', 'computer_use_reason',
+              'browser_use_reason')
+    catalog = _CodexCatalogCache()
+    for row in rows(payload, 'agents', 5000):
+        if row.get('isLocal') is not False:
+            continue
+        raw = row.copy()
+        for key in fields:
+            row.pop(key, None)
+        # Never truncate an ordered ladder and send the wrong index to a peer.
+        levels = raw.get('efforts')
+        if isinstance(levels, list) and len(levels) > 32:
+            raw.pop('efforts')
+            raw.pop('effort_live', None)
+        try:
+            profile = project_agent(raw, codex_catalog=catalog)
+        except (ValueError, TypeError):
+            continue
+        row.update((key, profile[key]) for key in fields if key in profile)
 
 
 def _resolve_live_agent_identity(data, name):
@@ -206,6 +238,8 @@ def _validate_peer_relay_target(method, raw_target):
     ):
         return None
     path, sep, query = raw_target.partition('?')
+    if path == "/api/model-inventory" and (method_upper != "GET" or sep):
+        return None
     if path == "/view/stickers" and (method_upper != "GET" or
             (sep and not re.fullmatch(r"before=[1-9][0-9]{0,17}", query))):
         return None
@@ -238,7 +272,7 @@ CSP = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline';
        "font-src 'self'; img-src 'self' data: blob:; connect-src 'self'; manifest-src 'self'; worker-src 'self'; "
        "frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 SHELL_CSP = CSP.replace("img-src 'self' data: blob:", "img-src 'self' data: blob: http: https:")
-SHELL_CSP += "; frame-src 'self'; media-src 'self'"
+SHELL_CSP += "; frame-src 'self'; media-src 'self' blob:"
 HTML_PREVIEW_ROUTE = '/view/conversation/html'
 HTML_PREVIEW_CSP = ("sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; "
                     "style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; "
@@ -294,6 +328,7 @@ class Upstream:
         self.port = port
         self.cockpit_reads = cockpit_reads
         self.sticker_summary = None
+        self.model_summary = {}
         self.sticker_bridge = None
 
     def __call__(self, key, *, timeout=None):
@@ -303,6 +338,8 @@ class Upstream:
                                         timeout=AGENTS_TIMEOUT if timeout is None else timeout))
             if isinstance(data, dict):
                 self.sticker_summary = data.pop('stickers', None)
+                self.model_summary = ({'model_inventory': True, 'model_results': data.pop('model_results', [])}
+                                      if data.pop('model_inventory', False) is True else {})
             return data
         if key == 'graph':
             path = '/api/graph?all=1&reader=1'
@@ -359,9 +396,23 @@ class Upstream:
             raise ValueError('sticker_response')
         return result
 
+    def models(self, payload):
+        path = '/api/model-control' if payload else '/api/model-inventory'
+        return self._read(path, 'application/json', MAX_UPSTREAM_BYTES, payload=payload,
+                          timeout=10, statuses=(202, 403, 409) if payload else (200,),
+                          include_status=True)
+
     def peer_snapshot(self):
         data = self._read('/api/peer-snapshot', 'application/json', MAX_UPSTREAM_BYTES, timeout=9.0)
         return mobile_input.decode_json(data, max_bytes=MAX_UPSTREAM_BYTES)
+
+    def peer_waiting(self):
+        data = self._read('/api/peer-waiting', 'application/json', MAX_UPSTREAM_BYTES, timeout=5)
+        return mobile_input.decode_json(data, max_bytes=MAX_UPSTREAM_BYTES)
+
+    def peer_stickers(self, machine):
+        status, _, body, *_ = self.peer_relay('GET', machine, '/view/stickers', timeout=5)
+        return mobile_input.decode_json(body, max_bytes=512*1024) if status == 200 else None
 
     def peer_relay(self, method, machine, target, *, req_headers=None, body=None, timeout=None):
         timeout = PEER_RELAY_TIMEOUT if timeout is None else timeout
@@ -488,7 +539,7 @@ class Upstream:
         data = self._read(path+'?'+urlencode(query),'application/json',MAX_UPSTREAM_BYTES)
         return mobile_input.decode_json(data,max_bytes=MAX_UPSTREAM_BYTES)
 
-    def _read(self,path,mime,limit,*,expired=False,missing=False,timeout=None,payload=None,statuses=(200,),decode=None):
+    def _read(self,path,mime,limit,*,expired=False,missing=False,timeout=None,payload=None,statuses=(200,),decode=None,include_status=False):
         timeout = UPSTREAM_TIMEOUT if timeout is None else timeout
         con = http.client.HTTPConnection('127.0.0.1', self.port, timeout=timeout)
         timer = None
@@ -508,6 +559,8 @@ class Upstream:
             timer.start()
             types=(mime,) if isinstance(mime,str) else mime
             headers={'Host':f'127.0.0.1:{self.port}','Accept':', '.join(types),'Connection':'close'}
+            if path.partition('?')[0] == '/api/mobile-cache-page':
+                headers['X-Orrery-Mail-Batch']='512'
             if self.sticker_bridge and path in ('/api/agents','/api/agents?scope=live'):
                 headers['X-Orrery-Stickers']=self.sticker_bridge.header('GET', path)
             body=None
@@ -539,7 +592,7 @@ class Upstream:
             reason = 'invalid_response'
             result = decode(data) if decode is not None else data
             reason = None
-            return result
+            return (response.status, result) if include_status else result
         except http.client.HTTPException as exc:
             if expired_flag.is_set() or time.monotonic() >= deadline:
                 reason = 'timeout'
@@ -612,6 +665,7 @@ def static_assets(root=HERE):
         '/stickers.js': (root/'mobile/stickers.js', 'text/javascript; charset=utf-8'),
         '/mobile.js': (root/'mobile/mobile.js', 'text/javascript; charset=utf-8'),
         '/reader_voice.js': (root/'mobile/reader_voice.js', 'text/javascript; charset=utf-8'),
+        '/read_aloud.js': (root/'mobile/read_aloud.js', 'text/javascript; charset=utf-8'),
         '/reader_voice.css': (root/'mobile/reader_voice.css', 'text/css; charset=utf-8'),
         '/mobile-session-controls.js': (root/'mobile/session_controls.js', 'text/javascript; charset=utf-8'),
         '/mobile-session-controls.css': (root/'mobile/session_controls.css', 'text/css; charset=utf-8'),
@@ -619,6 +673,7 @@ def static_assets(root=HERE):
         '/mobile-usage.js': (root/'mobile/usage.js', 'text/javascript; charset=utf-8'),
         '/mobile-workspace.js': (root/'mobile/workspace.js', 'text/javascript; charset=utf-8'),
         '/mobile-workspace.css': (root/'mobile/workspace.css', 'text/css; charset=utf-8'),
+        '/machine-resources.js': (root/'mobile/machine_resources.js', 'text/javascript; charset=utf-8'),
         '/model-load.js': (root/'mobile/model_load.js', 'text/javascript; charset=utf-8'),
         '/mobile-spawn.js': (root/'mobile/spawn.js', 'text/javascript; charset=utf-8'),
         '/mobile-spawn-controls.js': (root/'mobile/spawn_controls.js', 'text/javascript; charset=utf-8'),
@@ -634,8 +689,12 @@ def static_assets(root=HERE):
         '/mail_comets.js': (root/'mobile/mail_comets.js', 'text/javascript; charset=utf-8'),
         '/conversation_markdown.js': (root/'mobile/conversation_markdown.js', 'text/javascript; charset=utf-8'),
         '/conversation_document_quote.js': (root/'mobile/conversation_document_quote.js', 'text/javascript; charset=utf-8'),
+        '/conversation_doc_comments.js': (root/'mobile/conversation_doc_comments.js', 'text/javascript; charset=utf-8'),
+        '/conversation_doc_comments.css': (root/'mobile/conversation_doc_comments.css', 'text/css; charset=utf-8'),
         '/conversation_document.js': (root/'mobile/conversation_document.js', 'text/javascript; charset=utf-8'),
         '/conversation_steps.js': (root/'mobile/conversation_steps.js', 'text/javascript; charset=utf-8'),
+        '/conversation_find.js': (root/'mobile/conversation_find.js', 'text/javascript; charset=utf-8'),
+        '/conversation_find.css': (root/'mobile/conversation_find.css', 'text/css; charset=utf-8'),
         '/conversation.js': (root/'mobile/conversation.js', 'text/javascript; charset=utf-8'),
         '/pdf_viewer.js': (root/'mobile/pdf_viewer.js', 'text/javascript; charset=utf-8'),
         '/pdf_viewer.css': (root/'mobile/pdf_viewer.css', 'text/css; charset=utf-8'),
@@ -883,8 +942,9 @@ class Handler(BaseHTTPRequestHandler):
         origins=self.headers.get_all('Origin',[])
         try:
             expected=admission.origin(cfg.public_origin)
-            if len(hosts)!=1 or len(users)!=1 or users[0]!=cfg.owner_login or len(origins)>1:
-                return False
+            if len(hosts)!=1:return False
+            if len(users)!=1 or users[0]!=cfg.owner_login:return False
+            if len(origins)>1:return False
             if write and len(origins)!=1:return False
             host,port=admission.authority(hosts[0])
             if (host,port if port is not None else 443)!=expected[1:]:return False
@@ -924,6 +984,8 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 operation=self.path.removeprefix('/view/terminal/')
                 limit=(MAX_CHILD_HANDOFF_BYTES if self.path=='/view/spawn'
+                       else 256*1024 if self.path=='/voice/pdf/split'
+                       else 3200 if self.path in {'/voice/pdf/say','/voice/pdf/voices'}
                        else 64*1024 if self.path=='/view/conversation/path'
                        else mobile_input.ATTACHMENT_JSON_LIMITS.get(operation,mobile_input.MAX_JSON_BYTES))
             if (len(lengths)!=1 or re.fullmatch(r'[0-9]{1,8}',lengths[0]) is None or not 0<int(lengths[0])<=limit
@@ -932,14 +994,18 @@ class Handler(BaseHTTPRequestHandler):
         elif len(lengths)>1 or (lengths and lengths[0]!='0'):return False
         path, _, query = target.partition('?')
         if path.startswith(PEER_RELAY_PREFIX):
-            return (target == self.path and target.startswith('/') and not target.startswith('//')
-                    and '#' not in target)
+            if (target == self.path and target.startswith('/') and not target.startswith('//')
+                    and '#' not in target):
+                return True
+            return False
         # The peer snapshot handler rejects all queries, including encoded ones.
         # /view/mail decodes and re-validates its two bounded pair names.
         encoded_query = self.command in {'GET', 'HEAD'} and (path in SPAWN_FOLDER_ROUTES or path in {PEER_SNAPSHOT_ROUTE, '/view/mail'})
-        return (target == self.path and target.startswith('/') and not target.startswith('//')
+        if (target == self.path and target.startswith('/') and not target.startswith('//')
                 and '#' not in target and '\\' not in target and '%' not in path
-                and (encoded_query or '%' not in query))
+                and (encoded_query or '%' not in query)):
+            return True
+        return False
 
     def do_GET(self):
         if not self._admitted():
@@ -949,7 +1015,16 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(403,{'ok':False,'error':'request_denied'})
             return
         parts=urlsplit(self.path)
-        if parts.path in {'/view/voice/ws', '/view/voice/worklet.js', '/view/voice/voices'}:
+        if parts.path in {'/view/conversation/document-changes.js','/view/conversation/workbook.js'} and self.server.mobile_config.history_enabled:
+            if parts.query:
+                self._send(400, {'error':'invalid_query'});return
+            try:
+                data = Upstream(self.server.mobile_config.cockpit_port)._read(
+                    '/conversation_workbook.js' if parts.path.endswith('/workbook.js') else '/conversation_document_changes.js', ('text/javascript','application/javascript'), 128 * 1024)
+            except (OSError, ValueError):
+                self._send(503, {'error':'unavailable'});return
+            self._send(200, data, 'text/javascript; charset=utf-8');return
+        if parts.path in {'/view/voice/ws', '/view/voice/worklet.js', '/view/voice/voices','/view/voice/player.js','/view/voice/faces.js'}:
             config = self.server.mobile_config
             if (self.command != 'GET' or not config.input_enabled or not config.history_enabled
                     or not self.server.mobile_can_send()):
@@ -958,7 +1033,9 @@ class Handler(BaseHTTPRequestHandler):
                 if parts.query:
                     self._send(400, {'error':'invalid_query'});return
                 try:
-                    data = Upstream(config.cockpit_port)._read('/voice_worklet.js',
+                    asset={'player.js':'/conversation_pdf_speech.js','faces.js':'/voice_scientists.js',
+                           'worklet.js':'/voice_worklet.js'}[parts.path.rsplit('/',1)[1]]
+                    data = Upstream(config.cockpit_port)._read(asset,
                         ('text/javascript','application/javascript'), 128 * 1024)
                 except (OSError, ValueError):
                     self._send(503, {'error':'voice_unavailable'});return
@@ -1053,6 +1130,9 @@ class Handler(BaseHTTPRequestHandler):
             except (OSError, ValueError):
                 self._send(503, {'error': 'usage_unavailable'})
             return
+        if self.path == '/view/model-inventory' and self.command == 'GET':
+            self._models()
+            return
         if parts.path=='/view/model-load':
             query=parse_qs(parts.query,keep_blank_values=True);name=query.get('name',[None])
             if set(query)-{'name'} or len(name)!=1 or name[0] is not None and not NAME.fullmatch(name[0]):
@@ -1068,6 +1148,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, b'');return
             try:
                 payload = self.server.mobile_upstream.peer_snapshot()
+                _project_peer_profiles(payload)
                 body = json.dumps(payload, separators=(',', ':'), allow_nan=False).encode()
                 self.server.record_peer_names(payload)
             except (OSError, ValueError):
@@ -1083,7 +1164,7 @@ class Handler(BaseHTTPRequestHandler):
             if (set(query)-{'name','page'} or any(len(v)!=1 for v in query.values()) or not NAME.fullmatch(nm)
                     or token is not None and not mobile_history.TOKEN.fullmatch(token)):
                 self._send(400,{'ok':False,'error':'invalid_history_query'});return
-            if not self.server.ensure_known_name(nm):
+            if not self.server.known_conversation(nm):
                 self._send(404,{'ok':False,'error':'agent_unavailable'});return
             if self.command=='HEAD':self._send(200,b'');return
             # UTF-8 on the wire: \u escapes would double a Japanese page.
@@ -1112,7 +1193,7 @@ class Handler(BaseHTTPRequestHandler):
                     or any(len(v)!=1 for v in query.values()) or not NAME.fullmatch(nm)
                     or not mobile_history.TOKEN.fullmatch(ref)):
                 self._send(400,{'ok':False,'error':'invalid_'+kind+'_query'});return
-            if not self.server.ensure_known_name(nm):
+            if not self.server.known_conversation(nm):
                 self._send(404,{'ok':False,'error':'agent_unavailable'});return
             if self.command=='HEAD' and kind!='html':self._send(200,b'');return
             try:
@@ -1148,6 +1229,8 @@ class Handler(BaseHTTPRequestHandler):
                 if payload.get('sources',{}).get('mail',{}).get('status')=='available':
                     self.server.mobile_mail.start_warm()
             payload['mail_cache']=self.server.mobile_mail.progress()
+            if payload['sources'].get('agents', {}).get('status') == 'available':
+                payload = {**payload, **getattr(self.server.mobile_upstream, 'model_summary', {})}
             stats = getattr(self.server.mobile_upstream, 'sticker_summary', None)
             if stats and payload['sources'].get('agents',{}).get('status') == 'available':
                 payload['stickers']={k:v for k,v in stats.items() if k!='items'}  # Counts only. The deck reads the text.
@@ -1331,13 +1414,114 @@ class Handler(BaseHTTPRequestHandler):
         result = self._sticker_page(action, **fields)
         self._send(result['status'], result)
 
+    def _speech(self):
+        self.close_connection=True
+        config=self.server.mobile_config
+        if not (self._admitted(write=True) and config.history_enabled and config.input_enabled
+                and self.server.mobile_can_send()):
+            self._send(403,{'error':'request_denied'})
+            return
+        split=self.path.endswith('/split')
+        listing=self.path.endswith('/voices')
+        port=config.cockpit_port
+        con=http.client.HTTPConnection('127.0.0.1',port,timeout=60)
+        try:
+            data=self._request_json(256*1024 if split else 3200,5)
+            if listing:
+                if data != {}:raise ValueError()
+            elif (not isinstance(data,dict) or not isinstance(data.get('text'),str)
+                    or len(data['text'])>(32000 if split else 400)):
+                raise ValueError()
+            body=json.dumps(data,ensure_ascii=False,separators=(',',':')).encode()
+        except (ValueError,OSError):
+            self._send(400,{'error':'invalid_text'})
+            return
+        try:
+            con.request('POST',self.path,body,{'Content-Type':'application/json',
+                        'Origin':f'http://127.0.0.1:{port}','Sec-Fetch-Site':'same-origin'})
+            # A closed phone request must close the cockpit request too. Its
+            # handler cancels synthesis on disconnect or when Converse starts.
+            ready,_,_=select.select([self.connection,con.sock],[],[],60)
+            if self.connection in ready:return
+            if not ready:raise TimeoutError()
+            with con.getresponse() as response:
+                mime=response.headers.get_content_type()
+                expected='application/json' if split or listing or response.status!=200 else 'audio/wav'
+                if mime!=expected or response.status not in (200,400,409,502):raise ValueError()
+                limit=16*1024*1024 if mime=='audio/wav' else 2*1024*1024
+                content=response.read(limit+1)
+                if len(content)>limit:raise ValueError()
+                # The desktop player retries voice_in_use while its own output
+                # watcher pauses it. A phone does not watch the PC's speakers.
+                if not split and response.status==409 and json.loads(content)=={'error':'voice_in_use'}:
+                    self._send(409,{'error':'conversation_active'})
+                    return
+                self._send(response.status,content,mime)
+        except (OSError,ValueError,http.client.HTTPException):
+            self._send(503,{'error':'voice_unavailable'})
+        finally:
+            con.close()
+
+    def _models(self, machine=None):
+        write = self.command == 'POST'
+        payload = None
+        if write:
+            self.close_connection = True
+            if not self.server.mobile_can_send():
+                self._send(403, {'error': 'request_denied'})
+                return
+            try:
+                if int(self.headers['Content-Length']) > 512:
+                    raise ValueError
+                payload = self._request_json(512, 5)
+                if (not isinstance(payload, dict) or set(payload) != {'token'}
+                        or not isinstance(payload['token'], str) or not re.fullmatch('[0-9a-f]{64}', payload['token'])):
+                    raise ValueError
+            except (ValueError, OSError):
+                self._send(400, {'error': 'invalid_request'})
+                return
+        upstream = self.server.mobile_upstream
+        try:
+            if machine:
+                path = '/api/model-control' if write else '/api/model-inventory'
+                status, mime, raw, *_ = upstream.peer_relay(
+                    self.command, machine, path, body=json.dumps(payload).encode() if write else None, timeout=12)
+                if mime.partition(';')[0] != 'application/json':
+                    raise ValueError
+            else:
+                status, raw = upstream.models(payload)
+            result = mobile_input.decode_json(raw, max_bytes=MAX_UPSTREAM_BYTES)
+            if not write and not self.server.mobile_can_send():
+                for host in result.get('inventory', []):
+                    for model in host.get('models', []):
+                        model.pop('review', None)
+        except (ValueError, OSError, TypeError, AttributeError):
+            self._send(503, {'error': 'model_unavailable'})
+            return
+        if write and status == 202 and self.server.mobile_config.push_enabled:
+            self.server.mobile_push.track_model(machine or '', result.get('ticket'))
+        self._send(status, result)
+
     def do_POST(self):
+        if self.path == '/view/model-control':
+            if not self._admitted(write=True):
+                self.close_connection = True
+                self._send(403, {'error': 'request_denied'})
+                return
+            self._models()
+            return
+        if self.path in {'/voice/pdf/split','/voice/pdf/say','/voice/pdf/voices'}:
+            self._speech();return
         if self.path.startswith(PEER_RELAY_PREFIX):
             self._peer_relay_post();return
         if self.path=='/view/conversation/document' and self.server.mobile_config.history_enabled:
             self._document_post();return
+        if self.path=='/view/conversation/image-region' and self.server.mobile_config.history_enabled:
+            self._image_region_post();return
         if self.path=='/view/conversation/path' and self.server.mobile_config.history_enabled:
             self._path_post();return
+        if self.path in {'/view/conversation/find','/view/find'} and self.server.mobile_config.history_enabled:
+            self._find_post();return
         if self.path in {'/view/stickers/reply','/view/stickers/dismiss'}:
             self.close_connection=True
             if not self._admitted(write=True) or not self.server.mobile_can_send():
@@ -1412,7 +1596,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(400, {'ok': False, 'error': 'invalid_document'})
             return
         name, reference = query['name'][0], query['ref'][0]
-        if not self.server.ensure_known_name(name):
+        if not self.server.known_conversation(name):
             if doc_nav:
                 self._send_document_notice(404, DOCUMENT_FAILED_TEXT)
             else:
@@ -1441,13 +1625,14 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_headers(source.status, length, mime, page='media', extra=headers)
                 started = True
                 if self.command != 'HEAD':
-                    while length:
-                        chunk = source.read(min(length, 256 * 1024))
+                    remaining = length
+                    while remaining:
+                        chunk = source.read(min(remaining, 256 * 1024))
                         if not chunk:
                             self.close_connection = True
                             break
                         self.wfile.write(chunk)
-                        length -= len(chunk)
+                        remaining -= len(chunk)
         except LookupError:
             if doc_nav:
                 self._send_document_notice(410, DOCUMENT_EXPIRED_TEXT)
@@ -1456,11 +1641,14 @@ class Handler(BaseHTTPRequestHandler):
         except (OSError, mobile_history.HistoryUnavailable) as exc:
             if started:
                 self.close_connection = True
-            elif doc_nav:
-                self._send_document_notice(400, DOCUMENT_FAILED_TEXT)
             else:
                 error = exc.code if isinstance(exc, mobile_history.HistoryUnavailable) else 'preview_unavailable'
-                self._send(400, {'ok': False, 'error': error})
+                # HEAD has no error body. A temporarily unreachable computer is not a new edition.
+                status = 503 if self.command == 'HEAD' and error == 'preview_unavailable' else 400
+                if doc_nav:
+                    self._send_document_notice(status, DOCUMENT_FAILED_TEXT)
+                else:
+                    self._send(status, {'ok': False, 'error': error})
 
     def _path_post(self):
         self.close_connection = True
@@ -1482,7 +1670,7 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, TypeError, KeyError, AttributeError, OSError):
             self._send(400, {'ok': False, 'error': 'invalid_path'})
             return
-        if not self.server.ensure_known_name(name):
+        if not self.server.known_conversation(name):
             self._send(404, {'ok': False, 'error': 'agent_unavailable'})
             return
         try:
@@ -1495,6 +1683,32 @@ class Handler(BaseHTTPRequestHandler):
             self._send(400, {'ok': False, 'error': exc.code})
         except Exception:
             self._send(503, {'ok': False, 'error': 'preview_unavailable'})
+
+    def _find_post(self):
+        self.close_connection = True
+        if not self._admitted(write=True):
+            self._send(403, {'ok': False, 'error': 'request_denied'})
+            return
+        try:
+            payload = self._request_json(mobile_input.MAX_JSON_BYTES, 5)
+            everywhere = self.path == '/view/find'
+            needed, extra = ({'words'}, 'next') if everywhere else ({'name', 'words'}, 'page')
+            if (not isinstance(payload, dict) or not needed <= set(payload) <= needed | {extra}
+                    or not isinstance(payload.get('name', ''), str)):
+                raise ValueError('invalid_query')
+        except (ValueError, TypeError, OSError):
+            self._send(400, {'ok': False, 'error': 'invalid_query'})
+            return
+        if not everywhere and not self.server.known_conversation(payload['name']):
+            self._send(404, {'ok': False, 'error': 'agent_unavailable'})
+            return
+        try:
+            find = self.server.mobile_history.find_all if everywhere else self.server.mobile_history.find
+            self._send(200, mobile_history.encode(find(**payload)))
+        except LookupError:
+            self._send(410, {'ok': False, 'error': 'page_expired'})
+        except mobile_history.HistoryUnavailable as exc:
+            self._send(400, {'ok': False, 'error': exc.code})
 
     def _document_post(self):
         self.close_connection = True
@@ -1527,7 +1741,7 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, TypeError, KeyError, AttributeError, OSError):
             self._send(400, {'ok': False, 'error': 'invalid_document'})
             return
-        if not self.server.ensure_known_name(name):
+        if not self.server.known_conversation(name):
             self._send(404, {'ok': False, 'error': 'agent_unavailable'})
             return
         try:
@@ -1536,6 +1750,56 @@ class Handler(BaseHTTPRequestHandler):
             self._send(410, {'ok': False, 'error': 'preview_expired'})
         except mobile_history.HistoryUnavailable as exc:
             self._send(400, {'ok': False, 'error': exc.code})
+
+    def _image_region_post(self):
+        self.close_connection = True
+        if not self._admitted(write=True):
+            self._send(403, {'ok': False, 'error': 'request_denied'})
+            return
+        try:
+            payload = self._request_json(mobile_input.MAX_JSON_BYTES, 5)
+            name = payload.pop('name')
+            image_version = payload.get('image_version')
+            if (not isinstance(name, str) or not NAME.fullmatch(name)
+                    or not isinstance(image_version, str)
+                    or not re.fullmatch(r'[0-9a-f]{64}\Z', image_version)):
+                raise ValueError('invalid_reference')
+            box = payload.get('box')
+            if box is not None:
+                if (not isinstance(box, list) or len(box) != 4
+                        or any(type(v) is not int or v < 0 or v > 10000 for v in box)
+                        or box[2] <= box[0] or box[3] <= box[1]):
+                    raise ValueError('invalid_reference')
+            keys = set(payload) - {'image_version', 'box'}
+            if keys == {'ref'}:
+                if not isinstance(payload['ref'], str) or not mobile_history.TOKEN.fullmatch(payload['ref']):
+                    raise ValueError('invalid_reference')
+            elif keys == {'path'}:
+                if not mobile_history._image_path(payload['path']):
+                    raise ValueError('invalid_reference')
+            elif keys == {'document', 'target', 'wiki'}:
+                if (not isinstance(payload['document'], str) or not mobile_history.TOKEN.fullmatch(payload['document'])
+                        or not isinstance(payload['target'], str) or not 0 < len(payload['target']) <= 2000
+                        or type(payload['wiki']) is not bool):
+                    raise ValueError('invalid_reference')
+            else:
+                raise ValueError('invalid_reference')
+        except (ValueError, TypeError, KeyError, AttributeError, OSError):
+            self._send(400, {'ok': False, 'error': 'invalid_reference'})
+            return
+        if not self.server.ensure_known_name(name):
+            self._send(404, {'ok': False, 'error': 'agent_unavailable'})
+            return
+        try:
+            self._send(200, mobile_history.encode(self.server.mobile_history.image_region(name, payload)))
+        except LookupError:
+            self._send(410, {'ok': False, 'error': 'reference_expired'})
+        except mobile_history.HistoryUnavailable as exc:
+            code = exc.code
+            status = (503 if code in {'history_slow', 'history_unavailable'}
+                      else 502 if code in {'preview_unavailable', 'dashboard_unavailable'}
+                      else 400)
+            self._send(status, {'ok': False, 'error': code})
 
     def _request_json(self, limit, timeout, *, spawn=False):
         def expire():
@@ -1696,6 +1960,8 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self._send(503, {'ok': False, 'error': 'peer_relay_unavailable'})
             return
+        if method == 'POST' and status == 200 and relay_path in {'/view/terminal/keys', '/view/terminal/commit'}:
+            self.server.mobile_push.peer_answered = self.server.mobile_push.clock()
         if relay_path == '/view/stickers' and status == 200:
             try:
                 page = self._project_stickers(mobile_input.decode_json(raw_resp,max_bytes=512*1024))
@@ -1717,6 +1983,14 @@ class Handler(BaseHTTPRequestHandler):
                 return
         page = 'pane' if relay_path == '/reader-pane' else ('media' if relay_path == '/view/conversation/document-media' else None)
         length = int(head_len) if (method == 'HEAD' and head_len is not None) else len(raw_resp)
+        if relay_path == '/view/conversation/document-media':
+            try:
+                self._send_headers(status, length, ctype, page=page, extra=extra_headers)
+                if method != 'HEAD' and raw_resp:
+                    self.wfile.write(raw_resp)
+            except OSError:
+                self.close_connection = True
+            return
         self._send_headers(status, length, ctype, page=page, extra=extra_headers)
         if method != 'HEAD' and raw_resp:
             self.wfile.write(raw_resp)
@@ -1728,6 +2002,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         machine, relay_path, target = parsed
         cfg = self.server.mobile_config
+        if relay_path == '/api/model-inventory':
+            self._models(machine)
+            return
         if relay_path == '/view/history':
             if not cfg.history_enabled:
                 if self.command == 'HEAD':
@@ -1763,7 +2040,10 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, {'ok': False, 'error': 'not_found'})
             return
         machine, relay_path, target = parsed
-        if relay_path == '/view/conversation/document':
+        if relay_path == '/api/model-control':
+            self._models(machine)
+            return
+        if relay_path in {'/view/conversation/document', '/view/conversation/image-region', '/view/conversation/path', '/view/conversation/find', '/view/find'}:
             if not self.server.mobile_config.history_enabled:
                 self._no_method()
                 return
@@ -1958,6 +2238,10 @@ class ReaderServer(ThreadingHTTPServer):
             return self.mobile_store.known_name(name)
         return False
 
+    def known_conversation(self, name):
+        """An agent of the roster, or a recorded conversation that a search of all agents named."""
+        return isinstance(name, str) and bool(mobile_history.RECORD.fullmatch(name)) or self.ensure_known_name(name)
+
     def ensure_known_portrait(self, window, name):
         if self.mobile_store.known_agent(window, name) or self.known_peer_agent(name):
             return True
@@ -2047,10 +2331,13 @@ def make_server(config:Config, *, store=None, mail_store=None, input_client=None
         lambda name:server.mobile_history.page(name),server.mobile_demo.status,enabled=config.push_enabled,
         live_roster=lambda:mobile_push.project_roster(upstream('agents:live',timeout=PUSH_AGENTS_TIMEOUT)))
     if push_service is None:
+        server.mobile_push.peers=upstream.peer_waiting
+        server.mobile_push.model_results=lambda: upstream.model_summary.get('model_results', [])
         server.mobile_push.preparing=lambda:mobile_push.preparing(push_root.parents[1])
     if push_service is None and server.mobile_stickers:
         server.mobile_push.stickers=lambda:upstream.stickers('list')
         server.mobile_push.sticker_pending=lambda key:upstream.stickers('pending', key=key)
+        server.mobile_push.peer_stickers=upstream.peer_stickers
         server.mobile_push.sticker_summary=lambda:upstream.sticker_summary
     server.mobile_push.start()
     return server

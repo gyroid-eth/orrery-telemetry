@@ -245,6 +245,7 @@
    if(s.muted&&(value==='Ready'||value==='Listening')){value='Paused';note='Microphone in use elsewhere'}
    if(s.status===value&&notice===note)return;
    s.status=value;notice=note;paint();
+   if(!s.chat)reader.onDictationStatus?.(value,note);
   }
   function diagnostic(s,reason){
    if(s.ws?.readyState===WebSocket.OPEN)s.ws.send('diag:'+reason);
@@ -294,6 +295,7 @@
     else s.ctx?.close().catch(()=>{});
    }
    paint();
+   reader.onDictationEnd?.(s?.finishing?'Dictation interrupted. Check the last words.':reason);
   }
   // Two short notes and a buzz, where the phone can do them. Without the headset
   // only the buzz: a sound would come out of the loudspeaker.
@@ -505,9 +507,9 @@
   }
   async function deliver(s,value){
    // Never an answer to a question or a permission request.
-   if(reader.asking?.()){status(s,'Ready','Not sent · Answer on screen');return}
+   if(reader.asking?.()){s.missedWords=true;status(s,'Ready','Not sent · Answer on screen');return}
    if(!s.chat){
-    if(!reader.draft(value))status(s,'Ready','Check the draft and try again.');
+    if(!reader.draft(value)){s.missedWords=true;status(s,'Ready','Check the draft and try again.')}
     else status(s,'Ready');
     return;
    }
@@ -756,9 +758,14 @@
     return;
    }
    const event=JSON.parse(data);
+   if(s.finishing&&event.finished&&event.generation===s.generation){
+    if(!s.missedWords)reader.onDictationStatus?.('Finished');
+    s.finishing=false;return close('','reader');
+   }
    if(event.error||event.restart_cpu){close('Voice unavailable. Check cockpit.','cockpit');return}
    if(event.install){
     if(event.optional===true&&typeof event.install==='string'){
+     if(reader.commenting?.())return close('Choose Kanaria or Whisper in conversation voice first.');
      s.optionalInstall=event.install;
      clearTimeout(s.timeout);
      s.timeout=setTimeout(()=>{if(session===s)close('Voice startup timed out.')},300000);
@@ -811,6 +818,7 @@
    }
    if(!s.ready||s.preparing||s.speech||event.generation!==s.generation)return;
    if(event.hearing!==undefined){s.hearing=event.hearing!==null;return}
+   if(!s.chat&&(event.unheard||event.too_long))s.missedWords=true;
    if(event.unheard){diagnostic(s,'speech_unclear');status(s,'Ready','Could not make that out. Please repeat.');return}
    if(s.sounds&&event.text?.trim()){s.sounds='';paint()}
    if(event.sounds)noteLanguage(s,event.sounds);
@@ -853,10 +861,11 @@
     if(Date.now()-s.lastVoice<450)status(s,'Listening');
     else if(s.status==='Listening')status(s,'Ready');
     s.levels.push(Math.min(30,3+Math.round(data.level*180)));s.levels.shift();
-    s.bars.forEach((bar,i)=>bar.style.height=s.levels[i]+'px');
+    s.bars?.forEach((bar,i)=>bar.style.height=s.levels[i]+'px');
    }
   }
   async function start(chat){
+   document.dispatchEvent(new Event('reader-voice-start'));
    const fail=note=>{close(note);if(chat){ended=UNSTARTED;paint()}};
    if(!window.isSecureContext||location.protocol!=='https:')return fail('Microphone requires HTTPS.');
    if(!navigator.mediaDevices?.getUserMedia)return fail('Microphone access unavailable.');
@@ -970,7 +979,17 @@
   window.addEventListener('offline',()=>{if(session&&!session.down)pause(session,'paused_connection','Reconnecting')});
   window.addEventListener('pagehide',()=>close('','page'),true);  // Before the Reader closes.
   function closeDetails(){if(!details)return false;details=false;paint();return true}
-  return {mount,close,closeDetails,check,follow,active:()=>!!session,conversing:()=>!!session?.chat};
+  function finishDictation(){
+   const s=session;
+   if(!s||s.chat||s.finishing)return;
+   s.finishing=true;
+   if(!s.ready||s.ws.readyState!==WebSocket.OPEN)return close();
+   s.node.port.onmessage=null;
+   s.stream.getTracks().forEach(track=>track.stop());
+   s.timeout=setTimeout(()=>{if(session===s)close()},6000);
+   s.ws.send('finish');
+  }
+  return {mount,close,closeDetails,check,follow,finishDictation,startDictation:()=>void start(false),active:()=>!!session,conversing:()=>!!session?.chat};
  }
  window.OrreryReaderVoice={create};
 })();

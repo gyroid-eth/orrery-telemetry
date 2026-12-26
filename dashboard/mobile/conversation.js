@@ -5,6 +5,145 @@
    DOM, the preview, requests, timers and pending rows. */
 (()=>{'use strict';
 const make=(t,c,txt)=>{const e=document.createElement(t);if(c)e.className=c;if(txt!==undefined)e.textContent=txt;return e;};
+// Sent notes. Keep in sync between conversation.js and conversation_view.js.
+function sentNotes(source,raw=source){
+ if(typeof source!=='string'||!/^(?:Document notes[:\r\n]|Overall(?: attachments)?: "|(?:\r?\n)?Note 1: File: ")/.test(source)||source.length>65536)return null;
+ const multiline=/^(?:Document notes\r?\n|\r?\n|Overall: "(?:[^"\\]|\\.)*"\r?\n|Note 1: File: "(?:[^"\\]|\\.)*"\r?\n)/.test(source);
+ let s=source.replace(/\r\n/g,'\n').trimStart();
+ if(pinsTrailer(s))s=s.slice(0,s.lastIndexOf('\n\n'));
+ function pinsTrailer(text){
+  const at=text.lastIndexOf('\n\n');
+  return at>0&&text.slice(at+2).trim().split('\n').every(line=>/^@?\.\/\.orrery-input-images\/[a-f0-9]{32}\.png$/.test(line));
+ }
+ const sep=multiline?'\n':' | ';
+ function take(value){
+  if(!s.startsWith(value))return false;
+  s=s.slice(value.length);return true;
+ }
+ function field(){
+  const token=/^"(?:[^"\\\n]|\\.)*"/.exec(s)?.[0];
+  if(!token)throw Error();
+  s=s.slice(token.length);
+  return JSON.parse(token);
+ }
+ const rows=[];
+ let reply='',path='';
+ const overall=[];
+ try{
+  const pins=!s.startsWith('Document notes');
+  if(pins){
+   if(take('Overall: ')){reply=field();if(s.trim()&&(!take(multiline?'\n\n':sep)||!s.trim()))return null;}
+   if(take('Overall attachments: ')){
+    do{overall.push(field());}while(take(', '));
+    if(take(sep)&&!s.startsWith('Note '))return null;
+   }
+  }else{
+   if(!multiline){if(!take('Document notes: ')||!field()||!take(sep))return null;}
+   else if(!take('Document notes\n'))return null;
+   if(!take('File: ')||!(path=field())||!take(multiline?'\n\n':sep))return null;
+  }
+  if(!pins||s.startsWith('Note '))do{
+   if(rows.length>=256||!take('Note '+(rows.length+1)+':'))return null;
+   if(pins&&(!take(' File: ')||!(path=field())))return null;
+   if(!take(pins||multiline?sep:' '))return null;
+   if(take('Heading: ')&&(!field()||!take(sep)))return null;
+   if(!take('Quote: '))return null;
+   const quote=field();
+   if(!quote.trim())return null;
+   take(' (shortened)');
+   if(take(sep+'Around: '))field();
+   const comment=take(sep+'Instruction: ')?field():'';
+   const files=[];
+   if(take(sep+'Attachments: ')){do{files.push(field());}while(take(', '));}
+   rows.push({path,quote,comment,files});
+  }while(s.startsWith((multiline?'\n\n':sep)+'Note ')&&take(multiline?'\n\n':sep));
+  if(!pins&&take((multiline?'\n\n':sep)+'Reply: ')){
+   if(!s.trim())return null;
+   if(multiline)reply=field();
+   else{reply=s;s='';}
+  }
+  const trailer=/^(?:\s*\[(?:image|file): '[^'\n]+'\])+\s*$/;
+  if(s.trim()&&!trailer.test(s))return null;
+  if(!pins&&!multiline){
+   const at=reply.search(/ \[(?:image|file): '/);
+   if(at>=0&&trailer.test(reply.slice(at)))reply=reply.slice(0,at);
+  }
+  if(!(pins&&rows.length)&&!reply.trim()&&!overall.length&&!rows.some(r=>r.comment.trim()||r.files.length))return null;
+ }catch{return null;}
+ const box=document.createElement('div');box.className='sent-notes';
+ function add(parent,type,value,css=''){
+  const el=document.createElement(type);el.textContent=value;el.style.cssText=css;parent.append(el);return el;
+ }
+ const base=p=>p.split(/[\\/]/).pop();
+ const attachmentName=value=>base(value.replace(/ \([^()\n]+\)$/u,''));
+ let previous='';
+ for(const [i,r] of rows.entries()){
+  if(previous!==r.path)add(box,'small',base(r.path),'opacity:.76');
+  previous=r.path;
+  const card=add(box,'div','','display:flex;gap:9px;margin:6px 0;padding:9px;border-radius:12px;background:color-mix(in srgb,currentColor 7%,transparent)');
+  add(card,'b',i+1,'border-radius:50%;background:color-mix(in srgb,currentColor 12%,transparent);text-align:center;width:24px;height:24px;line-height:24px;flex:none');
+  const crop=/^(Image area: pixels x0,y0,x1,y1=|Video frame at \d+\.\d+ s, top-left |Model XYZ \()/.test(r.quote);
+  const body=add(card,'div','','min-width:0;white-space:pre-wrap;overflow-wrap:anywhere');
+  if(crop){
+   card.dataset.crop='';
+   if(r.quote.startsWith('Video'))add(body,'small',r.quote.split(',')[0],'opacity:.75');
+  }else if(/^PDF area: physical page \d+; rotated CropBox /.test(r.quote)){
+   add(body,'small',r.quote.split(' PDF text wholly inside: ')[1]||'PDF · p. '+r.quote.split(' ')[4].split(';')[0],
+    'opacity:.75;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden');
+  }
+  else add(body,'small',r.quote,'opacity:.75;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden');
+  if(r.comment)add(body,'div',r.comment);
+  for(const f of r.files)add(body,'small',attachmentName(f),'display:block');
+ }
+ if(reply)add(box,'div',reply,'margin-top:12px;padding-top:8px;border-top:1px solid color-mix(in srgb,currentColor 20%,transparent);white-space:pre-wrap;overflow-wrap:anywhere');
+ for(const file of overall)add(box,'small',attachmentName(file),'display:block');
+ const details=add(box,'details','','font-size:12px;margin-top:6px');
+ details.onclick=e=>e.stopPropagation();
+ const toggle=add(details,'summary','⟨/⟩','cursor:pointer;list-style:none;width:fit-content;margin-left:auto;padding:4px');
+ toggle.title='Original';toggle.setAttribute('aria-label','Original');
+ const copy=add(details,'button','Copy');copy.type='button';
+ copy.onclick=async()=>{try{await navigator.clipboard.writeText(raw);copy.textContent='Copied';}catch{copy.textContent='Select text below';}};
+ add(details,'div',raw,'white-space:pre-wrap;overflow-wrap:anywhere;user-select:text');
+ box.placeCrops=tiles=>{if(!overall.length&&!rows.some(r=>r.files.length))placeCrops(box,tiles);};
+ return box;
+}
+// Carry already decoded local previews across the receipt transition.
+// No transcript path is ever used as a URL.
+function carryCrops(pending,record){
+ const images=pending?.querySelectorAll('.sent-crop img');
+ if(!images?.length)return;
+ const cards=record?.querySelectorAll('.sent-notes [data-crop]');
+ if(cards?.length!==images.length)return;
+ cards.forEach((card,i)=>{
+  if(!images[i].naturalWidth)return;
+  const tile=card.querySelector('.sent-crop');
+  if(tile)holdCrop(tile,images[i]);
+  else card.insertBefore(images[i].parentElement,card.lastChild);
+ });
+}
+function holdCrop(tile,old){
+ const image=tile.querySelector('img');
+ if(!image||image.naturalWidth)return;
+ old.style.cssText+=';position:absolute;inset:0';
+ tile.style.position='relative';tile.append(old);
+ image.addEventListener('load',()=>old.remove(),{once:true});
+}
+function placeCrops(box,tiles){
+ const cards=box?.querySelectorAll('[data-crop]');
+ if(!cards?.length||cards.length!==tiles.length)return;
+ cards.forEach((card,i)=>{
+  const tile=tiles[i];
+  const previous=card.querySelector('.sent-crop');
+  previous?.remove();
+  tile.classList.add('sent-crop');
+  tile.style.cssText='display:block;flex:none;width:54px;height:54px;padding:0;overflow:hidden;border-radius:8px';
+  const img=tile.querySelector('img');
+  if(img)img.style.cssText='width:100%;height:100%;object-fit:contain';
+  if(previous?.querySelector('img')?.naturalWidth)holdCrop(tile,previous.querySelector('img'));
+  card.insertBefore(tile,card.lastChild);
+ });
+}
+// End sent notes.
 const MAX_BYTES=768*1024,MAX_KEPT=200,POLL=5000;
 const MAX_PREVIEW_BYTES=6*1024*1024,MAX_SIDE=8192,MAX_PIXELS=8000000,REF=/^[a-f0-9]{32}$/;
 // Repeating a capture group per quartet can exhaust the regexp stack on large PNGs.
@@ -13,7 +152,7 @@ let capability=null,gen=0,timer=0,name='',baseName='',relayPrefix='',machineSlug
 /* Longer than the relay's 15-second wait for cockpit, so its own answer arrives first. */
 const WAIT=20000;
 /* Poll and Show older each own a controller, so neither aborts the other. */
-const controllers={poll:null,older:null,preview:null};
+const controllers={poll:null,older:null,newer:null,preview:null};
 let panel=null,saveUrl='',previewFocus=null,previewRequest=null,previewRetry=false,documentReading=null,documentQuoting=null;
 let events=[],seen=new Set(),older=null,pending=[],failures=0,olderLoad=null,following=true,savedTop=0;
 const pendingRows=new WeakMap(),matchedSends=new Set();
@@ -22,6 +161,8 @@ const replyMotion=()=>window.OrreryReaderReplyMotion;
 let lastRecordPoll=null;
 let recordVersion=0,recordConfirmed=false,replySelection=null;
 let latestPage=[];
+let finder=null,detached=false,newer=null,newerLoad=null; // An older part opened by Find. New messages wait in latestPage.
+let record=null; // An ended conversation, or one on another computer, read in place of this one's rows.
 let spoken=null;  // The prompt whose replies are being read aloud.
 const referenceCards=new WeakMap();
 const referenceClock=new Intl.DateTimeFormat('en-GB',{hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
@@ -29,6 +170,83 @@ const missingReference='The quoted message is not in the loaded part of this con
 let referenceSerial=0,referenceJump=null,referenceFlash=null,referenceTimer=0;
 function dismissReferenceSelection(){replySelection?.remove();replySelection=null;}
 function selectionInRecord(){const selection=window.getSelection?.();return !!(selection?.toString()&&list?.contains(selection.anchorNode));}
+let reading=null,readChoice=null;
+// A workspace and its same-origin Reader panes share one playback owner.
+// workspace.js binds the pane after this script has loaded.
+const playbackHost=()=>window.OrreryMobilePane?.parent||window;
+document.addEventListener('reader-voice-start',()=>playbackHost().readerPlayback?.abort());
+function stopReading(){
+ reading?.abort();reading=null;
+}
+function readButton(label){
+ const b=make('button','icon-button read-choice');b.type='button';b.title=label;b.setAttribute('aria-label',label);
+ const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg'),path=document.createElementNS(ns,'path');
+ svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('class','mobile-icon');svg.setAttribute('aria-hidden','true');
+ path.setAttribute('d','M3 9h4l5-4v14l-5-4H3zM16 8q4 4 0 8M19 5q7 7 0 14');
+ svg.append(path);b.append(svg);
+ return b;
+}
+async function listen(host,source,getViewer,range){
+ stopReading();
+ const audioHost=playbackHost();
+ audioHost.readerPlayback?.abort();
+ const control=reading=new AbortController(),signal=control.signal;
+ audioHost.readerPlayback=control;
+ const bar=make('div','read-bar'),note=make('span','','Preparing…'),exit=previewButton('','close','Stop reading');
+ note.setAttribute('role','status');
+ exit.title='Stop reading';exit.setAttribute('aria-label',exit.title);exit.onclick=stopReading;
+ bar.append(note,exit);host.prepend(bar);
+ const observer=new MutationObserver(()=>{if(!source.isConnected||!bar.isConnected)control.abort();});
+ observer.observe(host,{childList:true,subtree:true});
+ host.addEventListener('close',()=>control.abort(),{signal});
+ signal.addEventListener('abort',()=>{
+  if(audioHost.readerPlayback===control)delete audioHost.readerPlayback;
+  if(reading===control)reading=null;
+  observer.disconnect();bar.remove();
+ });
+ if(audioHost.readerVoiceBusy?.()||[...audioHost.document.querySelectorAll('.workspace-reader-frame')].some(f=>f.contentWindow?.readerVoiceBusy?.())){
+  note.textContent='Finish voice input or Converse first.';return;
+ }
+ if(range&&CSS.highlights){
+  CSS.highlights.set('reader-passage',new Highlight(range));
+  signal.addEventListener('abort',()=>CSS.highlights.delete('reader-passage'));
+ }
+ try{
+  const {play}=await import('/read_aloud.js');
+  if(!signal.aborted)await play({bar,note,exit,signal,getViewer,selection:!!range,agent:name});
+ }catch{
+  if(signal.aborted)return;
+  CSS.highlights?.delete('reader-passage');
+  note.textContent='Reading unavailable. Check the computer’s voice setup.';
+  bar.replaceChildren(note,exit);
+ }
+}
+function selectionReading(){
+ const s=getSelection(),parent=n=>n?.nodeType===1?n:n?.parentElement;
+ const scope=n=>parent(n)?.closest('.pdf-viewer-pages,.conversation-preview-markdown,[data-id] .conversation-text');
+ const source=scope(s?.anchorNode);
+ if(!source||(!root?.contains(source)&&!source.closest('.conversation-pdf-viewer'))||s.isCollapsed||source!==scope(s.focusNode)||!window.OrreryMobileTerminal?.inputAvailable?.()||!s.toString().trim()){
+  readChoice?.remove();readChoice=null;return;
+ }
+ const host=source.closest('.conversation-pdf-viewer,.conversation-preview,.conversation');
+ if(!host)return;
+ const text=s.toString().trim();
+ const button=readChoice??=readButton('Read selection');
+ button.classList.add('read-selection');
+ button.onpointerdown=e=>e.preventDefault();
+ button.onmousedown=e=>e.preventDefault();
+ button.onclick=()=>{
+  if(!source.isConnected||!s.rangeCount)return;
+  const range=s.getRangeAt(0).cloneRange();
+  s.removeAllRanges();
+  listen(host,source,api=>api.textViewer([{text}]),range);
+ };
+ if(button.parentElement!==host)host.append(button);
+ const box=s.getRangeAt(0).getBoundingClientRect();
+ button.style.left=Math.max(8,Math.min(box.left,innerWidth-52))+'px';
+ button.style.top=Math.min(box.bottom+20,innerHeight-52)+'px';
+}
+document.addEventListener('selectionchange',selectionReading);
 function selectionReply(){
  const selection=window.getSelection?.(),terminal=window.OrreryMobileTerminal;
  if(!root?.isConnected||!recordConfirmed||!terminal?.canReference?.()||!selection?.rangeCount||!selection.toString().trim()){dismissReferenceSelection();return;}
@@ -51,6 +269,10 @@ function selectionReply(){
   selection.removeAllRanges();dismissReferenceSelection();
  });
  if(!replySelection)document.querySelector('#terminal-sheet').append(button);replySelection=button;
+ if(readChoice?.parentElement===root){
+  const rect=button.getBoundingClientRect();
+  readChoice.style.left=rect.right+4+'px';readChoice.style.top=rect.top+'px';
+ }
 }
 document.addEventListener('selectionchange',selectionReply);
 window.addEventListener('resize',selectionReply);
@@ -73,6 +295,7 @@ const messages={
  remote_history_disabled:'History is disabled on the remote machine.',
  history_unconfirmed:'This agent’s record is not verified as its own, so history stays hidden.',
  history_stale:'The verified record predates this launch, so history stays hidden.',
+ find_busy:'Another search is running. Try again in a moment.',
  agent_unavailable:'This agent is not in the current record list.',
  provider_unavailable:'History is not available for this kind of agent.',
  dashboard_upgrade_required:'Update Telemetry to read this agent’s history.',
@@ -89,10 +312,17 @@ const messages={
 const previewMessages={
  preview_expired:'This preview link expired. Reopen the conversation and tap the file again.',
  preview_too_large:'Too large to preview on the phone. Open it on the computer.',
+ office_missing:'Install LibreOffice on the computer that holds this file.',
+ office_timeout:'Conversion timed out. Open LibreOffice once on that computer, then try again.',
+ office_locked:'Save a copy without a password to preview this file.',
+ office_failed:'LibreOffice could not convert this file. Check that it opens without a password.',
+ office_pending:'Preparing PDF with LibreOffice…',
  preview_type_denied:'This kind of file cannot be previewed.',
  preview_not_text:'This kind of file cannot be previewed.',
  preview_text_too_large:'Too large to preview on the phone. Open it on the computer.',
  preview_not_found:'This file is no longer there.',
+ preview_unavailable:'Could not open this file. Check that it still exists and is accessible on the computer.',
+ preview_card_missing:'No matching file card here. Load earlier messages or ask the agent to share this file.',
  preview_path_denied:'Not previewable: outside the agent’s folders.',
  preview_permission_denied:'OS permissions do not allow reading this file.',
  preview_changed:'The file changed while it was read. Tap again.',
@@ -119,11 +349,20 @@ async function enabled(prefix=''){
   return ok;
  }catch(_){if(!prefix)capability=false;return false;}
 }
+const source=()=>record||{prefix:relayPrefix,key:baseName};
+async function fetch(url,options){
+ const owner=root,response=await window.fetch(url,options);
+ if(owner===root&&!options?.signal?.aborted&&[401,403].includes(response.status)){closePreview();forgetPreview();}
+ return response;
+}
+const temporaryFailure=code=>['history_slow','history_unavailable','dashboard_unavailable','peer_relay_unavailable'].includes(code);
 async function request(token,slot){
  controllers[slot]?.abort();const c=new AbortController();controllers[slot]=c;let late=false;const t=setTimeout(()=>{late=true;c.abort();},WAIT);
  try{
-  const r=await fetch(relayPrefix+'/view/conversation?name='+encodeURIComponent(baseName)+(token?'&page='+token:''),
+  const from=slot==='poll'?{prefix:relayPrefix,key:baseName}:source();
+  const r=await fetch(from.prefix+'/view/conversation?name='+encodeURIComponent(from.key)+(token?'&page='+token:''),
    {credentials:'same-origin',cache:'no-store',referrerPolicy:'no-referrer',signal:c.signal});
+  if(r.status===401||r.status===403)return {ok:false,error:'denied'};
   const raw=await r.text();if(new TextEncoder().encode(raw).length>MAX_BYTES)throw Error('unavailable');
   const v=JSON.parse(raw);if(r.status===410)return {ok:false,error:'page_expired'};
   if(relayPrefix&&r.status===404&&v?.error==='not_found'){
@@ -134,7 +373,8 @@ async function request(token,slot){
    }catch(_){}
   }
   if(!v||typeof v!=='object')throw Error('unavailable');
-  if(v.ok===true&&(v.agent!==baseName||!Array.isArray(v.events)||v.events.length>40))throw Error('unavailable');
+  if(v.ok===true&&v.agent!==from.key)return {ok:false,error:'invalid_agent'};
+  if(v.ok===true&&(!Array.isArray(v.events)||v.events.length>40))throw Error('unavailable');
   return v;
  }catch(e){
   // A request replaced by a newer one of the same kind is not a failure;
@@ -149,9 +389,9 @@ async function loadStepDetail(kind,ref,signal){
  signal.addEventListener('abort',abort,{once:true});
  const timer=setTimeout(abort,WAIT);
  try{
-  const route=relayPrefix+(command?'/view/conversation/detail':'/view/conversation/diff');
+  const route=source().prefix+(command?'/view/conversation/detail':'/view/conversation/diff');
   const messages=command?commandMessages:diffMessages;
-  const response=await fetch(route+'?name='+encodeURIComponent(baseName)+'&ref='+ref,
+  const response=await fetch(route+'?name='+encodeURIComponent(source().key)+'&ref='+ref,
    {credentials:'same-origin',cache:'no-store',referrerPolicy:'no-referrer',signal:controller.signal});
   const raw=await response.text();
   const maxBytes=command?(8+64)*1024*6+1024:64*1024;
@@ -174,9 +414,9 @@ const markdown=()=>window.OrreryConversationMarkdown;
 function paintSpeaker(head){
  const recorded=head.dataset.model||'',profile=window.OrreryMobileProfile?.forName(name,recorded),model=recorded||profile?.model||'';
  const key=JSON.stringify([name,model,profile?.provider,profile?.locality]);if(head.dataset.profile===key)return;head.dataset.profile=key;
- const face=window.OrreryMobileProfile?.face(name,recorded);head.querySelector('.conversation-avatar')?.remove();
+ const face=window.OrreryMobileProfile?.face(record?.agent||name,recorded);head.querySelector('.conversation-avatar')?.remove();
  if(face){face.classList.add('conversation-avatar');head.prepend(face);}
- head.querySelector('.conversation-speaker-name').textContent=baseName||name;
+ head.querySelector('.conversation-speaker-name').textContent=record?.agent||baseName||name;
 }
 let playbackButton=null;
 const playableReplies=new WeakMap();
@@ -256,7 +496,7 @@ function inlineCodePaths(host){
   node.replaceChildren(candidate);
  }
 }
-function body(text,assistant=false,images){
+function body(text,assistant=false,images,user=false){
  const box=make('div','conversation-text'),m=markdown();
  if(m&&assistant){
   m.renderDocument(text,box,{codeControls:true});
@@ -273,7 +513,7 @@ function body(text,assistant=false,images){
    });
   }
  }
- else if(m)m.renderText(text,box);else box.textContent=text;
+ else if(m)m.renderText(text,box,user);else box.textContent=text;
  return box;
 }
 function replyReference(text,withAttachments=false){
@@ -319,7 +559,7 @@ function updateReferenceCards(){
  }
 }
 function clearReferenceFlash(){
- clearTimeout(referenceTimer);referenceFlash?.classList.remove('conversation-reference-target');referenceFlash=null;
+ clearTimeout(referenceTimer);referenceFlash?.classList.remove('conversation-reference-target','conversation-find-landed');referenceFlash=null;
 }
 async function jumpReference(card,ref){
  if(referenceJump||card.getAttribute('aria-disabled')==='true')return;
@@ -684,12 +924,17 @@ function syncFileChips(){
   const files=visible.get(e.id)||[],prior=renderedFiles.get(e.id);
   if(prior&&sameFiles(prior,files))continue;
   const row=eventRows.get(e.id);if(!row)continue;
-  const current=row.querySelector('.conversation-files'),next=fileListBox(e,files);
+  const notes=e.role==='user'&&files.length&&row.querySelector('.sent-notes');
+  const current=row.querySelector('.conversation-files'),next=fileListBox(e,notes&&e.shown?files.filter(x=>x.kind!=='image'||!REF.test(x.ref)):files);
   if(next){
    if(current){parentOf(current).insertBefore(next,current);current.remove();}
    else insertFilesBox(e,row,next);
   }else current?.remove();
   const oldShown=shownBoxes.get(e.id)||null,nextShown=shownFilesBox(e,files);
+  if(notes&&nextShown){
+   forgetThumbnails(notes);
+   notes.placeCrops([...nextShown.children]);
+  }
   if(nextShown){
    if(oldShown){forgetThumbnails(oldShown);parentOf(oldShown).insertBefore(nextShown,oldShown);oldShown.remove();}
    else parentOf(row).insertBefore(nextShown,row.nextSibling);
@@ -803,7 +1048,7 @@ function row(e){
    ?stripVoiceTag(reference?reference.reply:visibleText,Boolean(reference))
    :{body:reference?reference.reply:visibleText,voice:false};
   if(e.role==='assistant')r.append(speaker(e));
-  const text=sticker?null:body(presentation.body,e.role==='assistant',e.markdown_images);
+  const text=sticker?null:(human&&!e.truncated&&!reference&&sentNotes(e.shown?presentation.body.replace(/^(?:\[Image #\d+\]\s*)+/,'').replace(/\n\[image attachment\]$/,''):presentation.body,e.text))||body(presentation.body,e.role==='assistant',e.markdown_images,human);
   let wash=r;
   if(sticker)paintSticker(r,sticker);
   else if(reference){
@@ -824,9 +1069,9 @@ function row(e){
 function chip(x){
  const label=(x.kind==='image'?'Image · ':'File · ')+x.label;
  if(typeof x.ref!=='string'||!REF.test(x.ref))return make('span','conversation-chip '+x.kind,label);
- if(x.format==='html'&&!relayPrefix){
+ if(x.format==='html'&&!source().prefix){
   const link=make('a','conversation-chip file previewable',label);
-  link.href='/view/conversation/html?'+new URLSearchParams({name:baseName,ref:x.ref});
+  link.href='/view/conversation/html?'+new URLSearchParams({name:source().key,ref:x.ref});
   link.target='_blank';link.rel='noopener noreferrer';
   link.title='Open in browser';link.setAttribute('aria-label','Open '+x.label+' in browser');
   return link;
@@ -932,7 +1177,7 @@ async function loadThumbnail(item){
  const g=gen,c=new AbortController();item.controller=c;item.state='loading';
  const t=setTimeout(()=>c.abort(),WAIT);let value=null;
  try{
-  const response=await fetch(relayPrefix+'/view/conversation/preview?name='+encodeURIComponent(baseName)+'&ref='+item.x.ref+'&thumbnail=1',
+  const response=await fetch(source().prefix+'/view/conversation/preview?name='+encodeURIComponent(source().key)+'&ref='+item.x.ref+'&thumbnail=1',
    {credentials:'same-origin',cache:'no-store',referrerPolicy:'no-referrer',signal:c.signal});
   const raw=await response.text();if(raw.length>MAX_PREVIEW_BYTES)throw Error('unavailable');
   if(response.ok)value=JSON.parse(raw);
@@ -967,17 +1212,136 @@ function stopPreviewMedia(host){
  }
  for(const pdf of host.querySelectorAll('.conversation-pdf-viewer'))pdf.close?.();
 }
+let docCommentSession=null,docCommentsPromise=null,pinJump=null;
+function openDocCommentSession({agent,path,source,storagePath=path,host,head,getScrollHost,getDocEl,getMarksHost,getPageMarksHost,getPageDocEl,onQuote,onJump,isCurrent,onError,imageRegionTarget,pngBytesFn}){
+ return loadDocComments().then(api=>{
+  if(!host?.isConnected)return null;
+  if(!docCommentSession){
+   docCommentSession=api.createSession({
+    agent,source:source&&{label:source.label,path:source.path,ref:source.ref,note:source.note},incarnation:window.OrreryMobileTerminal?.currentIncarnation?.()||'',path,storagePath,
+    host,head,getScrollHost,getDocEl,getMarksHost,getPageMarksHost,getPageDocEl,
+    terminal:window.OrreryMobileTerminal,onQuote,onJump,
+    onSend:(notes,meta)=>window.OrreryMobileTerminal?.sendDocNotes?.(notes,{agent,path,storageKey:meta?.storageKey,isCurrent,imageRegionTarget,pngBytes:pngBytesFn,onError:meta?.onError||onError}),
+   });
+  }
+  if(pinJump){docCommentSession.jump(pinJump);pinJump=null;}
+  return docCommentSession;
+ }).catch(()=>null);
+}
+function loadDocComments(){
+ if(!document.querySelector('link[data-doc-comments-css]')){
+  const link=make('link');link.rel='stylesheet';link.href='/conversation_doc_comments.css';
+  link.dataset.docCommentsCss='1';document.head.append(link);
+ }
+ if(window.OrreryMobileDocComments)return Promise.resolve(window.OrreryMobileDocComments);
+ if(!docCommentsPromise){
+  docCommentsPromise=new Promise((resolve,reject)=>{
+   const s=make('script');s.src='/conversation_doc_comments.js';s.async=true;
+   s.onload=()=>{
+    if(window.OrreryMobileDocComments)resolve(window.OrreryMobileDocComments);
+    else{docCommentsPromise=null;reject(Error('comments_unavailable'));}
+   };
+   s.onerror=()=>{docCommentsPromise=null;reject(Error('comments_unavailable'));};
+   document.head.append(s);
+  });
+ }
+ return docCommentsPromise;
+}
+let pinOwner='';
+window.addEventListener('storage',event=>{
+ if(list&&pinOwner&&event.key===pinOwner)refreshPins();
+});
+function syncPinOwner(){
+ if(!list)return;
+ const owner=window.OrreryMobileTerminal?.pinKey?.();
+ // A missing roster is inconclusive. A different identity under the
+ // same name is conclusive even when it makes pinKey() unavailable.
+ const live=relayPrefix?window.OrreryMobileProfile?.agent?.(name):window.OrreryMobileIdentity?.forName(name);
+ const id=typeof live?.mail_instance_id==='string'&&live.mail_agent_id?
+  'orrery.mobile.pins.v1:'+live.mail_instance_id.replaceAll('-','')+':'+live.mail_agent_id:owner;
+ if(id&&previewOwner&&id!==previewOwner){forgetPreview();closePreview();}
+ if(id)previewOwner=id;
+ if(pinOwner!==owner)refreshPins();
+}
+function refreshPins(reveal=false){
+ const terminal=window.OrreryMobileTerminal,key=terminal?.pinKey?.(),owner=list;
+ if(!owner)return;
+ if(!pinOwner&&key)docCommentSession?.identify(key);
+ const previous=owner.querySelector('.pin-card');
+ pinOwner=key;previous?.remove();
+ window.OrreryStickers?.avoidDraft?.(null);
+ const update=()=>document.querySelector('.reader-input-bar')?.refreshPrimary?.();
+ if(previous)update();
+ if(!key)return;
+ // One key lookup at mount. Keep the controller lazy for conversations without pins.
+ if(!terminal.hasPins(key)&&!window.OrreryMobileDocComments)return;
+ loadDocComments().then(api=>{
+  if(owner!==list||key!==terminal.pinKey()||owner.querySelector('.pin-card'))return;
+  const card=api.renderCard({key,list,terminal,refresh:()=>refreshPins(true),
+   open:note=>{
+    const source=note.source||{label:note.path.split('/').pop(),path:note.path};
+    openPreview(source,{pin:note.id,pinPath:note.path,heading:note.page?'page='+note.page:undefined});
+   },
+   thumbnail:async(button,note)=>{
+    const source=note.source;
+    if(!source)return;
+    try{
+     let value=source.ref?await fetch(relayPrefix+'/view/conversation/preview?name='+encodeURIComponent(baseName)+'&ref='+encodeURIComponent(source.ref)+'&thumbnail=1',
+      {credentials:'same-origin',cache:'no-store',referrerPolicy:'no-referrer'}).then(r=>r.json()):
+      source.path?await pathRequest({path:source.path}):null;
+     if(source.ref&&value?.error==='preview_expired'&&button.isConnected)value=await pathRequest({path:note.path});
+     if(!pngSource(value)||!button.isConnected)return;
+     const img=make('img');img.alt='';paintImage(img,value);button.prepend(img);
+     const card=button.closest('.pin-card'),mini=card?.querySelector('.pin-mini');
+     if(mini&&card.querySelector('.pin-preview')===button){
+      const thumb=make('span','pin-mini-image');thumb.append(img.cloneNode(),make('b','','1'));mini.prepend(thumb);
+     }
+     if(following)restore();
+    }catch(_){}
+   },
+   send:(batch,onError)=>{
+    batch=JSON.parse(JSON.stringify(batch));
+    const version=recordVersion,revision=batch.version;
+    const isCurrent=()=>owner===list&&key===terminal.pinKey()&&recordConfirmed&&version===recordVersion&&
+     api.readDraft(key).version===revision;
+    const notes=batch.notes.map(n=>{
+     const x=n.source||{},body=x.ref?{name:baseName,ref:x.ref}:x.note?
+      {name:baseName,document:x.note.reference,target:x.note.target,wiki:x.note.wiki!==false}:{name:baseName,path:x.path||n.path};
+     return {...n,region:{prefix:relayPrefix,body,documentPath:n.path.startsWith('/')?n.path:null}};
+    });
+    return terminal.sendDocNotes(notes,{agent:name,storageKey:key,pins:batch,isCurrent,pngBytes,onError});
+   }});
+  if(card)window.OrreryStickers?.avoidDraft?.(card);
+  update();
+  if(card&&(reveal||following)){following=true;list.scrollTop=list.scrollHeight;}
+ }).catch(()=>setStatus('Could not open the draft. Reopen the conversation.'));
+}
+// One bounded preview response and, for a PDF, the already fetched bytes.
+// Never persist it or consult it until a fresh request failed in transit.
+let recent=null,previewOwner='';
+function forgetPreview(){
+ recent?.worker?.destroy();
+ if(recent?.video){recent.video.removeAttribute('src');recent.video.load();}
+ recent=null;
+}
 function closePreview(restoreFocus=false){
+ if(panel&&recent?.video&&panel.contains(recent.video)){recent.video.pause();recent.video.remove();}
+ panel?.stopFollowing?.();
+ if(panel)stopReading();
+ const edited=!!docCommentSession;pinJump=null;
  controllers.preview?.abort();controllers.preview=null;documentReading?.abort();documentReading=null;dropSave();
  documentQuoting?.abort();documentQuoting=null;
+ docCommentSession?.destroy?.();docCommentSession=null;
  if(previewPdfAbort){previewPdfAbort.abort();previewPdfAbort=null;}
  previewRequest=null;previewRetry=false;
  if(panel){stopPreviewMedia(panel);panel.replaceChildren();panel.remove();window.OrreryMobileBack?.sync();}
  panel=null;
+ if(edited&&root?.isConnected)refreshPins(true);
  if(restoreFocus&&previewFocus?.isConnected)previewFocus.focus?.({preventScroll:true});previewFocus=null;
 }
 function dismissPreview(){
  if(!panel)return false;
+ if(docCommentSession?.dismissLayer?.())return true;
  const pdf=panel.querySelector('.conversation-pdf-viewer');
  if(pdf){pdf.close();return true;}
  const zoom=panel.querySelector('.conversation-image-zoom');
@@ -995,9 +1359,21 @@ function fileName(label,image){
  return /\.(?:html?|xhtml|svg|xml)$/i.test(n)?n+'.txt':n;
 }
 function dropSave(){if(saveUrl){URL.revokeObjectURL(saveUrl);saveUrl='';}}
+function previewIcon(button,icon){
+ button.classList.add('icon-button');
+ const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg'),use=document.createElementNS(ns,'use');
+ svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('class','mobile-icon');svg.setAttribute('aria-hidden','true');
+ use.setAttribute('href','#icon-'+icon);svg.append(use);button.replaceChildren(svg);
+}
+function previewButton(cls,icon,label){
+ const button=make('button',cls);
+ button.type='button';button.title=label;button.setAttribute('aria-label',label);
+ previewIcon(button,icon);
+ return button;
+}
 /* Saves the bytes this preview already holds; no further request is made. */
 function saveButton(head,close,label,blob){
- const b=make('button','conversation-preview-save','Save');b.type='button';
+ const b=previewButton('conversation-preview-save','download','Download file');
  b.onclick=()=>{
   if(!panel)return;dropSave();saveUrl=URL.createObjectURL(blob());
   const a=make('a');a.download=fileName(label,blob.image);a.href=saveUrl;a.hidden=true;
@@ -1010,10 +1386,11 @@ async function documentRequest(reference,body,signal){
  if(signal.aborted)stop();else signal.addEventListener('abort',stop,{once:true});
  const timer=setTimeout(stop,WAIT);
  try{
-  const response=await fetch(relayPrefix+'/view/conversation/document',{
+  const response=await fetch(source().prefix+'/view/conversation/document',{
    method:'POST',credentials:'same-origin',cache:'no-store',referrerPolicy:'no-referrer',signal:abort.signal,
-   headers:{'Content-Type':'application/json'},body:JSON.stringify({name:baseName,document:reference,...body}),
+   headers:{'Content-Type':'application/json'},body:JSON.stringify({name:source().key,document:reference,...body}),
   });
+  if(response.status===401||response.status===403)throw Error('denied');
   const raw=await response.text();
   if(raw.length>MAX_PREVIEW_BYTES)throw Error('preview_too_large');
   const value=JSON.parse(raw);
@@ -1027,10 +1404,11 @@ async function pathRequest(body,signal){
  if(signal?.aborted)stop();else signal?.addEventListener('abort',stop,{once:true});
  const timer=setTimeout(stop,WAIT);
  try{
-  const response=await fetch(relayPrefix+'/view/conversation/path',{
+  const response=await fetch(source().prefix+'/view/conversation/path',{
    method:'POST',credentials:'same-origin',cache:'no-store',referrerPolicy:'no-referrer',signal:abort.signal,
-   headers:{'Content-Type':'application/json'},body:JSON.stringify({name:baseName,...body}),
+   headers:{'Content-Type':'application/json'},body:JSON.stringify({name:source().key,...body}),
   });
+  if(response.status===401||response.status===403)throw Error('denied');
   const raw=await response.text();
   if(raw.length>MAX_PREVIEW_BYTES)throw Error('preview_too_large');
   const value=JSON.parse(raw);
@@ -1056,13 +1434,22 @@ function loadPdfViewer(){
  }
  return pdfModulePromise;
 }
-function mountPdfInto(container,{url,page,signal}){
+function mountPdfInto(container,{url,page,signal,onRegion,onTextSelect,onQuote,bindRegionDraw,onPageRendered,onReady,cache}){
  const loading=make('p','conversation-preview-status','Loading PDF…');loading.setAttribute('role','status');
  container.replaceChildren(loading);
  loadPdfViewer().then(mod=>{
   if(signal?.aborted||!container.isConnected)return;
   loading.remove();
-  mod.mountPdfViewer(container,{url,page,signal});
+  const handle=mod.mountPdfViewer(container,{url,page,signal,onRegion,onTextSelect,onQuote,bindRegionDraw,onPageRendered,cache,fetch});
+  const host=container.closest('.conversation-preview,.conversation-pdf-viewer');
+  const head=host?.querySelector('.conversation-preview-head,.pdf-viewer-head');
+  if(head&&window.OrreryMobileTerminal?.inputAvailable?.()){
+   const b=readButton('Read aloud');b.classList.add('read-document');
+   b.onclick=()=>listen(host,container,(_,signal)=>handle.speechViewer(signal));
+   head.insertBefore(b,head.lastElementChild);
+   signal?.addEventListener('abort',()=>b.remove(),{once:true});
+  }
+  onReady?.(handle);
  }).catch(err=>{
   if(signal?.aborted||!container.isConnected)return;
   loading.textContent=err?.name==='SyntaxError'
@@ -1072,13 +1459,14 @@ function mountPdfInto(container,{url,page,signal}){
 }
 function openPdfViewer({url,label,page,host,signal}){
  if(signal?.aborted)return;
+ stopReading();
  ensurePdfStyles();
  const returnFocus=document.activeElement;
  const dialog=make('dialog','conversation-pdf-viewer');
  dialog.setAttribute('aria-label',label||'PDF preview');
  const head=make('div','pdf-viewer-head');
  const title=make('strong','pdf-viewer-title',label||'PDF');
- const close=make('button','conversation-preview-close','Close');close.type='button';
+ const close=previewButton('conversation-preview-close','close','Close');
  const viewerAbort=new AbortController();
  const closeDialog=()=>{if(dialog.open)dialog.close();else dialog.remove();};
  close.onclick=closeDialog;
@@ -1098,7 +1486,7 @@ function openPdfViewer({url,label,page,host,signal}){
  close.focus?.({preventScroll:true});
  mountPdfInto(bodyHost,{url,page,signal:viewerAbort.signal});
 }
-function nativeDocumentMedia(value,label,page,{prefix=relayPrefix,targetName=baseName,signal,host}={}){
+function nativeDocumentMedia(value,label,page,{prefix=source().prefix,targetName=source().key,signal,host}={}){
  if(!REF.test(value.media_ref??''))return null;
  const url=prefix+'/view/conversation/document-media?name='+encodeURIComponent(targetName)+'&ref='+value.media_ref;
  if(value.kind==='video'&&/^video\/(?:mp4|quicktime|webm)$/.test(value.mime)){
@@ -1134,7 +1522,7 @@ function enableDocumentZoom(image,signal,host){
   event.preventDefault();
   const dialog=make('dialog','conversation-image-zoom');
   dialog.setAttribute('aria-label',image.alt||'Image preview');
-  const close=make('button','conversation-preview-close','Close');
+  const close=previewButton('conversation-preview-close','close','Close');
   const scroll=make('div','conversation-image-scroll'),copy=image.cloneNode();
   copy.className='';copy.removeAttribute('style');copy.removeAttribute('aria-label');
   copy.removeAttribute('width');copy.removeAttribute('height');
@@ -1190,12 +1578,13 @@ function showDocumentImages(doc,reference,signal){
  return observer;
 }
 
-function markdownPreview(text,head,close,view,{reference,follow,saved,heading,wiki,documentPath,status}={}){
+function markdownPreview(text,head,close,view,{source:origin,reference,follow,saved,heading,wiki,documentPath,status,updated}={}){
  const source=make('textarea','conversation-preview-text conversation-preview-source');
  source.setAttribute('aria-label','Markdown source');
  source.autocapitalize='off';source.spellcheck=false;source.value=text;
  // A textarea normalizes line endings. Keep the original bytes for an unchanged download.
- const original=source.value,read=()=>source.value===original?text:source.value;
+ let original=source.value;
+ const read=()=>source.value===original?text:source.value;
  const documentView=window.OrreryConversationDocument;
  const heldRoot=root,version=recordVersion,agent=name;
  const current=()=>root===heldRoot&&recordConfirmed&&recordVersion===version&&name===agent;
@@ -1219,24 +1608,166 @@ function markdownPreview(text,head,close,view,{reference,follow,saved,heading,wi
  }
  function show(doc,value=text){
   if(REF.test(reference??''))mediaObserver ||= showDocumentImages(doc,reference,documentReading.signal);
-  if(value===text&&typeof documentPath==='string'&&window.OrreryMobileTerminal?.inputAvailable?.()&&documentView){
+  if(!record&&value===text&&typeof documentPath==='string'&&window.OrreryMobileTerminal?.inputAvailable?.()&&documentView){
    documentQuoting?.abort();documentQuoting=new AbortController();
-   documentView.quoteSelection({doc,view,host:panel,path:documentPath,signal:documentQuoting.signal,canReply:canQuote,
+   const marksHost=make('div','doc-comment-marks');
+   doc.style.position='relative';
+   doc.append(marksHost);
+   const signal=documentQuoting.signal;
+   const ensureMdSession=()=>openDocCommentSession({
+    agent,source:origin,path:documentPath,host:panel,head,getScrollHost:()=>view,getDocEl:()=>doc,getMarksHost:()=>marksHost,
+    onQuote:chosen=>window.OrreryMobileTerminal?.reference?.({...chosen,agent,kind:'document',isCurrent:current,onError:reason=>{status.textContent=reason;}},()=>closePreview()),
+    isCurrent:current,onError:reason=>{status.textContent=reason;},
+   }).then(s=>{
+    if(signal.aborted||!doc.isConnected){s?.destroy?.();if(docCommentSession===s)docCommentSession=null;return null;}
+    signal.addEventListener('abort',()=>{docCommentSession?.destroy?.();docCommentSession=null;marksHost.remove();},{once:true});
+    return s;
+   });
+   void ensureMdSession();
+   documentView.quoteSelection({doc,view,host:panel,path:documentPath,signal,canReply:canQuote,
+    onComment:(chosen,clearSelection)=>{
+     ensureMdSession().then(s=>{
+      if(!s){status.textContent='Comments unavailable right now.';return;}
+      s.openForRange(chosen);
+      clearSelection();
+     });
+    },
     reply:(value,clearSelection)=>window.OrreryMobileTerminal.reference({...value,agent,kind:'document',isCurrent:current,
      onError:reason=>{status.textContent=reason;}},()=>{
      clearSelection();closePreview();
     })});
    // Room beside the text from the start, so it does not move under a finger that is selecting it.
+   previewIcon(panel.querySelector('.document-quote-button'),'reply');
+   const comment=panel.querySelector('.doc-comment-trigger');
+   if(comment)previewIcon(comment,'pencil');
    view.classList.add('can-quote');
    documentQuoting.signal.addEventListener('abort',()=>view.classList.remove('can-quote'),{once:true});
-   const ns='http://www.w3.org/2000/svg',icon=document.createElementNS(ns,'svg'),arrow=document.createElementNS(ns,'path');
-   for(const [key,value] of Object.entries({viewBox:'0 0 16 16',fill:'none',stroke:'currentColor',
-    'stroke-width':'1.5','stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':'true'}))icon.setAttribute(key,value);
-   arrow.setAttribute('d','M6.5 3.5l-4 4 4 4M2.5 7.5h6a5 5 0 0 1 5 5');icon.append(arrow);
-   panel.querySelector('.document-quote-button').replaceChildren(icon);
   }
  }
  let rendered=text,doc=draw(text);
+ const owner=head.parentElement;
+ // Reuse conversation observations. A deferred check runs after selection or editing ends.
+ const scope=new AbortController(),{signal}=scope;
+ let due=false,checking=null,baseline=null,stopped=false;
+ const visible=()=>!signal.aborted&&owner===panel&&current()&&!document.hidden&&owner.getClientRects().length&&
+  (!window.frameElement||window.frameElement.getClientRects().length);
+ const touches=new Set();
+ const busy=()=>touches.size||!doc?.isConnected||rendered!==text||read()!==text||
+  owner.querySelector('.doc-comment-popover:not([hidden]),.doc-comment-sheet,dialog[open]')||
+  (!getSelection().isCollapsed&&owner.contains(getSelection().anchorNode));
+ async function latest(signal){
+  if(origin.note)return documentRequest(origin.note.reference,{target:origin.note.target,wiki:origin.note.wiki},signal);
+  if(origin.path)return pathRequest({path:origin.path},signal);
+  const response=await fetch((record?.prefix??relayPrefix)+'/view/conversation/preview?name='+encodeURIComponent(record?.key??baseName)+'&ref='+origin.ref,
+   {cache:'no-store',referrerPolicy:'no-referrer',signal});
+  if(!response.ok)return;
+  const raw=await response.text();
+  if(raw.length<=MAX_PREVIEW_BYTES)return JSON.parse(raw);
+ }
+ // Run the desktop word marker on a copy. Splitting displayed text nodes
+ // would break Demo's reversible masks across words and selection copying.
+ function highlight(changes,before){
+  const demo=window.OrreryDemo;
+  if(demo?.on){demo.maskContent(doc);demo.maskContent(before);}
+  const copy=doc.cloneNode(true);
+  changes.remember(copy);
+  changes.mark(copy,before);
+  const ranges=new Highlight(),original=changes.texts(doc);
+  let part=original.next().value;
+  for(const {node,at} of changes.texts(copy)){
+   if(!node.parentElement.hasAttribute('data-changed-words'))continue;
+   while(part&&part.at+part.node.length<=at)part=original.next().value;
+   if(!part||at+node.length>part.at+part.node.length)continue;
+   const range=document.createRange();
+   range.setStart(part.node,at-part.at);range.setEnd(part.node,at-part.at+node.length);
+   ranges.add(range);
+  }
+  CSS.highlights.set('document-changed',ranges);
+ }
+ function redraw(value,changes){
+  const next=value.text;
+  // Keep the document root, its selection listeners and the pending comment session.
+  const marks=doc.querySelector(':scope > .doc-comment-marks');
+  const top=view.getBoundingClientRect().top;
+  const blocks=[];
+  if(view.scrollTop){
+   let lo=0,hi=doc.children.length-(marks?1:0);
+   const count=hi;
+   while(lo<hi){
+    const mid=(lo+hi)>>1;
+    if(doc.children[mid].getBoundingClientRect().bottom<=top)lo=mid+1;else hi=mid;
+   }
+   for(const i of [lo,lo+1,lo-1,lo+2])if(i>=0&&i<count){
+    const n=doc.children[i];blocks.push([n,n.getBoundingClientRect().top]);
+   }
+  }
+  // Bound the word comparison, including the original version kept for later saves.
+  const compare=changes&&CSS.highlights&&Math.max(text.length,baseline?.size||0)+next.length<=200000;
+  if(compare&&!baseline){
+   baseline={size:text.length,doc:make('div')};
+   markdown().renderDocument(text,baseline.doc,{obsidian:true,codeControls:true});
+  }
+  reference=value.document;
+  const fresh=draw(next);
+  marks?.remove();
+  docCommentSession?.relocate(changes,fresh);
+  if(compare){
+   if(!doc.hasAttribute('data-renewed'))changes.remember(doc);
+   changes.renew(doc,fresh);
+   highlight(changes,baseline.doc);
+   doc.dataset.renewed='1';
+  }else{
+   baseline=null;delete doc.dataset.renewed;CSS.highlights?.delete('document-changed');
+   doc.replaceChildren(...fresh.childNodes);
+  }
+  if(marks)doc.append(marks);
+  if(documentReading)mediaObserver=showDocumentImages(doc,reference,documentReading.signal);
+  text=rendered=next;source.value=next;original=source.value;
+  updated(value);
+  if(!stopped)status.textContent=value.truncated?'Showing the start of the file.':'';
+  const kept=blocks.find(([n])=>n.isConnected);
+  if(kept)view.scrollTop+=kept[0].getBoundingClientRect().top-kept[1];
+  docCommentSession?.paintMarks();
+ }
+ async function run(){
+  if(!due||checking||!visible()||busy())return;
+  due=false;
+  const request=checking=new AbortController(),timeout=setTimeout(()=>request.abort(),WAIT);
+  try{
+   const value=await latest(request.signal);
+   if(request.signal.aborted||!visible()||!value?.ok||typeof value.text!=='string'||value.text===text)return;
+   if(busy()){due=true;return;}
+   if(owner.querySelector('.read-bar')){
+    stopReading();stopped=true;status.textContent='Reading stopped. The file changed.';
+   }
+   if(value.kind!=='text'||value.document_path!==documentPath)return;
+   if(!window.OrreryDocumentChanges)await import('/view/conversation/document-changes.js').catch(()=>{});
+   if(request.signal.aborted||!visible())return;
+   if(busy()||owner.querySelector('.read-bar')){due=true;return;}
+   redraw(value,window.OrreryDocumentChanges);
+  }catch{/* The next file or activity observation can retry. */}
+  finally{clearTimeout(timeout);checking=null;if(due)void run();}
+ }
+ owner.look=()=>{due=true;queueMicrotask(run);};
+ owner.resumeCheck=run;
+ owner.working=window.OrreryMobileAgent?.forName(name)?.state==='work';
+ owner.stopFollowing=()=>{scope.abort();checking?.abort();CSS.highlights?.delete('document-changed');};
+ document.addEventListener('visibilitychange',()=>{
+  if(document.hidden){touches.clear();checking?.abort();}
+ },{signal});
+ view.addEventListener('pointerdown',event=>touches.add(event.pointerId),{signal});
+ for(const type of ['pointerup','pointercancel'])window.addEventListener(type,event=>{
+  if(touches.delete(event.pointerId)&&due)requestAnimationFrame(run);
+ },{signal,capture:true});
+ document.addEventListener('selectionchange',run,{signal});
+ owner.addEventListener('click',event=>{
+  if(stopped&&event.target.closest('.read-choice')){stopped=false;status.textContent='';}
+  queueMicrotask(run);
+ },{signal});
+ const listenAll=readButton('Read aloud');
+ listenAll.classList.add('read-document');
+ listenAll.onclick=()=>listen(head.parentElement,doc,api=>api.textViewer(api.markdownBlocks(doc)));
+ if(window.OrreryMobileTerminal?.inputAvailable?.())head.insertBefore(listenAll,close);
  view.append(doc);
  show(doc);
  documentView?.restoreLayout(doc,saved);
@@ -1249,6 +1780,7 @@ function markdownPreview(text,head,close,view,{reference,follow,saved,heading,wi
  path.setAttribute('d','m8 6-6 6 6 6m8-12 6 6-6 6');
  svg.append(path);toggle.append(svg);
  function label(editing){
+  listenAll.hidden=editing;
   toggle.title=editing?'Show rendered Markdown':'Edit Markdown source';
   toggle.setAttribute('aria-label',toggle.title);
   toggle.classList.toggle('active',editing);
@@ -1257,7 +1789,7 @@ function markdownPreview(text,head,close,view,{reference,follow,saved,heading,wi
  toggle.onclick=()=>{
   const editing=!source.isConnected;
   const value=read();
-  if(editing){documentQuoting?.abort();documentQuoting=null;}
+  if(editing){documentQuoting?.abort();documentQuoting=null;CSS.highlights?.delete('document-changed');}
   if(editing&&REF.test(reference??'')){
    documentReading?.abort();documentReading=null;
    stopPreviewMedia(doc);mediaObserver=null;doc=null;
@@ -1274,15 +1806,19 @@ function markdownPreview(text,head,close,view,{reference,follow,saved,heading,wi
 }
 function pngBytes(data){const raw=atob(data),out=new Uint8Array(raw.length);for(let i=0;i<raw.length;i++)out[i]=raw.charCodeAt(i);return out;}
 async function openPreview(x,options={}){
+ stopReading();
  const {trail=[],saved,heading,wiki,focus=document.activeElement}=options;
  closePreview();if(!root)return;
+ syncPinOwner();
+ pinJump=options.pin||null;
  previewRequest={x,options};
+ const key=JSON.stringify([source().prefix,source().key,x.ref,x.path,x.note,options.pinPath]);
  previewFocus=focus;
  const g=gen,box=make('div','conversation-preview');panel=box;box.setAttribute('role','dialog');box.setAttribute('aria-label','Preview of '+x.label);
- const head=make('div','conversation-preview-head'),close=make('button','conversation-preview-close','Close');close.type='button';close.onclick=()=>closePreview(true);
+ const head=make('div','conversation-preview-head'),close=previewButton('conversation-preview-close','close','Close');close.onclick=()=>closePreview(true);
  const title=make('strong','',x.label);
  if(trail.length){
-  const back=make('button','conversation-preview-back','Back');back.type='button';
+  const back=previewButton('conversation-preview-back','chevron','Back');
   back.onclick=()=>{
    const previous=trail.at(-1);
    openPreview(previous.ref,{trail:trail.slice(0,-1),saved:previous,focus});
@@ -1290,31 +1826,91 @@ async function openPreview(x,options={}){
   head.append(back);
  }
  head.append(title,close);
- const state=make('p','conversation-preview-status','Loading preview…');state.setAttribute('role','status');
+ const office=/\.(docx|pptx)$/i.test(x.path||x.label);
+ const state=make('p','conversation-preview-status',office?'Preparing PDF with LibreOffice…':'Loading preview…');state.setAttribute('role','status');
  const view=make('div','conversation-preview-body');box.append(head,state,view);root.append(box);window.OrreryMobileBack?.sync();
  close.focus?.({preventScroll:true});
- const c=new AbortController();controllers.preview=c;let late=false;const t=setTimeout(()=>{late=true;c.abort();},WAIT);
- let v=null,status=0;
+ const c=new AbortController();controllers.preview=c;let late=false;const t=setTimeout(()=>{late=true;c.abort();},office?100000:WAIT);
+ let v=null;
  try{
   if(saved)v=saved.data;
   else if(x.note){
    const {target,wiki}=x.note;
    v=await documentRequest(x.note.reference,wiki===false?{target,wiki}:{target},c.signal);
   }
-  else if(x.path)v=await pathRequest({path:x.path},c.signal);
   else{
-   const r=await fetch(relayPrefix+'/view/conversation/preview?name='+encodeURIComponent(baseName)+'&ref='+x.ref,
-    {credentials:'same-origin',cache:'no-store',referrerPolicy:'no-referrer',signal:c.signal});
-   status=r.status;const raw=await r.text();if(raw.length>MAX_PREVIEW_BYTES)throw Error('unavailable');v=JSON.parse(raw);
+   const once=async ref=>{
+    const r=await fetch(source().prefix+'/view/conversation/preview?name='+encodeURIComponent(source().key)+'&ref='+ref,
+     {credentials:'same-origin',cache:'no-store',referrerPolicy:'no-referrer',signal:c.signal});
+    if(r.status===401||r.status===403)throw Error('denied');
+    const raw=await r.text();if(raw.length>MAX_PREVIEW_BYTES)throw Error('unavailable');
+    return r.status===410?{error:'preview_expired'}:JSON.parse(raw);
+   };
+   const card=async ref=>{
+    let value=await once(ref);
+    while(value.error==='office_pending'&&!c.signal.aborted){
+     await new Promise(resolve=>setTimeout(resolve,400));
+     value=await once(ref);
+    }
+    return value;
+   };
+   let expiredRef;
+   if(!x.path){
+    v=await card(x.ref);
+    if(options.pinPath&&v?.error==='preview_expired'){
+     expiredRef=x.ref;
+     x={label:x.label,path:options.pinPath};v=null;
+    }
+   }
+   if(x.path&&!/\.(?:pdf|docx|pptx|xlsx|mp4|mov|webm)$/i.test(x.path))v=await pathRequest({path:x.path},c.signal);
+   else if(x.path){
+    // Only a recorded card grants media access. A basename alone is ambiguous.
+    const tried=new Set(),label=Array.from(x.path.split('/').pop()).slice(0,160).join('');
+    if(expiredRef)tried.add(expiredRef);
+    for(const file of events.flatMap(e=>e.files||[]).reverse()){
+     if(file.label!==label||!REF.test(file.ref)||tried.has(file.ref))continue;
+     tried.add(file.ref);
+     const data=await card(file.ref);
+     if(!data.ok){v=data;continue;}
+     if(data.document_path===x.path){v=data;x=file;break;}
+    }
+    if(!v)throw Error('preview_card_missing');
+   }
   }
- }catch(error){v={ok:false,error:late?'history_slow':error.message};}
+ }catch(error){v={ok:false,error:late||error.name==='AbortError'?'history_slow':error instanceof TypeError?'history_unavailable':error.message};}
  finally{clearTimeout(t);if(controllers.preview===c)controllers.preview=null;}
  if(g!==gen||panel!==box)return;
  previewRequest=null;
- if(status===410)v={ok:false,error:'preview_expired'};
+ const offline=recent?.key===key&&temporaryFailure(v?.error);
+ if(offline)v=recent.data;
+ else if(!saved&&(v?.ok===true||recent?.key===key))forgetPreview();
+ if(!saved&&!offline&&v?.ok===true)recent={key,data:v};
+ const cache=saved?null:recent;
  const label=(x.note||x.path)&&v?.label?v.label:x.label;
  title.textContent=label;box.setAttribute('aria-label','Preview of '+label);
- if(v?.ok===true&&v.kind==='text'&&typeof v.text==='string'&&!x.markdown){
+ if(offline)title.title='Offline copy';
+ if(v?.ok===true&&v.kind==='workbook'&&x.ref){
+  const held=name,owner=root,version=recordVersion,current=()=>root===owner&&name===held&&recordConfirmed&&recordVersion===version;
+  try{
+   const book=await import('/view/conversation/workbook.js');
+   if(panel!==box)return;
+   state.textContent='';
+   const edit=!record&&window.OrreryMobileTerminal?.inputAvailable?.()?previewButton('conversation-preview-frame','pencil','Comment on cells'):null;
+   if(edit)head.insertBefore(edit,close);
+   const workbook=book.mount({body:view,data:v,edit,live:()=>panel===box&&!document.hidden,
+    read:async signal=>{
+     const r=await fetch(source().prefix+'/view/conversation/preview?name='+encodeURIComponent(source().key)+'&ref='+x.ref,
+      {cache:'no-store',referrerPolicy:'no-referrer',signal});
+     const data=await r.json();
+     if(cache&&data.kind==='workbook')cache.data=data;
+     return data;
+    },
+    stage:({heading,text})=>window.OrreryMobileTerminal?.reference?.({heading,text,path:v.document_path,agent:held,kind:'document',
+      isCurrent:current,onError:reason=>{state.textContent=reason;}},()=>closePreview())});
+   box.look=workbook.look;box.resumeCheck=workbook.free;box.stopFollowing=workbook.stop;
+   box.working=window.OrreryMobileAgent?.forName(name)?.state==='work';
+  }catch{state.textContent='Could not load the spreadsheet viewer.';}
+ }else if(v?.ok===true&&v.kind==='text'&&typeof v.text==='string'&&!x.markdown){
   state.textContent=v.truncated===true?'Showing the start of the file.':'';
   const text=v.text;
   let read=()=>text;
@@ -1325,21 +1921,131 @@ async function openPreview(x,options={}){
     if(link.target)openPreview({label:link.label,note:{reference:v.document,target:link.target,wiki:link.wiki}},next);
     else openPreview(x,{...next,saved:{data:previous.data,...layout}});
    };
-   read=markdownPreview(text,head,close,view,{reference:v.document,follow,saved,heading,wiki,documentPath:v.document_path,status:state});
+   read=markdownPreview(text,head,close,view,{source:x,reference:v.document,follow,saved,heading,wiki,documentPath:v.document_path,status:state,updated:data=>{v=data;if(cache)cache.data=data;}});
   }else view.append(make('pre','conversation-preview-text',text));
   saveButton(head,close,label,()=>new Blob([read()],{type:'text/plain;charset=utf-8'}));
  }else if(v?.ok===true&&pngSource(v)){
+  const stageWrap=make('div','doc-image-stage');
+  stageWrap.style.cssText='position:relative;display:inline-block;max-width:100%;margin:0 auto';
   const img=make('img','conversation-preview-image');img.alt=label;img.width=v.width;img.height=v.height;
-  paintImage(img,v);state.textContent='';view.append(img);
+  paintImage(img,v);state.textContent='';stageWrap.append(img);
+  view.style.textAlign='center';view.append(stageWrap);
   const data=v.data,blob=()=>new Blob([pngBytes(data)],{type:'image/png'});blob.image=true;saveButton(head,close,label,blob);
+  if(!record&&window.OrreryMobileTerminal?.inputAvailable?.()&&v.animated!==true){
+   const heldAgent=name,heldRoot=root,heldVersion=recordVersion;
+   // Keep internal ref tokens out of outgoing File: headers; isolate drafts by storagePath.
+   const imgPath=v.document_path||x.path||v.label||x.label||label;
+   const imgStorage=v.document_path||x.path||(x.ref?'ref:'+x.ref:label);
+   const origW=v.orig_width||v.width,origH=v.orig_height||v.height;
+   const currentImg=()=>root===heldRoot&&recordConfirmed&&recordVersion===heldVersion&&name===heldAgent;
+   const imgSha=typeof v.image_version==='string'&&/^[0-9a-f]{64}$/.test(v.image_version)?v.image_version:'';
+   const regionBody=x.ref&&REF.test(x.ref)?{name:baseName,ref:x.ref}:
+    x.note?.reference&&x.note?.target?{name:baseName,document:x.note.reference,target:x.note.target,wiki:x.note.wiki!==false}:
+    x.path?{name:baseName,path:x.path}:null;
+   const imageRegionTarget=regionBody?{prefix:relayPrefix,body:regionBody,documentPath:v.document_path}:null;
+   let imgFraming=false,regionBound=false;
+   const marksLayer=make('div','doc-comment-marks'),regionLayer=make('div','doc-region-layer');
+   stageWrap.append(marksLayer,regionLayer);
+   const frameBtn=previewButton('conversation-preview-frame','pencil','Frame image region');
+   frameBtn.setAttribute('aria-pressed','false');
+   const toggleFrame=next=>{
+    imgFraming=next===undefined?!imgFraming:Boolean(next);
+    frameBtn.setAttribute('aria-pressed',String(imgFraming));
+    frameBtn.classList.toggle('is-active',imgFraming);
+    regionLayer.classList.toggle('is-active',imgFraming);
+    state.textContent=imgFraming?'Drag one finger across the image to frame a region.':'';
+   };
+   const ensureSession=()=>openDocCommentSession({
+    agent:heldAgent,source:x,path:imgPath,storagePath:imgStorage,host:panel,head,
+    getScrollHost:()=>view,getDocEl:()=>stageWrap,getMarksHost:()=>marksLayer,
+    isCurrent:currentImg,imageRegionTarget,pngBytesFn:pngBytes,onError:reason=>{state.textContent=reason;},
+   }).then(s=>{
+    if(!s||!panel||panel!==box)return null;
+    if(!regionBound&&window.OrreryMobileDocComments){
+     regionBound=true;
+     window.OrreryMobileDocComments.bindRegionDraw(regionLayer,{
+      isActive:()=>imgFraming,
+      onCommit:(box,rect)=>{
+       const [x0,y0,x1,y1]=box;
+       if(!imgSha){state.textContent='Image version unavailable. Cannot frame this image.';return;}
+       const px0=Math.min(origW-1,Math.max(0,Math.round((x0/10000)*origW)));
+       const py0=Math.min(origH-1,Math.max(0,Math.round((y0/10000)*origH)));
+       const px1=Math.max(px0+1,Math.min(origW,Math.round((x1/10000)*origW)));
+       const py1=Math.max(py0+1,Math.min(origH,Math.round((y1/10000)*origH)));
+       const formatted=window.OrreryDocumentQuote?.formatImageAreaNote?.({x0:px0,y0:py0,x1:px1,y1:py1,width:origW,height:origH,sha256:imgSha});
+       if(!formatted){state.textContent='Could not frame this region.';return;}
+       s.openForArea({box,heading:formatted.heading,text:formatted.text,rect,imageVersion:imgSha});
+      },
+     });
+    }
+    return s;
+   });
+   frameBtn.onclick=async()=>{if(!await ensureSession()){state.textContent='Comments unavailable right now.';return;}toggleFrame();};
+   head.insertBefore(frameBtn,head.querySelector('.conversation-preview-save')||close);
+   void ensureSession();
+  }else if(v.animated===true){
+   state.textContent='Animated images cannot be framed.';
+  }
  }else if(v?.ok===true&&v.kind==='pdf'&&v.mime==='application/pdf'&&REF.test(v.media_ref??'')&&useInAppPdf()){
-  const url=relayPrefix+'/view/conversation/document-media?name='+encodeURIComponent(baseName)+'&ref='+v.media_ref;
+  const url=source().prefix+'/view/conversation/document-media?name='+encodeURIComponent(source().key)+'&ref='+v.media_ref;
   const page=heading?.startsWith('page=')&&/^[1-9]\d{0,8}$/.test(heading.slice(5))?heading.slice(5):undefined;
   state.textContent='';view.classList.add('is-pdf-preview');
   previewPdfAbort=new AbortController();
-  mountPdfInto(view,{url,page,signal:previewPdfAbort.signal});
+  const canComment=!record&&window.OrreryMobileTerminal?.inputAvailable?.()===true;
+  if(office&&x.ref&&!saved){
+   const {signal}=previewPdfAbort;
+   let due=false,checking=false;
+   const ready=()=>!signal.aborted&&box===panel&&!document.hidden&&box.getClientRects().length&&
+    (!canComment||docCommentSession?.hasDraft?.()===false)&&!box.querySelector('.read-bar,dialog[open]')&&
+    (getSelection().isCollapsed||!box.contains(getSelection().anchorNode));
+   box.look=()=>{due=true;void box.resumeCheck();};
+   box.working=window.OrreryMobileAgent?.forName(name)?.state==='work';
+   box.resumeCheck=async()=>{
+    if(!due||checking||!ready())return;
+    due=false;checking=true;
+    try{
+     const response=await fetch(url,{method:'HEAD',cache:'no-store',signal});
+     if(response.status!==400)return;
+     if(!ready()){due=true;return;}
+     const at=parseInt(view.querySelector('.pdf-viewer-page-info')?.textContent,10)||1;
+     void openPreview(x,{...options,focus:previewFocus,heading:'page='+at});
+    }catch{}finally{checking=false;}
+   };
+  }
+  if(!canComment){
+   mountPdfInto(view,{url,page,signal:previewPdfAbort.signal,cache});
+  }else{
+   const pdfPath=v.document_path||x.path||v.label||x.label||label;
+   const pdfStorage=v.document_path||x.path||(x.ref?'ref:'+x.ref:label);
+   const heldAgent=name,heldRoot=root,heldVersion=recordVersion;
+   const currentPdf=()=>root===heldRoot&&recordConfirmed&&recordVersion===heldVersion&&name===heldAgent;
+   let pdfHandle=null;
+   const ensureSession=()=>openDocCommentSession({
+    agent:heldAgent,source:x,path:pdfPath,storagePath:pdfStorage,host:panel,head,
+    getScrollHost:()=>view.querySelector('.pdf-viewer-scroll')||view,
+    getDocEl:()=>view.querySelector('.pdf-viewer-pages'),
+    getPageMarksHost:n=>view.querySelector('.pdf-page[data-page="'+n+'"] .doc-comment-marks'),
+    getPageDocEl:n=>view.querySelector('.pdf-page[data-page="'+n+'"] .pdf-text-layer'),
+    onQuote:chosen=>window.OrreryMobileTerminal?.reference?.({...chosen,path:pdfPath,agent:heldAgent,kind:'document',isCurrent:currentPdf,onError:reason=>{state.textContent=reason;}},()=>closePreview()),
+    onJump:n=>{if(n.page)pdfHandle?.jumpToPage?.(n.page);},
+    isCurrent:currentPdf,onError:reason=>{state.textContent=reason;},
+   });
+   ensureSession().then(s=>{
+    if(previewPdfAbort?.signal.aborted||!panel)return;
+    mountPdfInto(view,{
+     url,page,signal:previewPdfAbort.signal,cache,
+     bindRegionDraw:window.OrreryMobileDocComments?.bindRegionDraw,
+     onPageRendered:()=>docCommentSession?.paintMarks?.(),
+     onReady:h=>{pdfHandle=h;docCommentSession?.paintMarks?.();},
+     onRegion:info=>{s?.openForArea({box:info.box,heading:info.heading,text:info.text,page:info.page,rect:info.rect});},
+     onTextSelect:info=>{s?.openForRange({range:info.range,heading:info.heading,text:info.text,page:info.page});},
+     onQuote:info=>window.OrreryMobileTerminal?.reference?.({path:pdfPath,heading:info.heading,text:info.text,agent:heldAgent,kind:'document',isCurrent:currentPdf,onError:reason=>{state.textContent=reason;}},()=>closePreview()),
+    });
+   });
+  }
  }else if(v?.ok===true&&['pdf','video'].includes(v.kind)){
-  const native=nativeDocumentMedia(v,label,heading?.startsWith('page=')?heading.slice(5):undefined);
+  const native=cache?.video||nativeDocumentMedia(v,label,heading?.startsWith('page=')?heading.slice(5):undefined);
+  if(cache&&native?.tagName==='VIDEO')cache.video=native;
   if(native){state.textContent='';view.append(native);}
   else state.textContent='Preview unavailable right now.';
  }else{
@@ -1354,7 +2060,7 @@ function atBottom(){return !list||replyMotion()?.followingReply()||(list.isConne
 /* The sheet rebuilds its children; detaching resets scrollTop. Restore the
    reader's place (or the tail) after each reattachment. */
 function showLatest(){
- closePreview();following=true;restore();
+ closePreview();finder?.close({focus:false});leaveOlder();following=true;restore();
  if(!controllers.poll)void poll();
 }
 function restore(){
@@ -1381,10 +2087,16 @@ function activity(){
  if(list&&events.length&&stepView?.needsSync(stepContext()))regroupTools();
  if(!list)return;
  const a=window.OrreryMobileAgent?.forName(name),context=stepContext(a);
+ if(panel?.look){
+  if(panel.working&&a&&a.state!=='work')panel.look();
+  else panel.resumeCheck();
+  panel.working=a?.state==='work';
+ }
  const stepActivity=stepView?.activity(context,stepsVisible()),compacting=context.reader_phase==='compacting';
  list.querySelector('.conversation-activity')?.remove();
  const load=loadWatch.load,box=make('div','conversation-activity');
- waitingForModel=context.running&&a.state==='work'&&!stepActivity&&!compacting&&!relayPrefix&&['dsh','hermes'].includes(a.harness)&&
+ // Model-load telemetry belongs to this machine and has no peer relay.
+ waitingForModel=!relayPrefix&&context.running&&a.state==='work'&&!stepActivity&&!compacting&&['dsh','hermes'].includes(a.harness)&&
   window.OrreryMobileProfile?.agent?.(name)?.locality==='local'&&!window.OrreryMobileTerminal?.switchingModel?.(name);
  loadWatch.kick();
  if(waitingForModel&&load){
@@ -1479,7 +2191,7 @@ function renderPending(){
    const {body:visibleText,voice}=stripVoiceTag(reference?.reply??p.displayText,Boolean(reference));
    const sticker=!reference&&stickerReply(p.displayText,p.text,p.attachments.length>0);
    if(sticker)paintSticker(row,sticker);
-   else if(visibleText)wash.append(body(visibleText));
+   else if(visibleText)wash.append((!reference&&sentNotes(visibleText,p.text))||body(visibleText,false,null,true));
    if(voice)markVoice(row,wash,p.at);
    const images=make('div','conversation-shown-files'),files=make('div','conversation-files'),urls=[];
    images.dataset.role='user';
@@ -1490,6 +2202,7 @@ function renderPending(){
      urls.push(url);tile.append(img);images.append(tile);
     }else files.append(chip(attachment));
    }
+   if(images.childElementCount)wash.querySelector(".sent-notes")?.placeCrops([...images.children]);
    if(images.childElementCount)wash.append(images);
    if(files.childElementCount)wash.append(files);
    wash.append(label,dismiss);
@@ -1521,6 +2234,7 @@ function settlePending(){
   if(!item)continue;
   const from=replyMotion()?.promptPosition(pendingRows.get(item)?.row);
   const record=list.querySelector('[data-id="'+CSS.escape(event.id)+'"]');
+  if(item.attachments.length)carryCrops(pendingRows.get(item)?.row,record);
   if(from&&record)landings.push({record,from});
   item.recorded=true;matchedSends.add(event.id);keepPending(p=>p!==item);
  }
@@ -1615,10 +2329,12 @@ function dropEvent(id){
  if(node.contains?.(document.activeElement))list.focus?.({preventScroll:true});node.remove();
 }
 function append(page,replySince){
+ if(detached)for(const item of pending)for(const e of page)item.before.add(e.id);
  // The rendered list appends newly discovered rows, even when a later
  // snapshot backfills them before a known prompt. Keep the wire order.
- latestPage=page;
- const follow=atBottom()&&!selectionInRecord(),fresh=page.filter(e=>!seen.has(e.id));
+ if(!detached)latestPage=page;
+ const follow=!detached&&atBottom()&&!selectionInRecord(),fresh=page.filter(e=>!seen.has(e.id));
+ if(!detached&&fresh.some(e=>e.shown&&e.files?.length))panel?.look?.();
  const lastKnown=page.findLastIndex(e=>seen.has(e.id));
  for(const item of pending){
   // A refresh can fill holes before the old tail. They were never new sends.
@@ -1657,7 +2373,7 @@ function append(page,replySince){
   if(event.mail?.length)motion.revealMail(node);
  }
  if(follow){following=true;if(!replyMotion()?.keepReplyInView())list.scrollTop=list.scrollHeight;}
- else if(fresh.length){following=false;setStatus('New messages below · paused while you read');}
+ else if(fresh.length&&!detached){following=false;setStatus('New messages below · paused while you read');}
  flyLandings(landings);
  loadThumbnails();
 }
@@ -1696,12 +2412,14 @@ function markSwitches(){
   if(from&&to)list.insertBefore(make('div','conversation-switched',from+' → '+to),node);
  });
 }
-function reset(){
- replyMotion()?.finishReplies();matchedSends.clear();
- stepView?.reset();provider='';lastRecordPoll=null;recordVersion++;
- controllers.older?.abort();abortMailFull();olderLoad=null;referenceJump=null;clearReferenceFlash();
- dismissReferenceSelection();closePreview();forgetThumbnails();clearToolGroups();
- playbackButton=null;latestPage=[];events=[];seen.clear();older=null;eventRows.clear();shownBoxes.clear();renderedFiles.clear();
+function reset(keepPreview=false){
+ provider='';lastRecordPoll=null;recordVersion++;latestPage=[];finder?.close({focus:false});clearRows(keepPreview);
+}
+function clearRows(keepPreview=false){
+ replyMotion()?.finishReplies();matchedSends.clear();stepView?.reset();
+ controllers.older?.abort();controllers.newer?.abort();abortMailFull();olderLoad=newerLoad=null;detached=false;newer=null;referenceJump=null;clearReferenceFlash();
+ dismissReferenceSelection();if(!keepPreview){forgetPreview();closePreview();}forgetThumbnails();clearToolGroups();
+ playbackButton=null;events=[];seen.clear();older=null;eventRows.clear();shownBoxes.clear();renderedFiles.clear();
  list.querySelectorAll(':scope > .conversation-shown-files').forEach(x=>x.remove());
  list.querySelectorAll(':scope > [data-id]').forEach(x=>x.remove());
  list.querySelectorAll(':scope > .conversation-omitted').forEach(x=>x.remove());
@@ -1723,12 +2441,14 @@ async function poll(){
   const v=await request(null,'poll');if(g!==gen)return;
   const moving=events.length>0&&started-leftAt<30000;
   if(v.ok!==true){
-   // A hidden, stale or changed record also hides any file opened from it;
-   // a slow answer is only a delay and leaves it open.
-   if(v.error!=='history_slow'){recordConfirmed=false;lastRecordPoll=null;recordVersion++;dismissReferenceSelection();window.OrreryMobileTerminal?.refreshReference?.();closePreview();stepView?.closeDetails();}
-    if(moving&&v.error!=='history_slow')carried=true; // Closed for the switch.
-    else{showError(v);if(v.error==='history_changed'){carried||=events.length>0;reset();}}
+   const switching=moving&&['history_changed','history_unconfirmed'].includes(v.error);
+   if(!temporaryFailure(v.error)){
+    recordConfirmed=false;lastRecordPoll=null;recordVersion++;dismissReferenceSelection();window.OrreryMobileTerminal?.refreshReference?.();
+    if(!switching&&v.error!=='agent_unavailable'){forgetPreview();closePreview();stepView?.closeDetails();}
    }
+   if(moving&&v.error!=='history_slow')carried=true;
+   else{showError(v);if(v.error==='history_changed'){carried||=events.length>0;reset();}}
+  }
   else{
    recordConfirmed=true;provider=({claude:'Claude',codex:'Codex',dsh:'dsh',hermes:'Hermes',antigravity:'Antigravity'})[v.provider]||'';
    failures=0;slow(false);if(!events.length&&v.omitted===true)list.insertBefore(gap(),list.querySelector(':scope > .conversation-pending'));
@@ -1746,11 +2466,12 @@ async function poll(){
     earlier={...more,events:more.events.concat(earlier.events)};
    }
    const page=await joinedPage(v);if(g!==gen)return;
+   if(record||detached&&!kept){latestPage=page;lastRecordPoll=started;timer=setTimeout(poll,POLL);return;}
    if(kept&&moving&&(v.older?earlier?.ok!==true:!v.events.length)){timer=setTimeout(poll,window.OrreryMobileTerminal?.switchingModel?.(name)?POLL:1500);return;}
    const top=kept&&!atBottom()&&list.getBoundingClientRect().top;
    const reading=kept&&top!==false&&events.find(e=>{const node=eventRows.get(e.id);return node.getClientRects().length&&node.getBoundingClientRect().bottom>top;});
    const was=reading&&eventRows.get(reading.id).getBoundingClientRect().top;
-   if(kept){const now=provider;carried=false;reset();provider=now;for(const item of pending){item.before.clear();item.awaitingBaseline=true;}}
+   if(kept){const now=provider;carried=false;reset(moving);provider=now;for(const item of pending){item.before.clear();item.awaitingBaseline=true;}}
    append(earlier?.ok===true?earlier.events.concat(page):page,replySince);lastRecordPoll=started;
    if(earlier?.ok===true)older=earlier.older;
    const same=reading&&events.find(e=>(e.id===reading.id||e.id.endsWith('.'+reading.id))&&e.text===reading.text);
@@ -1792,6 +2513,83 @@ function loadOlder(){
  })();
  olderLoad=load;return load;
 }
+// Find opens the page that ends with a message and the page after it.
+async function openAround(hit){
+ const g=gen,version=recordVersion;
+ const [page,next]=await Promise.all([request(hit.page,'older'),request(hit.next,'newer')]);
+ if(g!==gen||version!==recordVersion||page.ok!==true||next.ok!==true)return;
+ clearRows();detached=true;newer=next.newer;if(page.omitted)list.insertBefore(gap(),list.querySelector(':scope > .conversation-pending'));
+ append(page.events.concat(next.events.filter(e=>!page.events.some(x=>x.id===e.id))),null);older=page.older;
+ olderButton.hidden=!older;following=false;
+}
+function loadNewer(){
+ if(!detached||newerLoad)return newerLoad;
+ if(!newer){if(!record){detached=false;void poll();}return null;} // The end: follow the record again.
+ const g=gen,version=recordVersion,token=newer;let more=false;
+ const load=newerLoad=(async()=>{
+  try{
+   const page=await request(token,'newer');if(g!==gen||version!==recordVersion||newerLoad!==load)return;
+   if(page.ok===true){newer=page.newer;more=page.events.length>0;if(page.omitted)list.insertBefore(gap(),list.querySelector(':scope > .conversation-pending'));const top=[...list.children].find(n=>n.dataset.id!==undefined&&n.getBoundingClientRect().bottom>0),was=top?.getBoundingClientRect().top;append(page.events,null);if(top?.isConnected)list.scrollTop+=top.getBoundingClientRect().top-was;}
+  }catch(_){/* Scrolling on asks again. */}
+  finally{if(newerLoad===load){newerLoad=null;if(detached&&(newer?more&&list.scrollHeight-list.clientHeight-list.scrollTop<600:!record))loadNewer();}}
+ })();
+ return load;
+}
+function leaveOlder(){
+ if(!detached||record)return;
+ const page=latestPage;clearRows();append(page,null);following=true;void poll();
+}
+async function post(url,body,signal){
+ const response=await fetch(url,{method:'POST',credentials:'same-origin',cache:'no-store',referrerPolicy:'no-referrer',signal,
+  headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+ const value=await response.json().catch(()=>null);
+ if(!response.ok||value?.ok!==true||!Array.isArray(value.hits))throw Object.assign(Error(messages[value?.error]||'Search is unavailable right now.'),{code:value?.error});
+ return value;
+}
+const findWords=({words,before},{signal})=>post(source().prefix+'/view/conversation/find',{name:source().key,words,...(before&&{page:before})},signal);
+function showRecord(hit){
+ stopReading();
+ const bar=root.querySelector('.conversation-record-bar');record=hit;
+ if(hit)window.OrreryMobileTerminal?.stopVoice?.();
+ bar.hidden=!hit;if(!hit)return;
+ bar.replaceChildren(make('b','',hit.agent),make('small','',[hit.live?'read only':'ended, read only',hit.machine].filter(Boolean).join(' · ')));
+}
+function mountFind(){
+ const top=node=>node.getBoundingClientRect().top;
+ finder?.dispose();finder=window.OrreryConversationFind?.mount({touch:true,key:node=>node.dataset.id,thread:root,rows:list,scroll:list,
+  agent:()=>record?.agent||baseName||name,search:findWords,row:referenceRow,
+  searchAll:({words,next},{signal})=>window.OrreryConversationFind.everywhere({words,next,signal,
+   machines:window.OrreryMobileProfile?.machines?.()||[],ask:(prefix,body,stop)=>post(prefix+'/view/find',body,stop)}),
+  here:()=>relayPrefix,
+  openHit(hit,words){
+   // Find never changes the recipient of the draft, even for a live local agent.
+   const asked={words,ts:hit.ts,excerpt:hit.excerpt};
+   clearRows();detached=true;showRecord({...hit,prefix:hit.prefix||'',key:hit.record||hit.agent});
+   void finder.enter(asked,()=>{showRecord(null);leaveOlder();window.OrreryMobileTerminal?.flushAttachmentSelection?.();});
+  },
+  renderAvatar(who){const face=window.OrreryMobileProfile?.face(who===baseName?name:who);face?.classList.add('conversation-avatar');return face;},
+  place(){
+   const row=!atBottom()&&[...list.children].find(n=>n.dataset.id!==undefined&&n.getClientRects().length&&n.getBoundingClientRect().bottom>top(list)+60);
+   return row?{id:row.dataset.id,at:top(row)}:{};
+  },
+  async restore({id,at}){
+   if(record&&!(id&&referenceRow(id)))return;
+   if(!id||!referenceRow(id))leaveOlder();
+   for(let n=0;id&&!referenceRow(id)&&n<5&&(older||await poll(),older);n++)await loadOlder();
+   const row=id&&referenceRow(id);if(!list)return;
+   if(row)list.scrollTop+=top(row)-at;else list.scrollTop=list.scrollHeight;
+   following=atBottom();savedTop=list.scrollTop;
+  },
+  async reveal(hit,{travel}){
+   if(!referenceRow(hit.id)&&hit.page)await openAround(hit);
+   const row=list&&referenceRow(hit.id);if(!row)return null;
+   const before=list.scrollTop;list.scrollTop+=top(row)-top(list)-list.clientHeight*.34;const moved=list.scrollTop-before;
+   following=!detached&&atBottom();savedTop=list.scrollTop;
+   clearReferenceFlash();referenceFlash=row;row.classList.add('conversation-find-landed');referenceTimer=setTimeout(clearReferenceFlash,1550);
+   if(travel&&moved)for(const node of list.children)node.animate?.([{transform:'translateY('+Math.max(-240,Math.min(240,moved))+'px)',opacity:Math.abs(moved)>400?.2:1},{transform:'none',opacity:1}],{duration:340,easing:'cubic-bezier(.22,1,.36,1)'});
+   return row;
+  }});
+}
 function mount(n,options={}){
  unmount();name=n;
  const target=window.OrreryMobileProfile?.target?.(n)||null;
@@ -1803,16 +2601,16 @@ function mount(n,options={}){
  status=make('p','conversation-status','Loading the record…');status.setAttribute('role','status');
  olderButton=make('button','conversation-older','Show older');olderButton.type='button';olderButton.hidden=true;olderButton.onclick=loadOlder;
  list=make('div','conversation-list');list.tabIndex=-1;list.setAttribute('aria-label','Conversation record for '+baseName);
- list.addEventListener('scroll',()=>{if(!list.isConnected)return;following=atBottom();savedTop=list.scrollTop;if(following&&/paused/.test(status.textContent))setStatus('Read-only record · updating');selectionReply();},{passive:true});
+ list.addEventListener('scroll',()=>{if(!list.isConnected)return;following=!detached&&atBottom();savedTop=list.scrollTop;if(detached&&list.scrollHeight-list.clientHeight-list.scrollTop<600)loadNewer();if(following&&/paused/.test(status.textContent))setStatus('Read-only record · updating');selectionReply();},{passive:true});
  // Opening a Mail or a long output grows the list below without a scroll event.
- list.addEventListener('click',()=>setTimeout(()=>{if(list?.isConnected)following=atBottom();}),true);
+ list.addEventListener('click',()=>setTimeout(()=>{if(list?.isConnected)following=!detached&&atBottom();}),true);
  for(const type of ['touchstart','wheel'])list.addEventListener(type,()=>replyMotion()?.stopFollowing(),{passive:true});
  list.addEventListener('keydown',event=>{
   if(['ArrowUp','ArrowDown','PageUp','PageDown','Home','End',' '].includes(event.key))replyMotion()?.stopFollowing();
  });
  retryButton=make('button','conversation-retry','Retry');retryButton.type='button';retryButton.hidden=true;
  retryButton.onclick=()=>{retryButton.hidden=true;setStatus('Loading the record…');return poll();};
- list.append(olderButton);root.append(status,retryButton,list);
+ list.append(olderButton);const recordBar=make('div','conversation-record-bar');recordBar.hidden=true;root.append(status,retryButton,recordBar,list);mountFind();
  stepView=window.OrreryMobileSteps.mount({host:list,loadDetail:loadStepDetail,previewImage:openPreview,
   mutate:(fn,button)=>{const top=button.getBoundingClientRect().top;fn();list.scrollTop+=button.getBoundingClientRect().top-top;following=atBottom();savedTop=list.scrollTop;},
   onFocusLost:()=>list.focus?.({preventScroll:true})});
@@ -1826,11 +2624,13 @@ function mount(n,options={}){
   const tail=turned?following:list.scrollHeight-list.clientHeight-list.scrollTop-lost<=24;
   if(tail&&!selectionInRecord()&&!replyMotion()?.keepReplyInView())list.scrollTop=list.scrollHeight;
  });mailResize.observe(list);}
+ refreshPins();
  const g=gen;document.fonts?.ready?.then(()=>{if(g===gen)layoutMailRoutes();});poll();return root;
 }
 function element(){return root;}
 function beginPending(text,origin,display,accepted=false,at=Date.now()){
  if(!root||typeof text!=='string'||!text.trim())return null;
+ leaveOlder();
  const item={text,displayText:display?.text??text,attachments:(display?.attachments||[]).slice(0,8),
   at,before:new Set(seen),tailId:latestPage.at(-1)?.id,owner:root,accepted,awaitingBaseline:!recordConfirmed};
  pending.push(item);renderPending();following=true;restore();
@@ -1938,7 +2738,10 @@ function addPending(text,origin,display,at,queueAction){
  const item=beginPending(text,origin,display,true,at);if(item)finishPending(item,true,queueAction);
 }
 function unmount(){
- carried=false;leftAt=-Infinity;
+ forgetPreview();previewOwner='';
+ stopReading();readChoice?.remove();readChoice=null;
+ window.OrreryStickers?.avoidDraft?.(null);
+ carried=false;leftAt=-Infinity;finder?.dispose();finder=record=null;detached=false;newer=newerLoad=null;
  typedAsks.clear();
  replyMotion()?.finishReplies();matchedSends.clear();
  stepView?.reset();stepView=null;provider='';
@@ -1961,9 +2764,10 @@ document.addEventListener('visibilitychange',()=>{
   for(const k in controllers){controllers[k]?.abort();controllers[k]=null;}
   referenceJump=null;clearReferenceFlash();olderLoad=null;if(olderButton)olderButton.hidden=!older;
  }else if(root){
+  panel?.look?.();
   if(previewRetry&&previewRequest&&panel){const {x,options}=previewRequest;openPreview(x,{...options,focus:previewFocus});}
   restore();poll();
  }
 });window.addEventListener('pagehide',unmount);
-window.OrreryMobileConversation={pngSource,nativeDocumentMedia,zoomImage:enableDocumentZoom,previewError:code=>previewMessages[code]||messages[code]||'Preview unavailable right now.',enabled,mount,element,unmount,addPending,beginPending,finishPending,voiceRecord,voiceReply,voiceTyped,voiceHistoryAt:()=>lastRecordPoll,setVoicePlayback,restore,showLatest,dismissPreview,refreshActivity:activity,refreshProfiles,dismissReferenceSelection,refresh:()=>{if(timer)void poll();}};
+window.OrreryMobileConversation={find:()=>finder?.show(),reading:()=>Boolean(record),follow:asked=>finder?.follow(asked),findBox:()=>finder?.box,refreshPins,syncPinOwner,pngSource,nativeDocumentMedia,zoomImage:enableDocumentZoom,previewError:code=>previewMessages[code]||messages[code]||'Preview unavailable right now.',enabled,mount,element,unmount,addPending,beginPending,finishPending,voiceRecord,voiceReply,voiceTyped,voiceHistoryAt:()=>lastRecordPoll,setVoicePlayback,restore,showLatest,dismissPreview,closePreview,refreshActivity:activity,refreshProfiles,dismissReferenceSelection,refresh:()=>{if(timer)void poll();}};
 })();

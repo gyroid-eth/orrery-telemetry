@@ -479,19 +479,6 @@
     return handle;
   }
 
-  const homeDivider = divider('Resize graph and attention', 'y', () => {
-    const current = length(graph,'y'), total = current + length(sidebar,'y');
-    return {current,total,min:Math.min(225,total*.65),max:total-Math.min(46,total*.25)};
-  }, (pixels, {total}) => {
-    const graphRatio = pixels / total;
-    main.style.setProperty('--workspace-home-graph', graphRatio + 'fr');
-    main.style.setProperty('--workspace-home-attention', 1 - graphRatio + 'fr');
-    main.dataset.homeResized = 'true';
-    homeDivider.setAttribute('aria-valuetext', Math.round(100*(1-graphRatio)) + '% Attention');
-  });
-  homeDivider.classList.add('workspace-home-divider');
-  graph.after(homeDivider);
-
   const outerAxis = () => landscape.matches ? 'x' : 'y';
   const paneAxis = () => layout === 'graph' ? (landscape.matches ? 'y' : 'x') : outerAxis();
   let workspaceDivider;

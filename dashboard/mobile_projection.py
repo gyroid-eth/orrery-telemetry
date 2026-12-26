@@ -1247,7 +1247,7 @@ class MobileMailStore:
                         if generation==self._generation:
                             self._clear();self._scope=None;self._status='unavailable';self._reason='scope_changed'
                     return
-                batch=rows(raw,'items',32)
+                batch=rows(raw,'items',min(512,2000-len(seen)))
                 if type(raw.get('complete')) is not bool:raise ValueError('cache_schema')
                 for row in batch:
                     item=checked_content(row)

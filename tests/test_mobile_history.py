@@ -360,13 +360,14 @@ class El{
   };
  }
  get isConnected(){let n=this;while(n.parent)n=n.parent;return n===body;}
+ get parentElement(){return this.parent;}
  get childElementCount(){return this.children.length;}
  get textContent(){return this._text+this.children.map(c=>c.textContent).join('');}
  set textContent(v){this._text=String(v);this.children.forEach(c=>c.parent=null);this.children=[];}
  set innerHTML(v){throw Error('innerHTML must not be used');}
  get scrollHeight(){return 1000;} get clientHeight(){return 200;}
  appendChild(x){this.append(x);return x;}
- append(...xs){for(const x of xs){x.parent?.children.splice(x.parent.children.indexOf(x),1);x.parent=this;this.children.push(x);}}
+ append(...xs){for(const value of xs){const x=typeof value==='string'?doc.createTextNode(value):value;x.parent?.children.splice(x.parent.children.indexOf(x),1);x.parent=this;this.children.push(x);}}
  insertBefore(x,ref){if(x===ref)return;if(!ref)return this.append(x);x.parent?.children.splice(x.parent.children.indexOf(x),1);x.parent=this;this.children.splice(this.children.indexOf(ref),0,x);}
  get nextElementSibling(){return this.parent?.children[this.parent.children.indexOf(this)+1]||null;}
  get nextSibling(){return this.parent?.children[this.parent.children.indexOf(this)+1]||null;}
@@ -520,7 +521,7 @@ def test_conversation_source_has_no_html_sinks():
     # Native document media loads only through the fixed, same-origin route.
     # The relay-issued 32-hex reference and encoded agent name select the
     # already admitted document attachment. PDF adds only a numeric fragment.
-    media = source.split('function nativeDocumentMedia(value,label,page,{prefix=relayPrefix,targetName=baseName,signal,host}={}){', 1)[1].split('\nfunction ', 1)[0]
+    media = source.split('function nativeDocumentMedia(value,label,page,{prefix=source().prefix,targetName=source().key,signal,host}={}){', 1)[1].split('\nfunction ', 1)[0]
     assert "REF=/^[a-f0-9]{32}$/" in source
     assert "if(!REF.test(value.media_ref??''))return null;" in media
     assert "const url=prefix+'/view/conversation/document-media?name='+encodeURIComponent(targetName)+'&ref='+value.media_ref;" in media
@@ -539,6 +540,11 @@ def test_conversation_source_has_no_html_sinks():
     assert "link.href='/pdf_viewer.css';" in source and source.count("link.href='/pdf_viewer.css';") == 1
     source = source.replace("link.href='/pdf_viewer.css';", '', 1)
     assert "import('/pdf_viewer.js')" in source and source.count("import('/pdf_viewer.js')") == 1
+    # Document comments load lazily from fixed same-origin paths too.
+    assert "link.href='/conversation_doc_comments.css';" in source and source.count("link.href='/conversation_doc_comments.css';") == 1
+    source = source.replace("link.href='/conversation_doc_comments.css';", '', 1)
+    assert "s.src='/conversation_doc_comments.js';" in source and source.count("s.src='/conversation_doc_comments.js';") == 1
+    source = source.replace("s.src='/conversation_doc_comments.js';", '', 1)
     # Every caller of nativeDocumentMedia uses only the fixed/encoded prefix
     # and lets nativeDocumentMedia encode targetName itself.
     media_files = sorted(
@@ -548,7 +554,7 @@ def test_conversation_source_has_no_html_sinks():
     assert media_files == ['conversation.js', 'stickers.js'], media_files
     assert source.count('nativeDocumentMedia') == 4
     assert re.findall(r'nativeDocumentMedia\([^\n;]*\)', source) == [
-        'nativeDocumentMedia(value,label,page,{prefix=relayPrefix,targetName=baseName,signal,host}={})',
+        'nativeDocumentMedia(value,label,page,{prefix=source().prefix,targetName=source().key,signal,host}={})',
         'nativeDocumentMedia(value,embed.alt,embed.page,{signal})',
         "nativeDocumentMedia(v,label,heading?.startsWith('page=')?heading.slice(5):undefined)",
     ]
@@ -576,7 +582,7 @@ def test_conversation_source_has_no_html_sinks():
     ]
     assert '.prefix=' not in stickers
     mobile = (ROOT / 'dashboard/mobile/mobile.js').read_text()
-    assert re.findall(r'\brelayPrefix[:=][^,};\n]*', mobile) == [
+    assert re.findall(r'\brelayPrefix(?::|=(?!=))[^,};\n]*', mobile) == [
         "relayPrefix:'/view/peer-relay/'+encodeURIComponent(machineSlug)",
         "relayPrefix:''",
         "relayPrefix:remote?remote.relayPrefix:''",
@@ -602,7 +608,7 @@ def test_conversation_source_has_no_html_sinks():
     source = source.replace('const url=URL.createObjectURL(attachment.file)', '').replace('img.src=url;', '')
     # HTML opens at the fixed, owner-authenticated navigation route.
     chip = source.split('function chip(x){', 1)[1].split('\nfunction ', 1)[0]
-    html_link = "link.href='/view/conversation/html?'+new URLSearchParams({name:baseName,ref:x.ref});"
+    html_link = "link.href='/view/conversation/html?'+new URLSearchParams({name:source().key,ref:x.ref});"
     assert html_link in chip and source.count(html_link) == 1
     assert "link.target='_blank';link.rel='noopener noreferrer';" in chip
     source = source.replace(html_link, '', 1)

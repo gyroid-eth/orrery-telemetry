@@ -1,0 +1,124 @@
+"""Sent note cards in the real Reader, using only fixture file references."""
+from contextlib import contextmanager
+import base64
+import io
+import json
+import os
+
+import pytest
+from PIL import Image, ImageDraw
+from mobile_reader_browser import cdp_reader, serve_reader
+
+
+def crop():
+    image = Image.new('RGB', (64, 64), '#b0d9e8')
+    pen = ImageDraw.Draw(image)
+    pen.rectangle((0, 40, 64, 64), '#247594')
+    pen.polygon([(27, 6), (27, 37), (5, 37)], 'white')
+    pen.polygon([(5, 39), (55, 39), (44, 47), (16, 47)], '#67352a')
+    stream = io.BytesIO()
+    image.save(stream, 'PNG')
+    return base64.b64encode(stream.getvalue()).decode()
+
+
+@pytest.mark.parametrize('case', ['pending','record','six','md','pdf','demo'])
+def test_sent_notes(case):
+    url = os.getenv('ORRERY_CDP_URL')
+    if not url:
+        pytest.skip('needs test browser')
+    count = 6 if case == 'six' else 2
+    area = 'Image area: pixels x0,y0,x1,y1=771,146,1039,504 of 1200x900; oriented top-left; SHA-256 '+'a'*64+'; crop: test.png.'
+    doc = case in ('md','pdf')
+    quote = '水平線の向こうには、島影が見えた。' if doc else area
+    if case == 'pdf':
+        quote = 'PDF area: physical page 2; rotated CropBox top-left; scale 10000; x0,y0,x1,y1=1,2,3,4; saved PDF SHA-256 '+'b'*64+'. PDF text wholly inside: '+quote
+    files = [] if doc else [dict(kind='image',label=f'Crop{i}',ref=str(i)*32) for i in range(count)]
+    raw = 'Document notes: "Agent@pc" | File: "/sample/boat.'+(case if doc else 'png')+'"'
+    for i in range(count):
+        note = '水平線の色を少し明るくしてください。' if count == 6 else 'あい'[i]
+        raw += f' | Note {i+1}: Heading: "Scene" | Quote: "{quote}" | Instruction: "{note}"'
+    raw += ' | Reply: てすと'
+    wire = raw + ''.join(f" [image: '/example/{i}.png']" for i in range(len(files)))
+    events = [dict(id='question',kind='text',role='assistant',text='Please review the draft.',ts='2026-01-01T08:46:00Z')]
+    if case != 'pending':
+        events.append(dict(id='notes',kind='text',role='user',text=wire,input_display_text=raw,
+                           ts='2026-01-01T08:47:00Z',files=files,shown=bool(files)))
+    data = crop()
+    preview = dict(ok=True,kind='image',data=data,mime='image/png',width=64,height=64)
+    with serve_reader(dict(events=events,file_preview=preview,block_quota=True)) as (origin,state), contextmanager(cdp_reader)(url,origin,(412,915),state) as (client,js,wait,_):
+        if case == 'pending':
+            js("""(()=>{const file=new File([Uint8Array.from(atob('%s'),c=>c.charCodeAt(0))],'crop.png',{type:'image/png'});
+              OrreryMobileConversation.addPending(%s,null,{attachments:[1,2].map(()=>({kind:'image',label:'Crop',file}))})})()""" % (data,json.dumps(wire)))
+        if case == 'md':
+            js("document.querySelector('#mobile-theme').click()")
+
+        wait("document.querySelectorAll('.sent-notes b').length==="+str(count))
+        if files:
+            wait("document.querySelectorAll('.sent-crop img:not([hidden])').length==="+str(count))
+        assert js("document.querySelector('.sent-notes details div').textContent")==wire
+        assert 'SHA-256' not in js("document.querySelector('.sent-notes').innerText")
+        if case == 'demo':
+            if os.getenv('ORRERY_DEMO_BRIDGE_ROOT'):
+                from test_mobile_demo_sync import ON
+                state['demo'] = dict(ON, words=['boat','てすと'])
+                js('OrreryMobileDemo.refresh()')
+                wait("window.OrreryDemo?.on && document.querySelector('.sent-notes small').textContent==='****.png'")
+                visible = js("document.querySelector('.sent-notes').innerText")
+                assert 'てすと' not in visible and 'あ' in visible and 'い' in visible
+            else:
+                js("document.documentElement.dataset.demo='on'")
+            assert js("getComputedStyle(document.querySelector('.sent-notes img')).opacity")== '0'
+        js("document.fonts.ready")
+
+        if case == 'pending':
+            width = js("document.querySelector('.sent-notes').getBoundingClientRect().width")
+            state['events'].append(dict(id='arrived',kind='text',role='user',text=wire,input_display_text=raw,
+                                        ts='2026-01-01T08:47:00Z',files=files,shown=True))
+            js('OrreryMobileConversation.refresh()')
+            wait("!!document.querySelector('[data-id=arrived] .sent-notes')&&!document.querySelector('.conversation-pending')")
+            assert js("document.querySelector('.sent-notes').getBoundingClientRect().width")==width
+            wait("document.querySelectorAll('button.sent-crop img:not([hidden])').length===2")
+
+
+def test_wire_formats():
+    url = os.getenv('ORRERY_CDP_URL')
+    if not url:
+        pytest.skip('needs test browser')
+    note = 'Note 1: File: "a.md" | Quote: "引用"'
+    good = ['Overall: "少し明るく"',note+' | Note 2: File: "b.pdf" | Quote: "page" | Instruction: "直して"',
+            'Overall: "比較" | Overall attachments: "photo.png (abc.png)" | '+note+' | Attachments: "notes.txt" [image: \'/w/abc.png\']',
+            'Document notes\r\nFile: "a"\r\n\r\nNote 1:\r\nQuote: "q"\r\nInstruction: "c"\r\n',
+            note+' | Instruction: "<img src=x>"']
+    bad = [note+' | Instruction: "未完',note+' | Instruction: "ok" | xxx','Document notes: "agent"',
+           'Overall: "a" | ', 'Document notes (3) for "foo": [file: \'/test.txt\']']
+    events = [dict(id='question' if i==0 else 'n'+str(i),kind='text',role='user',text=text,
+                   ts='2026-01-01T08:46:00Z') for i,text in enumerate(good+bad)]
+    with serve_reader(dict(events=events,block_quota=True)) as (origin,state), contextmanager(cdp_reader)(url,origin,(412,915),state) as (_,js,wait,_):
+        wait("document.querySelectorAll('.sent-notes').length==="+str(len(good)))
+        assert js("[...document.querySelectorAll('.sent-notes details div')].map(e=>e.textContent)")==good
+        assert not js("document.querySelector('.sent-notes img')")
+
+
+def test_format_pins_in_reader():
+    url = os.getenv('ORRERY_CDP_URL')
+    if not url:
+        pytest.skip('needs test browser')
+    with serve_reader(dict(block_quota=True)) as (origin,state), contextmanager(cdp_reader)(url,origin,(412,915),state) as (_,js,wait,_):
+        wait('!!window.OrreryDocumentQuote?.formatPins')
+        wires = js("""(()=>{
+          const file={label:'photo (2).png',marker:"[image: '/w/abc.png']"};
+          const note={path:'/work/a.md',text:'引用',around:'前後の言葉'};
+          return [{summary:'全体だけ'},{notes:[note]},
+              {summary:'比較',attachments:[file],notes:[{...note,comment:'直して',attachments:[file]}]}]
+            .map(draft=>{
+              const {body,markers}=OrreryDocumentQuote.formatPins(draft);
+              const wire=[body,...markers].join(' ');
+              OrreryMobileConversation.addPending(wire);
+              return wire;
+            });
+        })()""")
+        cards = js("[...document.querySelectorAll('.conversation-pending .sent-notes')].map(e=>e.innerText)")
+        assert len(cards)==3 and '全体だけ' in cards[0] and '引用' in cards[1]
+        assert 'Around:' in wires[1] and '前後の言葉' not in cards[1]
+        assert cards[2].count('photo (2).png')==2 and 'abc.png' not in cards[2]
+        assert js("[...document.querySelectorAll('.sent-notes details div')].map(e=>e.textContent)")==wires

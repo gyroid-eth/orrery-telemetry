@@ -1,6 +1,7 @@
 """The permission badges use one confirmation for Reader session actions."""
 import json
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -8,6 +9,52 @@ import pytest
 from dashboard.mobile_input import (BROWSER_MODES, CONTRACT, INSTANCE_IDENTITY_HEADER, SESSION_ACTIONS, InputClient,
                                     InputUnavailable, _session_response, request_fields)
 from mobile_reader_browser import phone  # noqa: F401
+
+
+@pytest.mark.parametrize('phone', [{'session': True, 'computer_off': True, 'block_quota': True}], indirect=True)
+@pytest.mark.parametrize('missing', [False, True], ids=['old-roster','missing-row'])
+def test_permission_reload_waits_for_a_new_roster(phone, missing):
+    client, js, wait, state = phone
+    client.call('Emulation.setDeviceMetricsOverride', width=412, height=915, deviceScaleFactor=2, mobile=True)
+    state['snapshot']['agents'][0].update(computer_use='off', model='sample')
+    badge = "document.querySelector('.reader-session-trigger')?.title"
+
+    def reload(ready=badge):
+        js('window.beforeReload=true')
+        client.call('Page.reload', ignoreCache=True)
+        wait(f"!window.beforeReload && {ready}", 20)
+
+    reload()
+    assert 'Computer use: Off' in js(badge)
+    state['gate'] = threading.Event()
+    state['gate'].set()
+    for selector in [".reader-session-trigger", ".reader-session-options button[value=view]", ".reader-session-submit"]:
+        wait(f"!!document.querySelector('{selector}')")
+        point = js(f"""(()=>{{const b=document.querySelector('{selector}');b.scrollIntoView({{block:'center'}});
+          const r=b.getBoundingClientRect();return {{x:r.left+r.width/2,y:r.top+r.height/2}}}})()""")
+        for event in ('mousePressed', 'mouseReleased'):
+            client.call('Input.dispatchMouseEvent', type=event, **point, button='left', clickCount=1)
+    wait("document.querySelector('#reader-session-title').textContent==='Permissions updated'")
+    snapshot = state['snapshot']
+    rows = snapshot['agents']
+    if missing:
+        snapshot['agents'] = snapshot['graph']['nodes'] = []
+        snapshot['sources']['agents']['observed_at'] = time.time() + 1
+    reload("window.OrreryMobileProfile?.rosterObservation() && !!document.querySelector('#terminal-title')" if missing else badge)
+    if missing:
+        assert js("OrreryMobileTerminal.checkingSettings()") == 'local'
+        assert js("""(() => {
+          const now=Date.now;
+          try { Date.now=()=>now()+46000; return !OrreryMobileTerminal.checkingSettings(); }
+          finally { Date.now=now; }
+        })()""")
+        snapshot['agents'] = snapshot['graph']['nodes'] = rows
+    old = js(badge) or ''
+    time.sleep(1.1)
+    state['snapshot']['agents'][0]['computer_use'] = 'view'
+    state['snapshot']['sources']['agents']['observed_at'] = time.time()
+    wait(f"{badge}?.includes('Computer use: View')", 6)
+    assert 'Computer use: Off' not in old
 
 
 @pytest.mark.parametrize('phone', [{'session': True}], indirect=True)
@@ -33,13 +80,25 @@ def test_session_controls_restart_and_exit_keep_the_reader_open(phone):
     assert js("document.querySelector('#reader-session-title').textContent") == 'Restart SampleAgent?'
     assert not mutations()
     press('Cancel')
-    press('Control')
-    press('Restart')
+    for label in ('Control', 'Restart'):
+        point = js(f"""(() => {{
+          const button=[...document.querySelectorAll('.reader-session-sheet button')]
+            .find(b=>b.textContent==={label!r});
+          button.scrollIntoView({{block:'center'}});
+          const r=button.getBoundingClientRect();
+          return {{x:r.left+r.width/2,y:r.top+r.height/2}};
+        }})()""")
+        for event in ('mousePressed', 'mouseReleased'):
+            cdp.call('Input.dispatchMouseEvent', type=event, **point, button='left', clickCount=1)
     wait("document.querySelector('#reader-session-title').textContent==='Restarting…'")
     assert js("document.querySelector('#terminal-sheet').open")
     state['gate'].set()
     wait("document.querySelector('#reader-session-title').textContent==='Permissions updated'")
     assert mutations() == [dict(epoch='fixture-epoch', action='computer_use', ticket='a'*32, value='control')]
+    badge = "document.querySelector('.reader-session-trigger').title"
+    wait(f"{badge}.includes('Computer use: Control') && {badge}.includes('Checking roster')")
+    state['snapshot']['agents'][0]['computer_use'] = 'control'
+    wait(f"{badge}.includes('Computer use: Control') && !{badge}.includes('Checking roster')")
     press('Done')
     js("document.querySelector('.reader-session-trigger').click()")
     wait("document.querySelector('.reader-session-exit') !== null")

@@ -141,7 +141,7 @@ def test_background_keeps_view_draft_and_position_then_rechecks_pane(phone,tab):
     js("pwaHidden=false;document.dispatchEvent(new Event('visibilitychange'))")
     wait("document.querySelector('#terminal-text')?.value==='Memory-only draft'")
     wait("document.querySelector('#terminal-review')?.disabled===false")
-    assert js("document.querySelector('[aria-label="+('Terminal' if tab=='terminal' else 'Conversation')+"]').getAttribute('aria-pressed')")== 'true'
+    assert js("document.querySelector('[data-tab="+tab+"]').getAttribute('aria-pressed')")== 'true'
     assert abs(js("document.querySelector("+json.dumps(surface)+").scrollTop")-before)<=1
     state['targets']=[dict(choice='fixture-choice',name='SampleAgent',pane_label='Window 0 · pane 0',revision='changed-revision')]
     js("pwaHidden=true;document.dispatchEvent(new Event('visibilitychange'));pwaHidden=false;document.dispatchEvent(new Event('visibilitychange'))")
@@ -267,7 +267,7 @@ def test_standalone_sized_reader_respects_safe_areas(phone,tmp_path,theme):
     js("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))")
     value=js("""(()=>{const bar=document.querySelector('.reader-bar'),input=document.querySelector('.reader-input-bar'),r=input.getBoundingClientRect();return {
       width:innerWidth,height:innerHeight,top:parseFloat(getComputedStyle(bar).paddingTop),
-      buttons:[...bar.querySelectorAll('button')].map(b=>b.getBoundingClientRect().top),
+      buttons:[...bar.querySelectorAll(':scope>button')].map(b=>b.getBoundingClientRect().top),
       bottom:r.bottom,left:r.left,right:r.right,field:document.querySelector('#terminal-text').getBoundingClientRect().height};})()""")
     assert value['width']==390 and value['height']==844,value
     assert value['top']>=24 and min(value['buttons'])>=24,value
