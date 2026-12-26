@@ -24,6 +24,8 @@ class Element{
  get scrollHeight(){return this.tag==='pre'?Math.max(viewHeight,this.textContent.split('\n').length*rowHeight):0;}
  get scrollTop(){return this._top;}set scrollTop(value){this._top=Math.max(0,Math.min(value,this.scrollHeight-this.clientHeight));}
  append(...values){this.children.push(...values);}replaceChildren(...values){this._text='';this.children=[...values];}
+ prepend(...values){this.children.unshift(...values);}
+ contains(node){return this===node||this.children.some(child=>child?.contains?.(node));}
  setAttribute(key,value){this.attrs[key]=String(value);}getAttribute(key){return this.attrs[key]??null;}addEventListener(kind,fn){this.events[kind]=fn;}focus(){}querySelectorAll(){return [];}querySelector(){return null;}closest(){return null;}after(){}remove(){}
  getBoundingClientRect(){return {top:0,right:viewWidth,width:viewWidth,height:80};}
  showModal(){this.open=true;}close(){this.open=false;}

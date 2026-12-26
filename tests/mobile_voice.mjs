@@ -194,12 +194,13 @@ class Element{
   const classes=new Set();
   this.classList={toggle(k,on){on??=!classes.has(k);on?classes.add(k):classes.delete(k)},contains(k){return classes.has(k)},add(...ks){ks.forEach(k=>classes.add(k))},remove(...ks){ks.forEach(k=>classes.delete(k))}}}
  append(...nodes){this.children.push(...nodes)}
+ prepend(...nodes){this.children.unshift(...nodes)}
  replaceChildren(...nodes){this.children=nodes}
  insertBefore(node,anchor){const i=anchor?this.children.indexOf(anchor):-1;if(i>=0)this.children.splice(i,0,node);else this.children.push(node)}
  setAttribute(k,v){this[k]=v}
  getAttribute(k){return this[k]??null}
  addEventListener(){} remove(){} focus(){} after(){} closest(){} querySelectorAll(){return []}
- toggleAttribute(){} contains(){return false} matches(){return false}
+ toggleAttribute(){} contains(node){return this===node||this.children.some(child=>child?.contains?.(node))} matches(){return false}
  querySelector(s){return this.find(n=>s.startsWith('#')?n.id===s.slice(1):n.className?.split(' ').includes(s.slice(1)))||null}
  getBoundingClientRect(){return {top:0,right:300,width:300,height:60}}
  showModal(){this.open=true}

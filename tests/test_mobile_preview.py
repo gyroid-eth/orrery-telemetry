@@ -807,18 +807,21 @@ def test_phone_builds_nothing_from_a_preview_that_answers_after_close():
     ''')
 
 
-def test_a_slow_poll_leaves_an_open_preview_and_a_slow_preview_says_tap_again():
+def test_a_slow_poll_keeps_the_preview_and_a_slow_reopen_uses_the_offline_copy():
     phone(r'''
-      let slowPoll=false,slowPreview=false;
+      let slowPoll=false,slowPreview=true;
       reply=async url=>url.startsWith('/view/conversation/preview?')
         ?(slowPreview?{status:503,body:{ok:false,error:'history_slow'}}:{body:{ok:true,kind:'text',label:'notes.md',text:'kept text',truncated:false,notice:'n'}})
         :slowPoll?{status:503,body:{ok:false,error:'history_slow',reason_code:''}}:withFile([{label:'notes.md',kind:'file',ref:REF}]);
       const root=C.mount('Vega');body.append(root);await settle();
       await chip(root).onclick();await settle();
+      assert.ok(panel(root).textContent.includes('Tap the file again'),panel(root).textContent);
+      slowPreview=false;await chip(root).onclick();await settle();
       slowPoll=true;await tick();
       assert.ok(panel(root)&&panel(root).textContent.includes('kept text'),'a slow poll is only a delay');
       slowPreview=true;await chip(root).onclick();await settle();
-      assert.ok(panel(root).textContent.includes('Tap the file again'),panel(root).textContent);
+      assert.ok(panel(root).textContent.includes('kept text'));
+      assert.ok(panel(root).all().some(e=>e.title==='Offline copy'));
       C.unmount();
     ''')
 
