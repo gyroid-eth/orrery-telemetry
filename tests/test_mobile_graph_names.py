@@ -60,9 +60,6 @@ def test_moving_graph_paints_the_working_rings_inline_then_releases_them(phone,p
         if pinch:
             points.append(dict(x=x+d,y=y,id=2))
         client.call('Input.dispatchTouchEvent',type='touch'+phase,touchPoints=points)
-        if phase=='Start':
-            wait('inlineRing()')
-            assert js('testNetwork.view.k===1&&testNetwork.view.vx===0')
     wait('inlineRing()')
     assert js("ring.getAnimations().includes(spin)&&spin.playState==='running'")
     assert js("testNetwork.view.k>1" if pinch else "testNetwork.view.vx>0")

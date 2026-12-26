@@ -630,17 +630,16 @@ class NetworkView{
   if(view)this.view=view;
   this.applyView();
  }
- prepareViewMotion(delay=180){
-  if(!this.viewTimer)this.net.classList.add('view-moving');
-  clearTimeout(this.viewTimer);
-  this.viewTimer=setTimeout(()=>{this.viewTimer=0;this.net.classList.remove('view-moving');},delay);
- }
  applyView(){
   const {w,h}=this.dimensions(),v=this.view;
   this.viewport={w,h};
   const box=`${v.vx.toFixed(2)} ${v.vy.toFixed(2)} ${(w/v.k).toFixed(2)} ${(h/v.k).toFixed(2)}`;
   if(this.svg.getAttribute('viewBox')!==box){
-   if(this.userView)this.prepareViewMotion();
+   if(this.userView){
+    if(!this.viewTimer)this.net.classList.add('view-moving');
+    clearTimeout(this.viewTimer);
+    this.viewTimer=setTimeout(()=>{this.viewTimer=0;this.net.classList.remove('view-moving');},180);
+   }
    this.svg.setAttribute('viewBox',box);
   }
   this.comets.placeCaptions();
@@ -784,8 +783,6 @@ class NetworkView{
   };
   this.svg.addEventListener('pointerdown',e=>{
    if(e.button!==0)return;
-   // Give the compositor a chance to combine rings before the first viewBox change.
-   if(e.pointerType==='touch')this.prepareViewMotion(500);
    const target=e.target.closest('.node'),nodeName=target?.dataset.name;
    // A touch's compatibility mousedown can hit a different node after rebuild.
    if(this.mode==='focus'&&nodeName&&nodeName!==this.selected)e.preventDefault();
