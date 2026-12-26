@@ -13,6 +13,32 @@ BORDER = "─" * 80
 METADATA = "/unused/tmux.sock\t100\t%1\t200\t1\t0\t2\t1\tpython"
 
 
+@pytest.mark.parametrize("effort", ["high", "persistent"])
+@pytest.mark.parametrize("tail", [
+    ["  gpt-6-luna {effort}"],
+    ["  gpt-6-luna {effort} · ~/project", "  ∞ Sleeping"],
+    ["  GPT-6 Luna {effort} · ~/project · Review the", "  changes", "  ← for agents"],
+    ["  GPT-6 Luna {effort} · ~/project · Review the", "  changes",
+     "  ← for agents · esc to interrupt"],
+    ["  GPT-6 Luna {effort} · ~/project · Review the", "  changes",
+     "  ← for agents · esc to interrupt   ⚠ 5 warnings · f2 to view"],
+    ["  gpt-6-luna {effort} · ~/project · Review the", "  very long changes in",
+     "  the repo", "  ← for agents      ∞ Persistent (16m 21s)"],
+])
+def test_codex_effort_without_context(effort, tail):
+    lines = ["", "› ", "", *(row.format(effort=effort) for row in tail)]
+    view = frame(METADATA.replace("python", "codex"), lines, "%1")
+    assert view.editor == "codex" and view.empty
+
+
+@pytest.mark.parametrize("effort", ["high", "persistent"])
+@pytest.mark.parametrize("prompt", ["› draft", "› 1. Yes, proceed"])
+def test_codex_effort_does_not_override_pending_input(effort, prompt):
+    lines = ["", prompt, "", f"  gpt-6-luna {effort}"]
+    view = frame(METADATA.replace("python", "codex"), lines, "%1")
+    assert not view.empty
+
+
 def test_updated_claude_still_requires_versions_directory(monkeypatch):
     monkeypatch.setattr(submission["sys"], "platform", "linux")
     image = "/opt/claude/versions/2.1.358 (deleted)"

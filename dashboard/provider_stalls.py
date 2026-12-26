@@ -34,7 +34,7 @@ except ModuleNotFoundError:
 
 # Newer Codex shows the display name ("GPT-6.1 Terra high"), older ones the ID.
 _FOOTER = re.compile(r"^(?:gpt-\S+(?:\s+(?:sol|luna|astra|terra))?|sol|luna|astra|terra)"
-                     r"\s+(?:low|medium|high|xhigh|max|ultra)\b.*$", re.I)
+                     r"\s+(?:low|medium|high|xhigh|max|ultra|persistent)\b.*$", re.I)
 _UI = re.compile(r"^(?:[─━\s]+|\? for shortcuts.*|\d+% context left.*)$")
 # Codex rust-v0.159.2, tui/src/bottom_pane/unified_exec_footer.rs::summary_text.
 # Only this complete footer may sit between the error and the composer.

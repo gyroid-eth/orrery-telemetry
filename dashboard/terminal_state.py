@@ -21,7 +21,7 @@ _CTX_CODEX_USED_RE = re.compile(r"Context\s+(\d+)%\s*used", re.IGNORECASE)
 # Native Codex 0.163.0 displays a model/effort row, optionally followed by cwd.
 # Match complete rows; an unfamiliar effort or continuation is not evidence.
 _CODEX_MODEL_FOOTER_RE = re.compile(
-    r"gpt-\S+\s+(?:default|low|medium|high|xhigh|max|ultra)(?:\s+·\s+\S[^\n]*)?",
+    r"gpt-\S+\s+(?:default|low|medium|high|xhigh|max|ultra|persistent)(?:\s+·\s+\S[^\n]*)?",
     re.IGNORECASE)
 _CODEX_WARNING_FOOTER_RE = re.compile(r"⚠\s+\d+\s+warnings?\s+·\s+f2 to view")
 _CODEX_SHORTCUT_FOOTER_RE = re.compile(
