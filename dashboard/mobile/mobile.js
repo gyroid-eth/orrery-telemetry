@@ -239,6 +239,8 @@ function mailOnly(agent){
  return agent?.terminal!==true&&(agent?.mail_only===true||agent?.program==='orrery-dot'||agent?.program==='orrery-muse');
 }
 function showAgentActivity(name,filter){
+ if($('#message-sheet').open)clearDetail();
+ if($('#pair-sheet').open)clearPair();
  window.OrreryMobileWorkspace?.showActivity?.();
  graphFullscreen?.exit();setGraphSearch(false);
  agentFilter=name;kind=filter;syncFilters();showView('activity');renderActivity();
@@ -477,7 +479,7 @@ function eventMachine(name,fallback){
  }
  return fallback||localPeerMachine();
 }
-function mailParty(name,machine){
+function mailParty(name,machine=eventMachine(name)){
  if(!machine)return name;
  return machine.isLocal?shortAgentName(name):shortAgentName(name)+'@'+remoteMailKey(machine);
 }
@@ -527,7 +529,7 @@ async function remoteMailLoad(mode='latest'){
     for(const event of data.events){
      const fromMachine=eventMachine(event.source,source.machine);
      const toMachine=eventMachine(event.target,source.machine);
-    fetched.push({...event,_relay:source.prefix,
+     fetched.push({...event,_relay:source.prefix,
       _parties:[mailParty(event.source,fromMachine),mailParty(event.target,toMachine)],
       _from:shortAgentName(event.source),_to:shortAgentName(event.target),
       _fromMachine:machineDisplayName(fromMachine),_toMachine:machineDisplayName(toMachine),
@@ -611,13 +613,14 @@ function renderActivity(){
   [a.displayName||'',a.provider||'',a.model||'',a.isRemote?1:0,a.machineSlug||'',a.machineName||'',a.machineColor||'',a.qualified_name||''].join('\u0000'));
  const visual=name=>visuals.get(name)||'';
  const base=JSON.stringify([merged,snapshot.window,mailPage?.window||'',kind,agentFilter,mergedNote]);
- const exactMail=agentFilter&&mailOnly(findAgentEntry(agentFilter)?.agent);
+ // The roster can drop a past agent while its Mail filter is still active.
+ const exactMail=agentFilter&&mailParty(agentFilter);
  const rows=[];let previousMailMinute=null;const seenKeys=new Set();
  if(mergedNote)rows.push({key:'note',sig:mergedNote,repeat:null,build:()=>node('p','empty',mergedNote)});
  for(const e of events){
   if(kind!=='all'&&e.type!==kind)continue;
   if(exactMail&&e.type==='mail'){
-   if(!(e._parties||[e.source,e.target]).includes(agentFilter))continue;
+   if(!(e._parties||[mailParty(e.source),mailParty(e.target)]).includes(exactMail))continue;
   }else if(agentFilter){
    const baseName=agentFilter.split('@')[0];
    if(![e._from,e._to,e.source,e.target,e._agentName,e._targetName,e.name].filter(Boolean).some(n=>n===agentFilter||n.split('@')[0]===baseName))continue;
@@ -1146,6 +1149,11 @@ async function openMessage(event,period,relay=''){
  clearDetail(false);const generation=detailGeneration,controller=new AbortController();detailController=controller;
  const sheet=$('#message-sheet');if(!sheet.open)sheet.showModal();
  $('#message-route').textContent=(event._from||event.source)+' → '+(event._to||event.target)+' · '+time(event.event_at)+' · '+event.kind;
+ // Pair pages also carry names local to the machine serving the message.
+ if(relay&&!event._parties){
+  const origin={slug:decodeURIComponent(relay.split('/').pop())};
+  event={...event,_parties:[event.source,event.target].map(n=>mailParty(n,eventMachine(n,origin)))};
+ }
  globalThis.OrreryMobileTerminal?.mail(event);
  $('#message-status').textContent='Loading one message…';
  const timeout=setTimeout(()=>controller.abort(),8000);
@@ -1932,7 +1940,12 @@ function entries(){
 new MutationObserver(entries).observe(q('#attention'),{childList:true});new MutationObserver(entries).observe(q('#events'),{childList:true});
 function mail(event){
  q('.terminal-mail-people')?.remove();const people=make('div','terminal-mail-people');
- for(const [label,n,id]of[['From',event.source,event.source_agent_id],['To',event.target,event.target_agent_id]]){const row=make('div','terminal-mail-person');row.append(make('span','',label+' '+n),entry(n,'',ref({mail_instance_id:event.mail_instance_id,mail_agent_id:id})));people.append(row);}
+ const [from,to]=event._parties||[event.source,event.target];
+ for(const [label,n,id]of[['From',from,event.source_agent_id],['To',to,event.target_agent_id]]){
+  const row=make('div','terminal-mail-person');
+  row.append(make('span','',label+' '+n),entry(n,'',ref({mail_instance_id:event.mail_instance_id,mail_agent_id:id})));
+  people.append(row);
+ }
  q('#message-route').after(people);
 }
 async function open(n,identity=null,initialTab=null,onClose=null,verifyIdentity=null){

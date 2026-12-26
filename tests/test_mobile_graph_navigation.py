@@ -283,7 +283,7 @@ def test_mail_only_node_opens_filtered_mail(phone, peer):
     from dashboard.mobile_projection import project_agent
 
     client, js, wait, state = phone
-    name = 'Muse@beta' if peer else 'Agent0'
+    name = 'Muse@Beta' if peer else 'Agent0'
     if not peer:
         state['snapshot']['agents'][0] = project_agent(dict(
             name='Agent0', program='orrery-dot', running=True, terminal=False, lifecycle='persistent'))
@@ -314,7 +314,49 @@ def test_mail_only_node_opens_filtered_mail(phone, peer):
     expected = [event['key']] + (['c'*32] if peer else [])
     wait("document.querySelectorAll('.activity-mail').length==="+str(len(expected)))
     assert sorted(js("Array.from(document.querySelectorAll('.activity-mail'),b=>b.dataset.event)")) == expected
+    if peer:
+        # The name can leave the selected period while its filter is still active.
+        js("testNetwork.peerSnap.agents=[];testNetwork.update(testNetwork.snapshot)")
+        tap_mail_target(client, js, wait, '[data-kind=all]')
+        assert sorted(js("Array.from(document.querySelectorAll('.activity-mail'),b=>b.dataset.event)")) == expected
     assert not any('/conversation?' in url or '/terminal/' in url for url in state['get_calls'])
+
+
+def tap_mail_target(client, js, wait, selector):
+    element = 'document.querySelector('+json.dumps(selector)+')'
+    wait(element+'?.getBoundingClientRect().width>0')
+    js('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))')
+    point = js('(()=>{const b='+element+'.getBoundingClientRect();return {x:b.x+b.width/2,y:b.y+b.height/2}})()')
+    client.call('Input.dispatchTouchEvent', type='touchStart', touchPoints=[dict(point, id=1)])
+    client.call('Input.dispatchTouchEvent', type='touchEnd', touchPoints=[])
+
+
+@pytest.mark.parametrize('side', ['From', 'To'])
+def test_mail_only_remote_detail_keeps_machine(phone, side):
+    client, js, wait, state = phone
+    graph(js, wait, state, 2)
+    snap = dict(configured=True, machines=[
+        dict(id='a', name='Alpha', slug='alpha', isLocal=True),
+        dict(id='b', name='Beta', slug='beta', isLocal=False)],
+        agents=[dict(name='Agent'+str(i), qualified_name='Agent'+str(i)+'@Beta', machine_id='b',
+                     machine_slug='beta', isLocal=False, program=program, running=True)
+                for i, program in enumerate(['orrery-dot','orrery-muse'])], messages=[])
+    state['peer_snapshot'] = snap
+    event = dict(key='c'*32, source='Agent0', target='Agent1', kind='to', event_at=time.time())
+    state['peer_relay'] = {'beta': {'mail': [event]}}
+    state['mail_page'] = [dict(event, key='d'*32)]
+    js('testNetwork.peerSnap='+json.dumps(snap)+';testNetwork.update(testNetwork.snapshot)')
+    client.call('Emulation.setTouchEmulationEnabled', enabled=True)
+    tap_mail_target(client, js, wait, '[data-view=activity]')
+    tap_mail_target(client, js, wait, '[data-event="'+event['key']+'"]')
+    wait("document.querySelector('#message-subject').textContent==='Peer message'")
+    idx = 0 if side=='From' else 1
+    selector = '.terminal-mail-person:nth-child('+str(idx+1)+') .terminal-entry'
+    tap_mail_target(client, js, wait, selector)
+    assert not js("document.querySelector('#terminal-sheet').open")
+    assert not js("document.querySelector('#message-sheet').open")
+    assert js("document.querySelector('#agent-filter').textContent.toLowerCase()")=='agent'+str(idx)+'@beta ×'
+    assert js("Array.from(document.querySelectorAll('.activity-mail'),b=>b.dataset.event)")==[event['key']]
 
 
 @pytest.mark.parametrize('route', ['roster', 'workspace', 'notification', 'search'])
@@ -324,19 +366,21 @@ def test_mail_only_entry_points(phone, route):
     graph(js, wait, state, 1)
 
     def tap(selector):
-        element = 'document.querySelector('+json.dumps(selector)+')'
-        wait(element+'?.getBoundingClientRect().width>0')
-        js('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))')
-        point = js('(()=>{const b='+element+'.getBoundingClientRect();return {x:b.x+b.width/2,y:b.y+b.height/2}})()')
-        client.call('Input.dispatchTouchEvent', type='touchStart', touchPoints=[dict(point, id=1)])
-        client.call('Input.dispatchTouchEvent', type='touchEnd', touchPoints=[])
+        tap_mail_target(client, js, wait, selector)
 
     if route == 'roster':
         tap('.graph-count.working')
         tap('#graph-working-agents [data-name=Agent0]')
     elif route == 'workspace':
         tap('[aria-label="Open agent workspace"]')
-        tap('.workspace-agent-choice')
+        wait("document.querySelector('.workspace-picker').open")
+        capture(client, 'workspace-mail-picker')
+        assert js("!document.querySelector('.workspace-agent-choice')")
+        assert js("document.querySelector('.workspace-scopes button').getAttribute('aria-label')") == 'Live agents: 0'
+        tap('[aria-label="Select from the graph"]')
+        point = node_point(js, wait, 'Agent0')
+        client.call('Input.dispatchTouchEvent', type='touchStart', touchPoints=[dict(point, id=1)])
+        client.call('Input.dispatchTouchEvent', type='touchEnd', touchPoints=[])
     elif route == 'notification':
         js("location.hash='notify=Agent0'")
     else:

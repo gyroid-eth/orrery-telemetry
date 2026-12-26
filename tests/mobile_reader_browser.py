@@ -156,6 +156,11 @@ def serve_reader(session=None, root=None):
                 slug, _, tail = path[len('/view/peer-relay/'):].partition('/')
                 entry = state.get('peer_relay', {}).get(slug, {})
                 tail = '/' + tail
+                if tail == '/view/message' and 'mail' in entry:
+                    key = parse_qs(urlsplit(self.path).query)['event'][0]
+                    for item in entry['mail']:
+                        if key == item['key']:
+                            return self.send(dict(event=item, subject='Peer message', body='Mail from beta'))
                 if tail == '/view/mail' and 'mail' in entry:
                     return self.send(dict(window='day', events=entry['mail'], next_cursor=None))
                 if tail == '/view/spawn':

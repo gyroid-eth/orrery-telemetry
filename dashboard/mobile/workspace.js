@@ -166,6 +166,7 @@
     const cutoff = Date.now() / 1000 - days * 86400;
     const current = [], previous = [];
     for (const agent of agents.values()) {
+      if (OrreryMobileProfile.mailOnly(agent)) continue;
       if (!window.OrreryMobileNetwork.isPast(agent)) current.push(agent);
       else if (!days || agent.last_active >= cutoff) previous.push(agent);
     }
@@ -187,14 +188,6 @@
     const rows = showPast ? previous.sort((a,b) => b.last_active - a.last_active) : current;
     for (const agent of rows) {
       if (!(agent.name + ' ' + (agent.role || '')).toLocaleLowerCase().includes(term)) continue;
-      if (OrreryMobileProfile.mailOnly(agent)) {
-        const row = node('button', 'workspace-agent-choice');
-        row.type = 'button';
-        row.append(OrreryMobileProfile.face(agent.name), node('span', 'name', agent.name), 'Mail');
-        row.onclick = () => OrreryMobileProfile.showAgentActivity(agent.name, 'mail');
-        roster.append(row);
-        continue;
-      }
       const row = node('label', 'workspace-agent-choice');
       const mark = node('input');
       mark.type = 'checkbox';
