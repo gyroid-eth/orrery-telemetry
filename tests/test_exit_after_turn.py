@@ -784,7 +784,8 @@ def test_a_second_press_before_the_agent_is_retired_waits_a_moment(monkeypatch, 
     tmux("new-session", "-d", "-s", NAME, "bash --norc --noprofile")
     began = time.monotonic()
     status, reply = ask(after_turn=True, stop_now="working")
-    assert status == 400 and "Close the remaining shell" in reply["error"] and time.monotonic() - began < 5
+    # About 3 s on an idle machine and 5.3 s on a busy macOS runner; a full exit watch takes 60 s.
+    assert status == 400 and "Close the remaining shell" in reply["error"] and time.monotonic() - began < 20
 
 
 def test_a_terminal_that_closes_while_it_is_checked_is_closed(monkeypatch, server, tmux, ask):
