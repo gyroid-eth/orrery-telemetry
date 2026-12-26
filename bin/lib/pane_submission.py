@@ -546,6 +546,11 @@ def selected_own_picker(observed, text):
             and menu.candidates.count(text) == 1)
 
 
+def left_draft(observed, text):
+    """Only ``text`` is in the input, with the caret at its end: nobody has added to it or is editing it."""
+    return observed.draft == text and observed.command_ends_at_cursor
+
+
 class SlashMenuWait(_core.SlashMenuWait):
     def __init__(self, text, *, operator=False):
         super().__init__(text, operator=operator, clock=_now)
@@ -911,7 +916,8 @@ def _discard_unsubmitted_slash(command, admit, pane, before, text):
 
 def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=None,discard_unsubmitted=False,
            prepare_mcp=False,on_owned_draft=None,on_trace=None,on_draft_failure=None,retry_pending=False,
-           enter_handoff=None,message_read=None,before_submit_key=None,require_idle=False,recovery_target=None):
+           enter_handoff=None,message_read=None,before_submit_key=None,require_idle=False,recovery_target=None,
+           own_draft=False):
     """Watcher path. Refused means a prompt was never pasted."""
     timeout = DRAFT_PROBE_TIMEOUT if retry_pending else TIMEOUT
     end = time.monotonic() + timeout if deadline is None else deadline
@@ -1102,7 +1108,7 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
                 return defer('refused', 'notice_will_not_fit')
             digest = _notice_paste_digest(before, text, original=original)
 
-        if resuming and not (same_draft(before) or resume_picker):
+        if resuming and not (same_draft(before) or resume_picker or own_draft and left_draft(before, text)):
             return defer('refused', 'editor_not_empty')
         if not before.allows_paste(text):
             return defer('refused', 'paste_unavailable')
@@ -1213,7 +1219,7 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
                 picker_completed = navigated is not None and _agy_tab_completed(navigated)
                 own_picker = selected_own_picker(view, text)
                 return (not view.compacting and visible_draft_end(view)
-                        and (not resuming or same_draft(view) or own_picker)
+                        and (not resuming or same_draft(view) or own_picker or own_draft and left_draft(view, text))
                         and (own_picker or menu_wait.ready(view, picker_completed=picker_completed)))
 
             def incomplete(reason, view):
