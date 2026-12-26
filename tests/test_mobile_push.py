@@ -1160,3 +1160,91 @@ def test_absent_or_null_id_agent_subscription_is_never_evicted_by_other_agent_sa
     current_roster[0]=list(full_roster)
     reloaded=load_service()
     assert reloaded.call('status',{'subscription':sub,'agent':'Live0'})['finished'] is True
+
+
+def test_phone_model_receipt_only_once_for_all_registered_devices(env):
+    _,other=recipient('b')
+    env.save(subscription=other,reply_needed=False,finished=False)
+    env.state['demo']=True
+    ticket='b'*32
+    events=[dict(ticket='a'*32,phase='done',message='Loaded · verified')]
+    env.service.model_results=lambda:events
+    env.tick()
+    assert not env.state['calls']  # A desktop operation.
+    original=(env.service.root/'subscriptions.json').read_bytes()
+    env.service.track_model('',ticket)
+    events.append(dict(ticket=ticket,phase='load',message='Loading'))
+    env.tick()
+    assert not env.state['calls']
+    events.append(dict(ticket=ticket,phase='done',message='Unloaded · verified'))
+    env.tick(count=4)
+    assert len(env.state['calls'])==2
+    for _,payload in env.state['calls']:
+        assert payload['body']=='Unloaded · verified' and payload['kind']=='model'
+        assert set(payload)=={'title','body','tag','kind'}
+    assert (env.service.root/'subscriptions.json').read_bytes()==original
+
+
+def test_model_receipt_timeout_and_private_error(env):
+    env.service.track_model('','a'*32)
+    env.service.model_results=lambda:[dict(ticket='a'*32,phase='error',message='secret')]
+    env.tick()
+    env.service.track_model('','b'*32)
+    env.state['now']+=400
+    env.tick(count=2)
+    assert [data['body'] for _,data in env.state['calls']]==['Result unconfirmed. Check server status.']*2
+
+
+@pytest.mark.parametrize('machine',['','laptop'])
+def test_relay_tracks_only_accepted_phone_control(env,monkeypatch,machine):
+    from test_mobile_multimachine_strip_and_reader import _mobile_req, _Store
+    cfg=relay.Config('owner@example.test','https://viewer.example.ts.net:9443',
+                     input_enabled=True,phone_policy_reviewed=True,history_enabled=True,push_enabled=True)
+    monkeypatch.setattr(env.service,'start',lambda:None)
+    reader=relay.make_server(cfg,store=_Store(),push_service=env.service,test_port=0)
+    ticket='a'*32
+    path='/view/peer-relay/laptop/api/model-control' if machine else '/view/model-control'
+    with serving(reader) as port:
+        for status in (409,202):
+            raw=json.dumps(dict(ticket=ticket)).encode()
+            monkeypatch.setattr(reader.mobile_upstream,'models',lambda payload:(status,raw))
+            monkeypatch.setattr(reader.mobile_upstream,'peer_relay',lambda *a,**kw:(status,'application/json',raw))
+            assert _mobile_req(port,path,method='POST',body=json.dumps(dict(token='b'*64)).encode())[0]==status
+            assert ((machine,ticket) in env.service.model_jobs)==(status==202)
+
+
+@pytest.mark.parametrize('remote,retry',[(False,True),(True,True),(True,False)])
+def test_model_completion_survives_roster_gap(env, remote, retry):
+    _,other=recipient('b')
+    env.save(subscription=other,finished=False)
+    service=env.service
+    ticket='d'*32
+    rows=[dict(ticket=ticket,phase='done',message='Loaded · verified')]
+    service.track_model('laptop' if remote else '',ticket)
+    if remote:
+        service.peers=lambda:dict(machines=[dict(slug='laptop',fresh=True,agents=[],model_results=rows)])
+        env.tick()
+        service.peer_thread.join(5)
+        assert not env.state['calls']
+    else:
+        service.model_results=lambda:rows
+    if retry:
+        env.state['code']=503
+        env.tick()
+        assert len(env.state['calls'])==2
+    service.live_roster=lambda: (_ for _ in ()).throw(OSError('temporary'))
+    env.tick()
+    service.live_roster=None
+    env.state['code']=201
+    env.tick(count=6)
+    assert len(env.state['calls'])==(4 if retry else 2)
+    assert {sub['endpoint'] for sub,_ in env.state['calls'][-2:]}=={other['endpoint'],env.sub['endpoint']}
+
+
+@pytest.mark.parametrize('code',[404,410])
+def test_last_expired_device_cancels_model_jobs(env,code):
+    env.service.track_model('','c'*32)
+    env.state['code']=code
+    env.tick('wait')
+    env.tick('ask',3)
+    assert not env.service.devices and not env.service.model_jobs

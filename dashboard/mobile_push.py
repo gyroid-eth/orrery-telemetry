@@ -30,6 +30,8 @@ VERSION = '2.5.0'
 MAX_JSON = 16384
 MAX_DEVICES, MAX_AGENTS, MAX_PENDING, MAX_SENT = 8, 128, 64, 512
 INTERVAL, MAX_AGE, MAX_ATTEMPTS = 5, 120, 3
+PEER_INTERVAL = 30  # How often to ask about the agents on the other computers.
+MACHINE = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\Z')
 NAME = re.compile(r'[A-Za-z][A-Za-z0-9_-]{0,95}\Z')
 ENDPOINT = re.compile(r'https://fcm\.googleapis\.com/(?:fcm/send|wp)/[A-Za-z0-9_:-]{16,1024}\Z')
 
@@ -49,6 +51,21 @@ try:
     from dashboard.mobile_projection import normalize_mail_instance_id
 except ModuleNotFoundError:
     from mobile_projection import normalize_mail_instance_id
+
+
+def valid_recipient(value):
+    if not isinstance(value, str):
+        return False
+    name, sep, slug = value.partition('@')
+    return bool(NAME.fullmatch(name) and (not sep or MACHINE.fullmatch(slug)))
+
+
+def peer_identity(machine, row):
+    instance = normalize_mail_instance_id(machine.get('mail_instance_id'))
+    number = str(row.get('id'))
+    if instance and re.fullmatch(r'[1-9][0-9]{0,17}', number):
+        return digest([instance, int(number)])
+    return None
 
 
 def identity(agent):
@@ -254,6 +271,16 @@ class PushService:
         self.sticker_origin = None
         self.sticker_revision = None
         self.live_roster = live_roster
+        self.peers = None          # () -> who waits on the other computers
+        self.peer_stickers = None  # (machine) -> its unanswered stickers
+        self.peer_seen = {}        # machine -> {'agents': {name: state}, 'stickers': (origin, revision)}
+        self.peer_generation = 0
+        self.peer_pending = OrderedDict()
+        self.model_results = lambda: ()
+        self.model_jobs = OrderedDict()  # (machine, receipt) -> deadline, in memory only
+        self.peer_due = 0
+        self.peer_answered = float('-inf')  # When this phone last answered an agent on another computer.
+        self.peer_thread = None
         self.enabled, self.sender, self.ready, self.clock = enabled, sender, ready, clock
         self.lock = threading.RLock()
         self.observer_lock = threading.Lock()
@@ -321,7 +348,7 @@ class PushService:
             if (key != digest(sub['endpoint']) or set(device) != {'subscription','reply_needed','previews','agents'}
                     or any(type(device[k]) is not bool for k in ('reply_needed','previews'))
                     or not isinstance(device['agents'],dict) or len(device['agents']) > MAX_AGENTS
-                    or any(not re.fullmatch(r'[a-f0-9]{64}', k) or not NAME.fullmatch(v) for k,v in device['agents'].items())):
+                    or any(not re.fullmatch(r'[a-f0-9]{64}', k) or not valid_recipient(v) for k,v in device['agents'].items())):
                 raise PushError('storage_invalid')
         if any(not isinstance(k,str) or not re.fullmatch(r'[a-f0-9]{64}',k) for k in value['sent']):
             raise PushError('storage_invalid')
@@ -359,9 +386,17 @@ class PushService:
             return base64.urlsafe_b64encode(raw).decode().rstrip('=')
 
     def _resolve_agent(self, name):
-        if not isinstance(name,str) or not NAME.fullmatch(name):
+        if not valid_recipient(name):
             raise PushError('agent_unavailable')
         try:
+            if '@' in name:
+                base, slug = name.split('@')
+                machines = self.peers()['machines'] if self.peers else []
+                keys = [peer_identity(m, a) for m in machines if m['fresh'] and m['slug'] == slug
+                        for a in m['agents'] if a['name'] == base]
+                if len(keys) != 1 or not keys[0]:
+                    raise PushError('agent_unavailable')
+                return keys[0], set(keys)
             roster = self.roster()
         except TimeoutError:
             raise PushError('roster_timeout', status=503) from None
@@ -387,7 +422,7 @@ class PushService:
         if operation not in fields or not isinstance(value,dict) or set(value) != fields[operation]:
             raise PushError('request_invalid')
         if operation == 'status':
-            if not isinstance(value['agent'], str) or not NAME.fullmatch(value['agent']):
+            if not valid_recipient(value['agent']):
                 raise PushError('agent_unavailable')
             sub = subscription(value['subscription'])
             with self.lock:
@@ -407,8 +442,7 @@ class PushService:
             if device is not None and device['subscription'] != sub:
                 raise PushError('subscription_invalid')
             if operation == 'remove':
-                self.devices.pop(device_id,None)
-                self.pending = OrderedDict((k,v) for k,v in self.pending.items() if v['device'] != device_id)
+                self._remove_device(device_id)
                 self._save()
                 return {'enabled':False}
             if operation == 'save':
@@ -438,6 +472,7 @@ class PushService:
                 else:
                     device['agents'].pop(key,None)
                 self.devices[device_id] = device
+                if not self._wants_peers():self._reset_peers()
                 self._save()
             return {'enabled':device is not None,'reply_needed':device['reply_needed'] if device else True,
                     'finished':key in device['agents'] if device else False,
@@ -460,24 +495,84 @@ class PushService:
                 closed.add(name)
             return None, ''
 
-    def _event(self, agent, kind, event_id, body, expected):
+    def _event(self, agent, kind, event_id, body, expected, machine=''):
         key, now = identity(agent), self.clock()
         stamp = digest([key,kind,event_id])
+        queue = self.peer_pending if machine or kind == 'sticker' else self.pending
         for did, device in self.devices.items():
-            if not (device['reply_needed'] if kind == 'reply' else key in device['agents']):
+            if kind != 'model' and not (device['reply_needed'] if kind in {'reply','sticker'} else
+                    device['agents'].get(key) == agent['name'] + ('@' + machine if machine else '')):
                 continue
             token = digest([did,stamp])
             if token in self.sent:
                 continue
-            self.pending[(did,key,kind)] = {'device':did,'agent':key,'expected':expected,
-                'token':token,'name':agent['name'],'body':body,'created':now,'due':now,'attempts':0}
-            while len(self.pending) > MAX_PENDING:
-                self.pending.popitem(last=False)
+            queue[(did,key,kind)] = {'device':did,'agent':key,'expected':expected,
+                'token':token,'name':agent['name'],'machine':machine,'body':body,'created':now,'due':now,'attempts':0}
+            while len(queue) > MAX_PENDING:
+                queue.popitem(last=False)
+
+    def _remove_device(self, device_id):
+        self.devices.pop(device_id, None)
+        if not self.devices:
+            self.model_jobs.clear()
+        for queue in (self.pending, self.peer_pending):
+            for slot in list(queue):
+                if slot[0] == device_id:
+                    del queue[slot]
+        if not self._wants_peers():
+            self._reset_peers()
+
+    def track_model(self, machine, ticket):
+        # Only the phone relay sees the admission response for a phone request.
+        # A desktop-only job can appear on the roster but must never ring here.
+        if not isinstance(ticket, str) or not re.fullmatch('[0-9a-f]{32}', ticket):
+            return
+        with self.lock:
+            if self.devices:
+                self.model_jobs[machine.lower(), ticket] = self.clock() + 390
+                while len(self.model_jobs) > MAX_PENDING:
+                    self.model_jobs.popitem(last=False)
+
+    def _model_result(self, key, message):
+        del self.model_jobs[key]
+        # No model, host, user, or free-form upstream text on the lock screen.
+        if message not in ('Loaded · verified', 'Unloaded · verified',
+                           'Not enough memory to load the model.', 'Server is processing a request.',
+                           'Activity or impact changed. Review again.', 'Model failed to load. Check server logs.',
+                           'Server configuration changed. Review again.', 'Timed out. Server may still be busy.'):
+            message = 'Result unconfirmed. Check server status.'
+        self._event({'name': '', '_push_id': digest(['model', *key])}, 'model', key, message, None)
+
+    def _observe_models(self, machine, rows):
+        if not self.model_jobs:
+            return
+        for row in rows:
+            if not isinstance(row, dict) or row.get('phase') not in ('done', 'error'):
+                continue
+            ticket = row.get('ticket')
+            if isinstance(ticket, str) and (machine, ticket) in self.model_jobs:
+                self._model_result((machine, ticket), row.get('message'))
+
+    def _wants_peers(self):
+        return self.peers and (any(machine for machine, _ in self.model_jobs) or
+            any(d['reply_needed'] or any('@' in n for n in d['agents'].values()) for d in self.devices.values()))
+
+    def _reset_peers(self):
+        self.peer_generation += 1
+        self.peer_seen.clear()
+        self.peer_pending.clear()
+        self.peer_due = 0
 
     def _reset(self):
         with self.lock:
             self.sticker_revision = None
-            self.previous.clear();self.pending.clear();self.last_tick=None
+            self._reset_peers()
+            self.previous.clear()
+            # A model receipt is final. Unlike agent activity it needs no fresh roster.
+            for slot in list(self.pending):
+                if slot[2] != 'model':
+                    del self.pending[slot]
+            self.last_tick=None
 
     def _fresh(self, observed):
         if 0 <= self.clock()-observed <= 30:
@@ -549,7 +644,7 @@ class PushService:
                             self.sent.popitem(last=False)
                         self._save()
                     elif code in (404, 410):
-                        self.devices.pop(key, None)
+                        self._remove_device(key)
                         self._save()
 
         self.sticker_revision = revision
@@ -575,6 +670,11 @@ class PushService:
             except (OSError, ValueError, TypeError, KeyError, RuntimeError):
                 # Notification delivery is best effort. Keep ordinary alerts independent.
                 pass
+            with self.lock:
+                self._observe_models('', self.model_results())
+                for key, deadline in list(self.model_jobs.items()):
+                    if self.clock() >= deadline:
+                        self._model_result(key, None)
             latest={};reads=[];closed=set()
             agents_slice = agents[:5000]
             unique = _unique_identities(agents_slice)
@@ -601,7 +701,116 @@ class PushService:
                 if not self._fresh(observed):return
             if not self._fresh(observed):return
             with self.lock:self._observe(agents_slice,latest,unique=unique,closed=closed)
-            self._send_pending({identity(a):a.get('act_state') for a in agents_slice if a.get('running') is True and identity(a) in unique},observed)
+            current={identity(a):a.get('act_state') for a in agents_slice if a.get('running') is True and identity(a) in unique}
+            self._send_pending(current, observed, self.pending)
+            with self.lock:
+                self._peer_tick(observed)
+
+    def _peer_tick(self, observed):
+        # Snapshot only the sticker cursors. Neither network call holds the settings lock.
+        if not self._wants_peers():
+            self._reset_peers()
+            return
+        due = observed >= self.peer_due or observed-self.peer_answered < PEER_INTERVAL
+        if due and not (self.peer_thread and self.peer_thread.is_alive()):
+            self.peer_due = observed + PEER_INTERVAL
+            cursors = {slug: state['stickers'] for slug, state in self.peer_seen.items()}
+            self.peer_thread = threading.Thread(target=self._read_peers, name='mobile-push-peers',
+                args=(observed, self.peer_generation, cursors), daemon=True)
+            self.peer_thread.start()
+
+    def _read_peers(self, observed, generation, cursors):
+        try:
+            machines = self.peers()['machines']
+            for machine in machines:
+                old, new = cursors.get(machine['slug']), machine.get('stickers')
+                if (self.peer_stickers and machine['fresh'] and old and new and new['count']
+                        and new.get('origin_instance') == old[0] and new['revision'] > old[1]):
+                    machine['sticker_page'] = self.peer_stickers(machine['slug'])
+        except Exception:
+            return
+        with self.lock:
+            if self.stop.is_set() or generation != self.peer_generation or not 0 <= self.clock()-observed <= PEER_INTERVAL:
+                return
+            current = {}
+            for machine in machines:
+                try:
+                    if self._observe_peer(machine):
+                        self.peer_due = observed
+                    if machine['fresh']:
+                        self._observe_models(machine['slug'], machine.get('model_results', ()))
+                        for a in self.peer_seen[machine['slug']]['agents'].values():
+                            current[a['key']] = a['act']
+                except (KeyError, TypeError, ValueError):
+                    continue
+        self._send_pending(current, observed, self.peer_pending)
+
+    def _observe_peer(self, machine):
+        """True when an agent has just begun to wait."""
+        slug, began = machine['slug'], False
+        if not machine['fresh'] or not MACHINE.fullmatch(slug):
+            if slug in self.peer_seen:
+                self.peer_seen[slug].pop('observed', None)
+            return False  # Not seen is not "answered": the same question must not ring again later.
+        seen = self.peer_seen.get(slug)
+        first = seen is None
+        if first:
+            seen = self.peer_seen[slug] = {'agents': {}, 'stickers': None}
+        last = seen.get('observed')
+        seen['observed'] = self.clock()
+        continuous = last is not None and 0 <= seen['observed'] - last <= PEER_INTERVAL + 10
+        before, now = seen['agents'], {}
+        for row in machine['agents'][:5000]:
+            name, act, created = row['name'], row['act_state'], row.get('created')
+            if not isinstance(name, str) or not NAME.fullmatch(name):
+                continue
+            old = before.get(name)
+            if act == 'unknown':  # Not read this time.
+                if old and old['act'] in ('ask', 'question'):
+                    now[name] = old
+                continue
+            # The same identity, and so the same tag, as in that computer's own notification.
+            verified = peer_identity(machine, row)
+            key = verified or digest(['peer', slug, name])
+            same = old and old['key'] == verified and created == old['created']
+            # As on this computer, a single idle frame may be a temporary pause.
+            # Require a second fresh idle observation from the same launch.
+            finishing = (act == 'wait' and continuous and same and old['act'] == 'work'
+                         and any(d['agents'].get(key) == name + '@' + slug for d in self.devices.values()))
+            if old and old['act'] == act and old['created'] == created and (not verified or old['key'] == verified):
+                now[name] = old
+                cycle = old.pop('finishing', None)
+                if cycle and continuous and same:
+                    self._event({'name': name, '_push_id': key}, 'finished', cycle, '', act, machine=slug)
+                if act in ('ask', 'question') and not old['told']:
+                    old.update(told=True, key=key)
+                    self._event({'name': name, '_push_id': key}, 'reply', [act, old['since']], '', act, machine=slug)
+                continue
+            # What already waited when this began to look is not news.
+            now[name] = {'key': key, 'act': act, 'created': created, 'told': first, 'since': str(self.clock())}
+            if finishing:
+                now[name]['finishing'] = old['since']
+                began = True
+            began |= act in ('ask', 'question') and not first
+        seen['agents'] = now  # An agent missing from a fresh answer has ended.
+        self._observe_peer_stickers(machine, seen)
+        return began
+
+    def _observe_peer_stickers(self, machine, seen):
+        now = machine.get('stickers')
+        if not now or not now.get('origin_instance'):
+            return
+        origin, revision, old = now['origin_instance'], now['revision'], seen['stickers']
+        if old and old[0] == origin and revision > old[1] and now['count']:
+            page = machine.get('sticker_page')
+            if not page or page.get('origin_instance') != origin or page['revision'] < revision:
+                return  # Asked again next time.
+            for row in page['items']:
+                if row['revision'] > old[1]:
+                    self._event({'name': '', '_push_id': digest(['sticker', origin, row['key']])},
+                                'sticker', [origin, row['key']], '', None)
+            revision = page['revision']
+        seen['stickers'] = (origin, revision)
 
     def _observe(self,agents,latest,*,unique=None,closed=()):
         if unique is None:
@@ -663,52 +872,69 @@ class PushService:
                     old['armed'] = False
         self.previous = {k:v for k,v in self.previous.items() if k in current}
 
-    def _send_pending(self,current,observed):
+    def _send_pending(self,current,observed,queue):
+        # A stalled peer publisher must not reset local observations.
+        fresh = self._fresh if queue is self.pending else lambda start: 0 <= self.clock()-start <= PEER_INTERVAL
         budget=4
-        with self.lock:pending=list(self.pending.items())
+        with self.lock:pending=list(queue.items())
         for slot,event in pending:
-            if not self._fresh(observed):return
+            if not fresh(observed):return
             now=self.clock()
             if event['attempts']>=MAX_ATTEMPTS or now-event['created']>MAX_AGE:
-                with self.lock:self.pending.pop(slot,None)
+                with self.lock:queue.pop(slot,None)
                 continue
             if event['due']>now or not budget or self.stop.is_set():continue
             try:
-                demo = self._demo_state()
+                demo = None if slot[2]=='model' else self._demo_state()
                 self._read('vapid.pem')
-                if not self._fresh(observed):return
+                if not fresh(observed):return
                 with self.lock:
                     now=self.clock()
                     device=self.devices.get(event['device'])
-                    if (self.error or self.pending.get(slot) is not event or not device
+                    if (self.error or queue.get(slot) is not event or not device
                             or current.get(event['agent'])!=event['expected']
                             or now-event['created']>MAX_AGE or event['attempts']>=MAX_ATTEMPTS):
-                        self.pending.pop(slot,None);continue
-                    allowed=device['reply_needed'] if slot[2]=='reply' else event['agent'] in device['agents']
-                    if not allowed:self.pending.pop(slot,None);continue
-                    fallback='Approval requested' if event['expected']=='ask' else 'Question' if slot[2]=='reply' else ''
+                        queue.pop(slot,None);continue
+                    allowed=device['reply_needed'] if slot[2] in {'reply','sticker'} else event['agent'] in device['agents']
+                    if not allowed and slot[2]!='model':queue.pop(slot,None);continue
+                    fallback='Approval requested' if event['expected']=='ask' else 'Question' if slot[2]=='reply' else 'Work finished' if event['machine'] else ''
                     # Unknown Demo still shows the agent name; only message previews are hidden.
-                    name=event['name'] if demo is None else demo_name(event['name'],demo)
+                    machine = event['machine']
+                    if machine and (demo is None or demo['on']):
+                        machine = '*' * len(machine)
+                    name=event['name']+('@'+machine if machine else '')
+                    name=name if demo is None else demo_name(name,demo)
                     payload={'title':name+(' — Reply needed' if slot[2]=='reply' else ' — Work finished'),
                              'body':event['body'] if demo is not None and not demo['on'] and device['previews'] and event['body'] else fallback,
                              'tag':digest([event['agent'],slot[2]])[:32],'agent':event['name']}
+                    if event['machine']:
+                        # Older clients ignore machine and would open a local namesake.
+                        # Their sticker deck is the only safe non-agent destination.
+                        payload.update(machine=event['machine'], kind='sticker')
+                    if slot[2]=='model':
+                        payload=dict(kind='model',title='Machine resources',body=event['body'],tag=payload['tag'])
+                    if slot[2]=='sticker':
+                        payload=dict(kind='sticker',title='ORRERY',body='Reply needed',tag=payload['tag'])
                     sub=dict(device['subscription'])
-                if not self._fresh(observed):return
+                if not fresh(observed):return
                 code=self.sender(sub,payload,self.root/'vapid.pem','mailto:'+self.owner)
             except (OSError,ValueError):code=503
             budget-=1
             with self.lock:
-                if self.pending.get(slot) is event:
+                if queue.get(slot) is event:
                     event['attempts']+=1
                     if code in (200,201,202):
+                        if slot[2]=='model':
+                            queue.pop(slot,None)
+                            continue
                         self.sent[event['token']]=None
                         while len(self.sent)>MAX_SENT:self.sent.popitem(last=False)
-                        self._save();self.pending.pop(slot,None)
+                        self._save();queue.pop(slot,None)
                     elif code in (404,410):
-                        self.devices.pop(event['device'],None);self._save();self.pending.pop(slot,None)
+                        self._remove_device(event['device']);self._save()
                     elif code==429 or code>=500:event['due']=self.clock()+5*3**event['attempts']
-                    else:self.pending.pop(slot,None)
-            if not self._fresh(observed):return
+                    else:queue.pop(slot,None)
+            if not fresh(observed):return
 
     def _demo_state(self):
         if self._demo_failed:
@@ -738,3 +964,4 @@ class PushService:
     def close(self):
         self.stop.set()
         if self.thread:self.thread.join(20)
+        if self.peer_thread:self.peer_thread.join(5)

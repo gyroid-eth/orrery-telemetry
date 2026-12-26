@@ -500,12 +500,12 @@ def test_deck_origin_isolation():
     subprocess.run(['node','-e',"""
 const assert=require('assert'),fs=require('fs');
 const element=()=>({setAttribute(){},append(){},replaceChildren(){},querySelector(){},addEventListener(){}});
-global.document={body:element(),createElement:element,createElementNS:element,getElementById:element};
+global.document={body:element(),createElement:element,createElementNS:element,getElementById:element,addEventListener(){}};
 global.location={pathname:'/'};
 global.window={addEventListener(){}};
 global.MutationObserver=class{observe(){}};
-eval(fs.readFileSync(process.argv[1],'utf8').replace('={observe,peers};',
- '={observe,source,rows,bind,drafts,operations};'));
+eval(fs.readFileSync(process.argv[1],'utf8').replace('window.OrreryStickers={',
+ 'window.OrreryStickers={source,rows,bind,drafts,operations,'));
 const {observe,source,rows,bind,drafts,operations}=window.OrreryStickers;
 for(const n of ['a','b']){
  observe({origin_instance:n.repeat(32),count:1,revision:2},n);
@@ -584,7 +584,7 @@ global.AbortSignal={timeout:()=>undefined};
 let uuidSeq=0;
 global.crypto={randomUUID:()=>`11111111-1111-4111-8111-11111111111${++uuidSeq}`};
 global.document={
- documentElement:html,body,
+ documentElement:html,body,addEventListener(){},
  createElement:t=>new El(t),createElementNS:(_ns,t)=>new El(t),
  getElementById:id=>id==='terminal-sheet'?reader:null,
 };
@@ -610,7 +610,8 @@ def test_sticker_created_label_follows_device_timezone(tz, expected):
     script = Path(__file__).parents[1] / 'dashboard/mobile/stickers.js'
     env = dict(os.environ, TZ=tz)
     subprocess.run(['node', '-e', DECK_PAGE + """
-eval(fs.readFileSync(process.argv[1],'utf8').replace('={observe,peers};', '={card};'));
+eval(fs.readFileSync(process.argv[1],'utf8').replace('window.OrreryStickers={',
+ 'window.OrreryStickers={card,'));
 const row={key:'a'.repeat(32),revision:2,created:1797809100,name:'SampleAgent',question:'Question?',color:'gold',origin_instance:'b'.repeat(32),source:{}};
 const dated=window.OrreryStickers.card(row,false);
 assert.equal(dated.querySelector('.sticker-created').textContent,process.argv[2]);
@@ -639,8 +640,8 @@ global.fetch=async(url,init={})=>{
  const items=activeRows;
  return {ok:true,status:200,json:async()=>({origin_instance:origin,revision:plainRow.revision,count:items.length,items,before:null,writable:true})};
 };
-eval(fs.readFileSync(process.argv[1],'utf8').replace('={observe,peers};',
- '={observe,peers,open,pill,deck,card,valid};'));
+eval(fs.readFileSync(process.argv[1],'utf8').replace('window.OrreryStickers={',
+ 'window.OrreryStickers={open,pill,deck,card,valid,'));
 (async()=>{
  const {observe,peers,open,pill,deck,card:makeCard,valid}=window.OrreryStickers;
  const legacy={...plainRow,source:{}};
@@ -719,7 +720,8 @@ global.fetch=async(url,init={})=>{
  if(!url.startsWith(prefix+'/view/stickers'))return {ok:true,json:async()=>({origin_instance:'e'.repeat(32),revision:1,count:0,items:[],before:null,writable:true})};
  return {ok:true,json:async()=>({origin_instance:origin,revision,count:open_.length+(before?1:0),items:open_,before,writable:true})};
 };
-eval(fs.readFileSync(process.argv[1],'utf8').replace('={observe,peers};','={observe,peers,open,pill,deck,drafts};'));
+eval(fs.readFileSync(process.argv[1],'utf8').replace('window.OrreryStickers={',
+ 'window.OrreryStickers={open,pill,deck,drafts,'));
 (async()=>{
  const {observe,open,pill,deck,drafts}=window.OrreryStickers;
  const wait=()=>new Promise(r=>setTimeout(r,20)),$=c=>deck.querySelector('.'+c),field=()=>$('sticker-field').children.filter(e=>e.title!=='Attach');

@@ -131,7 +131,7 @@ def test_stale_snapshot_before_capability_does_not_open_targets_for_reassigned_n
     assert not js("document.querySelector('#terminal-sheet')?.open && document.querySelector('#terminal-text')?.disabled === false")
 
 
-def test_completed_preview_stays_and_is_not_refetched(phone):
+def test_completed_preview_stays_and_checks_the_file_at_most_once(phone):
     _,js,wait,state=phone
     state['events'].append(dict(id='completed-file',kind='tool',role='assistant',text='Read',files=[dict(ref='a'*32,kind='file',label='done.md')],ts=''))
     wait("document.querySelector('.previewable')!==null",8)
@@ -142,7 +142,10 @@ def test_completed_preview_stays_and_is_not_refetched(phone):
     js(HIDE);js(SHOW)
     wait("document.querySelector('#terminal-text')?.disabled===false")
     assert js("document.querySelector('.conversation-preview')===keptPreview&&keptPreview.querySelector('.conversation-preview-markdown').textContent==='File contents'")
-    assert len([u for u in state['get_calls'] if u.startswith('/view/conversation/preview')])==before
+    # Returning may look once for a newer file. The same text keeps the open page.
+    time.sleep(1)
+    assert len([u for u in state['get_calls'] if u.startswith('/view/conversation/preview')])<=before+1
+    assert js("document.querySelector('.conversation-preview')===keptPreview")
 
 
 def test_fresh_saved_identity_is_checked_when_phone_sending_is_disabled(phone):

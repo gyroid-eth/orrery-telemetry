@@ -19,13 +19,13 @@ const between=(a,b)=>conversation.slice(conversation.indexOf('function '+a+'('),
 function record(){
  const noop=()=>{};
  const heads=[];
- const ctx={heads,make:()=>new Element(),clock:noop,paintSpeaker:noop,root:{},events:[],latestPage:[],pending:[],seen:new Set(),matchedSends:new Set(),recordConfirmed:true,
+ const ctx={heads,make:()=>new Element(),clock:noop,paintSpeaker:noop,root:{},events:[],latestPage:[],pending:[],seen:new Set(),matchedSends:new Set(),recordConfirmed:true,detached:false,record:null,leaveOlder:noop,
   pendingRows:new WeakMap(),list:{children:[],querySelector:noop,querySelectorAll:()=>heads,insertBefore:noop,scrollHeight:0},
   MAX_KEPT:100,olderButton:{},CSS:{escape:x=>x},markdown:noop,replyMotion:noop,row:noop,eventRows:new Map(),syncFileChips:noop,
   atBottom:()=>false,loadThumbnails:noop,setStatus:noop,flyLandings:noop,releasePendingRow:noop,
   renderPending:noop,restore:noop,groupShellRows:noop,regroupTools:noop,refreshProfiles:noop,activity:noop};
  vm.runInNewContext(conversation.slice(conversation.indexOf('let playbackButton='),conversation.indexOf('function refreshProfiles('))+
-  between('keepPending','paintQueueAction')+between('settlePending','flyLandings')+
+  between('keepPending','paintQueueAction')+between('carryCrops','holdCrop')+between('settlePending','flyLandings')+
   between('append','reset')+between('beginPending','addPending'),ctx);
  ctx.row=e=>{if(e.role==='assistant')heads.push(ctx.speaker(e))};
  return ctx;
@@ -50,7 +50,7 @@ function voiceTagDisplay(){
  const start=conversation.indexOf('const VOICE_TAG=');
  assert.ok(start>=0,'conversation.js must define VOICE_TAG');
  const end=conversation.indexOf('function chip(',start);
- vm.runInNewContext(conversation.slice(start,end)+between('renderPending','settlePending'),ctx);
+ vm.runInNewContext(between('sentNotes','carryCrops')+conversation.slice(start,end)+between('renderPending','settlePending'),ctx);
  const base=' [Voice 0123abcd · '+VOICE_BASE;
  const validCases=[
   ['Check offline mode'+base+']',false],
@@ -194,12 +194,13 @@ class Element{
   const classes=new Set();
   this.classList={toggle(k,on){on??=!classes.has(k);on?classes.add(k):classes.delete(k)},contains(k){return classes.has(k)},add(...ks){ks.forEach(k=>classes.add(k))},remove(...ks){ks.forEach(k=>classes.delete(k))}}}
  append(...nodes){this.children.push(...nodes)}
+ prepend(...nodes){this.children.unshift(...nodes)}
  replaceChildren(...nodes){this.children=nodes}
  insertBefore(node,anchor){const i=anchor?this.children.indexOf(anchor):-1;if(i>=0)this.children.splice(i,0,node);else this.children.push(node)}
  setAttribute(k,v){this[k]=v}
  getAttribute(k){return this[k]??null}
  addEventListener(){} remove(){} focus(){} after(){} closest(){} querySelectorAll(){return []}
- toggleAttribute(){} contains(){return false} matches(){return false}
+ toggleAttribute(){} contains(node){return this===node||this.children.some(child=>child?.contains?.(node))} matches(){return false}
  querySelector(s){return this.find(n=>s.startsWith('#')?n.id===s.slice(1):n.className?.split(' ').includes(s.slice(1)))||null}
  getBoundingClientRect(){return {top:0,right:300,width:300,height:60}}
  showModal(){this.open=true}
@@ -214,18 +215,20 @@ async function run(harness,peer,lang){
  // Right after the start, End call ignores the second press of a double press.
  const end=()=>{state.elapsed=(state.elapsed||0)+1000;ending().onclick()};
  const listeners={};
- const doc={querySelector:s=>s==='#terminal-sheet'?sheet:s.startsWith('#')?sheet.find(e=>e.id===s.slice(1))||new Element():null,
+ const doc={dispatchEvent(event){for(const fn of listeners[event.type]||[])fn(event);return !event.defaultPrevented},querySelector:s=>s==='#terminal-sheet'?sheet:s.startsWith('#')?sheet.find(e=>e.id===s.slice(1))||new Element():null,
   querySelectorAll:()=>[],createElement:()=>new Element(),createElementNS:()=>new Element(),hidden:false,
   activeElement:new Element(),addEventListener(k,fn){(listeners[k]??=[]).push(fn)},documentElement:{dataset:{demoSync:'ready'}}};
  const follow=scenario?.startsWith('steer-'),hand=scenario?.startsWith('hand-');
  const state={working:false,photos:0,plays:0,stops:0,streams:0,sent:[]},name='Atlas',prefix=peer?'/view/peer-relay/east':'';
  const fresh=['hermes','codex'].includes(harness);
  const identity=fresh?{mail_instance_id:'a'.repeat(32),mail_agent_id:9}:{};
+ const remote={isRemote:true,baseName:name,relayPrefix:prefix,machine:{name:'East',connection:{state:'connected',directory_stale:false}},
+  agent:{running:true,presence_observed:true,mail_instance_id:'e'.repeat(32),agent_id:'17',created:123}};
  const target={choice:'c'.repeat(64),revision:'d'.repeat(64),name,pane_label:'Pane 1',harness,...identity};
  const r=record();
  r.recordVersion=1;r.provider=harness;
  if(scenario!=='empty')r.append([entry('base','assistant','Earlier answer')],null);
- const history={enabled:async()=>true,mount(){},element:()=>new Element(),unmount(){},restore(){},voiceRecord:r.voiceRecord,
+ const history={enabled:async()=>true,mount(){},element:()=>new Element(),unmount(){},restore(){},voiceRecord:r.voiceRecord,reading:()=>state.reading===true,
   voiceHistoryAt:()=>scenario==='steer-refused'?state.historyAt||1:undefined,
   setVoicePlayback:r.setVoicePlayback,beginPending:r.beginPending,voiceTyped:r.voiceTyped,finishPending(item,ok){
    if(!follow&&!hand&&scenario!=='first-unknown')assert.ok(ok);
@@ -251,7 +254,7 @@ async function run(harness,peer,lang){
    if(!scenario)assert.deepEqual(plain(r.voiceReply(item)),{replies:[],ended:false,prompt:'prompt'+key});
    r.append([...r.events,entry('reply'+key,'assistant','Offline mode works.')],null);
   },voiceReply:r.voiceReply};
- const context={console,crypto:globalThis.crypto,Date:class extends Date{static now(){return Date.now()+(state.elapsed||0)}},node:()=>new Element(),document:doc,TextEncoder,AbortController,MutationObserver:class{observe(){}},
+ const context={console,crypto:globalThis.crypto,Date:class extends Date{static now(){return Date.now()+(state.elapsed||0)}},node:()=>new Element(),document:doc,Event,TextEncoder,AbortController,MutationObserver:class{observe(){}},
   innerHeight:844,queueMicrotask,setTimeout,clearTimeout,ArrayBuffer,Uint8Array,DataView,
   URL:{createObjectURL:()=>'blob:photo',revokeObjectURL(){}},
   FileReader:class{readAsDataURL(){setTimeout(()=>{this.result='data:image/png;base64,AAAA';this.onload()},5)}},
@@ -282,7 +285,7 @@ async function run(harness,peer,lang){
    }
   },
   AGENTSTACK_DEMO:{portraitURL:()=>''},OrreryMobileConversation:history,
-  OrreryMobileProfile:{face:()=>new Element(),target:()=>peer?{isRemote:true,baseName:name,relayPrefix:prefix,machine:{name:'East'}}:null},
+  OrreryMobileProfile:{face:()=>new Element(),target:()=>peer?remote:null},
   OrreryMobileAgent:{forName:()=>({harness:['steer-unsupported','steer-expired'].includes(scenario)?'other':harness,
    running:true,state:state.working?'work':state.activity||'wait'})},
   fetch:async(url,options)=>{
@@ -404,6 +407,16 @@ async function run(harness,peer,lang){
  const pcm=()=>{const data=new Uint8Array(641);data[0]=1;state.port.onmessage({data:{generation:state.mode.generation,pcm:data.buffer,level:.1}})};
  await wait(()=>state.mode?.mode==='listen');
  pcm();
+ if(scenario==='record-dictation'){
+  state.reading=true;
+  context.OrreryMobileTerminal.stopVoice();
+  assert.ok(track.stopped);
+  state.reading=false;
+  await wait(()=>state.closed);
+  assert.equal(doc.querySelector('#terminal-text').value,'');
+  assert.ok(!calls.some(c=>['prepare','commit'].includes(c.op)));
+  return;
+ }
  await wait(()=>doc.querySelector('#terminal-text').value==='Check offline mode');
  assert.ok(!calls.some(c=>c.op==='commit'));
  const field=doc.querySelector('#terminal-text');field.value='';field.oninput();
@@ -412,7 +425,7 @@ async function run(harness,peer,lang){
  assert.ok(!sheet.find(e=>String(e.textContent).startsWith('Auto-send speech')));
  assert.equal(sheet.find(e=>e.title==='End call')?.title,'End call');
  await wait(()=>state.mode.mode==='listen'&&state.mode.generation>0);
- if(scenario==='notify'||scenario==='notify-peer'){
+ if(scenario?.startsWith('notify')){
   const row={name,...identity};
   history.showLatest=()=>{state.latest=true};
   context.OrreryMobileIdentity={roster:()=>[row]};
@@ -425,13 +438,29 @@ async function run(harness,peer,lang){
   const input=doc.querySelector('#terminal-text');
   input.value='Still writing';input.oninput();
   const previews=calls.filter(c=>c.op==='preview').length;
-  if(peer){
+  if(scenario==='notify-peer'){
    context.OrreryMobileProfile.target=()=>null;
    tap();
    assert.ok(!find('End call'));
    assert.equal(context.OrreryMobileTerminal.current(),name);
    console.log(harness,'remote notification converse ok');
    return;
+  }
+  if(peer){
+   row.name='Atlas@east';
+   if(scenario==='notify-west'){row.name='Atlas@west';remote.relayPrefix='/view/peer-relay/west'}
+   if(scenario==='notify-offline')remote.machine.connection.state='offline';
+   if(scenario==='notify-replaced')remote.agent.mail_instance_id='f'.repeat(32);
+   if(scenario==='notify-restarted')remote.agent.created++;
+   if(scenario==='notify-other-id')remote.agent.agent_id='18';
+   if(scenario==='notify-stale')remote.machine.connection.directory_stale=true;
+   if(scenario!=='notify-east'){
+    tap();
+    assert.ok(!find('End call'),'changed or unverified peer must reopen');
+    assert.equal(context.OrreryMobileTerminal.current(),row.name);
+    console.log(harness,scenario,'converse ok');
+    return;
+   }
   }
   state.question={token:'q',title:'Which?',body:'Which?',draft_empty:true,multiple:false,choices:[{id:1,label:'One'}]};
   tap();
@@ -444,6 +473,7 @@ async function run(harness,peer,lang){
   assert.equal(doc.querySelector('#terminal-text').value,'Still writing');
   assert.equal(calls.filter(c=>c.op==='targets').length,1);
   assert.ok(!track.stopped);
+  if(peer){end();console.log(harness,scenario,'converse ok');return}
   if(fresh)row.mail_agent_id++;
   else row.name='Other';
   tap();
@@ -454,6 +484,14 @@ async function run(harness,peer,lang){
  if(scenario==='converse'){
   end();
   console.log(harness,peer?'peer':'local','converse ok');
+  return;
+ }
+ if(scenario==='record'){
+  assert.ok(ending());
+  state.reading=true;pcm();
+  assert.ok(track.stopped,'Reading another conversation stops the microphone');
+  await delay(50);
+  assert.ok(!calls.some(c=>['prepare','commit'].includes(c.op)));
   return;
  }
  if(scenario==='fold'||scenario==='compact'){
@@ -1124,7 +1162,7 @@ try{
  else if(scenario==='sensitivity')await runSensitivity();
  else if(scenario==='voice-tag')voiceTagDisplay();
  else if(scenario?.startsWith('kanaria-'))await runKanaria(scenario);
- else if(scenario)await run(process.argv[4]||'codex',scenario==='notify-peer');
+ else if(scenario)await run(process.argv[4]||'codex',scenario.startsWith('notify-'));
  else for(const harness of ['claude','codex','dsh','hermes','antigravity'])for(const peer of [false,true])await run(harness,peer);
 }finally{server.close()}
 process.exit(0);

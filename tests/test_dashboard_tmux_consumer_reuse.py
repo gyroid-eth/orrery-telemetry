@@ -614,3 +614,53 @@ def test_an_inherited_tmux_names_its_own_socket(endpoint, monkeypatch):
     assert "Alpha" in server._tmux(["list-sessions", "-F", "#{session_name}"])
     key = server._TMUX_CONSUMER_CACHE["key"]
     assert key[2] == str(sock) and key[3] == pid
+
+
+@pytest.mark.parametrize("empty", [1, 2])
+def test_empty_process_snapshot_retries_single_capture(endpoint, monkeypatch, empty):
+    sessions = server.tmux_state()
+    consumer = endpoint["built"][-1]
+    module = consumer.tmux["module_api"]("process_observation")
+    observe = module["process_snapshot"]
+    calls = []
+
+    def snapshot(**kwargs):
+        calls.append(1)
+        return None if len(calls) == empty else observe(**kwargs)
+
+    monkeypatch.setitem(module, "process_snapshot", snapshot)
+    assert consumer.dashboard_observations(sessions, {"Alpha": ("-J",)}, {}) == ({}, {})
+    assert len(calls) == empty
+
+
+def test_launch_check_extends_only_verified_unchanged_panes(monkeypatch):
+    key = "AGENTSTACK_CODEX_LAUNCH_ID"
+    session = dict(server_pid="10", session_id="$2", pane_pid=11, created=100)
+    calls = []
+    now = 120
+    value = ""
+    monkeypatch.setattr(server.time, "monotonic", lambda: now)
+    monkeypatch.setattr(server, "_tmux", lambda args: calls.append(args) or value)
+    server.invalidate_display_reuse()
+
+    def check(marker="first"):
+        return server._card_session_env("Alpha", session, key, marker)
+
+    assert not check()
+    value = key + "=first"
+    now += 10
+    assert check() == "first"
+    now += 40
+    assert check() == "first" and len(calls) == 2
+    now += 10
+    assert check() == "first" and len(calls) == 3
+    value = key + "=next"
+    assert check("next") == "next"
+    for field, replacement in (("pane_pid", 12), ("session_id", "$3"), ("server_pid", "20")):
+        value = ""
+        session[field] = replacement
+        assert not check("next")
+        now += 10
+        value = key + "=next"
+        assert check("next") == "next"
+    server.invalidate_display_reuse()

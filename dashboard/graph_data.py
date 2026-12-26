@@ -546,7 +546,7 @@ def mobile_mail_detail(con,pid,window,key,*,mode='content',now=None,shadow=None)
     return result
 
 
-def mobile_mail_cache_page(con,pid,cursor=None,*,now=None,cursors=None,max_bytes=4*1024*1024):
+def mobile_mail_cache_page(con,pid,cursor=None,*,now=None,cursors=None,max_bytes=4*1024*1024,bulk=False):
     """Loopback-only bounded 24h distinct-message batch; never a relay route."""
     now=time.time() if now is None else now
     scope=_mobile_scope(con,pid);registry=MOBILE_MAIL_CURSORS if cursors is None else cursors
@@ -555,20 +555,25 @@ def mobile_mail_cache_page(con,pid,cursor=None,*,now=None,cursors=None,max_bytes
     if cursor:
         (mid,stamp),_,seen=registry.resolve(cursor,scope,'day',kind='cache')
         bounds+=' AND (event_at,message_id)<(?,?)';args.extend((stamp,mid))
-    room=min(32,2000-seen)
+    room=min(512 if bulk else 32,2000-seen)
     with mobile_mail_read(con):
         found=con.execute(cte+f'''SELECT message_id,MAX(recipient_id),source,target,kind,event_at
             FROM delivery WHERE {bounds} GROUP BY message_id
             ORDER BY event_at DESC,message_id DESC LIMIT ?''',[*args,room+1]).fetchall()
         items=[];last=None;reason=None
+        # Each item contributes its compact JSON and one comma after the first.
+        # Re-encoding the entire page for every message made larger batches quadratic.
+        envelope={'scope':scope,'items':[],'next_cursor':'f'*32,'complete':False,'reason':'count_limit'}
+        size=len(json.dumps(envelope,separators=(',',':')).encode())
         for row in found[:room]:
             # MAX(recipient_id) with SQLite's single MAX selects the same row's
             # other columns, retaining one canonical to/cc delivery per message.
             value,revision=_mobile_content(con,pid,row[0])
             item={'scope':scope,'event':_mobile_event(pid,row),'revision':revision,
                   'fingerprint':hashlib.sha256(f'{scope}:{row[0]}'.encode()).hexdigest()[:32],**value}
-            trial={'scope':scope,'items':[*items,item],'next_cursor':'f'*32,'complete':False,'reason':'count_limit'}
-            if len(json.dumps(trial,separators=(',',':'),allow_nan=False).encode())>max_bytes-512:
+            size+=bool(items)+len(json.dumps(item,separators=(',',':'),allow_nan=False).encode())
+            if size>max_bytes-512:
+                if bulk and len(items)>=32:break
                 reason='serialized_batch_limit';break
             items.append(item);last=(row[0],row[5])
     more=len(found)>len(items)
@@ -730,26 +735,25 @@ def build_graph(*, connection: sqlite3.Connection | None = None, lineage_only: b
         edges = []
         if not lineage_only:
             edge_epoch = _sql_epoch("m.created_ts")
-            edge_invalid = _sql_invalid("m.created_ts")
             local_pair_filter = f"{_local_agent_filter(con, 'sa')} AND {_local_agent_filter(con, 'ra')}"
             cur.execute(
                 f"""
                 WITH pair AS (
                     SELECT m.sender_id AS s, mr.agent_id AS r, mr.kind AS kind,
                            COUNT(*) AS cnt,
-                           MAX({edge_epoch}) AS last_ts,
-                           SUM({edge_invalid}) AS invalid_cnt
+                           MAX({edge_epoch}) AS last_ts
                     FROM messages m
                     JOIN message_recipients mr ON mr.message_id = m.id
                     WHERE m.project_id = ?
                     GROUP BY m.sender_id, mr.agent_id, mr.kind
                 )
                 SELECT sa.name AS source, ra.name AS target,
-                       SUM(p.cnt) AS cnt, MAX(p.last_ts) AS last_ts, p.kind,
-                       SUM(p.invalid_cnt) AS invalid_cnt
+                       SUM(p.cnt) AS cnt, MAX(p.last_ts) AS last_ts, p.kind
+                -- Resolve only observed pairs. Otherwise SQLite can enumerate
+                -- every sender × recipient in the project before probing pair.
                 FROM pair p
-                JOIN agents sa ON sa.id = p.s AND sa.project_id = ?
-                JOIN agents ra ON ra.id = p.r AND ra.project_id = ?
+                CROSS JOIN agents sa ON sa.id = p.s AND sa.project_id = ?
+                CROSS JOIN agents ra ON ra.id = p.r AND ra.project_id = ?
                 WHERE {local_pair_filter}
                 GROUP BY sa.name, ra.name, p.kind
                 """,
@@ -778,31 +782,34 @@ def build_graph(*, connection: sqlite3.Connection | None = None, lineage_only: b
         #     （親は必ず子より先に存在する）
         #   - 子の状態ファイル → 単独起動のエージェントに親を誤認しない
         message_epoch = _sql_epoch("m.created_ts")
-        # The raw NULL filter lets SQLite use the project/created_ts index.
-        # The normalized filter below still rejects malformed timestamps.
+        # Keep the scan on the covering (project, sender, created_ts) index.
+        # Read importance from the message row only for each child's first delivery.
         child_epoch = _sql_epoch("ra.inception_ts")
         parent_epoch = _sql_epoch("sa.inception_ts")
         local_spawn_filter = f"{_local_agent_filter(con, 'sa')} AND {_local_agent_filter(con, 'ra')}"
         cur.execute(
             f"""
             WITH inbound AS (
-            SELECT ra.name AS child, sa.name AS parent,
-                   {message_epoch} AS ts, m.importance AS imp,
-                   {child_epoch} AS c_inc, {parent_epoch} AS p_inc,
-                   m.id AS message_id
-            FROM messages m
-            JOIN message_recipients mr ON mr.message_id = m.id
-            JOIN agents ra ON ra.id = mr.agent_id
-            JOIN agents sa ON sa.id = m.sender_id
+            SELECT ra.name AS child, ra.id AS child_id,
+                   {message_epoch} AS ts, m.id AS message_id
+            FROM agents sa
+            CROSS JOIN messages m ON m.sender_id = sa.id
+            CROSS JOIN message_recipients mr ON mr.message_id = m.id
+            CROSS JOIN agents ra ON ra.id = mr.agent_id
             WHERE m.project_id = ?
-              AND m.created_ts IS NOT NULL
               AND sa.id <> mr.agent_id
               AND {local_spawn_filter}
+            ), ranked AS (
+                SELECT *, ROW_NUMBER() OVER (PARTITION BY child ORDER BY ts, message_id) AS pos
+                FROM inbound WHERE ts IS NOT NULL
             )
-            SELECT child, parent, ts, imp, c_inc, p_inc
-            FROM inbound
-            WHERE ts IS NOT NULL
-            ORDER BY ts ASC, message_id ASC
+            SELECT child, sa.name AS parent, m.importance AS imp,
+                   {child_epoch} AS c_inc, {parent_epoch} AS p_inc
+            FROM ranked CROSS JOIN messages m ON m.id = message_id
+            CROSS JOIN agents sa ON sa.id = m.sender_id
+            CROSS JOIN agents ra ON ra.id = child_id
+            WHERE pos = 1
+            ORDER BY ts, message_id
             """,
             (PROJECT_ID,),
         )
@@ -821,8 +828,7 @@ def build_graph(*, connection: sqlite3.Connection | None = None, lineage_only: b
         for r in cur:
             child = r["child"]
             if child in seen:
-                continue            # ASC なので最初=最古 inbound
-            seen.add(child)
+                continue            # Live parent takes precedence.
             if (
                 (r["imp"] or "").lower() in ("high", "urgent")
                 and r["p_inc"] and r["c_inc"]

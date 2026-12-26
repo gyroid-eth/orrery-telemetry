@@ -115,7 +115,7 @@ def _open_regular(path):
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise OSError("not a regular file")
-        return os.fdopen(fd, "rb")
+        return os.fdopen(fd, "rb", buffering=8192)
     except BaseException:
         os.close(fd)
         raise
@@ -185,6 +185,25 @@ def _codex_sample(info):
     return used, size
 
 
+def _recent_lines(stream, size):
+    """Try the last 32 KiB first, retaining a split line for the bounded fallback."""
+    start = max(0, size - _TAIL_BYTES)
+    split = max(start, size - 32768)
+    stream.seek(split)
+    tail = stream.read(size - split)
+    if not tail.endswith(b"\n"):
+        return
+    if not split:
+        yield from reversed(tail.splitlines())
+        return
+    prefix, _, complete = tail.partition(b"\n")
+    yield from reversed(complete.splitlines())
+    stream.seek(max(0, start - 1))
+    partial = start and stream.read(1) != b"\n"
+    lines = (stream.read(split - start) + prefix).splitlines()
+    yield from reversed(lines[1:] if partial else lines)
+
+
 @functools.lru_cache(maxsize=256)
 def _codex_tail(path, sid, identity):
     try:
@@ -198,40 +217,33 @@ def _codex_tail(path, sid, identity):
             if (not isinstance(first, dict) or first.get("type") != "session_meta"
                     or not isinstance(first.get("payload"), dict) or first["payload"].get("id") != sid):
                 return None
-            start = max(0, identity[2] - _TAIL_BYTES)
-            stream.seek(max(0, start - 1))
-            partial_start = start and stream.read(1) != b"\n"
-            data = stream.read(_TAIL_BYTES + 1)
-            if _identity(os.fstat(stream.fileno())) != identity or not data.endswith(b"\n"):
-                return None
-        lines = data.splitlines()
-        if partial_start:
-            lines = lines[1:]
-        for line in reversed(lines):
-            if not line:
-                continue
-            entry = json.loads(line)
-            if not isinstance(entry, dict):
-                return None
-            kind, payload = entry.get("type"), entry.get("payload")
-            # Compaction and rollback invalidate previous context counts.
-            if kind == "compacted" or (kind in ("event_msg", "response_item")
-                                      and isinstance(payload, dict)
-                                      and payload.get("type") in ("context_compacted", "context_compaction",
-                                                                  "compaction", "thread_rolled_back")):
-                return None
-            if kind != "event_msg" or not isinstance(payload, dict) or payload.get("type") != "token_count":
-                continue
-            if payload.get("info") is None:  # quota-only event
-                continue
-            sample = _codex_sample(payload["info"])
-            stamp = entry.get("timestamp")
-            if sample is None or not isinstance(stamp, str):
-                return None
-            observed = datetime.fromisoformat(stamp)
-            if observed.tzinfo is None:
-                return None
-            return observed.timestamp(), sample
+            for line in _recent_lines(stream, identity[2]):
+                if not line:
+                    continue
+                entry = json.loads(line)
+                if not isinstance(entry, dict):
+                    return None
+                kind, payload = entry.get("type"), entry.get("payload")
+                # Compaction and rollback invalidate previous context counts.
+                if kind == "compacted" or (kind in ("event_msg", "response_item")
+                                          and isinstance(payload, dict)
+                                          and payload.get("type") in ("context_compacted", "context_compaction",
+                                                                      "compaction", "thread_rolled_back")):
+                    return None
+                if kind != "event_msg" or not isinstance(payload, dict) or payload.get("type") != "token_count":
+                    continue
+                if payload.get("info") is None:  # quota-only event
+                    continue
+                sample = _codex_sample(payload["info"])
+                stamp = entry.get("timestamp")
+                if sample is None or not isinstance(stamp, str):
+                    return None
+                observed = datetime.fromisoformat(stamp)
+                if observed.tzinfo is None:
+                    return None
+                if _identity(os.fstat(stream.fileno())) != identity:
+                    return None
+                return observed.timestamp(), sample
     except (OSError, ValueError, OverflowError, RecursionError):
         return None
     return None

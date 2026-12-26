@@ -350,6 +350,16 @@ def _new_page(browser, url: str, *, width=390, height=844, theme='dark', dpr=2, 
 
 
 def _make_state(pdf_bytes: bytes, *, media_ref='a' * 32, file_ref='b' * 32, label='report.pdf'):
+    ts = '2026-01-01T08:45:00Z'
+    if label.lower().endswith(('.pdf', '.docx', '.pptx')):
+        from dashboard.mobile_history import project_event
+        shown = project_event(dict(id='m1', kind='tool_result', role='assistant', text='', ts=ts,
+            step=dict(id='1'*32, phase='result', status='done'),
+            references=[dict(id='2'*32, label=label, kind='file', pdf_pin_key='3'*64)]),
+            issue=lambda _: file_ref, provider='claude')
+    else:
+        shown = dict(id='m1', kind='tool', role='assistant', text='mcp__orrery_mail__show_files',
+                     shown=True, ts=ts, files=[dict(label=label, kind='file', ref=file_ref)])
     return dict(
         requests=[],
         previews={
@@ -359,11 +369,7 @@ def _make_state(pdf_bytes: bytes, *, media_ref='a' * 32, file_ref='b' * 32, labe
             media_ref: dict(data=pdf_bytes, mime='application/pdf'),
         },
         events_by_agent={
-            'SampleAgent': [
-                dict(id='m1', kind='tool', role='assistant', text='mcp__orrery_mail__show_files',
-                     shown=True, ts='2026-01-01T08:45:00Z',
-                     files=[dict(label=label, kind='file', ref=file_ref)]),
-            ],
+            'SampleAgent': [shown],
             'OtherAgent': [
                 dict(id='o1', kind='text', role='assistant', text='Other conversation.',
                      ts='2026-01-01T08:46:00Z'),
@@ -371,6 +377,117 @@ def _make_state(pdf_bytes: bytes, *, media_ref='a' * 32, file_ref='b' * 32, labe
         },
         stickers=[],
     )
+
+
+@pytest.mark.parametrize('size,moved', [((412, 915), False), ((412, 915), True), ((844, 390), False)])
+def test_sticker_clears_comment_dictation_and_returns(size, moved):
+    import base64
+    from mobile_reader_browser import cdp_reader
+
+    url = os.environ.get('ORRERY_CDP_URL')
+    if not url:
+        pytest.skip('ORRERY_CDP_URL is required for touch controls')
+    state = _make_state(b'', label='chart.png')
+    image = io.BytesIO()
+    Image.new('RGB', (320, 200)).save(image, 'PNG')
+    state['previews']['b' * 32].update(kind='image', mime='image/png', width=320, height=200,
+                                      image_version='1' * 64, data=base64.b64encode(image.getvalue()).decode())
+    state['block_quota'] = True
+    state['events_by_agent']['SampleAgent'].append(
+        dict(id='question', kind='text', role='user', text='Review', ts='2026-01-01T08:45:01Z'))
+    with serve_pdf_reader(state) as origin, contextmanager(cdp_reader)(url, origin, size, state) as tab:
+        client, js, wait, _ = tab
+        client.call('Emulation.setTouchEmulationEnabled', enabled=True)
+        js("""OrreryStickers.observe({revision:1,count:1});
+          OrreryMobileTerminal.startCommentDictation=(_write,_end,report)=>{report('Ready');return true}""")
+
+        def touch(selector, drag=False):
+            wait(f"!!document.querySelector('{selector}')?.offsetWidth")
+            r = js(f"document.querySelector('{selector}').getBoundingClientRect().toJSON()")
+            for event, fraction in ([('touchStart', .1), ('touchMove', .35)] if drag else [('touchStart', .5)]):
+                point = dict(x=r['left'] + fraction*r['width'], y=r['top'] + fraction*r['height'])
+                client.call('Input.dispatchTouchEvent', type=event, touchPoints=[point])
+            client.call('Input.dispatchTouchEvent', type='touchEnd', touchPoints=[])
+
+        pill = "document.querySelector('.sticker-pill').getBoundingClientRect()"
+        wait(f"{pill}.width>0 && !document.querySelector('.sticker-pill').getAnimations().length")
+        if moved:
+            start = js(f"{pill}.toJSON()")
+            for event, dx in [('touchStart', 0), ('touchMove', -110)]:
+                point = dict(x=start['left'] + 24 + dx, y=start['top'] + 24)
+                client.call('Input.dispatchTouchEvent', type=event, touchPoints=[point])
+            client.call('Input.dispatchTouchEvent', type='touchEnd', touchPoints=[])
+            wait(f"{pill}.left < {start['left'] - 100}")
+        saved = js("localStorage.getItem('orrery.mobile.sticker-spot')")
+        assert bool(saved) == moved
+        touch('.conversation-chip')
+        wait("!!document.querySelector('.conversation-preview-frame')")
+        initial = js(f"{pill}.bottom")
+        touch('.conversation-preview-frame')
+        touch('.doc-region-layer.is-active', drag=True)
+        touch('.doc-comment-input')
+        touch('.doc-comment-ico')
+        wait("!!document.querySelector('.doc-comment-voice-pill:not([hidden])')")
+        if size[0] == 844:
+            js("""window.pop=document.querySelector('.doc-comment-popover');
+              window.keyboard=height=>{
+                if(height)Object.defineProperty(visualViewport,'height',{value:height,configurable:true});
+                else delete visualViewport.height;
+                visualViewport.dispatchEvent(new Event('resize'));
+                return new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done(true))));
+              }""")
+            full = js("pop.offsetHeight")
+            for height in (170, 200):
+                js(f"keyboard({height})")
+                assert js("pop.offsetHeight") == full
+                assert js("""[...pop.querySelectorAll('button,textarea')].filter(b=>b.offsetWidth).every(b=>{
+                  const r=b.getBoundingClientRect();
+                  return r.top>=0 && r.bottom<=visualViewport.height &&
+                    b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+                })""")
+            js("keyboard(0)")
+            assert js(f"{pill}.left >= pop.getBoundingClientRect().right")
+            assert js(f"Math.abs({pill}.bottom-{initial}) < 1")
+        else:
+            wait(f"{pill}.width>0 && {pill}.bottom <= document.querySelector('.doc-comment-popover').getBoundingClientRect().top")
+        touch('.doc-comment-close-x')
+        wait("document.querySelector('.doc-comment-popover').hidden")
+        wait(f"Math.abs({pill}.bottom-{initial}) < 1")
+        assert js("localStorage.getItem('orrery.mobile.sticker-spot')") == saved
+
+
+def test_document_control_geometry():
+    from mobile_reader_browser import cdp_reader
+
+    url = os.environ.get('ORRERY_CDP_URL')
+    if not url:
+        pytest.skip('ORRERY_CDP_URL is required for touch controls')
+    state = _make_state(make_text_pdf(), label='long-report-' * 12 + '.pdf')
+    state['block_quota'] = True
+    state['events_by_agent']['SampleAgent'].append(
+        dict(id='question', kind='text', role='user', text='Review', ts='2026-01-01T08:45:01Z'))
+    with serve_pdf_reader(state) as origin, contextmanager(cdp_reader)(url, origin, (360, 800), state) as tab:
+        client, js, wait, _ = tab
+        client.call('Network.setUserAgentOverride', userAgent=ANDROID_UA)
+        client.call('Emulation.setTouchEmulationEnabled', enabled=True)
+
+        def tap(selector):
+            wait(f"!!document.querySelector('{selector}')")
+            rect = js(f"document.querySelector('{selector}').getBoundingClientRect().toJSON()")
+            point = dict(x=rect['x'] + rect['width']/2, y=rect['y'] + rect['height']/2)
+            client.call('Input.dispatchTouchEvent', type='touchStart', touchPoints=[point])
+            client.call('Input.dispatchTouchEvent', type='touchEnd', touchPoints=[])
+
+        tap('.conversation-chip')
+        wait("document.querySelector('.pdf-viewer')?.dataset.state==='ready'")
+        tap('.doc-comment-badge')
+        wait("!!document.querySelector('.doc-comment-sheet-backdrop')")
+        sizes = js("""Array.from(document.querySelectorAll(
+          '.conversation-preview-head button,.pdf-viewer-bar button,.doc-comment-sheet-backdrop button'
+        )).map(b=>[b.offsetWidth,b.offsetHeight,getComputedStyle(b).borderRadius,
+                   !!(b.title && b.getAttribute('aria-label'))])""")
+        assert len(sizes) >= 8
+        assert all(size == [44, 44, '9px', True] for size in sizes), sizes
 
 
 def test_lazy_load_and_show_files_pdf_scroll_zoom_close_back(pdf_browser):
@@ -720,3 +837,81 @@ def test_pdf_pinch_zoom_and_demo_mode(pdf_browser):
             assert not csp_errors, csp_errors
         finally:
             ctx.close()
+
+
+@contextmanager
+def _pdf_frame(pdf, *, has_text=True):
+    """Use the bundled PDF.js and intercept just the normalized drag callback."""
+    from mobile_reader_browser import cdp_reader
+
+    cdp = os.environ.get('ORRERY_CDP_URL')
+    if not cdp:
+        pytest.skip('ORRERY_CDP_URL is required for PDF framing')
+    state = _make_state(pdf)
+    state['events_by_agent']['SampleAgent'].append(
+        dict(id='question', kind='text', role='user', text='Review', ts='2026-01-01T08:45:01Z'))
+    state['block_quota'] = True
+    with serve_pdf_reader(state) as origin, contextmanager(cdp_reader)(cdp, origin, (390, 844), state) as tab:
+        _, js, wait, _ = tab
+        js("""(async()=>{
+          const css=document.createElement('link');css.rel='stylesheet';css.href='/pdf_viewer.css';
+          await new Promise(resolve=>{css.onload=resolve;document.head.append(css)});
+          const host=document.createElement('div');
+          host.style.cssText='position:fixed;inset:0;display:flex;flex-direction:column';
+          document.querySelector('#terminal-sheet').append(host);
+          const {mountPdfViewer}=await import('/pdf_viewer.js');
+          mountPdfViewer(host,{
+            url:'/view/conversation/document-media?name=SampleAgent&ref='+'a'.repeat(32),
+            bindRegionDraw:(_,draw)=>window.frameArea=box=>{draw.onCommit(box,{});return window.note.text},
+            onRegion:note=>window.note=note
+          });
+        })()""")
+        wait("!!document.querySelector('.pdf-page canvas')", timeout=12)
+        if has_text:
+            wait("!!document.querySelector('.pdf-text-span')", timeout=12)
+        yield js, wait
+
+
+def test_pdf_frame_image_only_page():
+    data = io.BytesIO()
+    Image.new('RGB', (200, 300), 'navy').save(data, 'PDF')
+    with _pdf_frame(data.getvalue(), has_text=False) as (js, _):
+        note = js('frameArea([800,800,5000,3000])')
+        assert note.startswith('PDF area: physical page 1; rotated CropBox top-left; scale 10000; ')
+        assert note.endswith('left 8–50%, top 8–30%.')
+
+
+@pytest.mark.parametrize('rotation,unit', [(0, 1), (90, 1), (0, 2)])
+def test_pdf_frame_excludes_other_column_and_partial_lines(rotation, unit):
+    stream = (b'BT /F1 18 Tf 50 700 Td (Introduction) Tj ET\n'
+              b'BT /F1 18 Tf 330 700 Td (Methods) Tj ET\n'
+              b'BT /F1 18 Tf 50 650 Td (Long line reaching outside the frame) Tj ET\n'
+              b'0 0 1 rg 50 420 120 60 re f\n'
+              b'BT /F1 18 Tf 50 220 Td (Pine) Tj 100 0 Td (47) Tj 200 0 Td (Elm) Tj ET\n'
+              b'BT /F1 2 Tf 50 100 Td (' + b'x' * 300 + b') Tj ET\n'
+              b'BT /F1 2 Tf 50 70 Td (' + b'x' * 350 + b') Tj ET\n')
+    pdf = _build_pdf([
+        b'<< /Type /Catalog /Pages 2 0 R >>',
+        b'<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+        b'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Rotate %d /UserUnit %d '
+        b'/Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>' % (rotation, unit),
+        b'<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+        b'<< /Length %d >>\nstream\n' % len(stream) + stream + b'endstream',
+    ])
+    with _pdf_frame(pdf) as (js, wait):
+        def frame(x, y, right, bottom):
+            box = [10000-bottom, x, 10000-y, right] if rotation else [x, y, right, bottom]
+            return js(f'frameArea({box})')
+
+        for zoom in (1, 2):
+            if zoom == 2:
+                js("""window.oldSpan=document.querySelector('.pdf-text-span');
+                    document.querySelector('.pdf-viewer-zoom [aria-label="Zoom in"]').click()""")
+                wait("!oldSpan.isConnected && !!document.querySelector('.pdf-text-span')")
+            assert frame(500, 500, 4000, 2500).endswith('PDF text wholly inside: Introduction')
+            assert frame(500, 6500, 4000, 8000).endswith('PDF text wholly inside: Pine 47')
+            assert frame(0, 8500, 10000, 8900).endswith('PDF text wholly inside: ' + 'x' * 300)
+            assert frame(0, 9000, 10000, 10000).endswith('PDF text wholly inside: ' + 'x' * 300 + '…')
+            figure = frame(500, 3500, 4000, 5500)
+            assert 'PDF text wholly inside:' not in figure
+            assert ('left 45–65%, top 5–40%' if rotation else 'left 5–40%, top 35–55%') in figure

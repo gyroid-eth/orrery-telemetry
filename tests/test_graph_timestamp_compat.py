@@ -137,6 +137,26 @@ def _build(monkeypatch, database: pathlib.Path) -> dict:
     return graph_data.build_graph()
 
 
+def test_lineage_reads_importance_only_for_first_valid_delivery(monkeypatch, tmp_path):
+    db = _make_db(tmp_path / "lineage.sqlite3", "mixed", retired_at=True)
+    calls = []
+    with sqlite3.connect(db) as con:
+        con.executescript("""
+            UPDATE messages SET created_ts=(SELECT created_ts FROM messages WHERE id=1), importance='urgent'
+            WHERE id=2;
+            UPDATE messages SET importance='normal' WHERE id=1;
+            INSERT INTO messages VALUES (0, 1, 1, 'invalid', 'high');
+            INSERT INTO message_recipients VALUES (0, 2, 'to');
+            ALTER TABLE messages RENAME TO original;
+            CREATE VIEW messages AS SELECT id, project_id, sender_id, created_ts,
+                observe(id, importance) AS importance FROM original;
+        """)
+        con.create_function("observe", 2, lambda mid, value: calls.append(mid) or value)
+        monkeypatch.setattr(graph_data, "PROJECT_HUMAN_KEY", PROJECT)
+        assert graph_data.build_graph(connection=con, lineage_only=True)["spawn"] == []
+    assert calls == [1]
+
+
 @pytest.mark.parametrize(
     ("storage", "retired_at"),
     (("text", True), ("integer", False), ("mixed", False)),

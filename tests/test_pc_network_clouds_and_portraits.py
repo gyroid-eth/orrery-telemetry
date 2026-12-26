@@ -265,7 +265,7 @@ def _chromium_page(url: str, width: int = 1280, height: int = 720):
                     time.sleep(0.05)
                 raise AssertionError(f"Timed out waiting for: {expr}")
 
-            yield js, wait
+            yield js, wait, client
     finally:
         if client is not None:
             client.close()
@@ -325,6 +325,36 @@ def _two_machine_fixture(local_slug: str, remote_slug: str, *, use_emoji: bool =
     }
 
 
+@pytest.mark.parametrize("path", ["/?view=net", "/network/?view=net&embed=1"])
+def test_network_node_under_stationary_mouse_waits_for_motion(path):
+    with _serve_pc_dashboard(_two_machine_fixture("alpha", "beta")) as origin:
+        with _chromium_page(origin + path) as (js, wait, client):
+            wait("document.querySelector('#gsvg .ring') && simRAF===0")
+            point = js("""(() => {
+              const ring=document.querySelector('#gsvg .ring'), r=ring.getBoundingClientRect();
+              window.nodeUnderMouse=ring.parentNode;
+              nodeUnderMouse.style.translate='0 -2000px';
+              nodeUnderMouse.addEventListener('mouseenter',()=>window.nodeEntered=true);
+              return {x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)};
+            })()""")
+            client.call("Input.dispatchMouseEvent", type="mouseMoved", **point)
+            assert js("!window.nodeEntered && !gtip.classList.contains('on')")
+            js("nodeUnderMouse.style.translate=''")
+            wait("window.nodeEntered && nodeUnderMouse.matches(':hover')", timeout=2)
+            assert js("!gtip.classList.contains('on') && !document.getElementById('net').matches('.focus')")
+            point["x"] += 1
+            client.call("Input.dispatchMouseEvent", type="mouseMoved", **point)
+            assert js("gtip.classList.contains('on') && document.getElementById('net').matches('.focus')")
+            client.call("Input.dispatchMouseEvent", type="mouseMoved", x=8, y=8)
+            assert js("!gtip.classList.contains('on')")
+            client.call("Input.dispatchMouseEvent", type="mouseMoved", **point)
+            assert js("gtip.classList.contains('on')")
+            left = js("gtip.style.left")
+            point["x"] += 1
+            client.call("Input.dispatchMouseEvent", type="mouseMoved", **point)
+            assert js("gtip.style.left") != left
+
+
 @pytest.mark.parametrize(
     "local_slug,remote_slug,use_emoji,path_suffix,viewport",
     [
@@ -343,7 +373,7 @@ def test_chromium_both_machine_cloud_pills_visible_inside_viewport(
 ) -> None:
     state = _two_machine_fixture(local_slug, remote_slug, use_emoji=use_emoji)
     with _serve_pc_dashboard(state) as origin:
-        with _chromium_page(origin + path_suffix, width=viewport[0], height=viewport[1]) as (js, wait):
+        with _chromium_page(origin + path_suffix, width=viewport[0], height=viewport[1]) as (js, wait, _):
             wait(
                 "typeof window.OrreryNetworkCore !== 'undefined' "
                 "&& document.querySelectorAll('#gsvg .peer-cloud').length === 2 "
@@ -432,7 +462,7 @@ def test_chromium_local_and_remote_bot_portraits_and_404_fallback() -> None:
     }
 
     with _serve_pc_dashboard(state) as origin:
-        with _chromium_page(origin + "/?view=net", width=1280, height=720) as (js, wait):
+        with _chromium_page(origin + "/?view=net", width=1280, height=720) as (js, wait, _):
             wait(
                 "typeof gEls !== 'undefined' && gEls.node && gEls.node.size === 4 "
                 "&& gEls.node.get('CalmGauss@beta')?.grp.querySelector('.pimg')?.getAttribute('href') === '/portrait?name=CalmGauss&hi=1' "
@@ -561,7 +591,7 @@ def test_chromium_top_bar_work_and_wait_counts_match_multimachine_summary(
     }
 
     with _serve_pc_dashboard(state) as origin:
-        with _chromium_page(origin + path_suffix, width=1280, height=720) as (js, wait):
+        with _chromium_page(origin + path_suffix, width=1280, height=720) as (js, wait, _):
             wait(
                 "typeof window.OrreryNetworkCore !== 'undefined' "
                 "&& document.getElementById('g-work')?.textContent === '4' "

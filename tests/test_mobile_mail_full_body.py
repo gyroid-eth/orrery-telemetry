@@ -817,6 +817,7 @@ const sandbox = {
   },
 };
 sandbox.globalThis = sandbox;
+sandbox.window.fetch = sandbox.fetch;
 vm.createContext(sandbox);
 vm.runInContext(fs.readFileSync('dashboard/mobile/conversation_steps.js', 'utf8'), sandbox, {filename: 'conversation_steps.js'});
 let source = fs.readFileSync('dashboard/mobile/conversation.js', 'utf8');

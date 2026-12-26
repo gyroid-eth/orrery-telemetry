@@ -119,12 +119,21 @@ def serve_reader(session=None, root=None):
         def do_GET(self):
             path = self.path.split('?')[0]
             state['get_calls'].append(self.path)
+            if state.get('reader_peer'):
+                path = path.removeprefix('/view/peer-relay/'+state['reader_peer'])
+            if path.endswith('/model-inventory') and 'inventory' in state:
+                if path.startswith('/view/peer-relay/') and 'peer_inventory' in state:
+                    return self.send(state['peer_inventory'])
+                return self.send(state['inventory'])
             if path == '/view/demo':
                 if state.get('demo_delay'):time.sleep(state['demo_delay'])
                 return self.send(state.get('demo',dict(version=1,supported=True,on=False,words=[],identity=None)), status=503 if state.get('demo_error') else 200)
             if path in {'/demo-mask.js','/demo-mode.js'} and os.environ.get('ORRERY_DEMO_BRIDGE_ROOT'):
                 filename={'/demo-mask.js':'demo_mask.js','/demo-mode.js':'demo_mode.js'}[path]
                 return self.send((Path(os.environ['ORRERY_DEMO_BRIDGE_ROOT'])/filename).read_bytes(),'text/javascript')
+            if path in {'/view/conversation/document-changes.js','/view/conversation/workbook.js'} and os.environ.get('ORRERY_GRAPH_EFFECTS_BRIDGE_ROOT'):
+                file = Path(os.environ['ORRERY_GRAPH_EFFECTS_BRIDGE_ROOT']) / ('conversation_workbook.js' if path.endswith('workbook.js') else 'conversation_document_changes.js')
+                return self.send(file.read_bytes(), 'text/javascript')
             if path in {'/mail_graph_effects.js','/mail_graph_effects.css'}:
                 gate=state.get('graph_asset_gate')
                 if gate:
@@ -211,7 +220,15 @@ def serve_reader(session=None, root=None):
                 if state.get('steer') and self.headers.get('X-ORRERY-Mobile-Steer')=='1':features['steer']=True
                 return self.send(dict(terminal_contract(), api=31, supported='legacy-managed-pane',
                                       enabled=not state.get('read_only'), ack='tmux-command-accepted', **features))
+            if path in state.get('visual_assets', {}):
+                return self.send(state['visual_assets'][path], 'text/javascript')
+            if path == '/view/conversation/document-media' and state.get('silent_video'):
+                return self.send(state['silent_video'], 'video/webm')
+            if path == '/view/conversation/document-media' and state.get('pdf_bytes'):
+                return self.send(state['pdf_bytes'], 'application/pdf')
             if path == '/view/conversation/preview':
+                if 'previews' in state:
+                    return self.send(state['previews'][parse_qs(urlsplit(self.path).query)['ref'][0]])
                 preview=state.get('file_preview',dict(ok=True, kind='text', text='File contents', notice='Current file, not a recorded snapshot.'))
                 if 'thumbnail=1' in self.path and preview.get('kind')=='image':
                     from dashboard.mobile_history import thumbnail_preview
@@ -240,8 +257,17 @@ def serve_reader(session=None, root=None):
 
         def do_POST(self):
             payload = json.loads(self.rfile.read(int(self.headers.get('Content-Length', '0'))))
+            if self.path.endswith('/model-control') and 'inventory' in state:
+                state.setdefault('controls', []).append((self.path, payload))
+                return self.send(state.get('control', {'ticket': 'b'*32}), status=state.get('control_status', 202))
             operation = self.path.rsplit('/', 1)[-1]
-            if self.path == '/view/conversation/path':
+            if state.get('reader_peer'):
+                state.setdefault('post_paths', []).append(self.path)
+            if self.path == '/view/conversation/image-region' and state.get('crop'):
+                state.setdefault('crops', []).append(payload)
+                return self.send(state['crop'], status=state.get('crop_status', 200))
+            if self.path == '/view/conversation/path' or (state.get('reader_peer') and
+                    self.path == '/view/peer-relay/'+state['reader_peer']+'/view/conversation/path'):
                 state.setdefault('path_calls', []).append(payload)
                 if 'texts' in payload:
                     paths = []
@@ -453,6 +479,13 @@ def cdp_reader(cdp, origin, size, state):
         client.call('Emulation.setFocusEmulationEnabled', enabled=True)
         width, height = size
         client.call('Emulation.setDeviceMetricsOverride', width=width, height=height, deviceScaleFactor=2, mobile=True)
+        if state.get('capture_voice'):
+            client.call('Page.addScriptToEvaluateOnNewDocument', source="""
+                Object.defineProperty(window,'OrreryReaderVoice',{configurable:true,set(api){
+                  const create=api.create;
+                  api.create=options=>{window.voiceTest=options;return create(options)};
+                  Object.defineProperty(window,'OrreryReaderVoice',{value:api});
+                }})""")
         client.call('Page.navigate', url=origin+'/')
 
         def js(expression):

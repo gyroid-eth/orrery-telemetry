@@ -205,8 +205,21 @@ def test_service_worker_only_notifies_and_clicks_same_origin(tmp_path):
       assert.equal(navigation.length,1);assert(!handlers.fetch);
       handlers.notificationclick({notification:{data:{agent:'https://evil.test'},close(){}},waitUntil:p=>pending=p});
       assert.equal(opened.length,1);
+      handlers.push({data:{json:()=>({title:'Agent@laptop',kind:'sticker',body:'Question',tag:'c'.repeat(32),agent:'SampleAgent',machine:'laptop'})},waitUntil:p=>pending=p});await pending;
+      handlers.notificationclick({notification:{data:shown.pop()[1].data,close(){}},waitUntil:p=>pending=p});await pending;
+      assert.equal(navigation.pop(),'https://fixture.example.ts.net:9443/#notify=SampleAgent@laptop');
+      handlers.push({data:{json:()=>({title:'Agent',body:'',tag:'d'.repeat(32),agent:'SampleAgent',machine:'x/y'})},waitUntil:p=>pending=p});
+      assert.equal(shown.length,1);
       handlers.push({data:{json:()=>({title:'Agent',body:'😀'.repeat(600),tag:'b'.repeat(32),agent:'SampleAgent'})},waitUntil:p=>pending=p});await pending;
-      assert.equal(shown.length,2);console.log('worker delivery and same-origin click PASS');
+      assert.equal(shown.length,2);
+      handlers.push({data:{json:()=>({title:'Machine resources',kind:'model',body:'Loaded · verified',tag:'f'.repeat(32)})},waitUntil:p=>pending=p});await pending;
+      const data=shown.pop()[1].data;assert.equal(data.kind,'model');assert(!data.agent);
+      handlers.notificationclick({notification:{data,close(){}},waitUntil:p=>pending=p});await pending;
+      assert.equal(navigation.length,1); // No navigation away from a draft.
+      self.clients.matchAll=async()=>[];
+      handlers.notificationclick({notification:{data,close(){}},waitUntil:p=>pending=p});await pending;
+      assert.equal(opened.pop(),'https://fixture.example.ts.net:9443/');
+      console.log('worker delivery and same-origin click PASS');
     })().catch(e=>{console.error(e);process.exit(1)});
     """
     path=tmp_path/'worker-check.cjs';path.write_text(script)
@@ -292,3 +305,48 @@ def test_bell_waits_while_this_computer_gets_the_parts(phone_push):
     wait("document.querySelector('.push-message')?.textContent.startsWith('Notifications are not ready on this computer.')")
     capture(client,'not-ready')
     env.service.ready=ready
+
+
+@pytest.mark.parametrize('demo',[False,True])
+def test_notification_opens_an_agent_on_another_computer(demo):
+    if demo and not os.environ.get('ORRERY_DEMO_BRIDGE_ROOT'):pytest.skip('paired desktop demo script required')
+    fixture=browser.phone.__wrapped__(SimpleNamespace(param=(390,844)))
+    client,js,wait,state=next(fixture)
+    machine=lambda slug,local:dict(id='m-'+slug,slug=slug,name=slug,peer_id=slug,isLocal=local,state='connected',color='#888888',shareable=True)
+    try:
+        if demo:state['demo']=dict(version=1,supported=True,on=True,words=['Remote'],identity=dict(users=[],hosts=['laptop']))
+        # The same name also runs here: the machine decides.
+        state['peer_snapshot']=dict(configured=True,version=1,machines=[machine('here',True),machine('laptop',False)],messages=[],
+            agents=[dict(name='SampleAgent',isLocal=False,machine_id='m-laptop',machine_slug='laptop',qualified_name='SampleAgent@laptop',
+                         running=True,state='run',act_state='question',retired=False,shareable=True)])
+        js("OrreryMobileTerminal.close(true);sessionStorage.clear()")
+        client.call('Page.navigate',url=js('location.origin')+'/?cold=1#notify=SampleAgent@laptop')
+        wait("typeof OrreryMobileTerminal!=='undefined'&&document.querySelector('#terminal-sheet').open&&location.hash===''",timeout=15)
+        assert js("OrreryMobileTerminal.current()")=='SampleAgent@laptop'
+        wait_until=time.monotonic()+5
+        while time.monotonic()<wait_until and not any('/view/peer-relay/laptop/view/conversation' in p for p in state['get_calls']):time.sleep(.05)
+        assert any('/view/peer-relay/laptop/view/conversation' in p for p in state['get_calls'])
+    finally:fixture.close()
+
+
+def test_late_roster_of_another_computer_does_not_replace_what_was_opened_since():
+    fixture=browser.phone.__wrapped__(SimpleNamespace(param=(390,844)))
+    client,js,wait,state=next(fixture)
+    machine=lambda slug,local:dict(id='m-'+slug,slug=slug,name=slug,peer_id=slug,isLocal=local,state='connected',color='#888888',shareable=True)
+    page=lambda machines,agents:dict(configured=True,version=1,machines=machines,agents=agents,messages=[])
+    try:
+        state['peer_snapshot']=page([machine('here',True)],[])
+        js("OrreryMobileTerminal.close(true);sessionStorage.clear()")
+        client.call('Page.navigate',url=js('location.origin')+'/?cold=1#notify=Remote@laptop')
+        wait("typeof OrreryMobileTerminal!=='undefined'&&OrreryMobileTerminal.inputAvailable()&&OrreryMobileAgent.forName('SampleAgent')",timeout=15)
+        js("OrreryMobileTerminal.open('SampleAgent')")
+        wait("document.querySelector('#terminal-text')?.disabled===false")
+        js("(()=>{const e=document.querySelector('#terminal-text');e.value='Unsent words';e.dispatchEvent(new Event('input',{bubbles:true}));})()")
+        state['peer_snapshot']=page([machine('here',True),machine('laptop',False)],
+            [dict(name='Remote',isLocal=False,machine_id='m-laptop',machine_slug='laptop',qualified_name='Remote@laptop',
+                  running=True,state='run',act_state='question',retired=False,shareable=True)])
+        js("OrreryMobileAgents.refresh()")
+        wait("OrreryMobileProfile.target('Remote@laptop')?.isRemote",timeout=20)
+        time.sleep(.5)
+        assert js("OrreryMobileTerminal.current()")=='SampleAgent' and js("document.querySelector('#terminal-text').value")=='Unsent words'
+    finally:fixture.close()

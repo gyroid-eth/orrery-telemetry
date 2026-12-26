@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
 WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
-COMMANDS = {b'barge_in', b'playback', b'playback_end', b'reply', b'tts:on', b'tts:off',
+COMMANDS = {b'finish', b'barge_in', b'playback', b'playback_end', b'reply', b'tts:on', b'tts:off',
             b'tts:next', b'mark:1', b'language:auto', b'language:ja', b'language:en'}
 OPTIONAL_INSTALL_COMMANDS = {b'install', b'skip_install'}
 LANGUAGE_QUERY = re.compile(r'language=(?:auto|ja|en)')

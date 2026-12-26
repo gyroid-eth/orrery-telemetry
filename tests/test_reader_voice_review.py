@@ -135,6 +135,11 @@ def test_hidden_composer_stops_voice(transition):
     node_case(transition)
 
 
+@pytest.mark.parametrize('mode', ['record', 'record-dictation'])
+def test_reading_another_conversation_stops_voice(mode):
+    node_case(mode)
+
+
 def test_older_pages_never_supply_voice_reply():
     node_case('older')
 

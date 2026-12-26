@@ -299,6 +299,24 @@ def test_codex_rollback_and_rollout_alias_do_not_publish_a_previous_sample(tmp_p
     assert not context.codex_context(SID, str(alias), 1)
 
 
+def test_recent_count_stops_at_last_block_and_handles_a_split_line():
+    from io import BytesIO
+
+    count = _line(_count()).encode()
+    class Tracked(BytesIO):
+        def read(self, n=-1):
+            assert 0 < n <= 32768
+            return super().read(n)
+
+    stream = Tracked(b"x" * 2000000 + b"\n" + count)
+    lines = context._recent_lines(stream, len(stream.getbuffer()))
+    assert next(lines) == count.rstrip()
+    assert stream.tell() == len(stream.getbuffer())
+    for padding in (32000, 32700, 32768, 90000):
+        data = count + b"x" * padding + b"\n"
+        assert list(context._recent_lines(BytesIO(data), len(data))) == data.splitlines()[::-1]
+
+
 def test_codex_bounded_tail_and_cache_invalidation(tmp_path, monkeypatch):
     path = _rollout(tmp_path, {"type": "response_item", "payload": {"text": "x" * 2000000}}, _count())
     original = context._open_regular

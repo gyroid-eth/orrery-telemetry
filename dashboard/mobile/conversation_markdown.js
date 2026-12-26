@@ -1,4 +1,4 @@
-// Source: gyroid-eth/orrery bridge/conversation_markdown.js @ 136b32d (Apache License 2.0 with the Commons Clause License Condition v1.0).
+// Source: gyroid-eth/orrery bridge/conversation_markdown.js @ aa255bf6 (Apache License 2.0 with the Commons Clause License Condition v1.0).
 /* Small Markdown projection. HTML stays text. Document attachments go
    through the Reader's local preview service. */
 (function(root){
@@ -161,7 +161,23 @@
     const node=el('span');node.dataset.pathCandidate=path;node.textContent=label??path;
     if(label!==undefined)node.dataset.pathLabel='true';return node;
   }
-  function renderText(text,host){
+  // A path probe may unwrap a candidate or render its remaining text later.
+  // Keep each original text node identifiable for live Demo mode changes.
+  function userText(text,user){
+    let run,start=0;
+    if(!user||(root.OrreryDemo??root.OrreryDemoBootstrap)?.on)return document.createTextNode(text);
+    for(const match of text.matchAll(/[!-~]{6,}/g)){
+      if(!/[\/\\]|[a-z0-9_]{24}/i.test(match[0]))continue;
+      run??=el('span','conversation-wrap');
+      const token=el('span','conversation-token');token.textContent=match[0];
+      run.append(text.slice(start,match.index),el('wbr'),token);
+      start=match.index+match[0].length;
+    }
+    if(!run)return document.createTextNode(text);
+    run.append(text.slice(start));
+    return run;
+  }
+  function renderText(text,host,user=false){
     const start=/https?:\/\/|:\/\/|~\/|\//gi;let match,from=0,uriEnd=0;
     while((match=start.exec(text))){
       const begin=match.index;
@@ -170,10 +186,15 @@
       const url=bareUrl(text,begin)||barePath(text,begin);if(!url)continue;
       const {end,last,href,path}=url;start.lastIndex=end;
       if(!href&&!path)continue;
-      if(begin>from)host.appendChild(document.createTextNode(text.slice(from,begin)));
-      const node=path?pathNode(path):anchor(href);node.textContent=text.slice(begin,last);host.appendChild(node);from=last;
+      if(begin>from)host.appendChild(userText(text.slice(from,begin),user));
+      const node=path?pathNode(path):anchor(href);
+      if(path&&user){
+        node.dataset.userPath='';
+        node.replaceChildren(userText(path,true));
+      }else node.textContent=text.slice(begin,last);
+      host.appendChild(node);from=last;
     }
-    if(from<text.length)host.appendChild(document.createTextNode(text.slice(from)));
+    if(from<text.length)host.appendChild(userText(text.slice(from),user));
     return host;
   }
   function observePaths(host,source){
@@ -186,7 +207,7 @@
         // Written on another computer: still plain text, with this computer's copy one step away.
         const note=el('span','vault-note-text'),rest=document.createDocumentFragment();
         note.tabIndex=0;note.dataset.demoPath='';note.textContent=result.shown;
-        renderText(text.slice(result.shown.length),rest);node.replaceWith(note,rest);
+        renderText(text.slice(result.shown.length),rest,node.dataset.userPath!==undefined);node.replaceWith(note,rest);
         root.OrreryVaultNotes?.mark(note,result.note,{inline:true});return;
       }
       if(!result||typeof result.shown!=='string'||!text.startsWith(result.shown)||!result.path?.startsWith('/')||
@@ -196,10 +217,10 @@
       }
       const link=el('a');link.href='#';link.dataset.localPath=result.path;
       link.title='Open local path';
-      if(label)link.append(...node.childNodes);
+      if(label){if(node.hasAttribute('data-demo-path'))link.dataset.demoPath='';link.append(...node.childNodes);}
       else{link.dataset.demoPath='';link.textContent=result.shown;}
       const remainder=document.createDocumentFragment();
-      renderText(label?'':text.slice(result.shown.length),remainder);
+      renderText(label?'':text.slice(result.shown.length),remainder,node.dataset.userPath!==undefined);
       node.replaceWith(link,remainder);
       root.OrreryVaultNotes?.mark(link,result.path,{inline:true});
     }
@@ -480,15 +501,17 @@
     const item=ITEM.exec(line);if(item&&line.slice(item[0].length).trim()&&(/^[-+*]$/.test(item[2])||/^1[.)]$/.test(item[2])))return true;
     return isDelimiter(cells(line),next===undefined||next.length>LONG_LINE?null:cells(next));
   }
+  const copyTimers=new WeakMap();
+  // The button says Copied for a moment; the motion layer animates that text.
+  async function copyWith(button,text){
+    clearTimeout(copyTimers.get(button));
+    try{await navigator.clipboard.writeText(text);button.textContent='Copied';}
+    catch(_){button.textContent='Copy unavailable';}
+    copyTimers.set(button,setTimeout(()=>{button.textContent='Copy';},1800));
+  }
   function copyButton(text){
     const button=el('button','cockpit-control conversation-code-copy');button.type='button';button.textContent='Copy';button.setAttribute('aria-label','Copy code');
-    let timer=0;
-    button.addEventListener('click',async event=>{
-      event.stopPropagation();clearTimeout(timer);
-      try{await navigator.clipboard.writeText(text);button.textContent='Copied';}
-      catch(_){button.textContent='Copy unavailable';}
-      timer=setTimeout(()=>{button.textContent='Copy';},1800);
-    });
+    button.addEventListener('click',event=>{event.stopPropagation();copyWith(button,text);});
     button.addEventListener('keydown',event=>event.stopPropagation());return button;
   }
   function codeBlock(text,cls='markdown-code',controls=false,language='',copyText=text){
@@ -773,5 +796,5 @@
     blocks(options.obsidian?stripObsidianComments(body):body,host,0,false,options);
     return host;
   }
-  root.OrreryConversationMarkdown=Object.freeze({parse,render,renderDocument,renderText,observePaths,renderCommand,submissionText,commandRecord});
+  root.OrreryConversationMarkdown=Object.freeze({parse,render,renderDocument,renderText,observePaths,renderCommand,submissionText,commandRecord,copyWith});
 })(typeof window==='undefined'?globalThis:window);

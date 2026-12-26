@@ -92,8 +92,9 @@ _read_instance_scope = _SCOPE_API["read_scope"]
 # in the tests.  Support both import roots without coupling callers to cwd.
 try:
     from dashboard import decode_rate
+    from dashboard import model_controller
     from dashboard.network_similarity import similarity
-    from dashboard import chrome_readiness, codex_models, conversation_usage, mail_signals, provider_stalls, human_wait, harness_runtime, harness_helpers, harness_context, harness_activity, exit_after_turn, dsh_history, hermes_gateways, hermes_history, mobile_stickers, model_loading, spawn_failure, terminal_state, turn_outcome, turn_stalls
+    from dashboard import chrome_readiness, codex_models, conversation_usage, find_all, mail_signals, provider_stalls, human_wait, harness_runtime, harness_helpers, harness_context, harness_activity, exit_after_turn, dsh_history, hermes_gateways, hermes_history, mobile_stickers, model_loading, spawn_failure, terminal_state, turn_outcome, turn_stalls
     from dashboard.display_cache import (
         _DisplayBusy, _DisplayReuse, _TimedReuse, _VersionedDisplayCache, directory_identity, file_version,
     )
@@ -121,10 +122,12 @@ except ModuleNotFoundError:  # direct `python dashboard/server.py`
     import hermes_history
     import mobile_stickers
     import model_loading
+    import model_controller
     import spawn_failure
     import terminal_state
     import turn_outcome
     import conversation_usage
+    import find_all
     from display_cache import (
         _DisplayBusy, _DisplayReuse, _TimedReuse, _VersionedDisplayCache, directory_identity, file_version,
     )
@@ -915,6 +918,11 @@ def _observe_display_tmux() -> tuple[dict, bool]:
 
 
 def _display_tmux_state() -> dict:
+    if getattr(_DISPLAY_OBSERVATION_CONTEXT, "require_complete", False):
+        rows, complete = _observe_display_tmux()
+        if not complete:
+            raise _DisplayBusy()
+        return rows
     reader = getattr(_DISPLAY_OBSERVATION_CONTEXT, "tmux_reader", None)
     return (reader or tmux_state)()
 
@@ -1155,23 +1163,53 @@ def _supports_agent_process_liveness(program: str | None) -> bool:
 _NATIVE_COMMAND_CACHE = {}
 
 
-def _native_harness_pid(root, process_tree, program):
-    names, children = process_tree
-    stack, seen, unknown = [root], set(), False
+def _read_pane_commands(sessions, agents, tree):
+    """Group due dsh/Hermes checks, including processes under shell wrappers."""
+    if not tree:
+        return
     now = time.monotonic()
+    pids = {pid for name, session in sessions.items()
+            if (program := (agents.get(name) or {}).get("program")) in ("dsh", "hermes")
+            for pid in _native_candidates(session.get("pane_pid"), tree, program)
+            if now - _NATIVE_COMMAND_CACHE.get(pid, (-_PROCESS_TREE_TTL,))[0] >= _PROCESS_TREE_TTL}
+    if len(pids) < 2 or len(_NATIVE_COMMAND_CACHE.keys() | pids) > 512:
+        return
+    try:
+        result = subprocess.run(["ps", "-p", ",".join(map(str, sorted(pids))), "-ww", "-o", "pid=,args="],
+                                capture_output=True, text=True, timeout=3)
+    except (OSError, subprocess.SubprocessError):
+        return
+    if result.returncode == 0:
+        for line in result.stdout.splitlines():
+            fields = line.split(None, 1)
+            if len(fields) == 2 and fields[0].isascii() and fields[0].isdigit() and int(fields[0]) in pids:
+                _NATIVE_COMMAND_CACHE[int(fields[0])] = (now, fields[1].strip())
+
+
+def _native_candidates(root, process_tree, program):
+    names, children = process_tree
+    if type(root) is not int or root <= 0 or root not in names:
+        return
+    stack, seen = [root], set()
     while stack:
         pid = stack.pop()
         if pid in seen:
             continue
         seen.add(pid)
         stack.extend(children.get(pid, ()))
-        if not harness_runtime.possible_process(program, names.get(pid, '')):
-            continue
+        if harness_runtime.possible_process(program, names.get(pid, '')):
+            yield pid
+
+
+def _native_harness_pid(root, process_tree, program):
+    unknown = False
+    now = time.monotonic()
+    for pid in _native_candidates(root, process_tree, program):
         cached = _NATIVE_COMMAND_CACHE.get(pid)
         if not cached or now - cached[0] >= _PROCESS_TREE_TTL:
             command = None
             try:
-                result = subprocess.run(['ps', '-p', str(pid), '-o', 'args='],
+                result = subprocess.run(['ps', '-p', str(pid), '-ww', '-o', 'args='],
                                         capture_output=True, text=True, timeout=3)
                 if result.returncode == 0:
                     command = result.stdout.strip()
@@ -1631,7 +1669,7 @@ def _roster_reuse_key(reuse, history_days, scope, name=None):
     return ("agents", history_days)
 
 
-def _roster_response_body(reuse, history_days, scope, *, rotation=False, startup=None, name=None):
+def _roster_response_body(reuse, history_days, scope, *, rotation=False, startup=None, require_complete=False, name=None):
     """Keep deferred enrichment inside the display generation contract.
 
     An answer can be invalidated after capture returns but before its lazy
@@ -1642,10 +1680,19 @@ def _roster_response_body(reuse, history_days, scope, *, rotation=False, startup
 
     deadline = time.monotonic() + reuse.WAIT_LIMIT
     key = _roster_reuse_key(reuse, history_days, scope, name)
+    if require_complete:
+        key = (*key, "complete")
 
     def compute():
         if name is not None:
             return _AgentsAnswer(history_days, name=name)
+        if require_complete:
+            previous = getattr(_DISPLAY_OBSERVATION_CONTEXT, "require_complete", False)
+            _DISPLAY_OBSERVATION_CONTEXT.require_complete = True
+            try:
+                return _AgentsAnswer(history_days, scope == "live")
+            finally:
+                _DISPLAY_OBSERVATION_CONTEXT.require_complete = previous
         if rotation:
             return _AgentsAnswer(history_days, live_first=True, rotation=True)
         return _AgentsAnswer(history_days, scope == "live")
@@ -1945,7 +1992,7 @@ _CLAUDE_CANDIDATE_INVENTORIES = _VersionedDisplayCache(4)
 
 # These POSTs change nothing the roster or graph shows. A visible dashboard page
 # renews its WSL lease every 15 seconds, so it must not empty their caches.
-_DISPLAY_NEUTRAL_POSTS = frozenset({"/api/wsl-anchor/lease", "/api/jserr"})
+_DISPLAY_NEUTRAL_POSTS = frozenset({"/api/wsl-anchor/lease", "/api/jserr", "/api/find"})
 
 
 def invalidate_display_reuse() -> None:
@@ -1955,6 +2002,7 @@ def invalidate_display_reuse() -> None:
     _AGENTS_REUSE.invalidate()
     _AGENTS_ROTATION_REUSE.invalidate()
     _card_local_tmux_value.cache_clear()
+    _VERIFIED_LAUNCHES.invalidate()
     with _parent_env_lock:
         _parent_env_memo.clear()
     for module_name in ("graph_data", "dashboard.graph_data"):
@@ -3095,6 +3143,13 @@ def history_binding_row(name: str) -> dict | None:
     return {**{key: found.get(key) for key in HISTORY_BINDING_FIELDS}, **({"past_conversations": past} if past else {})}
 
 
+def _held_transcripts(name: str) -> set[str]:
+    """The records a running agent's own Reader shows: this conversation and those before a change of provider."""
+    row = history_binding_row(name) or {}
+    return {os.path.realpath(held["transcript_path"]) for held in (row, *row.get("past_conversations", ()))
+            if held.get("transcript_path")} if row.get("history_binding") == "bound" else set()
+
+
 def _efficient_file_io_flag(name: str) -> bool | None:
     """Return the child launch efficient_file_io selection, or None when absent."""
     if not _valid(name):
@@ -3368,6 +3423,9 @@ def _card_local_tmux_value(name, key, candidate, generation, refresh_bucket):
     return candidate if value == f"{key}={candidate}" else ""
 
 
+_VERIFIED_LAUNCHES = _VersionedDisplayCache(512)
+
+
 def _card_session_env(name, session, key, candidate):
     if not candidate or not _valid(name):
         return ""
@@ -3375,7 +3433,16 @@ def _card_session_env(name, session, key, candidate):
     if key in observed:
         return candidate if observed[key] == f"{key}={candidate}" else ""
     generation = (session.get("server_pid"), session.get("session_id"), session.get("created"))
-    return _card_local_tmux_value(name, key, candidate, generation, int(time.monotonic() // 10))
+    now = time.monotonic()
+    if key == "AGENTSTACK_CODEX_LAUNCH_ID" and all(generation) and session.get("pane_pid"):
+        # The candidate comes from this poll's tmux inventory. A changed marker
+        # or respawn must also miss the short cache. Only extend positive reads.
+        generation += (session["pane_pid"],)
+        return _VERIFIED_LAUNCHES.get(
+            name, lambda: (generation, candidate, int(now // 60)),
+            lambda: _card_local_tmux_value(name, key, candidate, generation, int(now // 10)) or None,
+        ) or ""
+    return _card_local_tmux_value(name, key, candidate, generation, int(now // 10))
 
 
 def _instance_pane_binding(row: dict, session: dict, mail_agent_id: int | None, *, now, claude_index=None,
@@ -4379,6 +4446,7 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
     running_bridges = _persistent_bridges_for_display(
         _running_persistent_bridges(persistent_profiles), sessions, process_tree,
     )
+    _read_pane_commands(panes, mail_agents, process_tree)
     classifications = {}
     for name, session in panes.items():
         state = _tmux_row_state(name, session, mail_agents.get(name), process_tree)
@@ -5308,7 +5376,7 @@ def mobile_mail_payload(window: str) -> tuple[int, dict]:
         return 503, {'status': 'unavailable', 'error': 'mail_unavailable'}
 
 
-def mobile_mail_content_payload(route,query):
+def mobile_mail_content_payload(route,query,*,bulk=False):
     """Finite loopback reader API. No generic SQL, body export or ACK actions."""
     if HERE not in sys.path:sys.path.insert(0,HERE)
     from mobile_projection import WINDOWS,EVENT_KEY,endpoint
@@ -5332,7 +5400,7 @@ def mobile_mail_content_payload(route,query):
         with _db() as con:
             pid=graph_data._resolve_project_id(con)
             if route=='message':value=graph_data.mobile_mail_detail(con,pid,window,query['event'][0],mode=query.get('mode',['content'])[0],shadow=shadow)
-            elif route=='cache':value=graph_data.mobile_mail_cache_page(con,pid,cursor)
+            elif route=='cache':value=graph_data.mobile_mail_cache_page(con,pid,cursor,bulk=bulk)
             else:value=graph_data.mobile_mail_page(con,pid,window,cursor,pair=pair,direction=direction,include_shadow=include_shadow)
             if _INSTANCE_SCOPE is not None:
                 value={
@@ -5883,6 +5951,7 @@ def _graph_keep(nodes: list[dict], days: float, show_all: bool,
         or any(_supports_agent_process_liveness(program) for program in programs.values())
         else None
     )
+    _read_pane_commands(sessions, {n["name"]: n for n in nodes}, process_tree)
     if show_all:
         keep = {n["name"] for n in nodes}
     else:
@@ -6012,7 +6081,7 @@ def graph_payload(days: float, show_all: bool, reader: bool = False) -> dict:
         if registration is None:
             return {}
         if program in {"claude", "claude-code"} and claude_index is None:
-            claude_index = claude_history.ReceiptIndex(SESSION_INDEX_DIR)
+            claude_index = claude_history.ReceiptIndex(SESSION_INDEX_DIR, roster=True)
         row = {"name": name, "program": program, "running": True, "created": session.get("created")}
         if _INSTANCE_SCOPE is not None:
             binding = _instance_pane_binding(row, session, registration["agent_id"],
@@ -6028,6 +6097,25 @@ def graph_payload(days: float, show_all: bool, reader: bool = False) -> dict:
             return {}
         provenance = _card_codex_provenance(row, session, registration) if program in _CODEX_PROGRAMS else {}
         return _session_context_fields(row, session, registration, provenance)
+
+    def pane_state(name, program):
+        s = sessions[name]
+        t = (s.get("title") or "").strip()
+        running = s["cmd"] in ("node", "claude") or (
+            bool(t) and _is_activity_glyph(t[:1])
+        )
+        agent_alive = True if name in running_bridges else _agent_process_alive(s.get("pane_pid"), process_tree, program)
+        if agent_alive is not None:
+            running = agent_alive
+        elif program in harness_runtime.HARNESSES:
+            running = False
+        elif program and program.startswith("codex") and not running:
+            running = True
+        return running, agent_alive
+
+    programs = {n["name"]: n.get("program") for n in nodes if n["name"] in keep and n["name"] in sessions}
+    states = {name: pane_state(name, program) for name, program in programs.items()}
+    screens, _ = _runtime_observations(sessions, {name: programs[name] for name, (active, _) in states.items() if active})
 
     def live(name: str, program: str | None = None) -> dict:
         s = sessions.get(name)
@@ -6045,16 +6133,7 @@ def graph_payload(days: float, show_all: bool, reader: bool = False) -> dict:
             return {"present": False, "running": False, "attached": False,
                     "live": "", "state": "gone", "sig": 0.0}
         t = (s.get("title") or "").strip()
-        running = s["cmd"] in ("node", "claude") or (
-            bool(t) and _is_activity_glyph(t[:1])
-        )
-        agent_alive = True if bridge_running else _agent_process_alive(s.get("pane_pid"), process_tree, program)
-        if agent_alive is not None:
-            running = agent_alive
-        elif program in harness_runtime.HARNESSES:
-            running = False
-        elif program and program.startswith("codex") and not running:
-            running = True
+        running, agent_alive = states[name]
         live_txt = ""
         if t and t not in (s.get("cmd", ""), name) and not t.startswith("/"):
             live_txt = t
@@ -6066,7 +6145,7 @@ def graph_payload(days: float, show_all: bool, reader: bool = False) -> dict:
         # graph ノードは全て ORRERY Mail 登録済。present だが claude 非稼働
         # = exit 済でセッションだけ残った husk → idle ではなく finished
         # HP(ctx 残量) + 動作状態は running のみ取得
-        rt = _roster_runtime(name, s, program, {}) if running else {}
+        rt = _roster_runtime(name, s, program, screens) if running else {}
         provider = agent_card.HARNESS_KIND.get(program)
         phase = rt.get("_reader_compaction")
         context = (
@@ -7736,7 +7815,7 @@ _CODEX_HEADER_BYTES = 256 * 1024
 
 
 def _codex_plain_meta(path):
-    with open(path, "rb") as handle:
+    with open(path, "rb", buffering=8192) as handle:
         line = handle.readline(_CODEX_HEADER_BYTES + 1)
     if len(line) > _CODEX_HEADER_BYTES:
         return None, None
@@ -10784,12 +10863,15 @@ def messages_since_payload(since_ts: int, limit: int = 80) -> dict:
                        m.thread_id, sa.name AS sender, ra.name AS recipient,
                        mr.kind
                 FROM messages m
-                JOIN projects p ON p.id = m.project_id
                 JOIN agents sa ON sa.id = m.sender_id
                 JOIN message_recipients mr ON mr.message_id = m.id
                 JOIN agents ra ON ra.id = mr.agent_id
-                WHERE p.human_key = ?
-                  AND CAST(strftime('%s', m.created_ts) AS INTEGER) > ?
+                -- Filter on the covering project/time index before fetching bodies.
+                WHERE m.id IN (
+                    SELECT x.id FROM projects p CROSS JOIN messages x ON x.project_id = p.id
+                    WHERE p.human_key = ?
+                      AND CAST(strftime('%s', x.created_ts) AS INTEGER) > ?
+                )
                 ORDER BY m.created_ts DESC, m.id DESC
                 LIMIT ?
                 """,
@@ -11536,6 +11618,8 @@ def _provider_stall_samples(human_samples=None):
     except TypeError:
         agents, _ = agentmail_state()
     tree = _process_tree_snapshot() if agents else None
+    _read_pane_commands(sessions, agents, tree)
+    pending = {}
     for name, session in sessions.items():
         agent = agents.get(name)
         program = agent.get("program") if agent else None
@@ -11555,11 +11639,20 @@ def _provider_stall_samples(human_samples=None):
                             else _resume_registration(name, {program}))
             if not registration:
                 continue
+            pending[name] = (program, native, human, registration, parent)
+        except Exception:
+            logging.warning("Provider-stop sample unavailable for %s", name)
+
+    screens, _ = _runtime_observations(sessions, {name: row[0] for name, row in pending.items()})
+    for name, (program, native, human, registration, parent) in pending.items():
+        session = sessions[name]
+        try:
             args = (name, *_runtime_cache_args(session))
+            captured_screen = {"screen": screens[name]} if name in screens else {}
             if program in harness_runtime.HARNESSES:
-                _native_context_runtime(*args, program)
+                _native_context_runtime(*args, program, **captured_screen)
             else:
-                _agent_runtime(*args)
+                _agent_runtime(*args, **captured_screen)
             with _rt_lock:
                 captured = _provider_captures.get(name)
                 observed = _human_wait_captures.get(name)
@@ -12263,16 +12356,22 @@ def _runtime_capture_suffix(program):
 
 
 def _roster_tmux_observations(sessions, classifications):
-    captures, variables = {}, {}
+    variables = {name: ("PARENT_AGENT",) for name, (program, _, _, _) in classifications.items()
+                 if agent_card.HARNESS_KIND.get(program) and _valid(name)
+                 and sessions[name].get("server_pid") and sessions[name].get("pane_pid")
+                 and agent_card.parent_name(sessions[name].get("parent_agent"), name)}
+    running = {name: program for name, (program, _, active, _) in classifications.items() if active}
+    return _runtime_observations(sessions, running, variables)
+
+
+def _runtime_observations(sessions, running, variables=None):
+    """Batch only due pane reads. Missing targets keep the individual read path."""
+    captures = {}
     now = time.monotonic()
     with _rt_lock:
-        for name, (program, _, running, _) in classifications.items():
+        for name, program in running.items():
             session = sessions[name]
             if not _valid(name) or not (session.get("server_pid") and session.get("pane_pid")):
-                continue
-            if agent_card.HARNESS_KIND.get(program) and agent_card.parent_name(session.get("parent_agent"), name):
-                variables[name] = ("PARENT_AGENT",)
-            if not running:
                 continue
             generation = _runtime_generation(*_runtime_cache_args(session))
             cache = _rt_cache
@@ -12285,7 +12384,7 @@ def _roster_tmux_observations(sessions, classifications):
         try:
             batch = getattr(_legacy_tmux_consumer(), "dashboard_observations", None)
             if batch is not None:
-                return batch(sessions, captures, variables)
+                return batch(sessions, captures, variables or {})
         except (OSError, RuntimeError, subprocess.SubprocessError):
             # Missing or unproven batch observations use normal target admission.
             pass
@@ -14298,24 +14397,134 @@ def _standard_catalog_module():
 _model_loads = None
 
 
-def model_load_payload(name=None):
+def _model_launch(name):
+    state = _card_private_mapping(Path(RUNTIME_DIR) / "child-agents" / f"{name}.json") if _valid(name) else {}
+    launch = _card_private_mapping(Path(state.get("harness_state_dir") or os.devnull) / "input.json",
+                                   limit=4 * 1024 * 1024)
+    return {field: launch.get(field) for field in ("url_key", "model")}
+
+
+def _model_summary(data):
+    """Allow only bounded receipt fields through a full peer's roster."""
+    if data.get("model_inventory") is not True:
+        return {}
+    results = data.get("model_results")
+    return {"model_inventory": True, "model_results": [
+        {key: row[key] for key in ("ticket", "phase", "message")}
+        for row in (results[-16:] if isinstance(results, list) else ())
+        if isinstance(row, dict) and row.get("phase") in ("done", "error")
+        and isinstance(row.get("ticket"), str) and re.fullmatch("[0-9a-f]{32}", row["ticket"])
+        and isinstance(row.get("message"), str) and len(row["message"]) <= 160
+    ]}
+
+
+def _model_users():
+    users = defaultdict(list)
+    roster = json.loads(_roster_response_body(_AGENTS_REUSE, HISTORY_DAYS_DEFAULT, "live", require_complete=True))
+    for agent in roster["agents"]:
+        if agent.get("running") is False:
+            continue
+        launch = _model_launch(agent["name"])
+        key = launch.get("url_key") or None
+        current = {agent.get("model_raw"), agent.get("model")} - {None, ""}
+        if key and launch.get("model"):
+            current.add(launch["model"])
+        state = {"work": "working", "wait": "waiting"}.get(agent.get("act_state"), "unknown")
+        if agent.get("running") is None or agent.get("switching"):
+            state = "unknown"
+        # A known route constrains both ids and aliases. Without one, keep every
+        # plausible match. A missing model on a known route covers the whole route.
+        for model in current or {launch.get("model") or None}:
+            users[key, model].append(dict(name=agent["name"], state=state))
+    return users
+
+
+
+def _keyless_model_servers():
+    native = _standard_catalog_module().thin_launcher().native_server_models
+    manifest = os.environ.get("AGENTSTACK_MANAGED_SPAWN_CONFIG")
+    try:
+        document = json.loads(Path(manifest).read_text()) if manifest else {}
+        return document, native, model_loading.keyless_servers(document, native)
+    except (OSError, ValueError, AttributeError):
+        return {}, native, {}
+
+
+def _has_model_inventory():
+    # Native Windows cannot import the POSIX launcher used by both backends.
+    if sys.platform == "win32":
+        return False
+    if model_controller.enabled():
+        return True
+    _, _, servers = _keyless_model_servers()
+    return bool(servers)
+
+
+def _builtin_model_request(request):
+    document, native, servers = _keyless_model_servers()
+    if not servers:
+        return [] if request.get("operation") == "status" else {"ok": False}
+    labels = {p: s.get("label") for p, s in document.get("backends", {}).items()
+              if isinstance(s, dict) and isinstance(s.get("label"), str)}
+    return model_loading.builtin_controller(servers, native, labels)(request)
+
+
+model_controller._fallback = _builtin_model_request
+
+
+def model_load_payload(name=None, *, check=False):
     """Loading state of one Local agent's model, or of every keyless Local server."""
     global _model_loads
-    native = _standard_catalog_module().thin_launcher().native_server_models
+    if sys.platform == "win32":
+        return {"loads": []} if name is None else {"supported": False, "load": None}
+    document, native, servers = _keyless_model_servers()
     path = os.path.join(RUNTIME_DIR, "model-load-seconds.json")
     with _rt_lock:
         if _model_loads is None:
             _model_loads = model_loading.Loads(native, lambda: _card_private_mapping(Path(path)),
                                                lambda seconds: _write_private_json(path, seconds))
-    manifest = os.environ.get("AGENTSTACK_MANAGED_SPAWN_CONFIG")
-    try:
-        servers = model_loading.keyless_servers(json.loads(Path(manifest).read_text()), native) if manifest else {}
-    except (OSError, ValueError, AttributeError):
-        servers = {}
     if name is None:
-        return {"loads": _model_loads.listing(servers)}
-    state = _card_private_mapping(Path(RUNTIME_DIR) / "child-agents" / f"{name}.json") if _valid(name) else {}
-    launch = _card_private_mapping(Path(state.get("harness_state_dir") or os.devnull) / "input.json")
+        result = {}
+        command_on = model_controller.enabled()
+        if not command_on and not servers:
+            return {"loads": []}
+        try:
+            # Read servers BEFORE agent activity so newly-started work is never missed.
+            entries = model_controller.read()
+            if not command_on and not entries:
+                return {"loads": [], "job": model_controller.job_status()}
+            try:
+                users = _model_users()
+                if users.get((None, None)):
+                    result["users_unknown"] = True
+            except (OSError, ValueError, KeyError, TypeError, _DisplayBusy):
+                users = {}
+                result["users_unknown"] = True
+            # Only compare registered URLs. Never request a stored credential.
+            registered = {(provider, i): url for provider, spec in document.get("backends", {}).items()
+                          if native.dynamic(spec) for i, url in enumerate(native.urls(spec))}
+            result["inventory"] = model_controller.inventory(registered, native, users,
+                unknown=result.get("users_unknown", False), check=check)
+            result["job"] = model_controller.job_status(() if check else result["inventory"])
+        except (ValueError, KeyError, AttributeError, TypeError):
+            return {"loads": [], "failed": True, "job": model_controller.job_status()}
+        if command_on:
+            result["loads"] = [dict(provider=s["provider"], url_index=m["url_index"], id=m["id"],
+                                    elapsed=m["elapsed"], phase="loading")
+                               for s in result["inventory"] for m in s["models"] if m["phase"] == "loading"]
+        else:
+            answered = {(e["provider"], e["url_index"]): servers[e["provider"], e["url_index"]]
+                        for e in entries if not e.get("unavailable") and (e["provider"], e["url_index"]) in servers}
+            result["loads"] = [] if check else _model_loads.listing(answered)
+            by_load = {(row["provider"], row["url_index"], row["id"]): row for row in result["loads"]}
+            for host in result["inventory"]:
+                for model in host["models"]:
+                    if (hit := by_load.get((host["provider"], model["url_index"], model["id"]))):
+                        model["elapsed"] = hit.get("elapsed")
+                        if hit.get("estimate") is not None:
+                            model["estimate"] = hit["estimate"]
+        return result
+    launch = _model_launch(name)
     key, model = launch.get("url_key"), launch.get("model")
     url = next((url for url in servers.values() if native.url_key(url) == key), None)
     if url is None or not isinstance(model, str):
@@ -14827,6 +15036,7 @@ def spawn_names_payload(*, models_only=False) -> dict:
         os.environ.get("AGENTSTACK_MANAGED_SPAWN_CONFIG"), mode="legacy")
     return {
         **({} if models_only else _spawn_picker_fields(bool(local_catalog))),
+        **({"model_inventory": True} if _has_model_inventory() else {}),
         "api": API_GENERATION,
         "models": list(claude_models),
         "default_model": claude_default,
@@ -17938,9 +18148,10 @@ def _peer_relay_content_type_allowed(relay_path: str, content_type: str) -> bool
 
 
 _PEER_LABEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
-_PEER_MACHINE_RESOURCE_PATHS = {machine_resources.GET_PATH, machine_resources.CLOSE_PATH}
+_PEER_MACHINE_RESOURCE_PATHS = {machine_resources.GET_PATH, machine_resources.CLOSE_PATH, "/api/model-inventory", "/api/model-control"}
 _PEER_RELAY_ALLOWED_GET_PATHS = frozenset({
     machine_resources.GET_PATH,
+    "/api/model-inventory",
     "/api/edge-messages",
     "/view/history",
     "/view/mail",
@@ -17961,8 +18172,12 @@ _PEER_RELAY_ALLOWED_GET_PATHS = frozenset({
 })
 _PEER_RELAY_ALLOWED_POST_PATHS = frozenset({
     machine_resources.CLOSE_PATH,
+    "/api/model-control",
     "/api/agent-role",
     "/view/conversation/document",
+    "/view/conversation/image-region",
+    "/view/conversation/find",
+    "/view/find",
     "/view/conversation/path",
     "/view/terminal/targets",
     "/view/terminal/preview",
@@ -18193,7 +18408,7 @@ def _validate_peer_relay_target(method: str, raw_target: str) -> tuple[str, str]
     if "%" in path:
         return None
     if method_upper in {"GET", "HEAD"}:
-        if path == machine_resources.GET_PATH and (sep or method_upper != "GET"):
+        if path in (machine_resources.GET_PATH, "/api/model-inventory") and (sep or method_upper != "GET"):
             return None
         if path not in _PEER_RELAY_ALLOWED_GET_PATHS:
             return None
@@ -18306,7 +18521,9 @@ def _load_peer_snapshot_config() -> dict | None:
             fp = raw_sha.strip().lower()
             if len(fp) != 64 or any(c not in "0123456789abcdef" for c in fp):
                 continue
-        peers[label] = {"label": label, "base_url": base_url, "ca_cert_path": str(ca_path), "cert_sha256": fp}
+        peers[label] = {"label": label, "base_url": base_url, "ca_cert_path": str(ca_path), "cert_sha256": fp,
+                        # The Mail side writes it: no setting is full access, an unclear one is Mail only.
+                        "mail_only": entry.get("access", "full") != "full"}
     created_at = _parse_peer_created_at(data.get("created_at"))
     if created_at is None:
         try:
@@ -18995,6 +19212,7 @@ def _build_positive_cached_roster(peer: dict, cached: dict) -> dict:
         "local_edges": list(cached.get("local_edges") or []),
         "raw_style": cached_raw_style,
         "machine_style": cached_style,
+        **_model_summary(cached),
         "machine_created_at": cached.get("machine_created_at"),
         "stickers": dict(cached["stickers"]) if isinstance(cached.get("stickers"), dict) else None,
         "mail_instance_id": cached.get("mail_instance_id"),
@@ -19228,6 +19446,7 @@ def _fetch_peer_roster(
         raw_agents = resp.get("agents") if isinstance(resp, dict) else None
         if not isinstance(raw_agents, list):
             raise ValueError("invalid peer roster payload")
+        models = {} if peer.get("mail_only") else _model_summary(resp)
         stats = resp.get("stickers")
         if not isinstance(stats, dict) or not all(type(stats.get(k)) is int and 0 <= stats[k] < 2**53
                                                   for k in ("revision", "count")):
@@ -19343,7 +19562,7 @@ def _fetch_peer_roster(
                 "local_edges": list(validated_local_edges),
                 "raw_style": dict(raw_style) if raw_style is not None else None,
                 "machine_style": dict(effective_style),
-                "machine_created_at": advertised_created_at, "stickers": stats,
+                "machine_created_at": advertised_created_at, "stickers": stats, **models,
             }
             _prune_peer_cache(_PEER_SNAPSHOT_CACHE)
             _prune_peer_cache(_PEER_LAST_LIVE_ROSTER)
@@ -19362,7 +19581,7 @@ def _fetch_peer_roster(
             "local_edges": list(validated_local_edges),
             "raw_style": dict(raw_style) if raw_style is not None else None,
             "machine_style": dict(effective_style),
-            "machine_created_at": advertised_created_at, "stickers": stats,
+            "machine_created_at": advertised_created_at, "stickers": stats, **models,
         }
         return result_to_publish
     except _PeerDeadlineUnstarted:
@@ -19468,14 +19687,9 @@ def _resolve_local_peer_style_state(cfg: dict) -> tuple[dict, dict]:
     return resolved, auto_style
 
 
-def _peer_snapshot_payload() -> dict:
-    cfg = _load_peer_snapshot_config()
-    if cfg is None:
-        return {"configured": False, "version": 1, "synthetic": False, "machines": [], "agents": [], "messages": []}
-
-    now = int(time.time())
+def _fetch_peer_rosters(cfg: dict) -> dict[str, dict]:
+    """Every configured peer's roster at once, within one overall deadline."""
     overall_deadline = time.monotonic() + _PEER_SNAPSHOT_OVERALL_TIMEOUT
-    self_label = cfg["self_label"]
     peers = cfg["peers"]
     peer_labels = sorted(peers.keys())
     results: dict[str, dict] = {}
@@ -19508,6 +19722,50 @@ def _peer_snapshot_payload() -> dict:
                 results[lbl] = _deadline_fallback_roster(cfg, peers[lbl])
         finally:
             pool.shutdown(wait=False, cancel_futures=True)
+    return results
+
+
+def _peer_waiting_payload() -> dict:
+    """Who waits for a person on the other computers, for the phone's notifications.
+
+    A computer that does not answer is listed as not fresh, with nothing about its
+    agents: nobody may take that for "no longer waiting". A Mail only peer never
+    says what its agents do, so it has no rows here.
+    """
+    cfg = _load_peer_snapshot_config()
+    machines = []
+    results = _fetch_peer_rosters(cfg) if cfg is not None else {}
+    identities = Counter(_snapshot_instance_id(r.get("mail_instance_id")) for r in results.values())
+    identities[_snapshot_instance_id(_roster_scope().get("mail_instance_id"))] += 1
+    for label, res in results.items():
+        fresh = res["state"] == "connected" and res["auth"] == "verified" and not res["directory_stale"]
+        machine = {"slug": label.lower(), "fresh": fresh, "agents": []}
+        if fresh:
+            instance_id = _snapshot_instance_id(res.get("mail_instance_id"))
+            machine["mail_instance_id"] = instance_id if identities[instance_id] == 1 else None
+            machine["stickers"] = res.get("stickers")
+            if not cfg["peers"][label].get("mail_only") and res.get("model_inventory"):
+                machine["model_results"] = _model_summary(res).get("model_results", [])
+            machine["agents"] = [
+                {"name": row.get("name"), "id": row.get("id"), "created": row.get("created"), "act_state": row["act_state"]}
+                for row in res["agents"]
+                if isinstance(row, dict) and row.get("running") is True and not row.get("retired")
+                and row.get("act_state") in ("work", "wait", "ask", "question", "unknown")
+            ]
+        machines.append(machine)
+    return {"version": 1, "machines": machines}
+
+
+def _peer_snapshot_payload() -> dict:
+    cfg = _load_peer_snapshot_config()
+    if cfg is None:
+        return {"configured": False, "version": 1, "synthetic": False, "machines": [], "agents": [], "messages": []}
+
+    now = int(time.time())
+    self_label = cfg["self_label"]
+    peers = cfg["peers"]
+    peer_labels = sorted(peers.keys())
+    results = _fetch_peer_rosters(cfg)
 
     created_at_by_label: dict[str, int | None] = {self_label: cfg.get("created_at")}
     for lbl in peer_labels:
@@ -19624,6 +19882,8 @@ def _peer_snapshot_payload() -> dict:
         }
         if peer_color_overrides.get(lbl):
             peer_machine["color_override"] = True
+        if not stale and state == "connected" and auth == "verified" and not peers[lbl].get("mail_only"):
+            peer_machine.update(_model_summary(res))
         if res.get("stickers"):
             peer_machine["stickers"] = res["stickers"]
         machines.append(peer_machine)
@@ -20024,6 +20284,10 @@ class Handler(BaseHTTPRequestHandler):
         if peer is None:
             self._send(404, b'{"ok":false,"error":"unknown_peer"}', "application/json; charset=utf-8")
             return
+        if peer.get("mail_only") and relay_path in {"/view/find", "/view/conversation/find", "/api/model-control", "/api/model-inventory"}:
+            self.close_connection = True  # What the person looks for stays here too.
+            self._send(403, b'{"ok":false,"error":"mail_only"}', "application/json; charset=utf-8")
+            return
 
         body_bytes: bytes | None = None
         if method == "POST":
@@ -20055,7 +20319,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(400, b'{"ok":false,"error":"invalid_content_length"}', "application/json; charset=utf-8")
                 return
             content_length = int(lengths[0])
-            max_body = 512 if relay_path == machine_resources.CLOSE_PATH else _PEER_RELAY_MAX_POST_BYTES
+            max_body = 512 if relay_path in (machine_resources.CLOSE_PATH, "/api/model-control") else _PEER_RELAY_MAX_POST_BYTES
             if content_length > max_body:
                 self._send(413, b'{"ok":false,"error":"payload_too_large"}', "application/json; charset=utf-8")
                 return
@@ -20320,6 +20584,12 @@ class Handler(BaseHTTPRequestHandler):
             self._send(403, b'{"error":"cross_origin_spawn_names_request"}',
                        "application/json; charset=utf-8")
             return
+        if path == "/api/model-inventory":
+            if not _is_loopback_client(self.client_address[0]) or not _same_origin_request(self) or not _has_model_inventory():
+                self._send(404, b'{}', "application/json")
+                return
+            self._send(200, json.dumps(model_load_payload()).encode(), "application/json")
+            return
         if path == "/api/model-load":
             if not _same_origin_request(self):
                 self._send(403, b'{"error":"cross_origin_request"}', "application/json; charset=utf-8")
@@ -20342,6 +20612,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(404, b'{"ok":false,"error":"machine_resources_unsupported"}', "application/json; charset=utf-8")
             else:
                 payload = _MACHINE_RESOURCES.snapshot()
+                if _has_model_inventory():
+                    payload = {**payload, "model_inventory": True}
                 commits = {"telemetry": INSTALLED_COMMIT, "cockpit": running_commits.cockpit(RUNTIME_DIR)}
                 commits = {name: commit for name, commit in commits.items() if commit}
                 if commits:
@@ -20424,8 +20696,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(403,b'{"error":"loopback_only"}','application/json; charset=utf-8');return
             route={'/api/mobile-message':'message','/api/mobile-mail-page':'page','/api/mobile-cache-page':'cache'}[path]
             query=parse_qs(urlparse(self.path).query,keep_blank_values=True)
-            status,payload=mobile_mail_content_payload(route,query)
-            self._send(status,json.dumps(payload).encode(),'application/json; charset=utf-8')
+            bulk=route=='cache' and self.headers.get_all('X-Orrery-Mail-Batch')==['512']
+            status,payload=mobile_mail_content_payload(route,query,bulk=bulk)
+            self._send(status,json.dumps(payload,separators=(',',':')).encode(),'application/json; charset=utf-8')
         elif path == "/api/mobile-mail":
             import ipaddress
             if not ipaddress.ip_address(self.client_address[0]).is_loopback:
@@ -20507,6 +20780,10 @@ class Handler(BaseHTTPRequestHandler):
                     reuse, history_days, scope, rotation=rotation, startup=_turn_stall_startup, name=name),
             )
             if body is not None:
+                if name is None and _is_loopback_client(self.client_address[0]) and _has_model_inventory():
+                    # _AgentsAnswer caches a non-empty JSON object. Only serialize the small live suffix.
+                    results = json.dumps(model_controller.receipts(), separators=(",", ":")).encode()
+                    body = b''.join((memoryview(body)[:-1], b',"model_inventory":true,"model_results":', results, b'}'))
                 if DB_PATH and "X-Orrery-Stickers" in self.headers:
                     try:
                         from dashboard import mobile_stickers
@@ -20522,6 +20799,9 @@ class Handler(BaseHTTPRequestHandler):
                 json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"),
                 "application/json; charset=utf-8",
             )
+        elif path == "/api/peer-waiting":
+            self._send(200, json.dumps(_peer_waiting_payload(), separators=(",", ":")).encode("utf-8"),
+                       "application/json; charset=utf-8")
         elif path == "/api/peer-style":
             self._handle_peer_style("GET")
         elif self.path.startswith(_PEER_RELAY_PREFIX):
@@ -20533,7 +20813,7 @@ class Handler(BaseHTTPRequestHandler):
             if not _valid(name):
                 self._send(404, b'{"ok":false,"error":"agent_unavailable"}', "application/json; charset=utf-8")
                 return
-            row = history_binding_row(name)
+            row = find_all.binding(name) if name.startswith("record-") else history_binding_row(name)
             if row is None:
                 self._send(404, b'{"ok":false,"error":"agent_unavailable"}', "application/json; charset=utf-8")
             else:
@@ -20814,6 +21094,11 @@ class Handler(BaseHTTPRequestHandler):
             mobile_stickers.internal(self, DB_PATH, _db, _deliver_sticker)
             return
         close_browser = path == machine_resources.CLOSE_PATH
+        control_model = path == "/api/model-control"
+        if control_model and (not _is_loopback_client(self.client_address[0]) or self.path != path):
+            self.close_connection = True
+            self._send(403, b'{"error":"loopback_required"}', "application/json")
+            return
         if close_browser and not machine_resources.SUPPORTED:
             self._send(404, b'{"ok":false,"error":"machine_resources_unsupported"}', "application/json; charset=utf-8")
             return
@@ -20833,10 +21118,10 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/peer-style":
             self._handle_peer_style("POST")
             return
-        if not close_browser and path != "/api/browser-prefs" and path not in (
+        if not (close_browser or control_model) and path != "/api/browser-prefs" and path not in (
                         "/api/jump", "/api/kill", "/api/exit",
                         "/api/annotate", "/api/agent-role", "/api/spawn", "/api/switch", "/api/peer-spawn", "/api/reactivate",
-                        "/api/jserr", "/api/wsl-anchor/lease", "/api/connection-efforts"):
+                        "/api/jserr", "/api/wsl-anchor/lease", "/api/connection-efforts", "/api/find"):
             self._send(404, b"not found", "text/plain")
             return
 
@@ -20866,7 +21151,7 @@ class Handler(BaseHTTPRequestHandler):
                 )
                 return
         try:
-            if close_browser or path in {"/api/agent-role", "/api/peer-spawn"}:
+            if control_model or close_browser or path in {"/api/agent-role", "/api/peer-spawn"}:
                 limit = 1024 * 1024 if path == "/api/peer-spawn" else 131072
                 lengths=self.headers.get_all('Content-Length',[])
                 if (len(lengths)!=1 or not lengths[0].isascii() or not lengths[0].isdigit()
@@ -20901,6 +21186,18 @@ class Handler(BaseHTTPRequestHandler):
                             "error": "JSON body must be an object"}).encode(),
                 "application/json; charset=utf-8",
             )
+            return
+        if control_model:
+            if sys.platform == "win32":
+                self._send(404, b'{"ok":false,"error":"model_control_unsupported"}', "application/json")
+                return
+            code, result = model_controller.submit(body.get("token"), model_load_payload)
+            self._send(code, json.dumps(result).encode(), "application/json")
+            return
+        if path == "/api/find":
+            status, result = (find_all.search(body, _held_transcripts, lambda: find_all.hung_up(self.connection))
+                              if _is_loopback_client(self.client_address[0]) else (403, {"ok": False, "error": "request_denied"}))
+            self._send(status, json.dumps(result, ensure_ascii=False).encode(), "application/json; charset=utf-8")
             return
         if path == "/api/peer-spawn":
             if not _is_loopback_client(self.client_address[0]) or origin or fetch_site:

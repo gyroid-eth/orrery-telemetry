@@ -48,6 +48,10 @@
     const key=JSON.stringify(state);
     if(key===last){html.dataset.demoSync='ready';document.querySelector('.mobile-demo-status')?.remove();return;}
     html.dataset.demoSync='pending';
+    // A paired desktop may still serve the older per-text-node masker.
+    if(state.on&&!window.OrreryDemo?.on){
+      for(const run of document.querySelectorAll('.conversation-wrap'))run.replaceWith(run.textContent);
+    }
     if(state.on&&!loaded){
       window.OrreryDemoBootstrap=state;
       if(!window.OrreryDemoMask)await script('/demo-mask.js');

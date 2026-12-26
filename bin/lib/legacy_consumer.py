@@ -113,7 +113,9 @@ class LegacyConsumer:
         if not targets:
             return {}, {}
         snapshot = self.tmux['module_api']('process_observation')['process_snapshot']
-        births = snapshot(deadline=deadline) or {}
+        births = snapshot(deadline=deadline)
+        if not births:
+            return {}, {}
         commands = {name: ('capture-pane', '-p', '-t', row['pane_id'], *captures[name])
                     for name, row in targets.items() if name in captures and row['pid'] in births}
         parent_commands = {name: ('show-environment', '-t', row['session_id'], 'PARENT_AGENT')
@@ -125,7 +127,9 @@ class LegacyConsumer:
                            parent_commands, deadline, parent_environment=True).items()}
 
         after = observe_panes()
-        current = snapshot(deadline=deadline) or {}
+        current = snapshot(deadline=deadline)
+        if not current:
+            return {}, {}
         for name, row in targets.items():
             pid = row['pid']
             if (before[name] == after.get(name)

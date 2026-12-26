@@ -285,6 +285,7 @@
   }
 
   function show(view, message = '') {
+    if (view !== 'editor') stopTaskVoice();
     editor.hidden = view !== 'editor';
     review.hidden = view !== 'review';
     result.hidden = view !== 'result';
@@ -740,6 +741,7 @@
   function dismissResult() {
     saveReceipt('');
     task.value = '';
+    voiceWarning.hidden = true;
     role.value = '';
     sheet.close();
   }
@@ -766,8 +768,8 @@
         dismissResult();
         window.OrreryMobileTerminal.open(qualified, window.OrreryMobileIdentity?.forName(qualified), tab);
       };
-      resultButton(remote ? 'Open conversation' : 'Open Reading View', () => open('conversation'));
-      if (remote) resultButton('Open terminal', () => open('terminal'));
+      resultButton('Open conversation', () => open('conversation'));
+      resultButton('Open terminal', () => open('terminal'));
       resultButton('Done', dismissResult);
     } else if (state === 'failed') {
       saveReceipt('');
@@ -1142,6 +1144,7 @@
 
   function reviewSelection(event) {
     event.preventDefault();
+    if (mic.getAttribute('aria-pressed') === 'true') return finishTaskVoice();
     if (reviewButton.disabled || folderOpen()) return;
     const route = chosenRoute();
     const selectedDirectory = chosenFolder();
@@ -1212,6 +1215,7 @@
 
   entry.onclick = () => {
     if (!enabled()) return;
+    if (!task.value) voiceWarning.hidden = true;
     if (picking) finishPicking();
     sheet.showModal();
     resizeLaunch();
@@ -1231,6 +1235,7 @@
     if (event.key === 'Escape') dismissFolderPicker(event);
   });
   sheet.addEventListener('close', () => {
+    if (!sheet.open) stopTaskVoice();
     if (sheet.open || picking) return; // A queued close can arrive after another catalog has opened.
     closeFolderPicker();
     if (computerMenu.matches(':popover-open')) computerMenu.hidePopover();
@@ -1433,6 +1438,50 @@
   folderRetry.onclick = () => folderRetryAction?.();
   effort.onchange = () => {syncEffort();canReview();};
   task.oninput = canReview;
+  const mic = $('spawn-mic');
+  const voiceWarning = $('spawn-voice-warning');
+  task.addEventListener('beforeinput', () => {voiceWarning.hidden = true;});
+  const taskOpen = () => sheet.open && !editor.hidden && !document.hidden;
+  function stopTaskVoice() {
+    if (mic.getAttribute('aria-pressed') === 'true') window.OrreryMobileTerminal.stopCommentDictation();
+  }
+  function voiceNotice(message) {
+    voiceWarning.textContent = message;
+    voiceWarning.hidden = false;
+  }
+  function writeTask(text) {
+    const at = task.selectionStart;
+    const part = text.slice(0, task.maxLength - task.value.length).replace(/[\uD800-\uDBFF]$/, '');
+    task.setRangeText(part, at, at, 'end');
+    task.dispatchEvent(new Event('input', {bubbles:true}));
+    if (part !== text) voiceNotice('Task limit reached. Some words did not fit.');
+    return true;
+  }
+  function finishTaskVoice() {
+    mic.setAttribute('aria-busy', 'true');
+    mic.title = mic.ariaLabel = 'Transcribing…';
+    window.OrreryMobileTerminal.finishTaskDictation();
+  }
+  mic.onclick = () => {
+    if (mic.getAttribute('aria-pressed') === 'true') return finishTaskVoice();
+    if (window.readerVoiceBusy?.() || [...document.querySelectorAll('.workspace-reader-frame')].some(frame => frame.contentWindow?.readerVoiceBusy?.())) {
+      return voiceNotice('End the call or dictation first.');
+    }
+    mic.setAttribute('aria-pressed', 'true');
+    let complete = false;
+    const status = state => {
+      if (state === 'Starting') {voiceWarning.hidden = true;canReview();}
+      if (state === 'Finished') complete = true;
+    };
+    const end = reason => {
+      mic.setAttribute('aria-pressed', 'false');
+      mic.removeAttribute('aria-busy');
+      mic.title = mic.ariaLabel = 'Dictate task';
+      if (!complete && voiceWarning.hidden) voiceNotice(reason || 'Dictation interrupted. Check the last words.');
+    };
+    const started = window.OrreryMobileTerminal?.startCommentDictation(writeTask, end, status, taskOpen);
+    if (!started && mic.getAttribute('aria-pressed') === 'true') end('Voice input unavailable.');
+  };
   editor.onsubmit = reviewSelection;
   $('spawn-edit').onclick = () => {show('editor');reviewButton.focus({preventScroll:true});};
   $('spawn-confirm').onclick = launch;

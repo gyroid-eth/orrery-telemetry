@@ -4046,11 +4046,24 @@ function netRenderNode(name,g){
     avatar:n=>avatarKeyOf(n)||String(n||'').split('@')[0]||null
   });
 }
+// Physics can move a node under a stationary pointer and trigger mouseenter.
+let netMouseX,netMouseY,waitingNetNode;
+document.addEventListener('mousemove',ev=>{
+  if(ev.clientX===netMouseX&&ev.clientY===netMouseY)return;
+  netMouseX=ev.clientX;netMouseY=ev.clientY;
+  const node=waitingNetNode;waitingNetNode=null;
+  if(!drag&&node?.group.contains(ev.target)){focusNode(node.name);tipShow(node.name,ev);}
+},true);
+document.addEventListener('mouseleave',()=>{netMouseX=netMouseY=waitingNetNode=undefined;});
 function netNodeEvents(){
   return {
-    mouseenter:(ev,name)=>{if(!drag){focusNode(name);tipShow(name,ev);}},
+    mouseenter:(ev,name)=>{
+      if(drag)return;
+      if(ev.clientX===netMouseX&&ev.clientY===netMouseY)waitingNetNode={group:ev.currentTarget,name};
+      else{focusNode(name);tipShow(name,ev);}
+    },
     mousemove:ev=>{if(!drag)tipMove(ev);},
-    mouseleave:()=>{if(!drag){clearFocus();tipHide();}},
+    mouseleave:()=>{waitingNetNode=null;if(!drag){clearFocus();tipHide();}},
     pointerdown:(ev,name)=>onDown(ev,name)
   };
 }

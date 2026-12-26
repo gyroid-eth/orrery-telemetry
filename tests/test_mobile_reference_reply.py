@@ -377,7 +377,7 @@ def test_selection_survives_poll_and_prevents_tab_swipe(phone):
     client.call('Input.dispatchTouchEvent',type='touchStart',touchPoints=[dict(x=300,y=450,id=1)])
     client.call('Input.dispatchTouchEvent',type='touchMove',touchPoints=[dict(x=90,y=450,id=1)])
     client.call('Input.dispatchTouchEvent',type='touchEnd',touchPoints=[])
-    assert js("document.querySelector('.reader-bar [aria-label=Conversation]').getAttribute('aria-pressed')")=='true'
+    assert js("document.querySelector('.reader-bar [data-tab=conversation]').getAttribute('aria-pressed')")=='true'
 
 
 def test_scrolled_selection_stays_with_its_message(phone):

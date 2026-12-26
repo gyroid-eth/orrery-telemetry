@@ -62,6 +62,23 @@ def test_preview_still_requires_other_to_be_last(monkeypatch):
     assert preview_question(monkeypatch, question) == question
 
 
+def test_choice_preserves_unsent_message(phone):
+    client, js, wait, state = phone
+    wait("document.querySelector('#terminal-text')?.disabled===false")
+    js("document.querySelector('#terminal-text').focus()")
+    client.call('Input.insertText', text='For later')
+    state['question'] = mixed_question()
+    js("document.activeElement.blur()")
+    wait("!!document.querySelector('.reader-question-choice')", timeout=10)
+    js("document.querySelector('.reader-question-choice').click()")
+    wait("!!document.querySelector('.terminal-confirm')")
+    assert state['draft'] == 'Option A'
+    state['question'] = None
+    js("document.querySelector('.terminal-confirm').click()")
+    wait("!!document.querySelector('.reader-receipt.accepted')")
+    assert js("document.querySelector('#terminal-text').value") == 'For later'
+
+
 def test_terminal_choice_is_disabled_and_a_normal_choice_can_be_sent(phone):
     client, js, wait, state = phone
     question = state['question'] = mixed_question()
@@ -168,6 +185,7 @@ def test_only_a_claude_question_accepts_line_breaks_and_voice_stays_off(preview,
     script = f"const preview={json.dumps(preview)};{rules}" + """
       const previewOK=true,failures=0,target={choice:'a'},choice=target,conversation=()=>({voiceRecord:()=>['record']});
       const field={value:'',oninput(){}},q=()=>field,voiceTarget=()=>'recipient';
+      let commentDictation=null;
       """ + cut('const voiceReady=', ';\n') + cut('function dictate(', '\n}') + """
       const ready=voiceReady(),written=dictate('Yes');
       console.log(JSON.stringify([!validText('one\\ntwo'),answeringInTerminal(),validText('one'),ready,written,field.value]))"""

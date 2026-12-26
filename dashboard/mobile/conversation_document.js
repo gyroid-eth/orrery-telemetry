@@ -1,4 +1,4 @@
-// Source: gyroid-eth/orrery bridge/conversation_document.js @ blob ef45204268b738d38ef30e1fc82ff750927cf0e6 (Apache License 2.0 with the Commons Clause License Condition v1.0)
+// Source: gyroid-eth/orrery bridge/conversation_document.js @ blob ef45204268b738d38ef30e1fc82ff750927cf0e6 + mobile comment controls (Apache License 2.0 with the Commons Clause License Condition v1.0)
 /* Document presentation shared by the cockpit and Phone Reader. */
 (function(root){
   'use strict';
@@ -144,13 +144,19 @@
     return root.OrreryDocumentQuote.formatQuote(quote,reply);
   }
 
-  function quoteSelection({doc,view,host,path,canReply,reply,signal}){
+  function quoteSelection({doc,view,host,path,canReply,reply,onComment,signal}){
     const button=create('button','oc-btn oc-btn--primary oc-btn--s oc-btn--auto oc-btn--text document-quote-button');
     button.type='button';button.title='Reply with quote';button.setAttribute('aria-label',button.title);
     button.innerHTML=(root.OrreryIcons?.markup('reply')||'')+'<span>Quote</span>';
     host.append(button);button.hidden=true;
-    let selected=null,frame=0;
-    function hide(){selected=null;button.hidden=true;view.classList.remove('has-document-quote');}
+    let commentBtn=null;
+    if(typeof onComment==='function'){
+      commentBtn=create('button','doc-comment-trigger','Comment');
+      commentBtn.type='button';commentBtn.title='Add comment';commentBtn.setAttribute('aria-label','Add comment on selection');
+      host.append(commentBtn);commentBtn.hidden=true;
+    }
+    let selected=null,selectedRange=null,frame=0;
+    function hide(){selected=null;selectedRange=null;button.hidden=true;if(commentBtn)commentBtn.hidden=true;view.classList.remove('has-document-quote');}
     function inspect(){
       frame=0;
       const selection=root.getSelection();
@@ -164,7 +170,7 @@
         if(!item.contains(range.startContainer)&&!(item.compareDocumentPosition(range.startContainer)&Node.DOCUMENT_POSITION_FOLLOWING))break;
         heading=item.textContent.trim();
       }
-      selected={path,heading,text};button.hidden=false;view.classList.add('has-document-quote');
+      selected={path,heading,text};selectedRange=range.cloneRange();button.hidden=false;view.classList.add('has-document-quote');
       const line=[...range.getClientRects()].find(rect=>rect.height&&rect.bottom>area.top)||bounds;
       const top=Math.max(area.top,Math.min(line.top-4,area.bottom-button.offsetHeight));
       const gutter=area.right-button.offsetWidth-5;
@@ -184,9 +190,23 @@
       // Keep the control alongside the selected line. The reserved gutter
       // keeps it clear when the line has no room after the text.
       button.style.left=Math.round(Math.min(gutter,nextTo))+'px';button.style.top=Math.round(top)+'px';
+      if(commentBtn){
+        commentBtn.hidden=false;
+        const cTop=Math.min(bounds.bottom+22,area.bottom-48);
+        const speaker=host.querySelector('.read-selection');
+        const cLeft=Math.max(area.left+8,Math.min(bounds.left,area.right-commentBtn.offsetWidth-(speaker?56:8)));
+        commentBtn.style.left=Math.round(cLeft)+'px';commentBtn.style.top=Math.round(Math.max(area.top,cTop))+'px';
+        if(speaker){
+          speaker.style.left=Math.round(cLeft+commentBtn.offsetWidth+4)+'px';
+          speaker.style.top=commentBtn.style.top;
+        }
+      }
     }
     const plan=()=>{if(!frame)frame=root.requestAnimationFrame(inspect);};
-    for(const type of ['pointerdown','mousedown'])button.addEventListener(type,event=>event.preventDefault(),{signal});
+    for(const type of ['pointerdown','mousedown']){
+      button.addEventListener(type,event=>event.preventDefault(),{signal});
+      commentBtn?.addEventListener(type,event=>event.preventDefault(),{signal});
+    }
     button.addEventListener('click',event=>{
       event.stopPropagation();
       // The press can come before the frame that reads the end of the selection.
@@ -194,12 +214,20 @@
       if(root.getSelection()?.isCollapsed===false){root.cancelAnimationFrame(frame);inspect();}
       if(selected&&canReply())reply(selected,()=>{root.getSelection()?.removeAllRanges();hide();});
     },{signal});
+    commentBtn?.addEventListener('click',event=>{
+      event.stopPropagation();
+      if(root.getSelection()?.isCollapsed===false){root.cancelAnimationFrame(frame);inspect();}
+      if(selected&&selectedRange&&canReply()){
+        const chosen={...selected,range:selectedRange.cloneRange()};
+        onComment(chosen,()=>{root.getSelection()?.removeAllRanges();hide();});
+      }
+    },{signal});
     root.document.addEventListener('selectionchange',plan,{signal});
     view.addEventListener('scroll',plan,{signal,passive:true});
     root.addEventListener('resize',plan,{signal});
     root.visualViewport?.addEventListener('resize',plan,{signal});
     signal.addEventListener('abort',()=>{
-      root.cancelAnimationFrame(frame);button.remove();view.classList.remove('has-document-quote');
+      root.cancelAnimationFrame(frame);button.remove();commentBtn?.remove();view.classList.remove('has-document-quote');
     },{once:true});
   }
 

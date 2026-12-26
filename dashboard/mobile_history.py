@@ -40,8 +40,10 @@ except ModuleNotFoundError:
 
 NAME = re.compile(r'[A-Za-z][A-Za-z0-9_-]{0,95}\Z')
 TOKEN = re.compile(r'[a-f0-9]{32}\Z')
+RECORD = re.compile(r'record-[cxadh][0-9a-f]{8}(?:-[A-Za-z0-9_-]{1,80})?\Z')  # A recorded conversation, by dashboard/find_all.py.
 # Cockpit cursors are opaque to the phone. They stay in this process.
 UPSTREAM_CURSOR = re.compile(r'[A-Za-z0-9:_.-]{1,160}\Z')
+FORWARD = '>'  # A page token for the messages after a cursor.
 REASON_CODE = re.compile(r'[a-z0-9_]{1,64}\Z')
 # Cockpit's own reference IDs (secrets.token_urlsafe(24)). They stay here.
 COCKPIT_REF = re.compile(r'[A-Za-z0-9_-]{32}\Z')
@@ -97,8 +99,10 @@ ERRORS = frozenset({
     'history_unconfirmed', 'history_stale', 'invalid_binding', 'history_unreadable',
     'history_changed', 'history_unavailable', 'dashboard_unavailable', 'claude_next_phase',
     'record_too_large', 'invalid_cursor', 'invalid_agent', 'history_slow',
+    'office_pending', 'office_missing', 'office_failed', 'office_locked', 'office_timeout',
     'preview_unavailable', 'preview_too_large', 'preview_type_denied', 'preview_path_denied',
     'preview_changed', 'preview_permission_denied', 'preview_not_found', 'preview_text_too_large', 'preview_not_text',
+    'image_animated', 'invalid_query', 'invalid_reference', 'reference_expired',
 }) | DIFF_ERRORS | DETAIL_ERRORS
 
 
@@ -125,6 +129,13 @@ def _text(value, limit):
     if len(data) <= limit:
         return data.decode('utf-8'), False
     return data[:limit].decode('utf-8', errors='ignore'), True
+
+
+def _excerpt(value):
+    # 240 visible characters + 256 on each side for masking + two ellipses.
+    # Never expose a partial mask target by shortening an oversized response.
+    text, cut = _text(value, 754 * 4)
+    return '' if cut or len(text) > 754 else text
 
 
 def _document_path(value):
@@ -349,6 +360,11 @@ def project_event(raw, text_limit=MAX_TEXT, mail_limit=MAX_MAIL_BODY, issue=None
         chip = {'label': _label(r.get('label')), 'kind': 'image' if r.get('kind') == 'image' else 'file'}
         if issue is not None and isinstance(r.get('id'), str) and COCKPIT_REF.fullmatch(r['id']):
             chip['ref'] = issue(r['id'])
+            # Only verified show_files PDF/Office references carry this cockpit pin key.
+            # The call can be on another page. Keep its key out of the phone response.
+            if (raw['kind'] == 'tool_result' and step['status'] == 'done' and chip['kind'] == 'file'
+                    and isinstance(r.get('pdf_pin_key'), str) and re.fullmatch('[0-9a-f]{64}', r['pdf_pin_key'])):
+                result['shown'] = True
             if chip['kind'] == 'file' and r.get('format') == 'html':
                 chip['format'] = 'html'
             # Where a note is, so another computer can find its own copy.
@@ -560,17 +576,20 @@ def png_size(data):
     raise HistoryUnavailable('preview_unavailable')
 
 
-def project_preview(raw, *, text_limit=MAX_PREVIEW_TEXT):
-    """A bounded text start or a checked PNG. No path, MIME passthrough or HTML."""
-    if not isinstance(raw, dict) or raw.get('ok') is not True:
-        raise HistoryUnavailable('preview_unavailable')
-    label = _label(raw.get('label'))
-    notice = _label(raw.get('notice'))
-    if raw.get('kind') == 'text' and raw.get('mime', 'text/plain') == 'text/plain' and isinstance(raw.get('text'), str):
-        body, cut = _text(raw['text'], text_limit)
-        return {'ok': True, 'kind': 'text', 'label': label, 'text': body, 'truncated': cut, 'notice': notice}
-    if raw.get('kind') != 'image' or raw.get('mime') != 'image/png':
-        raise HistoryUnavailable('preview_type_denied')
+def _is_apng(decoded):
+    if len(decoded) < 45:
+        return False
+    at = 45 + int.from_bytes(decoded[33:37], 'big') if decoded[37:41] == b'PLTE' else 33
+    return decoded[at + 4:at + 8] == b'acTL'
+
+
+def _image_path(value):
+    return (isinstance(value, str) and 0 < len(value) <= 2000
+            and value.startswith(('/', '~/')) and not re.search(r'[\x00-\x1f\x7f]', value))
+
+
+def _decode_png_payload(raw, *, width_key='width', height_key='height'):
+    """Validate strict ASCII base64 PNG bytes, CRC chunks, dimensions, and limits."""
     data = raw.get('data')
     if not isinstance(data, str) or not data.isascii():
         raise HistoryUnavailable('preview_unavailable')
@@ -583,24 +602,43 @@ def project_preview(raw, *, text_limit=MAX_PREVIEW_TEXT):
     if len(decoded) > MAX_PREVIEW_PNG:
         raise HistoryUnavailable('preview_too_large')
     width, height = png_size(decoded)
-    if (width, height) != (raw.get('width'), raw.get('height')):
+    if (width, height) != (raw.get(width_key), raw.get(height_key)):
         raise HistoryUnavailable('preview_unavailable')
     if width > MAX_PREVIEW_SIDE or height > MAX_PREVIEW_SIDE or width * height > MAX_PREVIEW_PIXELS:
         raise HistoryUnavailable('preview_too_large')
-    return {'ok': True, 'kind': 'image', 'label': label, 'width': width, 'height': height,
-            'data': base64.b64encode(decoded).decode('ascii'), 'notice': notice}
+    return decoded, width, height, base64.b64encode(decoded).decode('ascii')
+
+
+def project_preview(raw, *, text_limit=MAX_PREVIEW_TEXT):
+    """A bounded text start or a checked PNG. No path, MIME passthrough or HTML."""
+    if not isinstance(raw, dict) or raw.get('ok') is not True:
+        raise HistoryUnavailable('preview_unavailable')
+    label = _label(raw.get('label'))
+    notice = _label(raw.get('notice'))
+    if raw.get('kind') == 'text' and raw.get('mime', 'text/plain') == 'text/plain' and isinstance(raw.get('text'), str):
+        body, cut = _text(raw['text'], text_limit)
+        return {'ok': True, 'kind': 'text', 'label': label, 'text': body, 'truncated': cut, 'notice': notice}
+    if raw.get('kind') != 'image' or raw.get('mime') != 'image/png':
+        raise HistoryUnavailable('preview_type_denied')
+    decoded, width, height, encoded = _decode_png_payload(raw)
+    out = {'ok': True, 'kind': 'image', 'label': label, 'width': width, 'height': height,
+           'data': encoded, 'notice': notice}
+    version = raw.get('image_version')
+    if isinstance(version, str) and re.fullmatch(r'[0-9a-f]{64}\Z', version):
+        out['image_version'] = version
+    orig_w, orig_h = raw.get('orig_width'), raw.get('orig_height')
+    if type(orig_w) is int and type(orig_h) is int and 1 <= orig_w <= 16384 and 1 <= orig_h <= 16384:
+        out['orig_width'], out['orig_height'] = orig_w, orig_h
+    if raw.get('animated') is True or _is_apng(decoded):
+        out['animated'] = True
+    return out
 
 
 def thumbnail_preview(preview, *, resize=True):
     """Shrink only an already checked PNG; the upstream reference still grants it."""
     if preview.get('kind') != 'image':
         raise HistoryUnavailable('preview_type_denied')
-    # png_size accepts acTL only immediately after the 33-byte signature + IHDR,
-    # or after one palette of up to 780 bytes.
-    # Inspect just the prefix, including when Pillow is unavailable.
-    prefix = base64.b64decode(preview['data'][:1096])
-    at = 45 + int.from_bytes(prefix[33:37], 'big') if prefix[37:41] == b'PLTE' else 33
-    if prefix[at + 4:at + 8] == b'acTL':
+    if _is_apng(base64.b64decode(preview['data'][:1096])):
         raise HistoryUnavailable('preview_type_denied')
     if not resize:
         return preview
@@ -657,8 +695,9 @@ class HistoryClient:
                 raise LookupError('page_expired')
             before = entry[1]
         query = {'agent': name, 'limit': str(PAGE_EVENTS)}
+        forward = before is not None and before.startswith(FORWARD)
         if before is not None:
-            query['before'] = before
+            query['after' if forward else 'before'] = before.removeprefix(FORWARD)
         status, raw = self._get('/telemetry/conversation?' + urlencode(query))
         if status != 200:
             error = raw.get('error') if isinstance(raw, dict) else None
@@ -673,11 +712,73 @@ class HistoryClient:
         result = {'ok': True, 'agent': name, 'provider': provider, 'events': events,
                   'older': issued, 'limited': limited, 'omitted': omitted,
                   'tail_only': raw.get('mode') == 'fresh_tail'}
+        if forward:
+            after = raw.get('after') if raw.get('has_newer') is True else None
+            result['newer'] = (self._issue_token(name, FORWARD + after)
+                               if isinstance(after, str) and UPSTREAM_CURSOR.fullmatch(after) else None)
+            # A page over the byte limit loses its first messages. Mark that place.
+            result['omitted'] = omitted or older is not None and older != raw.get('before')
         # The page is at most MAX_PAGE_BYTES and the envelope a few hundred
         # bytes; refuse rather than trim if that ever stops holding.
         if len(encode(result)) > MAX_WIRE_BYTES:
             raise HistoryUnavailable('record_too_large')
         return result
+
+    def find_all(self, words, next=None):
+        """Search every recorded conversation of this computer. A hit names its record, never a path."""
+        status, raw = self._get('/telemetry/conversation/find-all', body={'words': words, **({'next': next} if next else {})}, limit=MAX_PAGE_BYTES)
+        if status != 200 or not isinstance(raw.get('hits'), list):
+            error = raw.get('error') if isinstance(raw, dict) else None
+            raise HistoryUnavailable(error if isinstance(error, str) else 'history_unavailable')
+        hits = []
+        for hit in raw['hits'][:100]:
+            if (not isinstance(hit, dict) or not isinstance(hit.get('agent'), str) or not NAME.fullmatch(hit['agent'])
+                    or hit.get('kind') not in ('user', 'agent', 'mail') or type(hit.get('ts')) not in (int, float)):
+                continue
+            record = hit.get('record')
+            hits.append({'id': _label(hit.get('id'), 80), 'ts': hit['ts'], 'agent': hit['agent'], 'harness': _label(hit.get('harness'), 20),
+                         'kind': hit['kind'], 'excerpt': _excerpt(hit.get('excerpt')), 'live': hit.get('live') is True,
+                         'record': record if isinstance(record, str) and RECORD.fullmatch(record) else None})
+        count = lambda key: raw[key] if type(raw.get(key)) is int else 0
+        place = raw.get('next')
+        return {'ok': True, 'hits': hits, 'next': place if isinstance(place, str) and len(place) <= 100 else None,
+                'back': raw['back'] if type(raw.get('back')) in (int, float) else None, 'unnamed': count('unnamed'), 'unread': count('unread')}
+
+    def find(self, name, words, page=None):
+        """Search the bound record. Each hit has a page that ends with it and the page after it."""
+        if not isinstance(name, str) or not NAME.fullmatch(name):
+            raise HistoryUnavailable('invalid_agent')
+        body = {'agent': name, 'words': words}
+        if not isinstance(words, str) or not 1 <= len(words) <= 200:
+            raise HistoryUnavailable('invalid_cursor')
+        if page is not None:
+            with self._lock:
+                entry = self._tokens.get(page) if isinstance(page, str) and TOKEN.fullmatch(page) else None
+            if entry is None or entry[0] != name:
+                raise LookupError('page_expired')
+            body['before'] = entry[1]
+        status, raw = self._get('/telemetry/conversation/find', body=body, limit=MAX_WIRE_BYTES)
+        if status != 200 or not isinstance(raw.get('hits'), list):
+            error = raw.get('error') if isinstance(raw, dict) else None
+            raise HistoryUnavailable(error if isinstance(error, str) else 'history_unavailable')
+        hits = []
+        for hit in raw['hits'][:200]:
+            if (not isinstance(hit, dict) or not isinstance(hit.get('id'), str) or not hit['id'].isascii()
+                    or not 1 <= len(hit['id']) <= 160 or hit.get('role') not in ('user', 'assistant')):
+                continue
+            item = {'id': hit['id'], 'role': hit['role'], 'ts': _label(hit.get('ts'), 40), 'excerpt': _excerpt(hit.get('excerpt'))}
+            if hit.get('sender'):
+                item['sender'] = _label(hit['sender'])
+            if isinstance(hit.get('to'), list):
+                item['to'] = [_label(to) for to in hit['to'][:24] if isinstance(to, str)]
+            cursor = hit.get('cursor_after')
+            if isinstance(cursor, str) and UPSTREAM_CURSOR.fullmatch(cursor):
+                item.update(page=self._issue_token(name, cursor), next=self._issue_token(name, FORWARD + cursor))
+            hits.append(item)
+        before = raw.get('before')
+        return {'ok': True, 'agent': name, 'hits': hits, 'read': raw['read'] if type(raw.get('read')) is int else 0,
+                'before': self._issue_token(name, before) if isinstance(before, str) and UPSTREAM_CURSOR.fullmatch(before) else None,
+                'since': _label(raw.get('since'), 40), 'limited': raw.get('limited') is True, 'blocked': raw.get('blocked') is True}
 
     def probe_paths(self, name, texts):
         """Link candidates from literal text; only existence is disclosed."""
@@ -727,6 +828,38 @@ class HistoryClient:
         if sticker_key is None and isinstance(raw, dict) and raw.get('kind') in ('pdf', 'video'):
             raise HistoryUnavailable('preview_type_denied')
         return self._project_file(name, raw, issue_document=False, sticker_key=sticker_key)
+
+    def html_document(self, name, ref, image=None):
+        """Read only a recorded HTML file or one of its cockpit-checked images."""
+        token = self._resolve_ref(name, ref, 'preview')
+        if not isinstance(token, str):
+            raise HistoryUnavailable('preview_type_denied')
+        body = {'ref': token}
+        if image is not None:
+            # Relay URLs reject percent escapes, including non-ASCII file names.
+            try:
+                if not 0 < len(image) <= 3200:
+                    raise ValueError
+                body['image'] = bytes.fromhex(image).decode()
+            except ValueError:
+                raise HistoryUnavailable('invalid_query') from None
+        status, raw = self._get('/telemetry/conversation/html-document', body=body,
+                                limit=MAX_HTML_UPSTREAM, too_large='preview_too_large')
+        if status == 404 and image is None:
+            # Validate the same grant and size with the published read-only API.
+            self.preview(name, ref, html=True)
+            return {'ok': False, 'error': 'html_update_required'}
+        self._require_preview(status, raw)
+        if image is not None:
+            if not isinstance(raw.get('png'), str) or len(raw['png']) > 12 * 1024 * 1024:
+                raise HistoryUnavailable('preview_type_denied')
+            return {'ok': True, 'png': raw['png']}
+        if (raw.get('kind') != 'html' or raw.get('mime') != 'text/html'
+                or not isinstance(raw.get('text'), str) or not _document_path(raw.get('document_path'))):
+            raise HistoryUnavailable('preview_type_denied')
+        if len(raw['text'].encode()) > MAX_HTML_BYTES:
+            raise HistoryUnavailable('preview_too_large')
+        return {k: raw[k] for k in ('ok', 'kind', 'text', 'document_path')}
 
     def preview(self, name, ref, *, thumbnail=False, html=False):
         """One previewable file named by an ID this reader issued for ``name``."""
@@ -801,6 +934,26 @@ class HistoryClient:
         raise HistoryUnavailable(error if known else 'preview_unavailable')
 
     def _project_file(self, name, raw, *, documents=True, issue_document=True, sticker_key=None):
+        if raw.get('kind') == 'mesh':
+            data = raw.get('data')
+            if (not documents or sticker_key is not None or not _document_path(raw.get('document_path'))
+                    or raw.get('format') not in ('stl','obj') or not isinstance(raw.get('mesh_version'),str)
+                    or not re.fullmatch('[0-9a-f]{64}',raw['mesh_version']) or not isinstance(data,str)):
+                raise HistoryUnavailable('preview_type_denied')
+            if len(data)>MAX_PREVIEW_PNG*4//3+4:
+                raise HistoryUnavailable('preview_too_large')
+            try:
+                length=len(base64.b64decode(data, validate=True))
+            except ValueError:
+                raise HistoryUnavailable('preview_type_denied') from None
+            if length>MAX_PREVIEW_PNG:
+                raise HistoryUnavailable('preview_too_large')
+            return dict(ok=True,kind='mesh',format=raw['format'],mesh_version=raw['mesh_version'],
+                        document_path=raw['document_path'],data=data,label=_label(raw.get('label')))
+        if raw.get('kind') == 'workbook' and documents and not sticker_key:
+            if not isinstance(raw.get('sheets'), list) or not _document_path(raw.get('document_path')):
+                raise HistoryUnavailable('preview_type_denied')
+            return {k:raw.get(k) for k in ('ok','kind','label','sheets','pending','document_path','version')}
         if raw.get('kind') in ('pdf', 'video'):
             kind, mime, token = raw['kind'], raw.get('mime'), raw.get('media')
             if mime not in DOCUMENT_FILE_TYPES[kind] or not isinstance(token, str) or not COCKPIT_REF.fullmatch(token):
@@ -810,15 +963,16 @@ class HistoryClient:
             ref = self._issue_ref(name, target, kind='document-media')
             with self._lock:
                 self._document_labels[ref] = label
-            return {'ok': True, 'kind': kind, 'label': label, 'mime': mime, 'media_ref': ref}
-        token = raw.get('document')
-        scoped = (documents and raw.get('kind') == 'text' and isinstance(token, str)
-                  and COCKPIT_REF.fullmatch(token))
-        preview = project_preview(raw, text_limit=MAX_DOCUMENT_TEXT if scoped else MAX_PREVIEW_TEXT)
-        if scoped and issue_document:
-            preview['document'] = self._issue_ref(name, token, kind='document')
+            preview = {'ok': True, 'kind': kind, 'label': label, 'mime': mime, 'media_ref': ref}
+        else:
+            token = raw.get('document')
+            scoped = (documents and raw.get('kind') == 'text' and isinstance(token, str)
+                      and COCKPIT_REF.fullmatch(token))
+            preview = project_preview(raw, text_limit=MAX_DOCUMENT_TEXT if scoped else MAX_PREVIEW_TEXT)
+            if scoped and issue_document:
+                preview['document'] = self._issue_ref(name, token, kind='document')
         path = raw.get('document_path')
-        if documents and preview['kind'] == 'text' and _document_path(path):
+        if documents and sticker_key is None and _document_path(path):
             preview['document_path'] = path
         return preview
 
@@ -862,16 +1016,46 @@ class HistoryClient:
         raw = self._document_request(token, request)
         if 'media' in request and raw.get('kind') != request['media']:
             raise HistoryUnavailable('preview_type_denied')
-        if raw.get('kind') in ('pdf', 'video'):
-            kind, mime, token = raw['kind'], raw.get('mime'), raw.get('media')
-            if mime not in DOCUMENT_FILE_TYPES[kind] or not isinstance(token, str) or not COCKPIT_REF.fullmatch(token):
-                raise HistoryUnavailable('preview_type_denied')
-            label = _label(raw.get('label'))
-            ref = self._issue_ref(name, (token, kind), kind='document-media')
-            with self._lock:
-                self._document_labels[ref] = label
-            return {'ok': True, 'kind': kind, 'label': label, 'mime': mime, 'media_ref': ref}
         return self._project_file(name, raw)
+
+    def image_region(self, name, payload):
+        """Proxy an image-region verify or crop request with strict PNG/allow-list checks."""
+        upstream = dict(payload)
+        expected = upstream.get('image_version')
+        if not isinstance(expected, str) or not re.fullmatch(r'[0-9a-f]{64}\Z', expected):
+            raise HistoryUnavailable('invalid_reference')
+        if 'ref' in upstream:
+            resolved = self._resolve_ref(name, upstream['ref'], 'preview')
+            if not isinstance(resolved, str) or not COCKPIT_REF.fullmatch(resolved):
+                raise HistoryUnavailable('invalid_reference')
+            upstream['ref'] = resolved
+        if 'document' in upstream:
+            upstream['document'] = self._resolve_ref(name, upstream['document'], 'document')
+        if 'path' in upstream:
+            if not _image_path(upstream['path']):
+                raise HistoryUnavailable('invalid_reference')
+            upstream['name'] = name
+        status, raw = self._get('/telemetry/conversation/image-region?mobile=1',
+                                body=upstream, limit=MAX_PREVIEW_UPSTREAM, too_large='preview_too_large')
+        if status == 200 and isinstance(raw, dict) and raw.get('ok') is True:
+            if upstream.get('box') is None:
+                return {'ok': True}
+            if raw.get('kind') != 'image-crop' or raw.get('mime') != 'image/png':
+                raise HistoryUnavailable('preview_unavailable')
+            _, cw, ch, encoded = _decode_png_payload(raw, width_key='crop_width', height_key='crop_height')
+            pixels = raw.get('pixels')
+            orig_w, orig_h = raw.get('orig_width'), raw.get('orig_height')
+            if (raw.get('image_version') != expected or not isinstance(pixels, list) or len(pixels) != 4
+                    or type(orig_w) is not int or type(orig_h) is not int or orig_w <= 0 or orig_h <= 0
+                    or any(type(v) is not int for v in pixels)):
+                raise HistoryUnavailable('preview_unavailable')
+            return {'ok': True, 'kind': 'image-crop', 'mime': 'image/png', 'data': encoded,
+                    'crop_width': cw, 'crop_height': ch, 'pixels': list(pixels),
+                    'orig_width': orig_w, 'orig_height': orig_h, 'image_version': expected}
+        error = raw.get('error') if isinstance(raw, dict) else None
+        if error == 'reference_expired':
+            raise LookupError('reference_expired')
+        raise HistoryUnavailable(error if isinstance(error, str) and error in ERRORS else 'preview_unavailable')
 
     def document_media_label(self, name, ref):
         with self._lock:
@@ -1045,6 +1229,11 @@ class HistoryClient:
                 con.request('POST', path, body=encode(body), headers=headers)
             response = con.getresponse()
             reason = f'http_{response.status}' if response.status != 200 else 'invalid_response'
+            if (path == '/telemetry/conversation/html-document' and response.status == 404
+                    and response.getheader('Content-Type', '').split(';')[0] == 'text/plain'
+                    and response.read(32) == b'404: Not Found'):
+                reason = None
+                return 404, {}
             if (response.status not in {200, 400, 409, 502}
                     or response.getheader('Content-Type', '').split(';')[0].strip().lower() != 'application/json'
                     or response.getheader('Content-Encoding', 'identity').lower() != 'identity'):

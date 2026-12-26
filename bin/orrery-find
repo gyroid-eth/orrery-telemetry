@@ -126,7 +126,7 @@ def antigravity(raw):
         return None
     row = json.loads(raw)
     role = {"USER_INPUT": "user", "PLANNER_RESPONSE": "assistant"}.get(row.get("type"))
-    return role, words(row.get("content")), row.get("created_at")
+    return role, re.sub(r"</?USER_REQUEST>\n?", "", words(row.get("content"))), row.get("created_at")
 
 
 def dsh(raw):
@@ -330,8 +330,13 @@ def stamp(when):
     return moment.strftime("%m-%d %H:%M" if moment.year == datetime.now().year else "%Y-%m-%d %H:%M")
 
 
-def excerpt(text, word, width=40):
+def excerpt(text, word, width=40, *, reader=False):
     at = max(text.lower().find(word), 0)
+    if reader:
+        # Same window as conversation_find.py. The Reader masks before trimming the context.
+        first = max(0, at - 26)
+        start, end = max(0, first - 256), first + 240 + 256
+        return ("…" if start else "") + text[start:end] + ("…" if end < len(text) else "")
     start, end = max(0, at - width), at + len(word) + width
     return ("…" if start else "") + text[start:end].strip() + ("…" if end < len(text) else "")
 
@@ -380,6 +385,8 @@ def take_turn(seconds):
 
 def search(args):
     if not take_turn(args.seconds):
+        if args.asked:
+            return answer({"ok": False, "error": "find_busy"})
         print("-- NOT SEARCHED: another search is still running; run the same command again."
               " If this repeats, look for a suspended orrery-find")
         return 3
@@ -401,18 +408,22 @@ def search(args):
         if left or older and time.monotonic() >= deadline:
             left.append(place)
             continue
+        if args.asked and name == "-":  # Plain sessions and subagents; a screen has no agent to show them under.
+            unnamed += "subagents" not in path.parts
+            continue
         if len(hits) == args.limit and changed <= hits[-1][0]:
             more = True
             break
         older += place <= until  # each run reads at least one more record
         found = {}
         try:
-            for position, _, kind, text, when in messages(harness, path, unread["record"], needles, time.time() - changed < 600):
+            for position, session, kind, text, when in messages(harness, path, unread["record"], needles, time.time() - changed < 600):
                 when, line = when or changed, flat(text)
                 low = line.lower()
-                if (when >= since and args.kind in (None, kind) and all(term in low for term in terms)
+                if (when >= since and args.kind in (None, kind) and not (args.asked and kind == "auto") and all(term in low for term in terms)
                         and (text, when) not in copies and (text not in found or found[text][0] <= when)):
-                    found[text] = (when, harness, name, kind, f"{token(harness, path)}:{position}", excerpt(line, longest))
+                    found[text] = (when, harness, name, kind, f"{token(harness, path)}:{position}", excerpt(line, longest, reader=args.asked),
+                                   record_key(harness, path, session), str(path))
             read[harness] += 1
         except Unreadable as reason:
             unread[harness][str(reason)] += 1
@@ -425,7 +436,12 @@ def search(args):
         hits += found.values()
         more |= len(hits) > args.limit
         hits = sorted(hits, key=lambda hit: hit[0], reverse=True)[:args.limit]
-    for when, *rest in hits:
+    if args.asked:
+        keys = ("ts", "harness", "agent", "kind", "id", "excerpt", "record", "path")
+        return answer({"ok": True, "hits": [dict(zip(keys, hit)) for hit in hits], "more": more, "read": sum(read.values()), "unnamed": unnamed,
+                       "unread": sum(sum(reasons.values()) for reasons in unread.values()), "missed": missed_before,
+                       "next": f"{left[0][0]!r}-{left[0][1]}-{begun!r}-read" if left else None, "back": left[0][0] if left else None})
+    for when, *rest, _, _ in hits:
         print(stamp(when), *rest)
     days = "all days" if not since else f"since {stamp(since)}"
     print(f"-- {len(hits) or 'no'} hit{'s' * (len(hits) != 1)}{', more exist (--limit)' if more else ''}{' so far' if left else ' in the rest' if args.resume else ''}; {days}; read "
@@ -485,7 +501,49 @@ def show(args):
     return 0
 
 
+# --- for a screen: one JSON request on standard input, so no process list shows the words ---
+
+def answer(value):
+    print(json.dumps(value))
+    return 0
+
+
+def record_key(harness, path, session=""):
+    """Names one conversation where an agent's name is expected, or None when the Reader cannot open its form."""
+    key = f"record-{token(harness, path)}" + (f"-{session}" if session else "")
+    return key if path.suffix != ".zst" and re.fullmatch(r"[A-Za-z0-9_-]{1,96}", key) else None
+
+
+def binding(key):
+    """What the Reader needs to open one recorded conversation, whoever it was and whether or not it still runs."""
+    _, mark, session = (key + "--").split("-", 2)
+    found = next(((harness, path) for _, harness, path in records({harness: Counter() for harness in HARNESSES})
+                  if token(harness, path) == mark), None)
+    if not found:
+        return None
+    harness, path = found
+    session = {"claude": path.stem, "codex": path.stem, "hermes": session.removesuffix("--"),
+               "antigravity": path.parents[2].name}.get(harness)
+    if harness == "dsh":
+        try:
+            session = json.loads(next(chunks(path))[1].split(b"\n", 1)[0])["id"]
+        except (Unreadable, OSError, ValueError, KeyError, StopIteration):
+            return None
+    return {"name": key, "record_agent": name_of(harness, path, agent_names()), "program": harness, "history_binding": "bound",
+            "transcript_path": str(path), "history_session_id": session, "history_receipt_ts": key}
+
+
+def asked():
+    request = json.load(sys.stdin)
+    if "record" in request:
+        return answer({"ok": True, "agent": binding(request["record"])})
+    return search(argparse.Namespace(asked=True, words=[request["words"]], seconds=4, since=0, limit=request.get("limit", 40), agent=None,
+                                     harness=None, kind=None, resume=resume(request["next"]) if request.get("next") else None))
+
+
 def main():
+    if sys.argv[1:] == ["--asked"]:
+        return asked()
     parser = argparse.ArgumentParser(prog="orrery-find", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("words", nargs="*", metavar="WORD")
@@ -500,6 +558,7 @@ def main():
     parser.add_argument("--around", type=int, default=3, help="messages on each side for --open")
     parser.add_argument("--chars", type=int, default=3000, help="longest text for --open")
     args = parser.parse_args()
+    args.asked = False
     args.words = [word for word in args.words if word.strip()]
     if bool(args.open) == bool(args.words) or args.limit < 1 or args.around < 0 or args.chars < 1 or not args.seconds >= 0:
         parser.error("give words to find, or --open ID")

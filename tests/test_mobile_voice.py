@@ -649,3 +649,8 @@ def test_converse_reads_every_reply(case):
     result = subprocess.run(['node', str(Path(__file__).with_name('mobile_converse.mjs')), case],
                             capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize('case', ['east', 'west', 'offline', 'stale', 'replaced', 'restarted', 'other-id'])
+def test_peer_notification_keeps_only_the_same_live_call(case):
+    _run_converse('notify-' + case, 'codex')

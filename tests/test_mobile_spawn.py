@@ -28,6 +28,14 @@ HEADERS = {'Host':'viewer.example.ts.net:9443','Origin':ORIGIN,'Tailscale-User-L
 RECEIPT = 'b'*32
 
 
+def test_inventory_advertised_only_by_enabled_destination():
+    source = dict(CATALOG)
+    store = MobileSpawn(lambda: source, None, None)
+    assert 'model_inventory' not in store.catalog('peer', configurable=True)
+    source['model_inventory'] = True
+    assert store.catalog('peer', configurable=True)['model_inventory'] is True
+
+
 class Input:
     enabled = True
     epoch = 'a'*32

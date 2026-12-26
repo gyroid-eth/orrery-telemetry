@@ -44,7 +44,8 @@ AGENT_NAME_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,127}$")
 AGENT_ROLE_PATH = "/api/agent-role"
 MACHINE_RESOURCES_PATH = "/api/machine-resources"
 MACHINE_BROWSER_CLOSE_PATH = MACHINE_RESOURCES_PATH + "/browsers/close"
-_MACHINE_RESOURCE_PATHS = {MACHINE_RESOURCES_PATH, MACHINE_BROWSER_CLOSE_PATH}
+MODEL_CONTROL_PATH = "/api/model-control"
+_MACHINE_RESOURCE_PATHS = {MACHINE_RESOURCES_PATH, MACHINE_BROWSER_CLOSE_PATH, "/api/model-inventory", MODEL_CONTROL_PATH}
 RECIPIENT_PATH = "/v1/recipient"
 VALID_IMPORTANCE = frozenset({"low", "normal", "high", "urgent"})
 MACHINE_STYLE_PALETTE: tuple[tuple[str, str, str, str, str], ...] = (
@@ -85,6 +86,7 @@ RELAY_SPAWN_PATHS = frozenset(
 RELAY_ALLOWED_GET_PATHS = frozenset(
     {
         MACHINE_RESOURCES_PATH,
+        "/api/model-inventory",
         "/api/edge-messages",
         "/view/history",
         "/view/mail",
@@ -108,8 +110,12 @@ RELAY_ALLOWED_POST_PATHS = frozenset(
     {
         AGENT_ROLE_PATH,
         MACHINE_BROWSER_CLOSE_PATH,
+        MODEL_CONTROL_PATH,
         "/view/conversation/document",
-    "/view/conversation/path",
+        "/view/conversation/image-region",
+        "/view/conversation/path",
+        "/view/conversation/find",
+        "/view/find",
         "/view/terminal/targets",
         "/view/terminal/preview",
         "/view/terminal/prepare",
@@ -194,7 +200,7 @@ def validate_relay_target(method: str, raw_target: str) -> tuple[str, str] | Non
     if "%" in path:
         return None
     if method_upper in {"GET", "HEAD"}:
-        if path == MACHINE_RESOURCES_PATH and (sep or method_upper != "GET"):
+        if path in (MACHINE_RESOURCES_PATH, "/api/model-inventory") and (sep or method_upper != "GET"):
             return None
         if path not in RELAY_ALLOWED_GET_PATHS:
             return None
@@ -1147,7 +1153,7 @@ class _PeerMailRelayHttpsServer(PeerMailHttpsServer):
                     max_body = owner.max_relay_body_bytes
                     if child:
                         max_body = min(max_body, MAX_CHILD_BYTES)
-                    if raw_tail == MACHINE_BROWSER_CLOSE_PATH:
+                    if raw_tail in (MACHINE_BROWSER_CLOSE_PATH, MODEL_CONTROL_PATH):
                         max_body = min(max_body, 512)
                     if content_length > max_body:
                         self._send_json(413, {"ok": False, "error": "payload_too_large"})
@@ -1364,6 +1370,7 @@ class PeerMailRuntime:
         )
         self._handler_lock = threading.Lock()
         self._roster_cache_lock = threading.Lock()
+        self._model_summary = {}
         self._roster_cache: tuple[float, list[dict[str, Any]], str | None] | None = None
         self._style_lock = threading.Lock()
         self._style_cache: tuple[str, tuple[int, int, int], dict[str, Any], int | None] | None = None
@@ -1546,6 +1553,8 @@ class PeerMailRuntime:
         instance_id = self._roster_instance_id(data)
         with self._roster_cache_lock:
             self._roster_cache = (time.monotonic(), list(agents), instance_id)
+            self._model_summary = ({"model_inventory": True, "model_results": data.get("model_results", [])}
+                                   if data.get("model_inventory") is True else {})
         return agents, False, instance_id
 
     def _collect_dashboard_agents(self) -> list[dict[str, Any]] | None:
@@ -1664,6 +1673,7 @@ class PeerMailRuntime:
             **({"mail_instance_id": instance_id} if instance_id else {}),
             "roster_observed": True,
             **self._sticker_counts(),
+            **({} if stale else self._model_summary),
             "roster_stale": stale,
             "peer_edges": peer_edges,
             "local_edges": local_edges,

@@ -303,6 +303,22 @@ def test_mail_only_node_opens_filtered_mail(phone, peer):
     js('testNetwork.pause();testNetwork.fit()')
     point = node_point(js, wait, name)
     state['get_calls'].clear()
+    if peer:
+        # Check every painted state, including the local rows before the peer replies.
+        js("""window.activityFrames=[];
+          requestAnimationFrame(function record(){
+            const moving=document.querySelector('#mobile-main').classList.contains('view-sliding');
+            if(!document.querySelector('#activity').hidden){
+              const filter=document.querySelector('#agent-filter'), r=filter.getBoundingClientRect();
+              const hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);
+              activityFrames.push({
+                mixed:!!document.querySelector('[data-event="'+'b'.repeat(32)+'"].activity-mail'),
+                canClear:moving && filter.contains(hit)
+              });
+              if(!moving)return;
+            }
+            requestAnimationFrame(record);
+          })""")
     client.call('Input.dispatchTouchEvent', type='touchStart', touchPoints=[dict(point, id=1)])
     client.call('Input.dispatchTouchEvent', type='touchEnd', touchPoints=[])
     wait("document.querySelector('#terminal-sheet').open || !document.querySelector('#activity').hidden")
@@ -315,9 +331,13 @@ def test_mail_only_node_opens_filtered_mail(phone, peer):
     wait("document.querySelectorAll('.activity-mail').length==="+str(len(expected)))
     assert sorted(js("Array.from(document.querySelectorAll('.activity-mail'),b=>b.dataset.event)")) == expected
     if peer:
+        wait("activityFrames.length>0 && !document.querySelector('#mobile-main.view-sliding')")
+        assert not js("activityFrames.some(frame=>frame.mixed || frame.canClear)")
         # The name can leave the selected period while its filter is still active.
         js("testNetwork.peerSnap.agents=[];testNetwork.update(testNetwork.snapshot)")
         tap_mail_target(client, js, wait, '[data-kind=all]')
+        wait("document.querySelector('[data-kind=all]').getAttribute('aria-pressed')==='true'")
+        assert js("!document.querySelector('#agent-filter').hidden")
         assert sorted(js("Array.from(document.querySelectorAll('.activity-mail'),b=>b.dataset.event)")) == expected
     assert not any('/conversation?' in url or '/terminal/' in url for url in state['get_calls'])
 
@@ -348,6 +368,7 @@ def test_mail_only_remote_detail_keeps_machine(phone, side):
     js('testNetwork.peerSnap='+json.dumps(snap)+';testNetwork.update(testNetwork.snapshot)')
     client.call('Emulation.setTouchEmulationEnabled', enabled=True)
     tap_mail_target(client, js, wait, '[data-view=activity]')
+    wait("!!document.querySelector('#mobile-main[data-mobile-view=activity]:not(.view-sliding)')")
     tap_mail_target(client, js, wait, '[data-event="'+event['key']+'"]')
     wait("document.querySelector('#message-subject').textContent==='Peer message'")
     idx = 0 if side=='From' else 1

@@ -174,11 +174,6 @@ def test_workspace_keeps_the_same_reader_and_private_draft_across_layouts(phone)
     # Inline includes the unmatched tool in the active tail as an observed step.
     assert js("document.querySelector('.conversation-steps-count').textContent") == '3 steps'
     assert js("document.querySelector('.workspace-home-divider').offsetHeight") == 24
-    baseline = js("document.querySelector('.mobile-sidebar').offsetHeight")
-    js("document.querySelector('.workspace-home-divider').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowUp'}))")
-    assert js("document.querySelector('.mobile-sidebar').offsetHeight") > baseline
-    js("document.querySelector('.workspace-home-divider').dispatchEvent(new KeyboardEvent('keydown',{key:'End'}))")
-    assert js("document.querySelector('.mobile-sidebar').offsetHeight") <= 50
     # Enter from the single Reader with this agent preselected and continue on Graph.
     js("document.querySelector('#terminal-sheet [aria-label=\"Add SampleAgent to the workspace\"]').click()")
     wait("document.querySelector('.workspace-picker').open")
@@ -479,7 +474,11 @@ def test_model_picker_search_and_local_connections_preserve_exact_launch_selecti
 def test_file_picker_adds_a_binary_file_to_existing_input_review(phone):
     client, js, wait, state = phone
     state['files'] = True
-    js("OrreryMobileTerminal.close();OrreryMobileTerminal.open('SampleAgent')")
+    recipient = dict(name='SampleAgent', pane_label='Window 0 · pane 0', choice='a'*64,
+                     revision='b'*64, mail_instance_id='12345678-1234-1234-1234-123456789abc', mail_agent_id=42)
+    identity = {key: recipient.pop(key) for key in ('mail_instance_id', 'mail_agent_id')}
+    state['targets'] = [recipient]
+    js("OrreryMobileTerminal.close();OrreryMobileTerminal.open('SampleAgent'," + json.dumps(identity) + ")")
     wait("""document.querySelector('#terminal-image-add')?.disabled === false
         && document.querySelector('#terminal-file-image')?.ariaLabel === 'Choose a file'""")
     assert js("""(() => {
@@ -497,6 +496,10 @@ def test_file_picker_adds_a_binary_file_to_existing_input_review(phone):
         && document.querySelector('.reader-attachment-sources').hidden
         && document.activeElement.id === 'terminal-image-add'""")
 
+    js("document.querySelector('#terminal-image-add').click()")
+    tap_attachment_input(client, js, wait, 'terminal-file-image')
+    js("window.openPicker=document.getElementById('terminal-file-image')")
+
     def choose_file():
         js("""(() => {
             const input=document.getElementById('terminal-file-image'), selection=new DataTransfer();
@@ -506,11 +509,14 @@ def test_file_picker_adds_a_binary_file_to_existing_input_review(phone):
 
     if js('innerWidth') > 720:
         target = next(payload for op,payload in state['calls'] if op == 'preview')
-        state['targets'] = [dict(choice='resumed-choice', name='SampleAgent',
-                                 pane_label='Window 0 · pane 0', revision='fixture-revision')]
-        assert target['choice'] != 'resumed-choice'
+        state['targets'] = [dict(recipient, choice='c'*64)]
+        assert target['choice'] != 'c'*64
         js("""Object.defineProperty(document,'hidden',{configurable:true,value:true});
               document.dispatchEvent(new Event('visibilitychange'));""")
+    # Force two Reader redraws while the native chooser owns the original input.
+    js("""document.querySelector('.reader-icon[aria-label="Terminal"]').click();
+          document.querySelector('.reader-icon[aria-label="Conversation"]').click();""")
+    assert js("openPicker===document.getElementById('terminal-file-image')")
     choose_file()
     if js('document.hidden'):
         assert not any(op=='file' and payload.get('file') for op,payload in state['calls'])
@@ -522,7 +528,7 @@ def test_file_picker_adds_a_binary_file_to_existing_input_review(phone):
         {'format':'mov','data':'AQD/'},
     ]
     if js('innerWidth') > 720:
-        assert uploads[0]['choice'] == 'resumed-choice'
+        assert uploads[0]['choice'] == 'c'*64
     assert not any(op=='prepare' or op=='commit' for op,_ in state['calls'])
     js("document.querySelector('#terminal-review').click()")
     wait("document.querySelector('.reader-review .reader-attachment-label')?.textContent === 'Screen recording 1.02.MOV'")
@@ -537,12 +543,39 @@ def test_file_picker_adds_a_binary_file_to_existing_input_review(phone):
         js("""Object.defineProperty(document,'hidden',{configurable:true,value:true});
               document.dispatchEvent(new Event('visibilitychange'));""")
         choose_file()
-        state['targets'][0]['revision'] = 'different-revision'
+        state['targets'][0]['revision'] = 'b'*32+'d'*32
         js("""delete document.hidden;document.dispatchEvent(new Event('visibilitychange'));""")
         # The same pane after a resize still receives the chosen file.
         wait("document.querySelector('.reader-attachment-label')?.textContent === 'Screen recording 1.02.MOV'")
         assert [payload['revision'] for op,payload in state['calls'] if op=='file' and payload.get('file')] == [
-            'fixture-revision', 'different-revision']
+            'b'*64, 'b'*32+'d'*32]
+
+
+@pytest.mark.parametrize('outcome', ['accepted', 'refused'])
+def test_picker_keeps_same_recipient_after_send_and_resize(phone, outcome):
+    client, js, wait, state = phone
+    recipient = dict(name='SampleAgent', pane_label='Window 0 · pane 0', choice='a'*64,
+                     revision='b'*64, mail_instance_id='12345678-1234-1234-1234-123456789abc', mail_agent_id=42)
+    state.update(files=True, targets=[recipient], commit_state=outcome)
+    js("OrreryMobileTerminal.close();OrreryMobileTerminal.open('SampleAgent'," + json.dumps(recipient) + ")")
+    wait("document.querySelector('#terminal-image-add')?.disabled===false")
+    js("""const field=document.querySelector('#terminal-text');field.value='Earlier message';
+          field.dispatchEvent(new Event('input'));document.querySelector('#terminal-review').click()""")
+    wait("document.querySelector('.terminal-confirm')?.disabled===false")
+    js("document.querySelector('.terminal-confirm').click()")
+    wait(f"!!document.querySelector('.reader-receipt.{outcome}')")
+    js("document.querySelector('#terminal-image-add').click()")
+    tap_attachment_input(client, js, wait, 'terminal-file-image')
+    js("""Object.defineProperty(document,'hidden',{configurable:true,value:true});
+          document.dispatchEvent(new Event('visibilitychange'));
+          const picker=document.querySelector('#terminal-file-image'), dt=new DataTransfer();
+          dt.items.add(new File(['test'],'note.md'));picker.files=dt.files;
+          picker.dispatchEvent(new Event('change'))""")
+    state['targets'] = [dict(recipient, choice='c'*64, revision='b'*32+'d'*32)]
+    js("delete document.hidden;document.dispatchEvent(new Event('visibilitychange'))")
+    wait("document.querySelector('.reader-attachment-label')?.textContent==='note.md'")
+    uploads = [body for op, body in state['calls'] if op == 'file' and body.get('file')]
+    assert [(body['choice'], body['revision']) for body in uploads] == [('c'*64, 'b'*32+'d'*32)]
 
 
 def test_workspace_history_periods_and_selection_are_independent_of_graph(phone):

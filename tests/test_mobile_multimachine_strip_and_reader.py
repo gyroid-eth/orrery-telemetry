@@ -249,7 +249,7 @@ def test_mobile_peer_relay_forwards_allowlisted_routes_and_preserves_binary_rang
                 "mobile_instance_identity": self.headers.get("X-ORRERY-Mobile-Instance-Identity"),
                 "echo": json.loads(body.decode("utf-8")) if body else None,
             }).encode("utf-8")
-            self.send_response(200)
+            self.send_response(202 if self.path.endswith('/model-control') else 200)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(resp)))
             self.end_headers()
@@ -275,6 +275,24 @@ def test_mobile_peer_relay_forwards_allowlisted_routes_and_preserves_binary_rang
             history_enabled=True,
         )
         with _serving(relay.make_server(cfg, store=_Store(), test_port=0)) as port:
+            for prefix, via in [("/view", ""), ("/view/peer-relay/host-b/api", "/api/peer-relay/host-b")]:
+                inventory = prefix + "/model-inventory"
+                control = prefix + "/model-control"
+                token = {"token": "a"*64}
+                assert _mobile_req(port, inventory)[0] == 200
+                assert recorded[-1][1] == via + "/api/model-inventory"
+                st, _, raw = _mobile_req(port, control, method="POST", body=json.dumps(token).encode())
+                assert st == 202 and json.loads(raw)["echo"] == token
+                assert recorded[-1][1] == via + "/api/model-control"
+                before = len(recorded)
+                for headers in ({"Origin":"https://other.example"}, {"Tailscale-User-Login":"other@example.test"},
+                                {"Sec-Fetch-Site":"cross-site"}):
+                    assert _mobile_req(port, inventory, headers=headers)[0] == 403
+                    assert _mobile_req(port, control, method="POST", body=b"{}", headers=headers)[0] == 403
+                assert _mobile_req(port, control, method="POST", body=b"{}")[0] == 400
+                assert _mobile_req(port, inventory+"?x=1")[0] >= 400
+                assert len(recorded) == before
+            recorded.clear()
             # Binary GET & HEAD portrait
             st, hdrs, raw = _mobile_req(port, "/view/peer-relay/host-b/view/portrait?name=RemoteWorker&window=day")
             assert st == 200 and hdrs["content-type"] == "image/png" and raw == SAMPLE_PNG
@@ -501,6 +519,49 @@ def test_mobile_peer_relay_fail_closed_admission_traversal_disallowed_and_gates(
         assert st == 503 and json.loads(raw.decode("utf-8")) == {"ok": False, "error": "peer_relay_unavailable"}
 
 
+def test_peer_relay_route_parity() -> None:
+    from agentstack_mail import peer_mail
+    from dashboard import server
+
+    # Desktop management routes are not exposed through the phone.
+    desktop_get = {"/api/machine-resources"}
+    desktop_post = {"/api/machine-resources/browsers/close",
+                    "/api/agent-role"}
+    for phone, dashboard, mail, desktop in (
+        (relay.PEER_RELAY_ALLOWED_GET_PATHS, server._PEER_RELAY_ALLOWED_GET_PATHS,
+         peer_mail.RELAY_ALLOWED_GET_PATHS, desktop_get),
+        (relay.PEER_RELAY_ALLOWED_POST_PATHS, server._PEER_RELAY_ALLOWED_POST_PATHS,
+         peer_mail.RELAY_ALLOWED_POST_PATHS, desktop_post),
+    ):
+        assert phone.isdisjoint(desktop)
+        assert phone | desktop == dashboard
+        assert dashboard == mail
+
+
+@pytest.mark.parametrize("operation", ["image-region", "path"])
+def test_phone_image_region_reaches_peer_relay(tmp_path, monkeypatch, operation):
+    from test_peer_relay_bridge import _make_bridge_stack, _teardown_bridge_stack
+
+    stack = _make_bridge_stack(tmp_path, monkeypatch)
+    try:
+        cfg = relay.Config("owner@example.test", "https://viewer.example.ts.net:9443",
+                           upstream_port=stack["dash_httpd"].server_port, history_enabled=True,
+                           phone_policy_reviewed=True)
+        path = "/view/conversation/" + operation
+        payload = dict(name="RemoteWorker", path="/work/chart.png")
+        if operation == "image-region":
+            payload = dict(name="RemoteWorker", ref="a"*32, image_version="b"*64, box=[0, 0, 500, 500])
+        with _serving(relay.make_server(cfg, store=_Store(), test_port=0)) as port:
+            status, _, raw = _mobile_req(port, "/view/peer-relay/node-b"+path, method="POST",
+                                         body=json.dumps(payload).encode())
+        assert status == 200, raw
+        assert json.loads(raw)["echo"] == payload
+        received = stack["recorded"][-1]
+        assert (received["method"], received["path"]) == ("POST", path)
+    finally:
+        _teardown_bridge_stack(stack)
+
+
 def test_peer_relay_read_allowlists_include_mail_and_edge_routes_only() -> None:
     from dashboard import mobile_relay, server
     package_src = ROOT / "packages" / "agentstack_mail" / "src"
@@ -630,6 +691,7 @@ class El {
   }
   append(...xs) { xs.forEach(x => { if (typeof x === 'string') { const t = new El('span'); t.textContent = x; this.appendChild(t); } else if (x) this.appendChild(x); }); }
   prepend(...xs) { xs.slice().reverse().forEach(x => { if (x) this.insertBefore(x, this.children[0] || null); }); }
+  before(e) { this.parent.insertBefore(e, this); }
   after(...xs) {
     if (!this.parent) return;
     const i = this.parent.children.indexOf(this);
@@ -666,6 +728,7 @@ class El {
   scrollIntoView() {}
   setPointerCapture() {}
   hasPointerCapture() { return false; }
+  matches(sel) { return sel.split(',').some(s=>this._match(s)); }
   _matchSimple(sel) {
     sel = sel.trim();
     if (!sel) return false;
@@ -757,6 +820,7 @@ const pairDirections = root.querySelector('#pair-directions');
   pairDirections.append(button);
 });
 const sidebarHead = makeId('div', '', 'sidebar-head');
+makeId('aside', '', 'mobile-sidebar').append(sidebarHead);
 const activityHead = makeId('div', '', 'activity-head');
 root.querySelector('#activity').append(activityHead);
 ['focus', 'all'].forEach(m => { const b = new El('button'); b.dataset.mode = m; root.append(b); });
@@ -1445,3 +1509,26 @@ def test_mobile_relay_mail_shadow_piggybacks_observed_states() -> None:
         assert status == 200 and "states" not in json.loads(raw)
         status, _, raw = _mobile_req(port, f"/view/mail?window=day&cursor={'c' * 32}&shadow=1")
         assert status == 200 and "states" not in json.loads(raw)
+
+
+def test_model_routes_read_only_and_roster(monkeypatch):
+    from dashboard import server
+    cfg = relay.Config("owner@example.test", "https://viewer.example.ts.net:9443")
+    reader = relay.make_server(cfg, store=_Store(), test_port=0)
+    data = dict(model_inventory=True, model_results=[
+        dict(ticket="c"*32, phase="done", message="Loaded · verified", extra="hidden")])
+    assert "extra" not in server._model_summary(data)["model_results"][0]
+    assert server._model_summary({"model_results": []}) == {}
+    raw = json.dumps(dict(inventory=[dict(models=[dict(review=dict(token="a"*64))])])).encode()
+    monkeypatch.setattr(reader.mobile_upstream, "models", lambda payload: (200, raw))
+    monkeypatch.setattr(reader.mobile_upstream, "peer_relay", lambda *a, **kw: (200, "application/json", raw))
+    monkeypatch.setattr(reader.mobile_upstream, "_read", lambda *a, **kw: json.dumps(data).encode())
+    assert reader.mobile_upstream("agents")=={}
+    with _serving(reader) as port:
+        status, _, body = _mobile_req(port, "/view/snapshot?window=day")
+        assert status==200 and json.loads(body)["model_inventory"]
+        assert _mobile_req(port, "/machine-resources.js")[0]==200
+        for prefix in ["/view", "/view/peer-relay/host-b/api"]:
+            status, _, body = _mobile_req(port, prefix+"/model-inventory")
+            assert status==200 and b"token" not in body
+            assert _mobile_req(port, prefix+"/model-control",method="POST",body=b"{}")[0]==403

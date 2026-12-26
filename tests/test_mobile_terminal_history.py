@@ -80,7 +80,7 @@ def test_history_body_survives_the_conversation_tab_round_trip(phone):
     shown = js("document.querySelector('#terminal-output').textContent")
     rows = js("document.querySelector('#terminal-output').textContent.split(String.fromCharCode(10)).length")
 
-    js("document.querySelector('.reader-bar [aria-label=Conversation]').click()")
+    js("document.querySelector('.reader-bar [data-tab=conversation]').click()")
     wait("document.querySelector('.conversation-list')!==null", 10)
     js("document.querySelector('.reader-bar [aria-label=Terminal]').click()")
     wait("document.querySelector('#terminal-output')?.textContent.length>0", 10)
