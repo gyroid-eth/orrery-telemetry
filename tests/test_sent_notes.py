@@ -10,6 +10,47 @@ from PIL import Image, ImageDraw
 from mobile_reader_browser import cdp_reader, serve_reader
 
 
+@pytest.mark.parametrize('count', [3, 4, 20])
+def test_sent_notes_disclosure(count):
+    raw = ' | '.join(f'Note {n}: File: "/work/guide.md" | Quote: "Section {n}" | Instruction: "Review paragraph {n}."'
+                     for n in range(1, count+1))
+    url = os.getenv('ORRERY_CDP_URL')
+    if not url:
+        pytest.skip('needs test browser')
+    event = dict(id='question', kind='text', role='user', text=raw, ts='2026-01-01T08:47:00Z')
+    with serve_reader(dict(events=[event], block_quota=True)) as (origin,state), contextmanager(cdp_reader)(url,origin,(412,915),state) as (client,js,wait,_):
+        wait("!!document.querySelector('.sent-notes')")
+        js("""window.cards=()=>[...document.querySelectorAll('.sent-notes b')].filter(b=>b.getClientRects().length).length;
+              window.more=()=>document.querySelector('.sent-notes button[aria-expanded]')""")
+        assert js('cards()') == 3
+        assert js("document.querySelector('.sent-notes details div').textContent") == raw
+        def capture(mode):
+            if out := os.getenv('NOTES_SCREENSHOTS'):
+                js("document.fonts.ready")
+                shot = client.call('Page.captureScreenshot',format='png')
+                with open(f'{out}/phone-{count}-{mode}.png','wb') as f:
+                    f.write(base64.b64decode(shot['data']))
+        capture('closed')
+        if count == 3:
+            assert js('more()===null')
+            return
+        assert js('more().textContent') == f'+{count-3} more'
+        js('more().focus()')
+        client.call('Input.dispatchKeyEvent',type='keyDown',key='Enter',windowsVirtualKeyCode=13,text='\r')
+        client.call('Input.dispatchKeyEvent',type='keyUp',key='Enter',windowsVirtualKeyCode=13)
+        wait("more().getAttribute('aria-expanded')==='true'")
+        assert js('cards()') == count
+        assert js('more().textContent') == 'Show less'
+        capture('open')
+        state['events'].append(dict(event,id='answer',role='assistant',text='Done.'))
+        js('OrreryMobileConversation.refresh()')
+        wait("!!document.querySelector('[data-id=answer]')")
+        assert js('cards()') == count
+        js('more().click()')
+        assert js('cards()') == 3
+        assert js("more().getAttribute('aria-expanded')") == 'false'
+
+
 def crop():
     image = Image.new('RGB', (64, 64), '#b0d9e8')
     pen = ImageDraw.Draw(image)
@@ -53,6 +94,8 @@ def test_sent_notes(case):
             js("document.querySelector('#mobile-theme').click()")
 
         wait("document.querySelectorAll('.sent-notes b').length==="+str(count))
+        if case == 'six':
+            js("document.querySelector('.sent-notes button[aria-expanded=false]').click()")
         if files:
             wait("document.querySelectorAll('.sent-crop img:not([hidden])').length==="+str(count))
         assert js("document.querySelector('.sent-notes details div').textContent")==wire

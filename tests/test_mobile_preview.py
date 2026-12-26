@@ -122,6 +122,8 @@ def test_html_preview_only_forwards_the_bound_ref_and_optional_image():
 
 def test_html_legacy_requires_the_missing_route_and_a_valid_read_grant(monkeypatch):
     def missing(self):
+        # macOS resets the connection when a request body is left unread.
+        self.rfile.read(int(self.headers['Content-Length']))
         self.send_response(404)
         self.send_header('Content-Type', 'text/plain; charset=utf-8')
         self.end_headers()

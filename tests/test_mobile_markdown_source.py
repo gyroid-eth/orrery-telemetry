@@ -30,8 +30,8 @@ def test_bundled_parser_matches_upstream_byte_for_byte():
      '41f9708f94eb3c176bd65b1e0e15bcce6438d6916247e0715c317acb0017f08f'),
     ('conversation_document_quote.js','432368c474cbef33ad40c8ad644356830ff7f1fa',
      'f59db9a07c14f6344e1c11998f215523dd0eb462f914d7d803f4c46b21a1541f'),
-    ('conversation_find.js','f8910687a2570c2c8b9559b029011cf661fd427c',
-     'd7c1587ac706ede27f2530c411af708068b38aadbed0c6279a183ab4803fdeda'),
+    ('conversation_find.js','e71204266af0e255fef321cfd1fc08afb8ad2eea',
+     '533c36019fe58468980960b65f2423c1aa35928dcc0d97b251cf7cbca12f15d5'),
     ('conversation_find.css','8bd234fe1d32ec50a714cdc7389ef83b52177409',
      '751841d77771946696c0f8042176b0c6c3b2170b9fdf02d391ae00f2a801d63f'),
 ])
