@@ -20,8 +20,14 @@ ROOT = Path(__file__).resolve().parents[1]
 NAME = "FailureFixture"
 
 
-@pytest.mark.parametrize("route", ["spawn_child", "spawn_child/pre-reg", "rollback"])
-@pytest.mark.parametrize("saved", ["local", "merged", "pushed"])
+ROLLBACKS = ("rollback", "watch", "spawn_gemini_child", "spawn_gemini_preregistered")
+
+
+@pytest.mark.parametrize("route,saved", [
+    (route, saved) for route in ("spawn_child", "spawn_child/pre-reg", *ROLLBACKS)
+    for saved in ("local", "merged", "pushed", "unchanged-sha")
+    if saved != "unchanged-sha" or route in ROLLBACKS
+])
 def test_worktree_cleanup_keeps_unique_commits(tmp_path, route, saved):
     import os
 
@@ -38,8 +44,14 @@ def test_worktree_cleanup_keeps_unique_commits(tmp_path, route, saved):
     git("config", "user.email", "test@example.invalid")
     git("config", "user.name", "Test")
     git("commit", "--allow-empty", "-qm", "base")
-    git("worktree", "add", "-qb", branch, str(work))
-    git("commit", "--allow-empty", "-qm", "child work", cwd=work)
+    base = git("rev-parse", "HEAD")
+    if saved == "unchanged-sha":
+        base = git("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "other base")
+        git("branch", "side", base)
+    env["WORKTREE_BASE_RESOLVED"] = base
+    git("worktree", "add", "-qb", branch, str(work), base)
+    if saved != "unchanged-sha":
+        git("commit", "--allow-empty", "-qm", "child work", cwd=work)
     tip = git("rev-parse", branch)
     if saved == "merged":
         git("merge", "--ff-only", branch)
@@ -52,15 +64,27 @@ def test_worktree_cleanup_keeps_unique_commits(tmp_path, route, saved):
     if route == "rollback":
         start = source.index("cleanup_worktree() {")
         command = source[start:source.index("\n}\n", start) + 3] + "cleanup_worktree"
+    elif route in ROLLBACKS:
+        # Run just the Git cleanup block, without starting sessions or contacting Mail.
+        if route == "watch":
+            source = source[source.index("codex_update_watch() {"):]
+            env.update(source=str(repo), worktree=str(work), child=NAME, log=str(tmp_path / "incident"))
+        else:
+            source = (ROOT / "hooks" / f"{route}.sh").read_text()
+            env.update(SOURCE_REPO=str(repo), BRANCH_NAME=branch, BASE_REV=base)
+        start = source.rindex("\n", 0, source.index("worktree remove --force"))
+        command = source[start:source.index("\n    fi", start)]
     else:
         line = next(s for s in source.splitlines() if f"[{route}] cleanup: git " in s)
         printed = subprocess.run(["bash", "-c", line], env=env, capture_output=True, text=True, check=True)
         command = printed.stderr.split("cleanup: ", 1)[1].strip()
     result = subprocess.run(["bash", "-c", command], env=env, cwd=tmp_path, capture_output=True, text=True)
     assert not work.exists(), result.stderr
-    if saved == "local":
+    if saved == "local" or (route in ROLLBACKS and saved != "unchanged-sha"):
         assert git("branch", "--list", branch) == branch
         assert git("rev-parse", branch) == tip
+        if route in ROLLBACKS:
+            assert branch in ((tmp_path / "incident").read_text() if route == "watch" else result.stderr)
     else:
         assert result.returncode == 0, result.stderr
         assert not git("branch", "--list", branch)

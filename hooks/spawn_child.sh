@@ -1272,24 +1272,20 @@ maybe_create_worktree() {
         return 1
     fi
 
-    # --worktree-base 指定時: rev を rev-parse で解決して起点 commit を確定
-    local base_args=()
+    # Pin even the implicit HEAD so rollback can compare against the exact start.
+    local revision="${WORKTREE_BASE_REV:-HEAD}"
+    if ! WORKTREE_BASE_RESOLVED=$(git -C "$source_dir" rev-parse --verify "${revision}^{commit}" 2>/dev/null); then
+        echo "Error: cannot resolve --worktree-base '$revision' (commit/branch/tag not found)" >&2
+        return 1
+    fi
     local base_label="HEAD"
     if [[ -n "$WORKTREE_BASE_REV" ]]; then
-        local resolved
-        if ! resolved=$(git -C "$source_dir" rev-parse --verify "${WORKTREE_BASE_REV}^{commit}" 2>/dev/null); then
-            echo "Error: cannot resolve --worktree-base '$WORKTREE_BASE_REV' (commit/branch/tag not found)" >&2
-            return 1
-        fi
-        WORKTREE_BASE_RESOLVED="$resolved"
-        base_args=("$resolved")
-        base_label="${WORKTREE_BASE_REV} (${resolved:0:8})"
+        base_label="${WORKTREE_BASE_REV} (${WORKTREE_BASE_RESOLVED:0:8})"
     fi
 
     echo "[spawn_child] Creating git worktree: $worktree_dir (branch: $branch_name, base: $base_label)" >&2
     agentstack_record_spawn_phase checkout
-    # set -u 下で空配列展開を許容する慣用句: ${base_args[@]+"${base_args[@]}"}
-    if ! git -C "$source_dir" worktree add "$worktree_dir" -b "$branch_name" ${base_args[@]+"${base_args[@]}"} >&2; then
+    if ! git -C "$source_dir" worktree add "$worktree_dir" -b "$branch_name" "$WORKTREE_BASE_RESOLVED" >&2; then
         echo "Error: git worktree add failed" >&2
         return 1
     fi
@@ -1307,11 +1303,11 @@ cleanup_worktree() {
     [[ "${CODEX_UPDATE_LEFT_RUNNING:-false}" == true ]] && return 0
     if [[ -n "${WORKTREE_DIR:-}" && -d "$WORKTREE_DIR" && -n "${WORKTREE_SOURCE:-}" ]]; then
         echo "[spawn_child] cleanup: removing worktree $WORKTREE_DIR" >&2
-        git -C "$WORKTREE_SOURCE" worktree remove --force "$WORKTREE_DIR" 2>/dev/null || true
-        if [[ -n "${CHILD_NAME:-}" ]]; then
-            git -C "$WORKTREE_SOURCE" branch -d "exp/${CHILD_NAME}" 2>/dev/null ||
-                echo "[spawn_child] Could not delete exp/$CHILD_NAME. Review its commits and merge or push before retrying." >&2
-        fi
+        # Compare and delete atomically. The base may not be merged into HEAD.
+        git -C "$WORKTREE_SOURCE" worktree remove --force "$WORKTREE_DIR" 2>/dev/null &&
+            [[ -n "${CHILD_NAME:-}" && -n "${WORKTREE_BASE_RESOLVED:-}" ]] &&
+            git -C "$WORKTREE_SOURCE" update-ref --no-deref -d "refs/heads/exp/$CHILD_NAME" "$WORKTREE_BASE_RESOLVED" 2>/dev/null ||
+            echo "[spawn_child] Cleanup incomplete. Check exp/${CHILD_NAME:-} and its commits before retrying." >&2
     fi
 }
 
@@ -2964,9 +2960,10 @@ codex_update_watch() {
             "Codex update finished in session $session; stopped after preregistered startup rollback." >> "$log" 2>/dev/null || true
     fi
     if [[ -n "$worktree" && -d "$worktree" && -n "$source" ]]; then
-        git -C "$source" worktree remove --force "$worktree" 2>/dev/null || true
-        git -C "$source" branch -d "exp/${child}" 2>/dev/null ||
-            echo "Could not delete exp/$child. Review its commits and merge or push before retrying." >> "$log" 2>/dev/null || true
+        git -C "$source" worktree remove --force "$worktree" 2>/dev/null &&
+            [[ -n "${WORKTREE_BASE_RESOLVED:-}" ]] &&
+            git -C "$source" update-ref --no-deref -d "refs/heads/exp/$child" "$WORKTREE_BASE_RESOLVED" 2>/dev/null ||
+            echo "Cleanup incomplete. Check exp/$child and its commits before retrying." >> "$log" 2>/dev/null || true
     fi
 }
 
@@ -4388,7 +4385,7 @@ ${TASK}"
     open_child_terminal "$CHILD_NAME"
 
     if [[ "$USE_WORKTREE" == true ]]; then
-        if [[ -n "$WORKTREE_BASE_RESOLVED" ]]; then
+        if [[ -n "$WORKTREE_BASE_REV" ]]; then
             echo "[spawn_child/pre-reg] worktree: $WORKTREE_DIR (branch: exp/${CHILD_NAME}, base: $WORKTREE_BASE_REV / ${WORKTREE_BASE_RESOLVED:0:12}, source: $WORKTREE_SOURCE)" >&2
         else
             echo "[spawn_child/pre-reg] worktree: $WORKTREE_DIR (branch: exp/${CHILD_NAME}, base: HEAD, source: $WORKTREE_SOURCE)" >&2
@@ -4940,7 +4937,7 @@ if [[ "$USE_WORKTREE" == true ]]; then
 - Isolated worktree: ${WORKTREE_DIR}
 - worktree branch: exp/${CHILD_NAME}
 - source repo: ${WORKTREE_SOURCE}"
-    if [[ -n "$WORKTREE_BASE_RESOLVED" ]]; then
+    if [[ -n "$WORKTREE_BASE_REV" ]]; then
         WORKTREE_NOTE="${WORKTREE_NOTE}
 - worktree base: ${WORKTREE_BASE_REV} (${WORKTREE_BASE_RESOLVED:0:12})"
     else
@@ -5237,7 +5234,7 @@ if [[ -n "$RESOURCES" ]]; then
     echo "[spawn_child] Reserved resources: $RESOURCES (TTL: ${RESOURCE_TTL}s)" >&2
 fi
 if [[ "$USE_WORKTREE" == true ]]; then
-    if [[ -n "$WORKTREE_BASE_RESOLVED" ]]; then
+    if [[ -n "$WORKTREE_BASE_REV" ]]; then
         echo "[spawn_child] worktree: $WORKTREE_DIR (branch: exp/${CHILD_NAME}, base: $WORKTREE_BASE_REV / ${WORKTREE_BASE_RESOLVED:0:12}, source: $WORKTREE_SOURCE)" >&2
     else
         echo "[spawn_child] worktree: $WORKTREE_DIR (branch: exp/${CHILD_NAME}, base: HEAD, source: $WORKTREE_SOURCE)" >&2
