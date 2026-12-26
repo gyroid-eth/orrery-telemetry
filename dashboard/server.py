@@ -3116,7 +3116,6 @@ HISTORY_BINDING_FIELDS = (
 )
 
 
-@_with_registration_batch
 def history_binding_row(name: str) -> dict | None:
     """One live-roster row's conversation binding, without the roster.
 
@@ -3126,6 +3125,11 @@ def history_binding_row(name: str) -> dict | None:
     when the name is not a live roster row (the cockpit treats that as
     agent_unavailable).
     """
+    with _registration_batch(snapshot=_RegistrationIndex(name)):
+        return _history_binding_row(name)
+
+
+def _history_binding_row(name: str) -> dict | None:
     sessions = tmux_state()
     found = lookup_agent(name, HISTORY_DAYS_DEFAULT, sessions=sessions)
     if found is None or not _is_live_roster_row(found):

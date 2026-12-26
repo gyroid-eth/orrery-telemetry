@@ -2225,6 +2225,11 @@ def test_one_named_agent_does_not_read_every_registration(mixed_roster, http, mo
 
     monkeypatch.setattr(server, "_db", connect)
     assert len(http()["agents"]) == 102 and len(rows) > 300
+    monkeypatch.setattr(server, "tmux_state", lambda: sessions)
+    for name in sessions:
+        rows.clear()
+        assert server.history_binding_row(name)["name"] == name
+        assert len(rows) < 15, name
     for name in (*(names[program][0] for program in programs), *sessions, "Nobody"):
         rows.clear()
         assert len(http(f"/api/agents?name={name}")["agents"]) == (name != "Nobody")
