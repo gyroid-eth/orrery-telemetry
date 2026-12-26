@@ -510,7 +510,7 @@ html[data-color-theme=light] .machine-badge-shape{color:color-mix(in srgb,var(--
 .mobile #net .node .annot-pill{fill:var(--panel);stroke:var(--hair)}
 .mobile #net .peer-clouds-layer{pointer-events:none}
 /* Fading many highlights together can blank the map on mobile. */
-.mobile #net #gsvg :not(.edge.firing){transition:none}
+.mobile #net #gsvg *{transition:none}
 .mobile #net .peer-cloud.tone-local{--cloud-rgb:242,182,90;--cloud-ink:#f2b65a}
 .mobile #net .peer-cloud.tone-peer-a{--cloud-rgb:104,182,214;--cloud-ink:#68b6d6}
 .mobile #net .peer-cloud.tone-peer-b{--cloud-rgb:174,146,224;--cloud-ink:#ae92e0}
