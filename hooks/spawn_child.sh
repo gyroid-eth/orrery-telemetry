@@ -1860,6 +1860,18 @@ claude_pane_ready() {
     printf '%s' "$pane_text" | "${AGENTSTACK_PYTHON:-python3}" "$reader" spawn-ready
 }
 
+# Queued Mail puts a hint in Claude's empty input row. A draft can have the same
+# words, and only a capture with styles can tell them apart. Takes one, and
+# prints it as a plain one with Claude's own hint read as the empty row.
+claude_screen_without_queue_hint() {
+    local reader helper_dir
+    helper_dir="${_ags_bin_lib:-}"
+    reader="$helper_dir/terminal_state.py"
+    if [[ ! -f "$reader" ]]; then reader="$helper_dir/../../dashboard/terminal_state.py"; fi
+    tmux capture-pane -e -t "$1" -p 2>/dev/null \
+        | "${AGENTSTACK_PYTHON:-python3}" "$reader" claude-queue-hint
+}
+
 # Classifies the bottom-most active choice on the screen, by structure rather
 # than by listing words. Prints one of:
 #   trust-yes -- the active choice is Claude's trust dialog, "Yes" selected
@@ -2248,7 +2260,7 @@ claude_working_composer_present() {
 wait_for_claude_ready() {
     local session_name="$1" log_prefix="$2"
     local waited=0 pane_text="" last_seen="" trust_attempts=0 trust_max=5 choice_since=-1 state last choice_kind
-    local answered notice_title
+    local answered notice_title recaptured
     # Quarter-second ticks keep the sleep budget exact even on Bash 3.
     # Also bound slow terminal probes by wall time.
     local ticks=0 delay remaining wall_left deadline=$((SECONDS + CLAUDE_READY_WAIT_MAX))
@@ -2279,6 +2291,12 @@ wait_for_claude_ready() {
         # Keep the last screen actually seen: once the session is gone, the
         # capture fails and would leave an empty record.
         [[ -n "$pane_text" ]] && last_seen="$pane_text"
+        # The new capture takes the place of this one: the screen can turn into
+        # a question in between, so every check below must see the later one.
+        if [[ "$pane_text" == *"Press up to edit queued messages"* ]]; then
+            recaptured="$(claude_screen_without_queue_hint "$session_name" || true)"
+            pane_text="${recaptured:-$pane_text}"
+        fi
         pane_text="$(printf '%s' "$pane_text" | pane_normalize_nbsp)"
         answered=false
         claude_answered_launch_prompt "$pane_text" && answered=true
