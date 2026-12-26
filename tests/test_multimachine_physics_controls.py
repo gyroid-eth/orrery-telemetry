@@ -526,6 +526,39 @@ async function scenario(force, first, second) {
     assert got["ordinary"] == {"pending": 1, "total": 1, "visible": False}
 
 
+def test_remote_restore_advances_only_one_peer_poll_on_busy() -> None:
+    got = _node("""
+global.window = {OrreryNetworkCore: require('./dashboard/network_core.js')};
+require('./dashboard/mobile/network_view.js');
+let now = 10000;
+Date.now = () => now;
+async function run(remote, statuses) {
+  window.OrreryMobileTerminal = {restoringPeer: () => remote};
+  const view = Object.create(window.OrreryMobileNetwork.prototype);
+  view.syncControls = () => {};
+  const calls = [];
+  let count = 0;
+  global.fetch = async () => {
+    const status = statuses[count++] ?? 503;
+    return {status, ok:status === 200, json:async () => ({configured:true})};
+  };
+  for (let i=0;i<4;i++) {
+    view.pollPeerSnapshot();
+    await new Promise(setImmediate);
+    calls.push(count);
+    now += 13000;
+  }
+  return calls;
+}
+(async () => console.log(JSON.stringify({
+  local:await run(false, []), down:await run(true, []),
+  recovered:await run(true, [503,200]), healthy:await run(true, [200,200,200,200])
+})))();
+""")
+    assert got["local"] == got["healthy"] == [1, 2, 3, 4]
+    assert got["down"] == got["recovered"] == [2, 2, 3, 4]
+
+
 def _find_chrome() -> str | None:
     configured = os.environ.get("AGENTSTACK_CHROME")
     if configured:

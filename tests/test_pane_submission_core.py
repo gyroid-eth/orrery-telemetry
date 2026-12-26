@@ -340,6 +340,19 @@ def test_agy_running_matches_spinners_tool_rows_and_footer(above, tail, menu, ex
     assert core.agy_running(above, tail, menu=menu) is expected
 
 
+@pytest.mark.parametrize("count", [1, 2, 3])
+def test_agy_timer_rows_do_not_hide_running_tools(count):
+    rule = "─" * 10
+    timers = ["● [22:02:55] 11h 12m timer running", "● [12:00:00] 20m timer running",
+              "● [12:01:00] 5s timer running"][:count]
+    assert not core.agy_running([], [rule, *timers, rule, "plan"], menu=False)
+    for index in range(count + 1):
+        rows = timers.copy()
+        rows.insert(index, "● [12:00:00] shell running")
+        assert core.agy_running([], [rule, *rows, rule, "plan"], menu=False)
+    assert core.agy_running([], [rule, "● [12:00:00] start timer running", rule, "plan"], menu=False)
+
+
 @pytest.mark.parametrize("row,line,expected", [
     ("• Working (3s • esc to interrupt)", "\x1b[2m(3s • esc to interrupt)\x1b[0m", True),
     ("• Reconnecting... 3/5 (12s • esc to interrupt)", "\x1b[0;2m(12s • esc to interrupt)\x1b[0m", True),

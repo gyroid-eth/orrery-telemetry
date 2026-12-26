@@ -50,7 +50,7 @@ def _history(path, *, codex=False):
     """Read at most one metadata line and a bounded tail from the same file."""
     try:
         flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-        with os.fdopen(os.open(path, flags), "rb") as handle:
+        with os.fdopen(os.open(path, flags), "rb", buffering=8192) as handle:
             if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
                 return {}, [], False
             header = _record(handle.readline(TAIL_BYTES)) if codex else {}
