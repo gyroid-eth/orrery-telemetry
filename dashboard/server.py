@@ -98,7 +98,7 @@ try:
         _DisplayBusy, _DisplayReuse, _TimedReuse, _VersionedDisplayCache, directory_identity, file_version,
     )
     from dashboard.local_model_makers import LOCAL_MAKER_ASSETS
-    from dashboard import context_observation, context_rotation_evidence, declared_waits
+    from dashboard import context_observation, context_rotation_evidence, declared_waits, unpushed_work
 except ModuleNotFoundError:  # direct `python dashboard/server.py`
     import decode_rate
     from network_similarity import similarity
@@ -114,6 +114,7 @@ except ModuleNotFoundError:  # direct `python dashboard/server.py`
     import context_observation
     import context_rotation_evidence
     import declared_waits
+    import unpushed_work
     import harness_activity
     import exit_after_turn
     import dsh_history
@@ -20225,6 +20226,37 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(403, "Untrusted dashboard authority")
             return False
 
+    def _unpushed_work(self):
+        """One local card only. Older cockpit relays do not forward the opt-in header."""
+        def reply(code, payload):
+            self._send(code, json.dumps(payload).encode(), "application/json; charset=utf-8")
+
+        headers = self.headers
+        host = headers.get("Host", "").lower()
+        local = {f"{address}:{self.server.server_port}" for address in ("localhost", "127.0.0.1", "[::1]")}
+        origin = f"http://{host}"
+        if (not _is_loopback_client(self.client_address[0]) or host not in local
+                or not _same_origin_request(self) or headers.get("Origin", origin).lower() != origin
+                or len(headers.get_all("Referer", [])) > 1
+                or not headers.get("Referer", origin + "/").lower().startswith(origin + "/")
+                or any(key in headers for key in ("Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto"))
+                or headers.get_all(unpushed_work.HEADER) != ["1"]):
+            return reply(403, {"ok": False, "error": "local_browser_required"})
+        try:
+            query = parse_qs(urlparse(self.path).query, keep_blank_values=True, strict_parsing=True, max_num_fields=1)
+        except ValueError:
+            query = {}
+        name = query.get("name", [""])[0]
+        if not _valid(name):
+            return reply(400, {"ok": False, "error": "invalid_request"})
+        try:
+            payload = unpushed_work.collect(_db, _project_key(), name, _spawn_roots())
+        except (sqlite3.Error, TimeoutError):
+            return reply(503, {"ok": False, "error": "work_unavailable"})
+        if payload is None:
+            return reply(404, {"ok": False, "error": "agent_unavailable"})
+        return reply(200, payload)
+
     def _global_failure(self, exc):
         reason=str(exc)
         if not re.fullmatch(r'[A-Z][A-Z0-9_]{0,95}',reason):reason='GLOBAL_BACKEND_UNAVAILABLE'
@@ -20320,6 +20352,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send(403, b'{"error":"cross_origin_spawn_names_request"}',
                        "application/json; charset=utf-8")
             return
+        if path == "/api/unpushed-work":
+            return self._unpushed_work()
         if path == "/api/model-load":
             if not _same_origin_request(self):
                 self._send(403, b'{"error":"cross_origin_request"}', "application/json; charset=utf-8")
