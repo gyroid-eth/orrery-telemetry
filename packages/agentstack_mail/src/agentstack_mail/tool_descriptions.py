@@ -26,7 +26,10 @@ COMPACT_TOOL_DESCRIPTIONS = MappingProxyType(
         "fetch_inbox": "List messages without marking them read or acknowledged. since_id is exclusive. Include bodies only for incomplete notifications.",
         "fetch_summary": "Check unread and urgent counts with short previews.",
         "fetch_topic": "List recent messages tagged with a project topic.",
-        "file_reservation_paths": "Reserve project paths or globs before edits (exclusive=true, ttl_seconds >= 600). Check conflicts. Coordinate or wait for others' exclusive leases to expire.",
+        "file_reservation_paths": (
+            "Reserve project paths/globs before edits (exclusive=true, ttl_seconds >= 600). "
+            "Check conflicts. Coordinate or wait for expiry."
+        ),
         "health_check": "Check service and database readiness.",
         "show_files": DIRECT_DESCRIPTION,
         "send_sticker": "Non-sensitive question/answer sticker; also ask in chat. Stable request_id. Optional file: safe absolute path. Replies reach you; closing never answers. Answered elsewhere? Same request_id, close=true. 2-6 choices: end detail with Pick one: A | B or Pick any: A | B.",
@@ -40,13 +43,10 @@ COMPACT_TOOL_DESCRIPTIONS = MappingProxyType(
         "macro_start_session": "Ensure the project, register the agent and summarize its inbox.",
         "mark_message_read": "Mark a message as read.",
         "register_agent": (
-            "Register this session as an agent, or refresh an existing "
-            "agent's program/model/task_description and last_active. If "
-            "AGENT_NAME is set in your environment, pass it as name verbatim "
-            "— any name is accepted (passthrough mode; do not second-guess "
-            "naming-format warnings). Omit name to have one generated. Pass "
-            "registration_token when you hold one; the server returns the "
-            "token to keep for retire_agent."
+            "Register or refresh this agent (program, model, task_description, "
+            "last_active). Use env AGENT_NAME verbatim as name if set. Any name works "
+            "despite format warnings. Omit name to generate one. "
+            "Pass registration_token if held. Keep the returned token for retire_agent."
         ),
         "release_file_reservations": (
             "Release file reservations you hold, by paths or all. Args: "
@@ -66,9 +66,8 @@ COMPACT_TOOL_DESCRIPTIONS = MappingProxyType(
             "agent_name, requester, accept."
         ),
         "retire_agent": (
-            "Retire an agent when its work is done so the roster stays "
-            "truthful. Args: project_key, agent_name; pass registration_token "
-            "if you hold one. Message history is preserved."
+            "Retire a finished agent by project_key and agent_name. Pass "
+            "registration_token if held. Message history stays."
         ),
         "send_message": "Send Markdown to agents (to/cc/bcc). Share paths and a short summary, never whole files.",
         "set_contact_policy": (
@@ -76,11 +75,9 @@ COMPACT_TOOL_DESCRIPTIONS = MappingProxyType(
             "block_all. Args: project_key, agent_name, policy."
         ),
         "unretire_agent": (
-            "Restore a retired agent to active status so it accepts new "
-            "messages again. Args: project_key, agent_name, "
-            "registration_token (optional; pass it if you hold it). Use when "
-            "an agent is alive but the roster says retired — activity "
-            "recorded after retired_at is the signature."
+            "Restore an agent that is alive but listed as retired (activity after "
+            "retired_at) to receive mail again. Use project_key, agent_name and "
+            "registration_token if held."
         ),
         "whois": (
             "Look up one agent's profile (program, model, task, last_active) "
