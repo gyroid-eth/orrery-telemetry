@@ -188,8 +188,12 @@ def test_an_interrupted_launch_is_unknown(adapter, dashboard, terminal):  # noqa
     window.type('y\n')
     assert sent.wait(20)
     window.process.send_signal(signal.SIGINT)
-    assert 'result is unknown' in window.finish()[0]
-    release.set()
+    try:
+        output, code = window.finish()
+    finally:
+        release.set()
+    assert 'result is unknown' in output
+    assert code == 130
     assert status(adapter) == {'status': 'unknown'}
 
 

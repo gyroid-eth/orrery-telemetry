@@ -63,7 +63,8 @@ class Approval(SpawnRequests):
             answer = read_loopback_json(self.dashboard.host, self.dashboard.port, '/api/spawn', timeout=120, user_agent='orrery-mcp-approve',
                                         body=self.body(record))
         except KeyboardInterrupt:  # The Dashboard may already have it.
-            return None
+            print('The result is unknown. This request is not sent again; look for the agent in the Dashboard.')
+            raise
         if answer.get('ok') is True:
             return self._receipt_projection({'agent': answer.get('child_name')})
         failure = answer.get('failure')
