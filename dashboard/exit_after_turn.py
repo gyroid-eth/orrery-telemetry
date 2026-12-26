@@ -88,17 +88,20 @@ class PendingExits:
         held = pending(value, self.clock())
         if not held or held[0] != key:
             held = key, int(self.clock()) + LIMIT, False
-        if typed and self.state(name) not in ("ready", "draft"):
+        typed = typed and self.state(name) not in ("ready", "draft")
+        if typed:
             held = key, held[1], True
         mark = f"{key}{TYPED if held[2] else '|'}{held[1]}"
         if mark != value and not self.mark(session_id, mark):
             return False
-        self.watch(name, *held)
+        self.watch(name, *held, newly_typed=typed)
         return True
 
-    def watch(self, name, key, end, typed=False):
+    def watch(self, name, key, end, typed=False, *, newly_typed=False):
         with self._lock:
             if self._watched.get(name) == key:
+                if newly_typed:  # A second Exit, never a roster snapshot.
+                    self._typed.add(key)
                 return
             self._watched[name] = key
             if typed:

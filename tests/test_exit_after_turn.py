@@ -456,6 +456,18 @@ def test_an_exit_typed_just_before_a_turn_is_sent_after_it(monkeypatch, server, 
     assert terminal.mutations == [TYPED, ENTER] and not terminal.open
 
 
+def test_second_exit_leaves_its_draft_for_the_existing_watcher(monkeypatch, server):
+    monkeypatch.setattr(server.exit_after_turn, "LIMIT", 120)
+    terminal = Interrupted(monkeypatch, server, "claude-code", working=True)
+    assert server.do_exit_after_turn(NAME)["booked"]
+    terminal.settle()
+    assert server.do_exit_after_turn(NAME)["booked"]
+    assert terminal.mutations == [TYPED]
+    terminal.events = {2: terminal.settle}
+    terminal.finish()
+    assert terminal.mutations == [TYPED, ENTER] and not terminal.open
+
+
 def test_a_restarted_dashboard_knows_the_exit_it_typed(monkeypatch, server):
     terminal = Interrupted(monkeypatch, server, "claude-code")
     assert server.do_exit_after_turn(NAME)["booked"] is True
