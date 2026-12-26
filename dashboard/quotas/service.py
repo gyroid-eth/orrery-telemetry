@@ -39,6 +39,7 @@ class QuotaService:
         default_ttl_seconds: int = 60,
         stale_seconds: int = 600,
         clock=time.time,
+        codex_homes_error: str | None = None,
     ) -> None:
         self.providers = list(providers)
         names = [provider.provider_name for provider in self.providers]
@@ -47,40 +48,53 @@ class QuotaService:
         self.default_ttl_seconds = max(1, int(default_ttl_seconds))
         self.stale_seconds = max(1, int(stale_seconds))
         self._clock = clock
-        self._cache: dict[str, _CacheEntry] = {}
-        self._last_success: dict[str, QuotaSnapshot] = {}
-        self._credential_stamps: dict[str, object] = {}
+        self._codex_homes_error = codex_homes_error
+        self._cache: dict[object, _CacheEntry] = {}
+        self._last_success: dict[object, QuotaSnapshot] = {}
+        self._keys: dict[str, object] = {name: name for name in names}
         self._provider_locks = {name: threading.Lock() for name in names}
 
     def read_all(self) -> dict[str, object]:
         providers = [provider for provider in self.providers
                      if not hasattr(provider, "is_enabled") or provider.is_enabled()]
         if len(providers) <= 1:
-            snapshots = [self._read_provider(provider) for provider in providers]
+            readings = [self._read_provider(provider) for provider in providers]
         else:
             with ThreadPoolExecutor(
                 max_workers=len(providers),
                 thread_name_prefix="quota-refresh",
             ) as pool:
                 futures = [pool.submit(self._read_provider, provider) for provider in providers]
-                snapshots = [future.result() for future in futures]
+                readings = [future.result() for future in futures]
         now = self._clock()
-        snapshots = [
-            self._bounded_snapshot(provider, snapshot, now)
-            for provider, snapshot in zip(providers, snapshots)
-        ]
+        snapshots = []
+        for provider, (snapshot, stamp) in zip(providers, readings):
+            # Another provider may have kept this response waiting through a login.
+            if hasattr(provider, "credential_stamp") and stamp != provider.credential_stamp():
+                snapshot = QuotaSnapshot(provider.provider_name, provider.source_name, int(now),
+                                         "unavailable", reason="login_changed")
+            snapshots.append(self._bounded_snapshot(provider, snapshot, now))
         return {
             "ts": int(now),
             "degraded": any(
                 snapshot.status in {"degraded", "unavailable"} or snapshot.degraded
                 for snapshot in snapshots
             ),
-            "providers": [self._snapshot_payload(snapshot, now) for snapshot in snapshots],
+            "providers": [self._snapshot_payload(provider, snapshot, now)
+                          for provider, snapshot in zip(providers, snapshots)],
+            **({"codex_homes_error": self._codex_homes_error} if self._codex_homes_error else {}),
         }
 
-    def _snapshot_payload(self, snapshot: QuotaSnapshot, now: float) -> dict[str, object]:
+    def _snapshot_payload(
+        self, provider: QuotaProvider, snapshot: QuotaSnapshot, now: float
+    ) -> dict[str, object]:
         payload = snapshot.to_dict()
-        previous = self._last_success.get(snapshot.provider)
+        if hasattr(provider, "account_name"):
+            payload["account_name"] = provider.account_name
+        if snapshot.reason == "login_changed":
+            return dict(payload, last_observed_at=None, checked_at=int(now))
+        key = self._keys[snapshot.provider]
+        previous = self._last_success.get(key)
         has_observation = bool(snapshot.buckets) or snapshot.balance is not None or snapshot.reason in {
             "observation_stale", "observation_expired",
         }
@@ -88,32 +102,41 @@ class QuotaService:
             previous.observed_at if previous is not None else None
         )
         payload["last_observed_at"] = observed if observed is not None and observed <= now else None
-        cached = self._cache.get(snapshot.provider)
+        cached = self._cache.get(key)
         payload["checked_at"] = int(cached.fetched_at) if cached is not None else None
+        if key is None:  # A current-only reading has no cache entry.
+            payload["checked_at"] = int(now)
         return payload
 
-    def _read_provider(self, provider: QuotaProvider) -> QuotaSnapshot:
+    def _bind(self, provider, stamp):
+        """A different login invalidates both caches, even at the same home."""
+        name = provider.provider_name
+        key = provider.cache_key(stamp)
+        old = self._keys[name]
+        if key != old:
+            self._cache.pop(old, None)
+            self._last_success.pop(old, None)
+            self._keys[name] = key
+        return key
+
+    def _read_provider(self, provider: QuotaProvider) -> tuple[QuotaSnapshot, object]:
         name = provider.provider_name
         lock = self._provider_locks[name]
         # A route that owns credential-bound fallback must see the refresh that
         # is already in flight. Returning its generic prior success here could
         # resurrect a value while that refresh discovers a sign-out.
         managed_fallback = bool(getattr(provider, "manages_fallback", False))
-        if not lock.acquire(blocking=managed_fallback):
-            return self._stale_or_unavailable(provider, self._clock(), "refresh_in_progress")
+        stamp_fn = getattr(provider, "credential_stamp", None)
+        if not lock.acquire(blocking=managed_fallback or stamp_fn is not None):
+            return self._stale_or_unavailable(provider, self._clock(), "refresh_in_progress"), None
         try:
             now = self._clock()
-            stamp_fn = getattr(provider, "credential_stamp", None)
-            if stamp_fn is not None:
-                stamp = stamp_fn()
-                if name in self._credential_stamps and self._credential_stamps[name] != stamp:
-                    self._cache.pop(name, None)
-                    self._last_success.pop(name, None)
-                self._credential_stamps[name] = stamp
+            stamp = stamp_fn() if stamp_fn else None
+            key = self._bind(provider, stamp) if stamp_fn else name
             ttl = max(1, int(getattr(provider, "ttl_seconds", self.default_ttl_seconds)))
-            cached = self._cache.get(name)
+            cached = self._cache.get(key)
             if cached is not None and 0 <= now - cached.fetched_at < ttl:
-                return self._bounded_snapshot(provider, cached.snapshot, now)
+                return self._bounded_snapshot(provider, cached.snapshot, now), stamp
 
             try:
                 snapshot = provider.read()
@@ -128,10 +151,23 @@ class QuotaService:
                     name,
                     type(exc).__name__,
                 )
+                snapshot = None
+            if stamp_fn:
+                # The response can identify a new account. A login changing
+                # during the read cannot be associated with either snapshot.
+                if stamp != stamp_fn():
+                    self._bind(provider, None)
+                    return self._failure_snapshot(provider, now), stamp
+                key = self._bind(provider, stamp)
+                if key is None and snapshot is not None:
+                    return snapshot, stamp
+            if snapshot is None:
                 snapshot = self._failure_snapshot(provider, now)
+                if key is None:
+                    return snapshot, stamp
             else:
                 if snapshot.status in {"ok", "degraded"} and (snapshot.buckets or snapshot.balance is not None):
-                    self._last_success[name] = snapshot
+                    self._last_success[key] = snapshot
                 elif snapshot.status == "unavailable" and not getattr(
                     provider, "manages_fallback", False
                 ):
@@ -142,12 +178,12 @@ class QuotaService:
                         fallback=snapshot,
                     )
                 elif snapshot.status == "unavailable":
-                    self._last_success.pop(name, None)
+                    self._last_success.pop(key, None)
 
             now = self._clock()
             snapshot = self._bounded_snapshot(provider, snapshot, now)
-            self._cache[name] = _CacheEntry(fetched_at=now, snapshot=snapshot)
-            return snapshot
+            self._cache[key] = _CacheEntry(fetched_at=now, snapshot=snapshot)
+            return snapshot, stamp
         finally:
             lock.release()
 
@@ -174,7 +210,13 @@ class QuotaService:
             bucket.resets_at is not None and bucket.resets_at <= now
             for bucket in snapshot.buckets
         ):
-            return snapshot.with_status("stale", "window_reset_pending")
+            snapshot = snapshot.with_status("stale", "window_reset_pending")
+        if snapshot.status == "stale" and hasattr(provider, "credential_stamp"):
+            snapshot = replace(snapshot, buckets=tuple(
+                replace(bucket, value_status="unknown" if bucket.resets_at is not None
+                        and bucket.resets_at <= now else "previous")
+                for bucket in snapshot.buckets
+            ))
         return snapshot
 
     def _failure_snapshot(
@@ -185,7 +227,7 @@ class QuotaService:
         if getattr(provider, "manages_fallback", False):
             # The provider did not return a credential-checked snapshot. Its
             # own previous value is deliberately unavailable to this layer.
-            self._last_success.pop(provider.provider_name, None)
+            self._last_success.pop(self._keys[provider.provider_name], None)
             return QuotaSnapshot(
                 provider=provider.provider_name,
                 source=provider.source_name,
@@ -206,7 +248,7 @@ class QuotaService:
         *,
         fallback: QuotaSnapshot | None = None,
     ) -> QuotaSnapshot:
-        previous = self._last_success.get(provider.provider_name)
+        previous = self._last_success.get(self._keys[provider.provider_name])
         if fallback is not None and fallback.reason in {"observation_stale", "observation_expired"}:
             if previous is None or fallback.observed_at > previous.observed_at:
                 return fallback

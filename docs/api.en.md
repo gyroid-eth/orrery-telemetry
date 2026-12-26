@@ -164,6 +164,33 @@ When dsh opt-in is enabled, `providers` includes an entry with `provider: "dsh"`
 
 Only the reader worker accesses `deepseek-api` in Keychain; keys are never injected into the dashboard environment. Existing same-origin checks and global operator admission apply unchanged. See the [official DeepSeek balance API](https://api-docs.deepseek.com/api/get-user-balance/) and [verification notes (Japanese)](dsh-stage-a.md).
 
+## GET `/api/quotas` — Usage for several Codex homes
+
+Set `AGENTSTACK_CODEX_HOMES` to pairs of a name and an existing `CODEX_HOME` folder, and the response lists the usage of each one. It is unset by default, and then only one is read, as before. **The setting only reads usage. It does not change which account an agent starts with.**
+
+Write the value as JSON in `env.sh`, or pass it as an environment variable, and run `scripts/install.sh`. The installer also hands it to the Dashboard service and keeps it on later runs. To go back, run it with an empty value (`AGENTSTACK_CODEX_HOMES=''`).
+
+```sh
+AGENTSTACK_CODEX_HOMES='{"work":"/demo/work","personal":"/demo/personal"}' scripts/install.sh
+```
+
+- The current home (`CODEX_HOME`, or `~/.codex` without it) is always included, even when it is not listed. Its name is `default`. If the setting lists the same folder, it appears once, under that name.
+- A folder must already exist, given as an absolute path or a path starting with `~`. Two entries cannot lead to the same folder, including through a link.
+- A name cannot be empty, start or end with a space, or contain `/`, `\`, `:` or unprintable characters. Only the current home can be named `default`.
+- If the JSON, a name or a folder cannot be used, none of the added homes are read and only the current home is returned. The response then has `codex_homes_error: "invalid_config"`. It does not repeat what was written.
+
+Two fields identify a Codex row. Other rows are unchanged.
+
+| Field | Value |
+|---|---|
+| `provider` | `codex` for the current home, `codex:<name>` for an added one |
+| `account_name` | The given name, or `default` when none was given |
+
+- A home that cannot be read does not affect the other rows.
+- After a failed read, the previous value is returned only if the earlier Codex response carried an account identifier and `auth.json` has not changed since then. Its window has `value_status: "previous"`. Once the window passes its reset time, the status becomes `unknown` and the numbers are left out.
+- If the response carries no identifier, or if changes to `auth.json` cannot be checked (for example, because the file is missing), only that reading is returned, and every request reads again. This also applies when the setting is unset.
+- Account identifiers and folders do not appear in the response or the log. ORRERY checks only whether `auth.json` has changed. It never reads the file's contents.
+
 ## GET `/api/spawn-names`
 
 For delegation with Auto naming and both Browser and Computer use Off, `GET /api/spawn-names?view=models` skips name, folder and tool discovery and returns the same providers. Accept a full catalog on older servers and Fresh. Launch validation stays the same.

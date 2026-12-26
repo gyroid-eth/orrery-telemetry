@@ -60,6 +60,8 @@
     <string>__MURMUR__</string>
     <key>AGENTSTACK_SPAWN_DIRS</key>
     <string>__SPAWN_DIRS__</string>
+    <key>AGENTSTACK_CODEX_HOMES</key>
+    <string>__CODEX_HOMES__</string>
     <key>AGENTSTACK_SPAWN_ROOTS</key>
     <string>__SPAWN_ROOTS__</string>
     <key>AGENTSTACK_WORKTREE_ROOT</key>

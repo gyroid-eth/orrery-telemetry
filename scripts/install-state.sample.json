@@ -64,6 +64,7 @@
     "AGENTSTACK_CODEX_BIN": "/home/alice/.local/bin/codex",
     "AGENTSTACK_CODEX_CHILD_APPROVAL": "never",
     "AGENTSTACK_CODEX_CHILD_CONFIG_OVERLAY": "",
+    "AGENTSTACK_CODEX_HOMES": "",
     "AGENTSTACK_CODEX_MODELS": "",
     "AGENTSTACK_CODEX_NETWORK": "on",
     "AGENTSTACK_CODEX_SANDBOX": "workspace-write",
