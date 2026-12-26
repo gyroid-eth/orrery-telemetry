@@ -44,6 +44,7 @@ def test_current_terminal_error_only():
     "GPT-6.1 Terra high · Context 52% left · ~/project · weekly 84% left",
     "gpt-6.1-terra high · Context 52% left · ~/project",
     "GPT-5.6 Sol medium · Context 80% left · ~/project",
+    "gpt-6-luna persistent · ~/project",
 ])
 def test_capacity_accepts_model_id_and_display_name_footers(footer):
     text = ERROR + "\n\n› Ask Codex to do anything\n  " + footer + (

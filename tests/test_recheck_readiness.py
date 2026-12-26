@@ -43,7 +43,7 @@ def test_captured_codex_empty_composer_is_ready(styled):
 
 
 @pytest.mark.parametrize('model', ['GPT-6.1-Sol', 'gpt-model'])
-@pytest.mark.parametrize('effort', ['default', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'])
+@pytest.mark.parametrize('effort', ['default', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'])
 def test_known_model_effort_footer_variants(model, effort):
     text = CODEX_TAIL.replace('GPT-6.1-Sol default', model + ' ' + effort)
     assert API['compact_refusal'](API['compact_readiness'](text, 'codex')) is None
