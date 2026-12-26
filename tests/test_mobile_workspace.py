@@ -587,3 +587,53 @@ def test_workspace_past_opens_reader_before_confirming_resume(phone):
     js("inPane('.reader-session-submit').click()")
     wait("inPane('#reader-session-title')?.textContent==='Resume SampleAgent?'")
     assert not [p for op, p in state['calls'] if op == 'session' and p['action'] != 'view']
+
+
+@pytest.mark.parametrize("field,key,code", [
+    ("agent-search", "Escape", 27),
+    ("agent-search", "ArrowDown", 40),
+    ("terminal-text", "Escape", 27),
+    ("terminal-text", "Enter", 13),
+])
+@pytest.mark.parametrize("android", [False, True])
+def test_ime_keys_stay_in_field(phone, field, key, code, android):
+    client, js, wait, state = phone
+    if field == "agent-search":
+        state["snapshot"]["agents"][0]["role"] = "日本語"
+        js("OrreryMobileTerminal.close(); document.dispatchEvent(new Event('visibilitychange'))")
+        wait("!document.querySelector('#terminal-sheet').open")
+        js("document.querySelector('#graph-search-toggle').click()")
+    elif key == "Enter":
+        state["question"] = dict(token="a" * 32, kind="question", harness="hermes", mode="other",
+                                 body="Which report?", choices=[], draft_empty=True)
+        wait("document.querySelector('.reader-question-prompt')?.textContent==='Which report?'")
+    wait(f"document.getElementById('{field}')?.disabled===false")
+    js(f"""window.imeField=document.getElementById('{field}'); imeField.focus();
+        window.addEventListener('keydown', e=>window.imeKey=e,true)""")
+    client.call("Input.insertText", text="日")
+    client.call("Input.imeSetComposition", text="本", selectionStart=1, selectionEnd=1)
+    if key == "ArrowDown":
+        wait("!!document.querySelector('.agent-result-open')")
+
+    def press():
+        for action in ("keyDown" if key == "Enter" else "rawKeyDown", "keyUp"):
+            client.call("Input.dispatchKeyEvent", type=action, key=key, code=key, windowsVirtualKeyCode=code,
+                        text="\r" if action == "keyDown" else "")
+
+    press()
+    assert js("[imeKey.key,imeKey.isComposing]") == [key, True]
+    assert js("[document.activeElement.id,imeField.value]") == [field, "日本"]
+    client.call("Input.insertText", text="本")
+    if android:
+        code = 229
+    press()
+    assert js("[imeKey.key,imeKey.isComposing,imeKey.keyCode]") == [key, False, code]
+    if field == "agent-search":
+        if key == "Escape":
+            assert js("document.querySelector('#graph-search').hidden && !imeField.value")
+        else:
+            assert js("document.activeElement.matches('.agent-result-open')")
+    elif key == "Escape":
+        assert js("document.activeElement!==imeField")
+    else:
+        assert js("imeKey.defaultPrevented && document.activeElement===imeField && imeField.value==='日本'")

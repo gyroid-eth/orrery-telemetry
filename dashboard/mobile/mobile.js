@@ -1,6 +1,13 @@
 /* View-only reader: metadata lists, explicit single-message disclosure, no offline bodies. */
 (function(){
 'use strict';
+// Keep IME candidate keys out of shortcuts in both the shell and Reader panes.
+window.addEventListener('keydown',event=>{
+ if(!event.isComposing||!['Escape','Enter','ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(event.key))return;
+ event.stopPropagation();
+ // Chromium clears search fields and cancels dialogs. Let Safari cancel its IME.
+ if(event.key==='Escape'&&navigator.userAgent.includes('Chrome/'))event.preventDefault();
+},true);
 if(location.pathname==='/reader-pane'){
  const parentView=window.OrreryMobilePane?.parent;
  if(parentView){
@@ -3684,6 +3691,9 @@ function render({restoreFocus=true}={}){
  if(readTop!==null&&pre){terminalText(pre,historyView?historyText:readOutput);pre._preview=historyView?historyPreview:readPreview;pre._scrollView=readView;pre.scrollTop=readTop;}
  refreshOutput();
 }
+sheet.addEventListener('beforeinput',event=>{
+ if(event.target.id==='terminal-text'&&event.inputType==='insertLineBreak'&&singleLineInput())event.preventDefault();
+});
 sheet.addEventListener('keydown',e=>{if(e.key==='Escape'&&!e.defaultPrevented){e.preventDefault();if(!dismissLayer())close();}});
 sheet.addEventListener('cancel',e=>{if(e.target!==sheet)return;e.preventDefault();if(!dismissLayer())close();});sheet.addEventListener('close',()=>{if(name&&!sheet.open)close();});
 function pauseView(){

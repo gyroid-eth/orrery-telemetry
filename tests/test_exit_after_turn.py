@@ -344,6 +344,43 @@ def test_a_message_that_comes_back_to_the_input_is_kept_and_explained(monkeypatc
 
 # ---- real tmux, on this test's own server ----
 
+@pytest.mark.parametrize("state", ["gone", "present", "unread"])
+def test_exit_when_the_terminal_closes_before_capture(monkeypatch, server, state):
+    label = f"exit-{time.time_ns()}"
+
+    def run(args, **_):
+        return subprocess.run(["tmux", "-L", label, "-f", "/dev/null", *args],
+                              capture_output=True, text=True, timeout=5)
+
+    captured = []
+
+    def before_capture(args, **kwargs):
+        if captured and state == "unread" and args[0] == "list-sessions":
+            raise subprocess.TimeoutExpired(args, 5)
+        if "capture-pane" in args:
+            if not captured and state == "gone":
+                assert run(["kill-session", "-t", "=" + NAME]).returncode == 0
+            captured.append(True)
+            if state != "gone":
+                return subprocess.CompletedProcess(args, 1, "", "unavailable")
+        return run(args)
+
+    monkeypatch.setattr(server, "_agent_program", lambda _: "hermes")
+    monkeypatch.setattr(server, "_tmux", lambda args: run(args).stdout)
+    monkeypatch.setattr(server, "_tmux_run", before_capture)
+    try:
+        assert run(["new-session", "-d", "-s", NAME, "sleep 60"]).returncode == 0
+        assert run(["new-session", "-d", "-s", "Other", "sleep 60"]).returncode == 0
+        result = server.do_exit(NAME)
+        assert captured
+        if state == "gone":
+            assert result == {"ok": True, "session": NAME, "actions": ["exit-sent"]}
+        else:
+            assert result == {"ok": False, "error": server._runtime_tmux_api()["EXIT_INPUT_UNCONFIRMED"]}
+    finally:
+        run(["kill-server"])
+
+
 @pytest.fixture
 def tmux():
     directory = str(pathlib.Path(tempfile.mkdtemp(prefix="oet-", dir="/tmp")).resolve())  # A socket path must stay short and resolved.

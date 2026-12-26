@@ -135,14 +135,20 @@ def _launch(tmp_path, screens, *, die_after=0, unknown=False, worktree=False):
     """Run a pre-registered Claude launch against a fake tmux.
 
     ``screens`` are shown on successive polls (capture-pane without -S); the
-    last one repeats. ``die_after`` > 0 ends the session after that many polls.
+    last one repeats. A pair is a screen that changes before the capture with
+    styles (-e) of the same poll. ``die_after`` > 0 ends the session after that
+    many polls.
     """
     bindir = tmp_path / "bin"
     bindir.mkdir()
     shots = tmp_path / "screens"
     shots.mkdir()
-    for i, text in enumerate(screens, 1):
+    styled = tmp_path / "styled"
+    styled.mkdir()
+    for i, screen in enumerate(screens, 1):
+        text, later = screen if isinstance(screen, tuple) else (screen, screen)
         (shots / str(i)).write_text(text + PAD, encoding="utf-8")
+        (styled / str(i)).write_text(later + PAD, encoding="utf-8")
     runtime = tmp_path / "runtime"
     workdir = tmp_path / "work"
     workdir.mkdir()
@@ -156,12 +162,13 @@ def _launch(tmp_path, screens, *, die_after=0, unknown=False, worktree=False):
         "  new-session) : > \"$FAKE_DIR/alive\" ;;\n"
         "  capture-pane)\n"
         "    n=$(cat \"$count_file\" 2>/dev/null || echo 0)\n"
-        "    if [[ \" $* \" != *' -S '* ]]; then n=$((n + 1)); echo $n > \"$count_file\"; fi\n"
+        "    if [[ \" $* \" != *' -'[Se]' '* ]]; then n=$((n + 1)); echo $n > \"$count_file\"; fi\n"
         "    if [[ \"$FAKE_DIE_AFTER\" -gt 0 && $n -ge \"$FAKE_DIE_AFTER\" ]]; then rm -f \"$FAKE_DIR/alive\"; fi\n"
         "    [[ -f \"$FAKE_DIR/alive\" ]] || exit 1  # a dead session has nothing to capture\n"
         "    last=$(ls \"$FAKE_DIR/screens\" | sort -n | tail -1)\n"
         "    i=$(( n < 1 ? 1 : (n > last ? last : n) ))\n"
-        "    cat \"$FAKE_DIR/screens/$i\" ;;\n"
+        "    if [[ \" $* \" == *' -e '* ]]; then cat \"$FAKE_DIR/styled/$i\"\n"
+        "    else sed $'s/\\x1b\\\\[[0-9;]*m//g' \"$FAKE_DIR/screens/$i\"; fi ;;\n"
         "  has-session) [[ -f \"$FAKE_DIR/alive\" ]] ;;\n"
         "  send-keys)\n"
         "    n=$(cat \"$count_file\" 2>/dev/null || echo 0)\n"
@@ -711,6 +718,75 @@ def test_working_claude_21354_full_mail_notification_screen_is_ready(tmp_path):
     assert "unrecognised choice screen" not in incidents
     assert _keys(calls) == []
     assert polls <= 2
+
+
+# Mail can arrive while the child is still on its first turn. Claude queues the
+# notice and draws this hint in the empty input row. The hint is dim, with or
+# without the caret on its first letter. Some versions have a longer text.
+QUEUE_HINT = "\x1b[38;5;246m❯\u00a0\x1b[7m\x1b[39mP\x1b[0;2mress up to edit queued messages\x1b[0m\n"
+LONGER_HINT = ("\x1b[38;5;246m❯\u00a0\x1b[2m\x1b[39mPress up to edit queued messages, "
+               "Enter to send them now\x1b[0m\n")
+QUEUED_AFTER_LONG_OUTPUT = WORKING_OPUS_21354_TAIL.replace("❯ \n", QUEUE_HINT)
+QUEUED_WHILE_THINKING = WORKING_ON_ARGV_PROMPT.replace("❯ \n", LONGER_HINT).replace(
+    "← for agents", "esc to interrupt")
+QUEUED_WITHOUT_A_TURN = (
+    "● The first step is done.\n"
+    "✻ Cogitated for 14s\n"
+    + "─" * 80 + "\n" + QUEUE_HINT + "─" * 80 + "\n"
+    "  [Opus 5.6] | ctx: 12% used | 5h 83% left | 7d 55% left\n"
+    "  ⏵⏵ auto mode on (shift+tab to cycle) · ← for agents\n"
+)
+
+
+@pytest.mark.parametrize("worktree", [False, True], ids=["ordinary", "worktree"])
+@pytest.mark.parametrize("screens", [
+    [QUEUED_AFTER_LONG_OUTPUT],
+    [QUEUED_WHILE_THINKING],
+    # The clock runs on, and then the queue is taken, before the second capture.
+    [(QUEUED_AFTER_LONG_OUTPUT, QUEUED_AFTER_LONG_OUTPUT.replace("(14s", "(15s")),
+     (QUEUED_AFTER_LONG_OUTPUT.replace("(14s", "(16s"), WORKING_OPUS_21354_TAIL.replace("(14s", "(17s"))],
+], ids=["prompt-scrolled-off", "no-reply-yet", "display-moves-between-captures"])
+def test_mail_queued_during_the_first_turn_does_not_remove_a_working_child(tmp_path, screens, worktree):
+    """The launcher read the hint as "still starting" for 60s, then closed the
+    working child and removed its worktree."""
+    result, calls, polls, _ = _launch(tmp_path, [LOADING, *screens], worktree=worktree)
+    assert (tmp_path / "alive").exists(), result.stderr
+    assert "removing worktree" not in result.stderr
+    assert result.returncode == 0, result.stderr
+    # The task was the launch argument and the queue is Claude's own: the
+    # launcher sends no key and no second copy of either.
+    assert not any(c.startswith(("send-keys", "load-buffer", "paste-buffer")) for c in calls)
+    assert polls == 3
+
+
+@pytest.mark.parametrize("screens", [
+    [QUEUED_WITHOUT_A_TURN],
+    ["  earlier output · esc to interrupt\n" + QUEUED_WITHOUT_A_TURN],
+    [QUEUED_AFTER_LONG_OUTPUT.replace(QUEUE_HINT, "❯\u00a0Press up to edit queued messages please\n")],
+    [QUEUED_AFTER_LONG_OUTPUT.replace(QUEUE_HINT, "❯\u00a0Press up to edit queued messages\n")],
+    [QUEUED_AFTER_LONG_OUTPUT.replace("\x1b[0;2m", "\x1b[0m")],
+    [QUEUED_AFTER_LONG_OUTPUT,
+     QUEUED_AFTER_LONG_OUTPUT + "  Do you want to proceed?\n  ❯ 1. Yes\n    2. No\n"],
+], ids=["no-active-turn", "interrupt-only-in-older-output", "draft", "draft-with-the-words-of-the-hint",
+        "that-draft-with-the-caret-on-its-first-letter", "permission-question"])
+def test_a_stuck_queue_a_draft_and_a_question_are_still_not_ready(tmp_path, screens):
+    """Without a running turn nothing may ever send the queue; a draft and a
+    question are the user's to finish. A typed draft is never dim."""
+    result, calls, _polls, _incidents = _launch(tmp_path, screens)
+    assert result.returncode != 0
+    assert _keys(calls) == []
+
+
+@pytest.mark.parametrize("ready_cue", ["\u276f \n", "? for shortcuts\n"])
+def test_a_question_that_replaces_the_hint_between_captures_is_not_ready(tmp_path, ready_cue):
+    """The second capture of a poll is a new screen. A ready cue on it counts
+    only after the same dialog checks as on any other screen."""
+    question = UNKNOWN_CHOICE + ready_cue
+    result, calls, _polls, _incidents = _launch(
+        tmp_path, [QUEUED_AFTER_LONG_OUTPUT, (QUEUED_AFTER_LONG_OUTPUT, question), question])
+    assert result.returncode != 0
+    assert _keys(calls) == []
+    assert "choice screen ORRERY does not recognise for 10s" in result.stderr
 
 
 def test_real_choice_with_esc_to_interrupt_above_still_aborts(tmp_path):
