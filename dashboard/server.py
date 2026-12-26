@@ -17413,10 +17413,8 @@ def do_exit_after_turn(session: str, *, expected_start=_TOOLS_UNSET, stop_now=No
     if result.get("error") not in {api[name] for name in (
             "EXIT_AGENT_WORKING", "EXIT_INPUT_BUSY", "EXIT_INPUT_UNCONFIRMED", "EXIT_COMMAND_UNCONFIRMED")}:
         return result
-    if typed and not asked or not _PENDING_EXITS.request(session, *asked):
+    if typed and not asked or not _PENDING_EXITS.request(session, *asked, typed=any(typed)):
         return result  # Nobody can tell whether the launch that got /exit is still the one under this name.
-    if any(typed):
-        _PENDING_EXITS.typed(session, *asked)
     return booked
 
 

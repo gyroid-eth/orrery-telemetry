@@ -412,6 +412,11 @@ def tmux_version_at_least_38(value):
     return (int(match[1]), int(match[2])) >= (3, 8)
 
 
+def _exit_running(view, state):
+    # Hermes can hide its timer and draw slash candidates below the lower rule.
+    return state == 'work' or bool(view and (view.running or getattr(view, 'hermes_busy', False)))
+
+
 def terminal_exit_guard(view, plain, *, activity=None, modal_activity=None,
                         interrupt_key=None, prepared=False, running=None, state=None):
     """Return the reason to keep /exit out of a captured editor, or None.
@@ -429,7 +434,7 @@ def terminal_exit_guard(view, plain, *, activity=None, modal_activity=None,
     if state is None and activity is not None:
         state = activity('\n'.join(plain))
     if running is None:
-        running = bool(view.running) or state == 'work'
+        running = _exit_running(view, state)
     if modal_activity is not None and modal_activity(plain):
         return 'modal-open'
     if state in ('ask', 'question'):
@@ -500,7 +505,7 @@ def terminal_exit_state(command, pane, activity):
         return 'waiting'
     if view is None or not view.editor:
         return 'unknown'
-    working = view.running or state == 'work'
+    working = _exit_running(view, state)
     if view.empty:
         return 'working' if working else 'ready'
     if view.draft != '/exit':
@@ -581,7 +586,7 @@ def submit_terminal_exit(command, admit, pane, *, interrupt_key=None, activity=N
             state = activity('\n'.join(plain)) if activity else None
             last_diagnostic = lambda: exit_input_diagnostic(  # Asked only once Exit is refused.
                 view, [submission['OSC8'].sub('', line) for line in plain], modal_activity, state=state)
-            running = bool(view and view.running) or state == 'work'
+            running = _exit_running(view, state)
             refused = terminal_exit_guard(
                 view, plain, activity=activity, modal_activity=modal_activity,
                 interrupt_key=interrupt_key, prepared=prepared, running=running, state=state)

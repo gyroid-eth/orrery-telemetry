@@ -171,7 +171,7 @@ def server(monkeypatch, tmp_path):
 def _answers(monkeypatch, server, error, *, key=True):
     requested = []
     monkeypatch.setattr(server, "do_exit", lambda name, **_k: {"ok": error is None, **({"error": error} if error else {})})
-    monkeypatch.setattr(server._PENDING_EXITS, "request", lambda name: requested.append(name) or key)
+    monkeypatch.setattr(server._PENDING_EXITS, "request", lambda name, **_: requested.append(name) or key)
     return server.do_exit_after_turn(NAME), requested
 
 
@@ -560,6 +560,22 @@ def test_a_recorded_unsent_exit_is_sent_only_for_the_request_that_typed_it(monke
     assert server.do_exit(NAME) == {"ok": False, "error": server._runtime_tmux_api()["EXIT_DRAFT_PRESENT"]}
     assert not terminal.mutations
     assert server.do_exit(NAME, own_draft=True)["ok"] is True and terminal.mutations == [ENTER]
+
+
+@pytest.mark.parametrize("resume", [False, True])
+def test_busy_hermes_with_exit_candidate_never_gets_enter(monkeypatch, server, resume):
+    terminal = Interrupted(monkeypatch, server, "hermes", cause=None)
+    rows = (ROOT / "tests/fixtures/pane-frames/hermes-work-80/frame.ansi").read_text().splitlines()[1:]
+    rows[-2] = "☤ ❯ /exit"
+    screen = "\n".join(rows[1:] + ["\x1b[48;5;234m  /exit\x1b[0m", ""]), 21, 9
+    if resume:
+        terminal.screen = screen
+    else:
+        terminal.after_paste = screen
+    result = server.do_exit(NAME, own_draft=resume)
+    assert terminal.mutations == ([] if resume else [TYPED])
+    assert not result["ok"]
+    assert server._pending_exit_state(NAME) == "typed-later"
 
 
 @pytest.mark.parametrize(("seconds", "held"), [(60, True), (-1, False)])

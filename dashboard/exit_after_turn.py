@@ -79,28 +79,22 @@ class PendingExits:
         self._lock = threading.Lock()
         self._watched, self._typed = {}, set()
 
-    def request(self, name, asked=None):
+    def request(self, name, asked=None, *, typed=False):
         """Mark this launch and start waiting; False when it cannot be named or is not the ``asked`` one."""
         current = self.launch(name)
         if current is None or not current[1] or asked not in (None, current[1]):
             return False
         session_id, key, value = current
         held = pending(value, self.clock())
-        if held is None or held[0] != key:
-            held = key, int(self.clock()) + LIMIT
-            if not self.mark(session_id, f"{key}|{held[1]}"):
-                return False
+        if not held or held[0] != key:
+            held = key, int(self.clock()) + LIMIT, False
+        if typed and self.state(name) not in ("ready", "draft"):
+            held = key, held[1], True
+        mark = f"{key}{TYPED if held[2] else '|'}{held[1]}"
+        if mark != value and not self.mark(session_id, mark):
+            return False
         self.watch(name, *held)
         return True
-
-    def typed(self, name, key):
-        """This request left its /exit in the input. That text is not a person's
-        draft, unless the input is already seen without it. A turn that has just
-        begun can draw it late, so the first look of the wait decides then."""
-        if self.state(name) not in ("ready", "draft"):
-            with self._lock:
-                if self._watched.get(name) == key:
-                    self._typed.add(key)
 
     def watch(self, name, key, end, typed=False):
         with self._lock:
@@ -144,8 +138,8 @@ class PendingExits:
                     elif self.final(result.get("error")):
                         self.mark(current[0], None)
                         return
-                    elif result.get("left"):
-                        self.typed(name, key)
+                    elif result.get("left") and self.state(name) not in ("ready", "draft"):
+                        self._typed.add(key)
                 except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
                     pass  # tmux can be briefly unavailable; the end time still holds.
                 if self.clock() >= end + SETTLE:
