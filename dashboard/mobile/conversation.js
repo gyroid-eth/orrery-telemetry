@@ -1273,7 +1273,7 @@ function refreshPins(reveal=false){
   const card=api.renderCard({key,list,terminal,refresh:()=>refreshPins(true),
    open:note=>{
     const source=note.source||{label:note.path.split('/').pop(),path:note.path};
-    openPreview(source,{pin:note.id,pinPath:note.path,heading:note.page?'page='+note.page:undefined});
+    openPreview(source,{pin:note.id,pinPath:note.path,scene:note.htmlScene,heading:note.page?'page='+note.page:undefined});
    },
    thumbnail:async(button,note)=>{
     const source=note.source;
@@ -1898,7 +1898,7 @@ async function openPreview(x,options={}){
    const edit=!record&&window.OrreryMobileTerminal?.inputAvailable?.()?previewButton('conversation-preview-frame','pencil','Add notes'):null;
    const session=edit&&openDocCommentSession({agent:held,source:x,path:v.document_path,host:box,head,getScrollHost:()=>view,
     isCurrent:()=>root===owner&&name===held&&recordConfirmed&&recordVersion===version,onError:reason=>{state.textContent=reason;}});
-   box.stopFollowing=viewer.mount({view,head,close,state,edit,session,data:v,ref:x.ref,target:source(),live,fetch});
+   box.stopFollowing=viewer.mount({view,head,close,state,edit,session,data:v,ref:x.ref,target:source(),scene:options.scene,live,fetch});
   }catch{state.textContent='Could not load HTML preview.';}
  }else if(v?.ok===true&&v.kind==='workbook'&&x.ref){
   const held=name,owner=root,version=recordVersion,current=()=>root===owner&&name===held&&recordConfirmed&&recordVersion===version;

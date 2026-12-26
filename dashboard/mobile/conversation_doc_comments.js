@@ -394,7 +394,7 @@
             id:'dn-'+Date.now()+'-'+Math.random().toString(36).slice(2,7),
             agent,path,storagePath,source,kind:saved.kind||'text',heading:saved.heading||'',text:saved.text,
             comment:saved.comment,page:saved.page,box:saved.box,offsets:saved.offsets||null,
-            visual:saved.visual,imageVersion:saved.imageVersion||undefined,attachments:saved.attachments,
+            visual:saved.visual,imageVersion:saved.imageVersion||undefined,htmlScene:saved.htmlScene,attachments:saved.attachments,
           });
         }
         persist();return notes.at(-1)?.id;
@@ -539,8 +539,8 @@
       if(local.length&&store())writeDraft(legacy,{notes:[]});
       syncBadge();paintMarks();
     }
-    const openForHtml=({heading,text,rect})=>{
-      if(!popover.isOpen()&&!sheetEl)popover.open({kind:'text',heading,text,selectionTitle:text,rect,getRect:()=>rect});
+    const openForHtml=({heading,text,rect,htmlScene})=>{
+      if(!popover.isOpen()&&!sheetEl)popover.open({kind:'text',heading,text,htmlScene,selectionTitle:text,rect,getRect:()=>rect});
     };
     return {identify,openForRange,openForArea,openForHtml,paintMarks,relocate,dismissLayer,destroy,jump,
       hasDraft:()=>popover.isOpen()||!!sheetEl||notes.length>0};

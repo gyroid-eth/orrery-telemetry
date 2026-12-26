@@ -256,7 +256,11 @@ def html_reader(browser,request):
 @pytest.mark.parametrize('html_reader',[1,2],indirect=True)
 def test_browser_document(html_reader):
     page,state=html_reader
-    state['file_preview']['text']='<section><h1>Overview</h1><button style="width:90%;height:40vh" onclick="this.textContent=2">1</button></section>'
+    state['file_preview']['text']='''<section id="first"><h1>Start</h1>
+        <button style="width:90%;height:40vh" onclick="advance()">1</button></section>
+        <section id="second" hidden><h1>Overview</h1></section>
+        <script>function advance(){first.hidden=true;second.hidden=false}
+        document.addEventListener('keydown',e=>{if(e.key==='ArrowRight')advance()})</script>'''
     page.locator('.conversation-chip').first.click()
     document=page.frame_locator('.conversation-preview-body iframe').frame_locator('iframe').frame_locator('iframe')
     button=document.locator('button')
@@ -268,24 +272,25 @@ def test_browser_document(html_reader):
     page.context.set_offline(True)
     host=page.locator('.conversation-preview-body iframe').bounding_box()
     button.tap()
-    document.get_by_text('2',exact=True).wait_for()
+    document.get_by_text('Overview').wait_for()
     edit.tap()
     document.locator('[data-reader-ink]').first.wait_for()
     page.touchscreen.tap(host['x']+host['width']/3,host['y']+host['height']*.54)
     page.locator('.doc-comment-input').fill('Review this slide')
     page.locator('.doc-comment-act.is-primary').click()
-    assert button.inner_text()=='2'
+    assert document.get_by_text('Overview').is_visible()
     page.context.set_offline(False)
     page.locator('.conversation-preview-close').click()
     page.locator('.pin-number').first.click()
     page.locator('.doc-comment-input').wait_for()
     assert page.locator('.doc-comment-input').input_value()=='Review this slide'
+    document.get_by_text('Overview').wait_for()
     page.locator('.conversation-preview-close').click()
     page.locator('#terminal-review').click()
     page.locator('.terminal-confirm').click()
     page.locator('.reader-receipt.accepted').wait_for()
     assert sum(op=='commit' for op,_ in state['calls'])==1
-    for part in ('/papers/paper.html','Slide 1','Overview','Point ','Review this slide'):
+    for part in ('/papers/paper.html','Slide 2','Overview','Point ','Review this slide'):
         assert part in state['draft']
 
 
