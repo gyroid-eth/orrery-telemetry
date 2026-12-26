@@ -900,6 +900,12 @@ def test_purged_attempt_cannot_finalize_or_prepare_the_same_identity_retry(tmp_p
         assert token.read_text() == 'child-owner-token' and state.exists() and not tombstone.exists()
 
 
+def test_cleanup_hints_protect_unmerged_work():
+    hints = [line for line in SPAWN.read_text().splitlines() if "cleanup: git" in line]
+    assert len(hints) == 2
+    assert all(" branch -d exp/" in line for line in hints)
+
+
 def test_late_launcher_exit_skips_the_new_attempt_session_registry_and_worktree(tmp_path):
     from hooks import child_resume
     env, _workdir = _fake_launch_env(tmp_path, codex=False)
