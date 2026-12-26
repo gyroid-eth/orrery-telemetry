@@ -16,6 +16,8 @@ _rows = {}
 
 def _ask(request, gone=lambda: False, seconds=12):
     """The words go through a pipe, so neither a process list nor a log has them."""
+    if sys.platform == "win32":  # orrery-find uses fcntl for its search lock.
+        return {"ok": False, "error": "find_unavailable"}
     try:
         process = subprocess.Popen([sys.executable, str(COMMAND), "--asked"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                    stderr=subprocess.DEVNULL)

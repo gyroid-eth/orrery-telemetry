@@ -142,6 +142,36 @@ def test_load_displays_elapsed_during_timeout_but_never_verifies_it(managed, mon
     assert c.job_status()['differences'] and c.job_status()['phase']=='error'
 
 
+def test_windows_roster_without_fcntl(monkeypatch):
+    import http.client
+    import http.server
+    import sys
+    from contextlib import closing
+
+    # Force the launcher's POSIX dependency even when another test cached it.
+    monkeypatch.setattr(sys, 'platform', 'win32')
+    monkeypatch.setitem(sys.modules, 'fcntl', None)
+    monkeypatch.setattr(server._standard_catalog_module(), 'thin_launcher', lambda: __import__('fcntl'))
+    monkeypatch.delenv('ORRERY_MODEL_COMMAND', raising=False)
+    monkeypatch.setattr(server, '_roster_response_body', lambda *a, **kw: b'{"agents":[]}')
+    with http.server.HTTPServer(('127.0.0.1', 0), server.Handler) as httpd:
+        def request(path, body=None):
+            with closing(http.client.HTTPConnection(*httpd.server_address, timeout=5)) as conn:
+                conn.request('GET' if body is None else 'POST', path, body, {'Content-Type': 'application/json'})
+                httpd.handle_request()
+                response = conn.getresponse()
+                return response.status, json.loads(response.read())
+
+        assert request('/api/agents') == (200, {'agents': []})
+        monkeypatch.setenv('ORRERY_MODEL_COMMAND', '[]')
+        assert request('/api/agents') == (200, {'agents': []})
+        assert request('/api/model-inventory')[0] == 404
+        assert request('/api/model-load') == (200, {'loads': []})
+        assert request('/api/model-load?name=Sample') == (200, {'supported': False, 'load': None})
+        assert request('/api/model-control', '{}')[0] == 404
+        assert request('/api/find', '{"words":"sample"}') == (409, {'ok': False, 'error': 'find_unavailable'})
+
+
 def test_peer_inventory_is_read_only():
     path = '/api/model-inventory'
     assert server._validate_peer_relay_target('GET', path) == (path, path)

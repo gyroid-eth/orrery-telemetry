@@ -14451,6 +14451,9 @@ def _keyless_model_servers():
 
 
 def _has_model_inventory():
+    # Native Windows cannot import the POSIX launcher used by both backends.
+    if sys.platform == "win32":
+        return False
     if model_controller.enabled():
         return True
     _, _, servers = _keyless_model_servers()
@@ -14472,6 +14475,8 @@ model_controller._fallback = _builtin_model_request
 def model_load_payload(name=None, *, check=False):
     """Loading state of one Local agent's model, or of every keyless Local server."""
     global _model_loads
+    if sys.platform == "win32":
+        return {"loads": []} if name is None else {"supported": False, "load": None}
     document, native, servers = _keyless_model_servers()
     path = os.path.join(RUNTIME_DIR, "model-load-seconds.json")
     with _rt_lock:
@@ -21183,6 +21188,9 @@ class Handler(BaseHTTPRequestHandler):
             )
             return
         if control_model:
+            if sys.platform == "win32":
+                self._send(404, b'{"ok":false,"error":"model_control_unsupported"}', "application/json")
+                return
             code, result = model_controller.submit(body.get("token"), model_load_payload)
             self._send(code, json.dumps(result).encode(), "application/json")
             return
