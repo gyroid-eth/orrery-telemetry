@@ -121,6 +121,30 @@ def test_large_all_view_uses_the_same_mobile_zoom_boundary(phone):
     assert js("[...document.querySelectorAll('#gsvg .node-labels-layer .node>text:not([class]),#gsvg>.node>.annot-lab,#gsvg>.node>.annot-pill')].every(n=>getComputedStyle(n).display==='none')")
 
 
+def test_role_pills_measure_each_final_label_once_without_replacing_text_nodes(phone):
+    _,js,wait,state=phone
+    graph(js,wait,state,42)
+    assert js("""(()=>{
+      const n=testNetwork,d=structuredClone(n.snapshot);
+      d.agents.forEach((a,i)=>a.role=i+' 日本語と英語の長い役割を確認する Test');
+      n.update(d);n.pause();n.view.k=1;n.applyView();
+      const labels=[...n.svg.querySelectorAll('.annot-lab')];
+      let reads=0;
+      const nodes=labels.map(label=>{
+        const measure=label.getBBox.bind(label);
+        label.getBBox=()=>{reads++;return measure()};
+        return label.firstChild;
+      });
+      n.fitRolePills();
+      n.fitRolePills();
+      return labels.length===42&&reads===42&&labels.every((label,i)=>{
+        const rect=label.previousElementSibling,box=label.getBBox();
+        return label.firstChild===nodes[i]&&label.textContent.endsWith('…')&&
+          +rect.getAttribute('width')===box.width+10&&+rect.getAttribute('x')===box.x-5;
+      });
+    })()""")
+
+
 def test_role_pills_fit_after_zoom_and_fonts_load(phone):
     _,js,wait,state=phone
     graph(js,wait,state)

@@ -15,18 +15,18 @@ const NAME_WIDTH=154,NAME_HEIGHT=22;
 // At 9px this leaves room for ten full-width characters and an ellipsis.
 const ROLE_PILL_WIDTH=110,ROLE_PILL_PAD=5;
 const roleSegmenter=typeof Intl.Segmenter==='function'?new Intl.Segmenter(undefined,{granularity:'grapheme'}):null;
-function shortenRole(label,full){
+function shortenRole(ctx,full){
+ const fits=text=>ctx.measureText(text).width<=ROLE_PILL_WIDTH-2*ROLE_PILL_PAD;
+ if(fits(full))return full;
  const letters=roleSegmenter?Array.from(roleSegmenter.segment(full),part=>part.segment):Array.from(full);
  let lo=0,hi=letters.length-1,shown='…';
  while(lo<=hi){
   const mid=Math.floor((lo+hi)/2);
   const candidate=letters.slice(0,mid).join('').trimEnd()+'…';
-  label.textContent=candidate;
-  if(label.getBBox().width<=ROLE_PILL_WIDTH-2*ROLE_PILL_PAD){shown=candidate;lo=mid+1;}
+  if(fits(candidate)){shown=candidate;lo=mid+1;}
   else hi=mid-1;
  }
- label.textContent=shown;
- return label.getBBox();
+ return shown;
 }
 const mobileDefaults=()=>{
  const out={...core.defaults};
@@ -366,16 +366,25 @@ class NetworkView{
    return;
   }
   this.rolePillsFitted=true;
+  const pending=[];
   for(const {grp} of this.elements.node.values()){
    const label=grp.querySelector('.annot-lab'),pill=grp.querySelector('.annot-pill');
    if(!label||!pill)continue;
    const current=label.textContent,prior=this.rolePillText.get(label);
+   if(prior?.shown===current&&prior.fonts===this.rolePillFonts)continue;
    const full=prior?.shown===current?prior.full:current;
-   if(prior?.fonts!==this.rolePillFonts&&current!==full)label.textContent=full;
-   let box=label.getBBox();
+   const ctx=this.roleMeasure??=document.createElement('canvas').getContext('2d');
+   const style=getComputedStyle(label);
+   ctx.font=style.font||style.fontWeight+' '+style.fontSize+' '+style.fontFamily;
+   pending.push({label,pill,full,shown:shortenRole(ctx,full)});
+  }
+  // Keep the SVG text nodes intact. Replacing children invalidates styles across the graph.
+  for(const {label,shown} of pending)if(label.textContent!==shown)label.firstChild.data=shown;
+  // Read exact SVG bounds together before changing any rectangles.
+  for(const item of pending)item.box=item.label.getBBox();
+  for(const {label,pill,full,shown,box} of pending){
+   this.rolePillText.set(label,{full,shown,fonts:box.width>0?this.rolePillFonts:-1});
    if(box.width<=0)continue;
-   if(box.width>ROLE_PILL_WIDTH-2*ROLE_PILL_PAD)box=shortenRole(label,full);
-   this.rolePillText.set(label,{full,shown:label.textContent,fonts:this.rolePillFonts});
    const x=String(box.x-ROLE_PILL_PAD),width=String(box.width+2*ROLE_PILL_PAD);
    if(pill.getAttribute('x')!==x)pill.setAttribute('x',x);
    if(pill.getAttribute('width')!==width)pill.setAttribute('width',width);
