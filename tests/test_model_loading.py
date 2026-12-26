@@ -189,6 +189,10 @@ def test_the_payload_follows_the_agents_saved_launch(monkeypatch, tmp_path):
     launcher = server._standard_catalog_module().thin_launcher().native_server_models
     monkeypatch.setattr(launcher, 'model_payload', lambda url: {'running': [
         {'model': 'harbor', 'state': 'starting', 'name': 'Harbor 27B', 'cmd': 'x'}]})
+    monkeypatch.setattr(server.model_controller, '_cache', None)
+    monkeypatch.setattr(server.model_controller, '_next', 0.0)
+    monkeypatch.setattr(server.model_controller, '_fallback', lambda req: [
+        {'provider': 'shop', 'url_index': 0, 'models': [{'id': 'harbor', 'phase': 'loading'}]}])
     assert server.model_load_payload('Cedar')['load']['model'] == 'Harbor 27B'
     assert server.model_load_payload('Nobody') == {'supported': False, 'load': None}
     assert server.model_load_payload('../Cedar') == {'supported': False, 'load': None}
