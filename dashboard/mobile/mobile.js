@@ -36,13 +36,10 @@ function isSafeAutoReload(){
 }
 function placeUpdateBar(){
  if(!updateBar)return;
- if(typeof updateBar.showPopover==='function'){
-  if(!updateBar.isConnected)document.body.append(updateBar);
-  try{if(updateBar.matches(':popover-open'))updateBar.hidePopover();updateBar.showPopover();}catch(_){}
-  return;
- }
- const host=[...document.querySelectorAll('dialog[open]')].at(-1)||document.body;
+ // A modal makes even visible popovers outside it inert. Focus follows showModal().
+ const host=document.activeElement?.closest('dialog[open]')||[...document.querySelectorAll('dialog[open]')].at(-1)||document.body;
  if(updateBar.parentElement!==host)host.append(updateBar);
+ updateBar.showPopover?.();
 }
 function reloadFromBar(version){
  if(document.querySelector('dialog.sticker-deck[open]'))history.replaceState(history.state,'',location.pathname+location.search+'#stickers');
@@ -68,8 +65,8 @@ function showUpdateBar(version){
   btn.onclick=()=>reloadFromBar(updateBar.dataset.version||'');
   close.onclick=()=>{dismissedUiVersion=updateBar?.dataset.version||'';hideUpdateBar();};
   updateBar.append(label,btn,close);
-  updateBarObserver=new MutationObserver(rs=>{if(rs.some(r=>r.target.tagName==='DIALOG'&&r.target.open))placeUpdateBar();});
-  updateBarObserver.observe(document.body,{subtree:true,attributes:true,attributeFilter:['open']});
+  updateBarObserver=new MutationObserver(rs=>{if(!updateBar.isConnected||rs.some(r=>r.attributeName==='open'&&r.target.tagName==='DIALOG'))placeUpdateBar();});
+  updateBarObserver.observe(document.body,{subtree:true,childList:true,attributeFilter:['open']});
  }
  updateBar.dataset.version=version;document.documentElement.dataset.uiUpdate='1';
  const loss=hasUnsentLoss();

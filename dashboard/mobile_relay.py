@@ -739,9 +739,6 @@ def _is_revalidated_static_path(path):
     return not path.startswith('/portraits/') and path.endswith(STATIC_REVALIDATE_EXTENSIONS)
 
 
-_UI_VERSION_TTL = 5.0
-
-
 def _inject_ui_version(data: bytes, ui_version: str) -> bytes:
     """Embed the mobile UI bundle digest in the HTML shell."""
     if not ui_version or not re.fullmatch(r'[0-9a-f]{12}', ui_version):
@@ -1156,7 +1153,7 @@ class Handler(BaseHTTPRequestHandler):
                 payload['stickers']={k:v for k,v in stats.items() if k!='items'}  # Counts only. The deck reads the text.
             unavailable=all(x['status']=='unavailable' for x in payload['sources'].values())
             if not unavailable and hasattr(self.server, 'mobile_ui_version'):
-                ui_version = self.server.mobile_ui_version()
+                ui_version = self.server.mobile_ui_version
                 if ui_version:
                     payload = {**payload, 'ui_version': ui_version}
             self._send(503 if unavailable else 200, payload, allow_gzip=True);return
@@ -1295,7 +1292,7 @@ class Handler(BaseHTTPRequestHandler):
             if page in {'shell','pane'}:
                 data=_version_html_assets(data,self.server.static_asset_version)
                 if hasattr(self.server, 'mobile_ui_version'):
-                    data=_inject_ui_version(data,self.server.mobile_ui_version())
+                    data=_inject_ui_version(data,self.server.mobile_ui_version)
             if parts.path.startswith('/portraits/'):
                 self._send(200,data,mime,page=page,cache_control=PORTRAIT_CACHE_CONTROL)
             elif _is_revalidated_static_path(parts.path) and (graph_asset is None or self.command != 'HEAD'):
@@ -1832,7 +1829,7 @@ class ReaderServer(ThreadingHTTPServer):
         self._gzip_cache = {}
         self._static_lock = threading.Lock()
         self._static_cache = {}
-        self._ui_version_cache = None
+        self.mobile_ui_version = ''
 
     def handle_error(self, request, client_address):
         # Log client-side write disconnects in one line; keep full tracebacks elsewhere.
@@ -1882,15 +1879,13 @@ class ReaderServer(ThreadingHTTPServer):
         except (OSError, ValueError, KeyError):
             return None
 
-    def mobile_ui_version(self):
-        """Return a 12-hex digest of HTML and code assets, cached for _UI_VERSION_TTL seconds."""
-        now = time.monotonic()
-        with self._static_lock:
-            cached = self._ui_version_cache
-            if cached is not None and now - cached[0] < _UI_VERSION_TTL:
-                return cached[1]
-        if not getattr(self, 'mobile_assets', None) or '/' not in self.mobile_assets:
-            return ''
+    def load_mobile_assets(self, root):
+        # Publish one version per relay, never a digest sampled mid-install.
+        self.mobile_root = Path(root)
+        self.mobile_assets = static_assets(self.mobile_root)
+        self.mobile_ui_version = self._bundle_digest()
+
+    def _bundle_digest(self):
         paths = sorted(p for p in self.mobile_assets if p == '/' or (not p.startswith('/portraits/') and p.endswith(('.js', '.mjs', '.css'))))
         if '/network.css' not in paths:
             paths.append('/network.css')
@@ -1901,10 +1896,7 @@ class ReaderServer(ThreadingHTTPServer):
             if not ver:
                 return ''
             h.update(f'{path}\0{ver}\n'.encode('utf-8'))
-        result = h.hexdigest()[:12]
-        with self._static_lock:
-            self._ui_version_cache = (now, result)
-        return result
+        return h.hexdigest()[:12]
 
     def get_gzip_cached(self, key, etag, data):
         stamp = etag if etag is not None else hashlib.sha256(data).hexdigest()[:32]
@@ -2023,9 +2015,8 @@ def make_server(config:Config, *, store=None, mail_store=None, input_client=None
     server.mobile_stickers=upstream.stickers if store is None and upstream.sticker_bridge else None
     server.mobile_store=store if store is not None else SnapshotStore(upstream, stale_while_revalidate=True)
     server.mobile_mail=mail_store if mail_store is not None else MobileMailStore(upstream)
-    server.mobile_root=Path(root)
     server.mobile_demo=demo_client if demo_client is not None else DemoClient(config.cockpit_port)
-    server.mobile_assets=static_assets(Path(root))
+    server.load_mobile_assets(root)
     server.mobile_input=(input_client if input_client is not None else
                          mobile_input.InputClient(config.cockpit_port,config.owner_login,managed_send=can_send is not None)
                          if config.input_enabled else None)

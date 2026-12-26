@@ -64,28 +64,26 @@ def _digest_bundle(copy: Path) -> str:
     return h.hexdigest()[:12]
 
 
-def test_reader_server_ui_version_caches_with_ttl_and_fails_safe(tmp_path):
+def test_reader_server_ui_version_fixed_until_restart_and_fails_safe(tmp_path):
     copy = _make_copy(tmp_path)
     server = ReaderServer(("127.0.0.1", 0), BaseHTTPRequestHandler, bind_and_activate=False)
-    server.mobile_root = copy
-    server.mobile_assets = static_assets(copy)
-    v1 = server.mobile_ui_version()
+    server.load_mobile_assets(copy)
+    v1 = server.mobile_ui_version
     assert re.fullmatch(r"[0-9a-f]{12}", v1)
 
-    # Updating pdf_viewer.js inside the 5s TTL returns the cached digest without re-scanning.
+    # Copying files into a running installation must not publish a partial version.
     pdf_js = copy / "mobile" / "pdf_viewer.js"
     pdf_js.write_bytes(pdf_js.read_bytes() + b"\n/* bump */\n")
-    assert server.mobile_ui_version() == v1
+    assert server.mobile_ui_version == v1
 
-    # Expiring the cache picks up the new digest.
-    server._ui_version_cache = (0.0, v1)
-    v2 = server.mobile_ui_version()
+    server.load_mobile_assets(copy)
+    v2 = server.mobile_ui_version
     assert re.fullmatch(r"[0-9a-f]{12}", v2) and v2 != v1
 
     # Missing code asset returns empty string instead of a partial hash.
     pdf_js.unlink()
-    server._ui_version_cache = None
-    assert server.mobile_ui_version() == ""
+    server.load_mobile_assets(copy)
+    assert server.mobile_ui_version == ""
 
     # Meta injection guards invalid values.
     html = b"<html><head><title>ORRERY</title></head><body></body></html>"
@@ -318,6 +316,18 @@ def _trigger_return(js, wait, state):
     return t0
 
 
+def _press(client, js, action):
+    x, y = js(f"""(() => {{
+        const button = document.querySelector('.ui-update-bar .ui-update-{action}');
+        const r = button.getBoundingClientRect();
+        const x = r.x + r.width/2, y = r.y + r.height/2;
+        if (document.elementFromPoint(x, y) !== button) throw Error("Button obscured");
+        return [x, y];
+    }})()""")
+    for event in ("mousePressed", "mouseReleased"):
+        client.call("Input.dispatchMouseEvent", type=event, x=x, y=y, button="left", clickCount=1)
+
+
 def test_list_return_auto_reloads_on_first_snapshot(tmp_path):
     with _serve_phone(tmp_path) as (origin, state):
         with _open_tab(origin) as (_, js, wait):
@@ -332,7 +342,7 @@ def test_list_return_auto_reloads_on_first_snapshot(tmp_path):
 
 def test_stickers_entry_shows_bar_above_deck_and_reload_reopens_stickers(tmp_path):
     with _serve_phone(tmp_path, ) as (origin, state):
-        with _open_tab(origin, inject_no_names=True) as (_, js, wait):
+        with _open_tab(origin, inject_no_names=True) as (client, js, wait):
             wait("window.__testBundleVersion==='v1' && window.OrreryMobileIdentity?.roster()?.length===1")
             js("location.hash='#stickers';")
             wait("document.querySelector('dialog.sticker-deck[open]')!==null && document.querySelector('.sticker-card')!==null")
@@ -344,14 +354,20 @@ def test_stickers_entry_shows_bar_above_deck_and_reload_reopens_stickers(tmp_pat
             assert js("window.__testBundleVersion") == "v1"
             assert js("document.querySelector('.ui-update-bar').matches(':popover-open')") is True
             assert js("document.querySelector('.ui-update-bar').textContent.includes('ORRERY was updated')") is True
-            js("document.querySelector('.ui-update-bar .ui-update-reload').click()")
-            wait("window.__testBundleVersion==='v2'", timeout=6)
+            _press(client, js, "dismiss")
+            wait("!document.querySelector('.ui-update-bar') && !!document.querySelector('dialog.sticker-deck[open]')")
+            state["set_bundle"]("v3")
+            _trigger_return(js, wait, state)
+            wait("!!document.querySelector('.ui-update-bar')")
+            _press(client, js, "reload")
+            wait("window.__testBundleVersion==='v3'", timeout=6)
             wait("document.querySelector('dialog.sticker-deck[open]')!==null", timeout=6)
 
 
-def test_notify_and_tool_step_conversation_show_bar_and_reload_reopens_agent(tmp_path):
+@pytest.mark.parametrize("overlay", ["", "conversation-pdf-viewer", "conversation-image-zoom"])
+def test_notify_and_tool_step_conversation_show_bar_and_reload_reopens_agent(tmp_path, overlay):
     with _serve_phone(tmp_path) as (origin, state):
-        with _open_tab(origin, inject_no_names=True) as (_, js, wait):
+        with _open_tab(origin, inject_no_names=True) as (client, js, wait):
             wait("window.__testBundleVersion==='v1' && window.OrreryMobileIdentity?.roster()?.length===1")
             js("location.hash='#notify=SampleAgent';")
             wait("document.querySelector('#terminal-sheet[open]')!==null && document.querySelectorAll('#conversation [data-id]').length>=1")
@@ -362,14 +378,25 @@ def test_notify_and_tool_step_conversation_show_bar_and_reload_reopens_agent(tmp
             assert js("window.__testBundleVersion") == "v1"
             # Banner sits cleanly above .reader-bar with zero overlap.
             assert js("(() => { const bar = document.querySelector('.ui-update-bar').getBoundingClientRect(), head = document.querySelector('.reader-bar').getBoundingClientRect(); return bar.bottom <= head.top + 1; })()") is True
-            js("document.querySelector('.ui-update-bar .ui-update-reload').click()")
+            if overlay:
+                # Exercise the nested modal lifecycle independently of file rendering.
+                js(f"""window.viewer = document.createElement('dialog');
+                    viewer.className = '{overlay}';
+                    document.querySelector('#terminal-sheet').append(viewer);
+                    viewer.showModal()""")
+                wait("viewer.querySelector('.ui-update-bar') !== null")
+                js("viewer.close(); viewer.remove()")
+                wait("document.querySelector('#terminal-sheet > .ui-update-bar') !== null")
+                js("document.querySelector('#terminal-sheet').append(viewer); viewer.showModal()")
+                wait("viewer.querySelector('.ui-update-bar') !== null")
+            _press(client, js, "reload")
             wait("window.__testBundleVersion==='v2'", timeout=6)
             wait("document.querySelector('#terminal-sheet[open]')!==null && window.OrreryMobileTerminal.current()==='SampleAgent'", timeout=6)
 
 
 def test_draft_and_background_workspace_card_show_bar_without_auto_reload(tmp_path):
     with _serve_phone(tmp_path) as (origin, state):
-        with _open_tab(origin) as (_, js, wait):
+        with _open_tab(origin) as (client, js, wait):
             wait("window.__testBundleVersion==='v1' && window.OrreryMobileIdentity?.roster()?.length===1")
             # Draft in composer: never auto-reloads, keeps draft intact, and dismiss button hides bar.
             js("window.OrreryMobileTerminal.open('SampleAgent', window.OrreryMobileIdentity.forName('SampleAgent'), 'conversation')")
@@ -382,24 +409,56 @@ def test_draft_and_background_workspace_card_show_bar_without_auto_reload(tmp_pa
             assert js("document.querySelector('#terminal-text').value") == "unsent draft"
             assert js("document.querySelector('.ui-update-bar span').textContent") == "Unsent text will be lost"
             assert js("document.querySelector('.ui-update-bar .ui-update-reload').textContent") == "Reload anyway"
-            js("document.querySelector('.ui-update-bar .ui-update-dismiss').click()")
+            _press(client, js, "dismiss")
             assert js("document.querySelector('.ui-update-bar')===null && !document.documentElement.dataset.uiUpdate") is True
             _trigger_return(js, wait, state)
             time.sleep(0.15)
             assert js("document.querySelector('.ui-update-bar')===null && window.__testBundleVersion==='v1'") is True
 
-            # Close conversation and simulate a background workspace card (after Back to graph).
+            assert js("document.querySelector('#terminal-text').value") == "unsent draft"
             state["set_bundle"]("v3")
+            _trigger_return(js, wait, state)
+            wait("document.querySelector('.ui-update-reload')?.textContent==='Reload anyway'")
+            _press(client, js, "reload")
+            wait("window.__testBundleVersion==='v3' && window.OrreryMobileTerminal?.current()==='SampleAgent'")
+
+            # Close conversation and simulate a background workspace card (after Back to graph).
+            state["set_bundle"]("v4")
             js("window.OrreryMobileTerminal.close(); const c = document.createElement('div'); c.className = 'workspace-card'; document.body.append(c);")
             wait("!document.querySelector('dialog[open]')")
             _trigger_return(js, wait, state)
             wait("document.querySelector('.ui-update-bar')!==null", timeout=5)
-            assert js("window.__testBundleVersion") == "v1"
+            assert js("window.__testBundleVersion") == "v3"
+            _press(client, js, "dismiss")
+            wait("!document.querySelector('.ui-update-bar')")
+
+
+def test_tablet_workspace_update_bar(tmp_path):
+    with _serve_phone(tmp_path) as (origin, state):
+        with _open_tab(origin) as (client, js, wait):
+            client.call("Emulation.setDeviceMetricsOverride", width=1180, height=820, deviceScaleFactor=2, mobile=True)
+            wait("window.__testBundleVersion==='v1' && window.OrreryMobileIdentity?.roster()?.length===1")
+            js("location.hash='#notify=SampleAgent'")
+            wait("!!document.querySelector('#terminal-sheet[open] [aria-label^=\"Add SampleAgent\"]')")
+            js("document.querySelector('#terminal-sheet [aria-label^=\"Add SampleAgent\"]').click()")
+            wait("!!document.querySelector('.workspace-picker[open] .workspace-commit:enabled')")
+            js("document.querySelector('.workspace-picker .workspace-commit').click()")
+            wait("document.querySelector('.workspace-card iframe')?.contentWindow.__testBundleVersion==='v1'")
+            state["set_bundle"]("v2")
+            _trigger_return(js, wait, state)
+            wait("!!document.querySelector('.ui-update-bar')")
+            _press(client, js, "dismiss")
+            wait("!document.querySelector('.ui-update-bar') && !!document.querySelector('.workspace-card iframe')")
+            state["set_bundle"]("v3")
+            _trigger_return(js, wait, state)
+            wait("!!document.querySelector('.ui-update-bar')")
+            _press(client, js, "reload")
+            wait("window.__testBundleVersion==='v3'")
 
 
 def test_stale_html_stops_after_one_reload_and_shows_bar(tmp_path):
     with _serve_phone(tmp_path) as (origin, state):
-        with _open_tab(origin) as (_, js, wait):
+        with _open_tab(origin) as (client, js, wait):
             wait("window.__testBundleVersion==='v1' && window.OrreryMobileIdentity?.roster()?.length===1")
             state["html_ui_version_override"] = state["current_ui_version"]()
             state["snapshot_ui_version_override"] = "222222222222"
@@ -410,6 +469,11 @@ def test_stale_html_stops_after_one_reload_and_shows_bar(tmp_path):
             _trigger_return(js, wait, state)
             time.sleep(0.3)
             assert state["html_requests"] == before_html + 1
+            state["html_ui_version_override"] = None
+            state["snapshot_ui_version_override"] = None
+            state["set_bundle"]("v2")
+            _press(client, js, "reload")
+            wait("window.__testBundleVersion==='v2' && window.name===''")
 
 
 def test_missing_version_peer_mismatch_and_reader_pane_do_nothing(tmp_path):
