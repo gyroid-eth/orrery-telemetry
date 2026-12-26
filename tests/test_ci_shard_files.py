@@ -102,6 +102,12 @@ def test_lpt_balances_heavy_and_unknown_files_without_dropping(
         assert len(assigned) == 4
 
 
+def test_unknown_files_use_median_of_valid_measurements(tmp_path):
+    path = tmp_path / "weights.json"
+    path.write_text('{"weights":{"a":2,"b":4,"c":90,"d":0,"e":false}}')
+    assert ci_shard_files.load_weights(path) == ({"a": 2, "b": 4, "c": 90}, 4)
+
+
 def test_missing_weights_file_falls_back_deterministically(tmp_path):
     assert ci_shard_files.load_weights(tmp_path / "missing.json") == ({}, ci_shard_files.DEFAULT_WEIGHT)
     files = [f"tests/test_{i}.py" for i in range(8)]

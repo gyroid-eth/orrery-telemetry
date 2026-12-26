@@ -5,6 +5,7 @@ import json
 import math
 import os
 from pathlib import Path
+from statistics import median
 import sys
 
 SEARCH_ROOTS = ("tests", "integrations", "packages/agentstack_mail/tests")
@@ -29,17 +30,17 @@ def load_weights(path: Path = WEIGHTS_FILE) -> tuple[dict[str, float], float]:
     raw = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(raw, Mapping):
         return {}, DEFAULT_WEIGHT
-    default_weight = _positive_weight(raw.get("default_weight"), DEFAULT_WEIGHT)
     entries = raw.get("weights")
     if not isinstance(entries, Mapping):
-        return {}, default_weight
+        return {}, _positive_weight(raw.get("default_weight"), DEFAULT_WEIGHT)
     weights = {}
     for key, value in entries.items():
         if isinstance(key, str):
             weight = _positive_weight(value, 0.0)
             if weight > 0:
                 weights[key] = weight
-    return weights, default_weight
+    fallback = median(weights.values()) if weights else DEFAULT_WEIGHT
+    return weights, _positive_weight(raw.get("default_weight"), fallback)
 
 
 def discover_test_files(root: Path = Path(".")) -> list[str]:
