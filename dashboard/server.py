@@ -17224,10 +17224,12 @@ def _pane_agent_process(session: str, ps_output: str | None = None) -> str:
     return ""
 
 
-def do_exit(session: str, *, history_session_id=_TOOLS_UNSET, expected_start=_TOOLS_UNSET, interrupt=True) -> dict:
+def do_exit(session: str, *, history_session_id=_TOOLS_UNSET, expected_start=_TOOLS_UNSET, interrupt=True,
+            own_draft=False, on_typed=None) -> dict:
     if history_session_id is _TOOLS_UNSET:
         try:
-            return _do_exit(session, **({"expected_start": expected_start} if expected_start is not _TOOLS_UNSET else {}))
+            return _do_exit(session, own_draft=own_draft, on_typed=on_typed,
+                            **({"expected_start": expected_start} if expected_start is not _TOOLS_UNSET else {}))
         except RuntimeError as exc:
             # Abort the action. Missing process or environment evidence is not a safe default.
             if str(exc) != "TMUX_TARGET_UNAVAILABLE":
@@ -17309,14 +17311,14 @@ def _pending_exit_tmux(*args):
         return False
 
 
-def _pending_exit_leave(name, key):
+def _pending_exit_leave(name, key, *, own_draft=False):
     """Send /exit only to the launch the request named."""
     live = tmux_state().get(name)
     fields = live and _action_launch_fields(live, _agent_program(name), _process_tree_snapshot(fresh=True))
     if not fields or exit_after_turn.launch_key(fields) != key:
         return {"ok": False, "error": "The session launch changed. Choose Exit again"}
-    revision = _action_launch_revision(fields, _action_process_births(set(fields[3:5])))
-    return do_exit(name, expected_start=revision)
+    revision, typed = _action_launch_revision(fields, _action_process_births(set(fields[3:5]))), []
+    return {**do_exit(name, expected_start=revision, own_draft=own_draft, on_typed=typed.append), "left": any(typed)}
 
 
 def _pending_exit_gone(name):
@@ -17391,12 +17393,16 @@ def do_exit_after_turn(session: str, *, expected_start=_TOOLS_UNSET, stop_now=No
     offer = exit_after_turn.stop_key(program)
     booked = {"ok": True, "session": session, "booked": True, "actions": ["exit-booked"],
               **({"stop_now": "working"} if offer else {})}
-    if (_valid(session) and _pending_exit_state(session) == "working"
+    seen = _valid(session) and _pending_exit_state(session)
+    if (seen == "working"
             and (expected_start is _TOOLS_UNSET or _expected_action_launch(session, expected_start, program))
             and _PENDING_EXITS.request(session)):
         return booked
+    # Another launch may take this name once /exit is typed. Behind a question Exit types nothing.
+    asked = () if seen == "waiting" else (_pending_exit_launch(session) or ())[1:2]
+    typed = []  # One entry when /exit was typed without its Enter: whether it can still be in the input.
     try:
-        result = do_exit(session, expected_start=expected_start)
+        result = do_exit(session, expected_start=expected_start, on_typed=typed.append)
     except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
         result = {"ok": False, "error": str(exc)}  # It ended or changed during the checks.
     if stop_now and result.get("category") in ("gone", "retired", "idle", "finished") and _pending_exit_ended(session, result):
@@ -17407,8 +17413,8 @@ def do_exit_after_turn(session: str, *, expected_start=_TOOLS_UNSET, stop_now=No
     if result.get("error") not in {api[name] for name in (
             "EXIT_AGENT_WORKING", "EXIT_INPUT_BUSY", "EXIT_INPUT_UNCONFIRMED", "EXIT_COMMAND_UNCONFIRMED")}:
         return result
-    if not _PENDING_EXITS.request(session):
-        return result
+    if typed and not asked or not _PENDING_EXITS.request(session, *asked, typed=any(typed)):
+        return result  # Nobody can tell whether the launch that got /exit is still the one under this name.
     return booked
 
 
@@ -17459,7 +17465,8 @@ def _write_exit_refusal_frame(session, reason, frame, *, harness=None):
                                      log_label="Exit refused")
 
 
-def _do_exit(session: str, *, sessions=None, verified_program=None, expected_start=_TOOLS_UNSET, interrupt=True, menu=True) -> dict:
+def _do_exit(session: str, *, sessions=None, verified_program=None, expected_start=_TOOLS_UNSET, interrupt=True, menu=True,
+             own_draft=False, on_typed=None) -> dict:
     """running/finished エージェントに `/exit` を送り、Claude を graceful exit させる。
 
     安全弁:
@@ -17579,7 +17586,7 @@ def _do_exit(session: str, *, sessions=None, verified_program=None, expected_sta
     error, interrupted = tmux_api['submit_terminal_exit'](
         lambda *args, **kwargs: _tmux_run(list(args), timeout=3, capture_output=True, text=True, **kwargs),
         lambda: observed_target() == observed and same_launch(), pane, interrupt_key=interrupt_key,
-        activity=_exit_activity(program),
+        activity=_exit_activity(program), own_draft=own_draft, on_typed=on_typed,
         on_refusal=lambda reason, frame: _write_exit_refusal_frame(
             session, reason, frame, harness=program))
     if error and error == tmux_api.get("EXIT_INPUT_UNCONFIRMED") and _pending_exit_gone(session):
@@ -17591,7 +17598,7 @@ def _do_exit(session: str, *, sessions=None, verified_program=None, expected_sta
                 and not _tmux_run(['send-keys', '-t', pane, 'Escape'], timeout=3).returncode):
             time.sleep(1)
             return _do_exit(session, sessions=sessions, verified_program=verified_program, expected_start=expected_start,
-                            interrupt=interrupt, menu=False)
+                            interrupt=interrupt, menu=False, own_draft=own_draft, on_typed=on_typed)
     if error:
         if (program.startswith("antigravity")
                 and error in tmux_api['EXIT_INPUT_REFUSALS']):

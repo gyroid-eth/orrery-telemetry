@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import pathlib
+import runpy
 import shutil
 import sqlite3
 import subprocess
@@ -13,6 +14,7 @@ import time
 import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
+from types import SimpleNamespace
 
 import pytest
 
@@ -169,7 +171,7 @@ def server(monkeypatch, tmp_path):
 def _answers(monkeypatch, server, error, *, key=True):
     requested = []
     monkeypatch.setattr(server, "do_exit", lambda name, **_k: {"ok": error is None, **({"error": error} if error else {})})
-    monkeypatch.setattr(server._PENDING_EXITS, "request", lambda name: requested.append(name) or key)
+    monkeypatch.setattr(server._PENDING_EXITS, "request", lambda name, **_: requested.append(name) or key)
     return server.do_exit_after_turn(NAME), requested
 
 
@@ -340,6 +342,269 @@ def test_a_message_that_comes_back_to_the_input_is_kept_and_explained(monkeypatc
                       "error": "Stopped. Your message is back in the input. Send or clear it, then Exit"}
     assert marks == [("$1", None)]  # It stays open for the person, and new Mail arrives again.
     assert server.do_exit_after_turn(NAME)["error"] == draft
+
+
+# ---- /exit was typed, and something came before Enter ----
+
+class Interrupted(ExitTerminal):
+    """Right after /exit is typed, a turn begins or the screen cannot be read.
+
+    ``late``: the turn begins and /exit is drawn a moment later. ``blink``: only one look
+    fails, so Exit takes its /exit back. ``refused``: the turn begins just before it does.
+    ``erased``: Exit cannot see whether it did. ``failed``: tmux does not paste it.
+    ``silent``: tmux does not answer. ``swallowed``: the agent never shows it.
+    ``cleared``: it is seen once, and a person deletes it.
+    """
+
+    def __init__(self, monkeypatch, server, program, *, working=False, cause="turn"):
+        editor, *self.busy = WORKING[program]
+        self.turn, self.cause, self.caret, self.late = working, cause, 0, ""
+        super().__init__(monkeypatch, server, NAME, editor=editor)
+        self.now, self.looks, self.value, self.open, self.early = 1_800_000_000, 0, "", True, []
+        self.events, self.answered, self.exits = {}, threading.Event(), server._PENDING_EXITS
+        pane = lambda: dict(session_id="$3", server_pid=str(self.pid), created=self.created, pane_pid=self.pane_pid)
+        for name, fake in {
+                "tmux_state": lambda: {NAME: {**pane(), "exit_mark": self.value}} if self.open else {},
+                "_process_tree_snapshot": lambda **_: ({self.pane_pid: editor}, {}),
+                "_agent_process_pid": lambda pane, *_: pane,  # Never ask ps about a made-up process.
+                "_action_process_births": lambda pids: dict.fromkeys(pids, "start"),
+                "_agent_program": lambda _: program,
+                "_tmux_session_env": lambda *_: "1",
+                "_has_session": lambda _: self.open,
+                "_tmux": lambda args: self.pane if args[-1] == "#{pane_id}" else self.command(args).stdout}.items():
+            monkeypatch.setattr(server, name, fake)
+        monkeypatch.setattr(self.exits, "clock", lambda: self.now)
+        monkeypatch.setattr(self.exits, "pause", self.pause)
+
+    def render(self):
+        screen, row, col = self.busy if self.turn else super().render()
+        if self.turn and self.input:
+            rows = screen.splitlines()
+            rows[row] = rows[row][:col] + self.input
+            screen, col = "\n".join(rows) + "\n", col + len(self.input)
+        return screen, row, col - self.caret
+
+    def command(self, args, **kwargs):
+        if args[0] == "set-option":
+            self.value = "" if args[1] == "-u" else args[-1]
+            return subprocess.CompletedProcess(args, 0, "", "")
+        if args[0] == "if-shell" and self.cause == "refused":
+            self.turn, self.cause, self.generation = True, None, self.generation + 1
+        if args[0] in ("paste-buffer", "send-keys") and (self.turn or self.fail_capture):
+            self.early.append(args)
+        if args[0] == "paste-buffer" and self.cause == "failed":
+            return subprocess.CompletedProcess(args, 1, "", "")
+        if args[0] == "paste-buffer" and self.cause == "silent":
+            raise subprocess.TimeoutExpired(args, 3)
+        result = super().command(args, **kwargs)
+        if args[0] == "if-shell" and self.cause == "erased":
+            self.fail_capture, self.cause = True, None
+        elif self.fail_capture and self.cause in ("blink", "refused", "erased") and result.returncode:
+            self.fail_capture, self.cause = False, None if self.cause == "blink" else self.cause
+        elif self.cause == "cleared":
+            if self.input and self.metadata in args:
+                self.input, self.cause = "", None
+        elif args[0] == "paste-buffer" and self.cause:
+            self.turn = self.cause in ("turn", "late")
+            self.fail_capture = not self.turn and self.cause != "swallowed"
+            if self.cause in ("late", "swallowed"):
+                self.input, self.late = "", self.input if self.turn else ""
+            self.cause = self.cause if self.cause in ("blink", "refused", "erased") else None
+        elif args[0] == "send-keys" and args[-1] == "C-m":
+            self.open = False
+        return result
+
+    def settle(self):
+        """The turn ends, or the screen can be read again."""
+        self.turn = self.fail_capture = False
+        self.generation += 1
+
+    def pause(self, seconds):
+        self.answered.wait(30)
+        self.now, self.looks = self.now + seconds, self.looks + 1
+        self.input, self.late = self.late or self.input, ""
+        if event := self.events.get(self.looks):
+            event()
+
+    def finish(self):
+        """Let the waiting thread run to its end."""
+        self.answered.set()
+        deadline = time.monotonic() + 30
+        while self.exits._watched and time.monotonic() < deadline:
+            time.sleep(0.002)
+        assert not self.exits._watched and not self.early
+
+
+TYPED, ENTER = ("paste", "/exit"), ("send-keys", "-t", "%41", "C-m")
+
+
+@pytest.mark.parametrize(("program", "working", "cause"), [
+    *((program, False, "turn") for program in WORKING),
+    ("claude-code", True, "turn"),  # Accepted during a turn, and typed by the waiting request.
+    ("claude-code", False, "late"),
+    ("claude-code", False, "refused"),
+    ("claude-code", False, "unreadable"),
+    ("claude-code", True, "unreadable"),
+])
+def test_an_exit_typed_just_before_a_turn_is_sent_after_it(monkeypatch, server, program, working, cause):
+    terminal = Interrupted(monkeypatch, server, program, working=working, cause=cause)
+    assert server.do_exit_after_turn(NAME)["booked"] is True
+    assert terminal.mutations == ([] if working else [TYPED])
+    assert server._pending_exit_state(NAME) != "typed"  # Nothing is sent before the turn has ended.
+    terminal.events = {2: terminal.settle, 5: terminal.settle}
+    terminal.finish()
+    assert terminal.mutations == [TYPED, ENTER] and not terminal.open
+
+
+def test_second_exit_leaves_its_draft_for_the_existing_watcher(monkeypatch, server):
+    monkeypatch.setattr(server.exit_after_turn, "LIMIT", 120)
+    terminal = Interrupted(monkeypatch, server, "claude-code", working=True)
+    assert server.do_exit_after_turn(NAME)["booked"]
+    terminal.settle()
+    assert server.do_exit_after_turn(NAME)["booked"]
+    assert terminal.mutations == [TYPED]
+    terminal.events = {2: terminal.settle}
+    terminal.finish()
+    assert terminal.mutations == [TYPED, ENTER] and not terminal.open
+
+
+def test_a_restarted_dashboard_knows_the_exit_it_typed(monkeypatch, server):
+    terminal = Interrupted(monkeypatch, server, "claude-code")
+    assert server.do_exit_after_turn(NAME)["booked"] is True
+    terminal.events = {3: lambda: setattr(terminal, "open", False)}  # Only the waiting thread ends here.
+    terminal.finish()
+    terminal.open = True
+    terminal.settle()
+    terminal.exits.watch(NAME, *server.exit_after_turn.pending(terminal.value, terminal.now))  # As the roster does.
+    terminal.finish()
+    assert terminal.mutations == [TYPED, ENTER] and not terminal.open
+
+
+@pytest.mark.parametrize(("working", "text", "caret"), [
+    (False, "/exit later", 0),
+    (False, "half a sentence", 0),
+    (False, "/exit", 3),  # Someone moved the caret into it.
+    (True, "/exit", 0),   # Accepted during a turn: this request has typed nothing.
+])
+def test_what_a_person_does_in_the_input_during_the_wait_is_kept(monkeypatch, server, working, text, caret):
+    monkeypatch.setattr(server.exit_after_turn, "LIMIT", 120)
+    terminal = Interrupted(monkeypatch, server, "claude-code", working=working)
+    assert server.do_exit_after_turn(NAME)["booked"] is True
+    typed = list(terminal.mutations)
+    terminal.input, terminal.caret = text, caret
+    terminal.events = {3: terminal.settle}
+    terminal.finish()
+    assert terminal.mutations == typed and terminal.input == text
+    assert terminal.open and terminal.value == ""
+
+
+@pytest.mark.parametrize(("cause", "working", "inputs"), [
+    ("blink", False, {1: "/exit"}),
+    ("failed", False, {1: "/exit"}),
+    ("turn", False, {2: "", 3: "/exit"}),
+    ("turn", False, {2: "/ex", 3: "/exit"}),
+    ("swallowed", False, {1: "/exit"}),
+    # 0: as soon as Exit returns, before the request knows that it typed something.
+    *((cause, False, {0: "/exit"}) for cause in ("blink", "erased", "failed", "silent", "cleared")),
+    *((cause, True, {0: "/exit"}) for cause in ("blink", "failed")),  # Typed by the waiting request.
+])
+def test_an_exit_that_a_person_types_after_ours_was_gone_is_kept(monkeypatch, server, cause, working, inputs):
+    monkeypatch.setattr(server.exit_after_turn, "LIMIT", 120)
+    terminal, leave = Interrupted(monkeypatch, server, "claude-code", working=working, cause=cause), server.do_exit
+    mark, refused, known = terminal.exits.mark, [], []
+
+    def returned(*args, **kwargs):
+        result = leave(*args, **kwargs)
+        terminal.input = inputs.get(0, terminal.input)
+        return result
+
+    def busy_once(session_id, value):  # tmux does not take the first mark that forgets it.
+        if "typed" in terminal.value and not refused:
+            return bool(refused.append(value))
+        return mark(session_id, value)
+
+    monkeypatch.setattr(terminal.exits, "mark", busy_once)
+    monkeypatch.setattr(server, "do_exit", returned)
+    assert server.do_exit_after_turn(NAME)["booked"] is True
+    terminal.turn = True
+    terminal.events = {look: lambda text=text: setattr(terminal, "input", text) for look, text in inputs.items()}
+    if working:
+        terminal.events[1] = terminal.settle
+    terminal.events.update({4: lambda: known.append(terminal.value), 5: terminal.settle})
+    terminal.finish()
+    assert ENTER not in terminal.mutations and terminal.input == "/exit" and terminal.open
+    assert "typed" not in known[0]  # A dashboard that restarts does not take it for its own either.
+
+
+@pytest.mark.parametrize("known", [True, False])  # False: the process list could not be read before the typing.
+@pytest.mark.parametrize("text", ["/exit", ""])
+def test_another_launch_that_took_the_name_after_the_typing_gets_nothing(monkeypatch, server, text, known):
+    terminal, leave, tree = Interrupted(monkeypatch, server, "claude-code"), server.do_exit, server._process_tree_snapshot
+    unread = [] if known else [True]
+    monkeypatch.setattr(server, "_process_tree_snapshot", lambda **kwargs: None if unread and unread.pop() else tree(**kwargs))
+
+    def replaced(*args, **kwargs):
+        result = leave(*args, **kwargs)
+        terminal.created, terminal.turn, terminal.input = 99, False, text
+        return result
+
+    monkeypatch.setattr(server, "do_exit", replaced)
+    answer = server.do_exit_after_turn(NAME)
+    marked = terminal.value
+    terminal.finish()
+    assert answer == {"ok": False, "error": server._runtime_tmux_api()["EXIT_COMMAND_UNCONFIRMED"]}
+    assert not marked and terminal.mutations == [TYPED] and terminal.input == text
+
+
+@pytest.mark.parametrize(("name", "generation"), [
+    ("dsh-exit-leftover-80", True), ("dsh-exit-leftover-2-80", True), ("claude-exit-picker-80", True),
+    ("dsh-exit-leftover-80", False),  # tmux before 3.8
+])
+def test_a_recorded_unsent_exit_is_sent_only_for_the_request_that_typed_it(monkeypatch, server, name, generation):
+    head, _, screen = (ROOT / f"tests/fixtures/pane-frames/{name}/frame.ansi").read_text().partition("\n")
+    head, program = json.loads(head), {"claude": "claude-code"}.get(name.split("-")[0], name.split("-")[0])
+    terminal = Interrupted(monkeypatch, server, program)
+    terminal.empty_generation_after = None if generation else 0
+    terminal.input = "/exit"
+    assert server._pending_exit_state(NAME) == ("typed" if generation else "typed-later")  # No picker is open.
+    terminal.screen = screen, head["cursor_y"], head["cursor_x"]
+    assert server._pending_exit_state(NAME) == "typed"
+    assert server.do_exit(NAME) == {"ok": False, "error": server._runtime_tmux_api()["EXIT_DRAFT_PRESENT"]}
+    assert not terminal.mutations
+    assert server.do_exit(NAME, own_draft=True)["ok"] is True and terminal.mutations == [ENTER]
+
+
+@pytest.mark.parametrize("resume", [False, True])
+def test_busy_hermes_with_exit_candidate_never_gets_enter(monkeypatch, server, resume):
+    terminal = Interrupted(monkeypatch, server, "hermes", cause=None)
+    rows = (ROOT / "tests/fixtures/pane-frames/hermes-work-80/frame.ansi").read_text().splitlines()[1:]
+    rows[-2] = "☤ ❯ /exit"
+    screen = "\n".join(rows[1:] + ["\x1b[48;5;234m  /exit\x1b[0m", ""]), 21, 9
+    if resume:
+        terminal.screen = screen
+    else:
+        terminal.after_paste = screen
+    result = server.do_exit(NAME, own_draft=resume)
+    assert terminal.mutations == ([] if resume else [TYPED])
+    assert not result["ok"]
+    assert server._pending_exit_state(NAME) == "typed-later"
+
+
+@pytest.mark.parametrize(("seconds", "held"), [(60, True), (-1, False)])
+def test_every_reader_of_the_mark_accepts_a_typed_exit(monkeypatch, seconds, held):
+    value = f"{KEY}|typed|{int(time.time()) + seconds}"
+    assert (exit_after_turn.pending(value) is not None) is held
+    text = (ROOT / "hooks/watch_agent_mail_signals.sh").read_text()
+    body = text[text.index("exit_pending() {"):]
+    script = ('TMUX_TIMEOUT=3; run_to() { shift; "$@"; }\n' f"tmux() {{ echo '{value}'; }}\n"
+              + body[:body.index("\n}\n") + 3] + "exit_pending x")
+    assert (subprocess.run(["bash", "-c", script]).returncode == 0) is held
+    answer = subprocess.CompletedProcess([], 0, value + "\n", "")
+    consumer = SimpleNamespace(transport=SimpleNamespace(command=lambda *_: answer))
+    reader = runpy.run_path(str(ROOT / "bin/lib/legacy_consumer.py"))["LegacyConsumer"]
+    assert reader._exit_pending(consumer, "$3") is held
+    monkeypatch.setattr(subprocess, "run", lambda *_a, **_k: answer)
+    assert bool(runpy.run_path(str(ROOT / "hooks/claude-initial-task-status.py"))["_exit_mark"](NAME)) is held
 
 
 # ---- real tmux, on this test's own server ----

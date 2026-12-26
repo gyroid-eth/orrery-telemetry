@@ -412,6 +412,11 @@ def tmux_version_at_least_38(value):
     return (int(match[1]), int(match[2])) >= (3, 8)
 
 
+def _exit_running(view, state):
+    # Hermes can hide its timer and draw slash candidates below the lower rule.
+    return state == 'work' or bool(view and (view.running or getattr(view, 'hermes_busy', False)))
+
+
 def terminal_exit_guard(view, plain, *, activity=None, modal_activity=None,
                         interrupt_key=None, prepared=False, running=None, state=None):
     """Return the reason to keep /exit out of a captured editor, or None.
@@ -429,7 +434,7 @@ def terminal_exit_guard(view, plain, *, activity=None, modal_activity=None,
     if state is None and activity is not None:
         state = activity('\n'.join(plain))
     if running is None:
-        running = bool(view.running) or state == 'work'
+        running = _exit_running(view, state)
     if modal_activity is not None and modal_activity(plain):
         return 'modal-open'
     if state in ('ask', 'question'):
@@ -485,7 +490,11 @@ def exit_input_diagnostic(view, plain, modal_activity, *, state=None):
 
 
 def terminal_exit_state(command, pane, activity):
-    """Read the pane once: ready, working, waiting, draft or unknown. Sends nothing."""
+    """Read the pane once: ready, working, waiting, draft, typed, typed-later or unknown. Sends nothing.
+
+    typed is an input of only /exit outside a turn, on a screen where its Enter can still be guarded.
+    typed-later is the same text while Enter has to wait.
+    """
     submission = module_api('pane_submission')
     seen = []
     view = submission['capture'](command, pane, on_frame=lambda _metadata, lines: seen.extend(lines))
@@ -496,17 +505,26 @@ def terminal_exit_state(command, pane, activity):
         return 'waiting'
     if view is None or not view.editor:
         return 'unknown'
-    if not view.empty:
+    working = _exit_running(view, state)
+    if view.empty:
+        return 'working' if working else 'ready'
+    if view.draft != '/exit':
         return 'draft'
-    return 'working' if view.running or state == 'work' else 'ready'
+    return ('typed' if submission['left_draft'](view, '/exit') and not working
+            and (view.has_output_generation or view.selected) else 'typed-later')
 
 
 def submit_terminal_exit(command, admit, pane, *, interrupt_key=None, activity=None, on_refusal=None,
-                         on_submit_key=None):
-    """Authorize the submission key before dispatch and report a proven guard refusal."""
+                         on_submit_key=None, own_draft=False, on_typed=None):
+    """Authorize the submission key before dispatch and report a proven guard refusal.
+
+    ``on_typed(left)`` hears that /exit was typed and its Enter was not sent. ``left`` holds only
+    when tmux took the text, Exit did not take it back, and no later look showed the input without it.
+    """
     submission = module_api('pane_submission')
     modal_activity = module_api('terminal_state')['current_modal_activity']
     entered = interrupted = prepared = running = False
+    typed = left = shown = False
     reason = 'input_not_found'
     last_capture = refused_capture = None
     last_view_has_generation = last_view_editor = None
@@ -515,7 +533,7 @@ def submit_terminal_exit(command, admit, pane, *, interrupt_key=None, activity=N
     guard = None
 
     def guarded_command(*args, **kwargs):
-        nonlocal entered, running, last_capture, guard
+        nonlocal entered, running, last_capture, guard, typed, left, shown
         nonlocal last_view_has_generation, last_view_editor, last_diagnostic
         if args[0] == 'display-message':
             last_capture = None
@@ -527,7 +545,14 @@ def submit_terminal_exit(command, admit, pane, *, interrupt_key=None, activity=N
               and args[6] == f"display-message -p {submission['KEY_REFUSED']}"):
             if args[5] in (f'send-keys -t {pane} C-m', f'send-keys -t {pane} Tab'):
                 key = args[5].rsplit(' ', 1)[1]
+        there, erases = left, args[0] == 'if-shell' and ' BSpace' in args[5]
+        if args[0] == 'paste-buffer' or erases:
+            typed, left = True, False  # Without an answer nobody can tell whose text comes next.
         result = command(*args, **kwargs)
+        if args[0] == 'paste-buffer':
+            left = not result.returncode
+        elif erases and (result.stdout or '').strip() == submission['KEY_REFUSED']:
+            left = there  # tmux proved that these keys never ran.
         if not result.returncode and key in ('C-m', 'Tab'):
             if (result.stdout or '').strip() == submission['KEY_REFUSED']:
                 if on_submit_key is not None and args[0] == 'if-shell':
@@ -554,11 +579,14 @@ def submit_terminal_exit(command, admit, pane, *, interrupt_key=None, activity=N
             last_view_has_generation = (bool(view.has_output_generation)
                                         if view is not None else None)
             last_view_editor = view.editor if view is not None else None
+            if left and view is not None and view.draft is not None:
+                left = view.draft == '/exit' or not shown  # Not drawn yet, or somebody took it away.
+                shown = shown or view.draft == '/exit'
             plain = [submission['SGR'].sub('', line) for line in lines]
             state = activity('\n'.join(plain)) if activity else None
             last_diagnostic = lambda: exit_input_diagnostic(  # Asked only once Exit is refused.
                 view, [submission['OSC8'].sub('', line) for line in plain], modal_activity, state=state)
-            running = bool(view and view.running) or state == 'work'
+            running = _exit_running(view, state)
             refused = terminal_exit_guard(
                 view, plain, activity=activity, modal_activity=modal_activity,
                 interrupt_key=interrupt_key, prepared=prepared, running=running, state=state)
@@ -610,10 +638,12 @@ def submit_terminal_exit(command, admit, pane, *, interrupt_key=None, activity=N
         return tmux_version_at_least_38(observed.stdout)
 
     status = submission['submit'](guarded_command, admitted, pane, '/exit', on_wait=on_wait,
-                                  discard_unsubmitted=True,
+                                  discard_unsubmitted=True, own_draft=own_draft,
                                   before_submit_key=prepare_submit_key if on_submit_key is not None else None)
     if entered:
         return None, interrupted
+    if typed and on_typed:
+        on_typed(left)
     if on_refusal:
         # The submission only sees a failed capture. Record why it was withheld.
         on_refusal(guard if reason == 'input_not_found' and guard in {'agent-working', 'agent-waiting', 'modal-open'}

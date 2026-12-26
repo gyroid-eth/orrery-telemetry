@@ -19,7 +19,9 @@ SETTLE = 30  # After /exit is sent, Mail stays held for this long.
 # How to stop a turn, only for harnesses whose saved conversation was seen to
 # resume after this key and /exit (all five on 2026-12-25). Check a new one first.
 STOP_KEYS = {"claude": "Escape", "codex": "Escape", "antigravity": "Escape", "dsh": "Escape", "hermes": "C-c"}
-_VALUE = re.compile(r"([0-9a-f]{32})\|([1-9]\d{9})\Z")
+TYPED = "|typed|"  # Before the end time: the request left its own /exit in the input.
+NOT_OURS = ("ready", "working", "draft")  # The input is seen without it: empty, or with other text.
+_VALUE = re.compile(r"([0-9a-f]{32})\|(typed\|)?([1-9]\d{9})\Z")
 
 
 def launch_key(fields):
@@ -28,10 +30,10 @@ def launch_key(fields):
 
 
 def pending(value, now=None):
-    """(launch key, end) of a request that still holds, else None."""
+    """(launch key, end, whether its /exit is in the input) of a request that still holds, else None."""
     match = _VALUE.match(value or "")
-    if match and int(match[2]) > (time.time() if now is None else now):
-        return match[1], int(match[2])
+    if match and int(match[3]) > (time.time() if now is None else now):
+        return match[1], int(match[3]), bool(match[2])
     return None
 
 
@@ -65,34 +67,45 @@ class PendingExits:
     """``launch(name)`` returns (session id, launch key, mark) of the present
     session or None, ``glance(name)`` the same from a recent process list;
     ``state(name)`` one of terminal_exit_state's words;
-    ``leave(name, key)`` sends /exit to that launch and returns its result."""
+    ``leave(name, key)`` sends /exit to that launch and returns its result, with ``left``
+    when it typed /exit, could not send Enter, and saw nothing that took the text away.
+    With ``own_draft=True`` it also sends the /exit that an earlier try left in the input."""
 
-    def __init__(self, *, launch, state, leave, mark, glance=None, final=lambda error: False, clock=time.time, pause=time.sleep):
+    def __init__(self, *, launch, state, leave, mark, glance=None, final=lambda error: False,
+                 clock=time.time, pause=time.sleep):
         self.launch, self.state, self.leave, self.mark = launch, state, leave, mark
         self.final, self.clock, self.pause = final, clock, pause
         self.glance = glance or launch
         self._lock = threading.Lock()
-        self._watched = {}
+        self._watched, self._typed = {}, set()
 
-    def request(self, name):
-        """Mark this launch and start waiting; False when it cannot be named."""
+    def request(self, name, asked=None, *, typed=False):
+        """Mark this launch and start waiting; False when it cannot be named or is not the ``asked`` one."""
         current = self.launch(name)
-        if current is None or not current[1]:
+        if current is None or not current[1] or asked not in (None, current[1]):
             return False
         session_id, key, value = current
         held = pending(value, self.clock())
-        if held is None or held[0] != key:
-            held = key, int(self.clock()) + LIMIT
-            if not self.mark(session_id, f"{key}|{held[1]}"):
-                return False
-        self.watch(name, *held)
+        if not held or held[0] != key:
+            held = key, int(self.clock()) + LIMIT, False
+        typed = typed and self.state(name) not in ("ready", "draft")
+        if typed:
+            held = key, held[1], True
+        mark = f"{key}{TYPED if held[2] else '|'}{held[1]}"
+        if mark != value and not self.mark(session_id, mark):
+            return False
+        self.watch(name, *held, newly_typed=typed)
         return True
 
-    def watch(self, name, key, end):
+    def watch(self, name, key, end, typed=False, *, newly_typed=False):
         with self._lock:
             if self._watched.get(name) == key:
+                if newly_typed:  # A second Exit, never a roster snapshot.
+                    self._typed.add(key)
                 return
             self._watched[name] = key
+            if typed:
+                self._typed.add(key)
         threading.Thread(target=self._run, args=(name, key, end), daemon=True).start()
 
     def _run(self, name, key, end):
@@ -113,16 +126,23 @@ class PendingExits:
                             return
                         continue
                     state = self.state(name)
+                    if state in NOT_OURS:
+                        self._typed.discard(key)  # An /exit that comes later is a person's.
+                    own = key in self._typed
+                    if own != held[2]:  # The mark tells a restarted dashboard.
+                        self.mark(current[0], f"{key}{TYPED if own else '|'}{held[1]}")
                     unknown = unknown + 1 if state == "unknown" else 0
                     # A limit screen has no input. Exit itself knows how to leave it.
-                    if state != "ready" and (not unknown or unknown % 6):
+                    if state != "ready" and not (own and state == "typed") and (not unknown or unknown % 6):
                         continue
-                    result = self.leave(name, key)
+                    result = self.leave(name, key, **({"own_draft": True} if own else {}))
                     if result.get("ok"):
                         sent = self.clock()
                     elif self.final(result.get("error")):
                         self.mark(current[0], None)
                         return
+                    elif result.get("left") and self.state(name) not in ("ready", "draft"):
+                        self._typed.add(key)
                 except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
                     pass  # tmux can be briefly unavailable; the end time still holds.
                 if self.clock() >= end + SETTLE:
@@ -131,3 +151,4 @@ class PendingExits:
             with self._lock:
                 if self._watched.get(name) == key:
                     del self._watched[name]
+                    self._typed.discard(key)
