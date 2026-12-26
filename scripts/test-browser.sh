@@ -267,7 +267,9 @@ launch_browser() {
     case "$(uname -s)" in
         Linux) set -- "$@" --disable-dev-shm-usage ;;
     esac
-    nohup "$bin" "$@" >"$LOG_FILE" 2>&1 &
+    # Keep the browser out of the invoking command's process group.
+    nohup python3 -c 'import os, sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' \
+        "$bin" "$@" </dev/null >"$LOG_FILE" 2>&1 &
     # $! is the wrapper when one is in front of the browser (WSL's
     # ~/.local/bin/chromium, for instance). Take its start time now, before
     # any wait, so a reused PID cannot supply a fresh timestamp later.
