@@ -17582,6 +17582,8 @@ def _do_exit(session: str, *, sessions=None, verified_program=None, expected_sta
         activity=_exit_activity(program),
         on_refusal=lambda reason, frame: _write_exit_refusal_frame(
             session, reason, frame, harness=program))
+    if error and error == tmux_api.get("EXIT_INPUT_UNCONFIRMED") and _pending_exit_gone(session):
+        return {"ok": True, "session": session, "actions": [*actions, "exit-sent"]}
     if menu and program in {"claude", "claude-code"} and error in tmux_api.get('EXIT_INPUT_REFUSALS', ()):
         # Claude opens this menu by itself when a limit is reached. Escape only closes it and keeps a draft.
         screen = _tmux_run(['capture-pane', '-p', '-t', pane], timeout=3, capture_output=True, text=True)
