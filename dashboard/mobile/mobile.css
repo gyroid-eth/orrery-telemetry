@@ -899,6 +899,8 @@ html.graph-fullscreen #settings{z-index:40}
 #message-subject{font:500 23px/1.4 var(--serif);overflow-wrap:anywhere;margin:8px 0 18px}
 .mobile #message-body{font:12px/1.9 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;max-width:100%;margin:0;padding:0;background:none;border:0;color:var(--ink);user-select:text}
 /* Use the mobile baseline for every working ring. Measured rings also glow. */
+.mobile #net .spin-slot .motion-ring{width:100%;height:100%}
+.mobile:has(#terminal-sheet[open],.sticker-deck[open]) #gsvg *{animation-play-state:paused}
 @property --decode-spin{syntax:'<time>';inherits:true;initial-value:2.8s}
 .mobile #net .node.act-work .motion-ring{
   animation-duration:var(--decode-spin,2.8s);

@@ -73,6 +73,12 @@ class NetworkView{
   }catch(_){}
   core.createDefs(this.svg);this.initControls();this.initPointers();
   this.comets=new window.OrreryMobileComets.MailComets(this);
+  window.addEventListener('toggle',e=>{
+   if(!e.target.matches?.('#terminal-sheet,.sticker-deck'))return;
+   this.covered=!!document.querySelector('#terminal-sheet[open],.sticker-deck[open]');
+   if(this.covered)this.pause();
+   else if(this.hot)this.run();
+  },true);
  }
  measure(){
   let rect=this.rect;
@@ -187,7 +193,7 @@ class NetworkView{
   }
   this.renderKey=renderKey;this.countKey=countKey;
   this.syncControls?.();
-  this.comets.update(snapshot);
+  if(!this.covered)this.comets.update(snapshot);
   this.selection();
   const mailStatus=this.snapshot.sources.mail.status;
   const rosterSources=[this.snapshot.sources.agents,this.snapshot.sources.graph];
@@ -243,7 +249,7 @@ class NetworkView{
   const trackDash=`${maxArc.toFixed(2)} ${gap.toFixed(2)}`;
   const arcDash=`${(maxArc*rem).toFixed(2)} ${(C-maxArc*rem).toFixed(2)}`;
   if(!track||!glow||!arc){
-   const ring=node.querySelector('.motion-ring');
+   const ring=node.querySelector('.spin-slot,.motion-ring');
    if(!track){track=core.svgEl('circle',{class:'ctx-track',r:CTXR});node.insertBefore(track,ring);}
    if(!glow){glow=core.svgEl('circle',{class:'ctx-arc-glow',r:CTXR});node.insertBefore(glow,ring);}
    if(!arc){arc=core.svgEl('circle',{class:'ctx-arc',r:CTXR});node.insertBefore(arc,ring);}
@@ -413,7 +419,7 @@ class NetworkView{
   for(const animation of this.svg.getAnimations?.({subtree:true})||[]){
    if(animation.animationName!=='motion-spin')continue;
    const effect=animation.effect;
-   const agent=effect?.target?.parentElement?.dataset.ringAgentKey;
+   const agent=effect?.target?.closest('.node')?.dataset.ringAgentKey;
    const duration=effect?.getTiming().duration;
    const time=animation.currentTime;
    if(agent&&Number.isFinite(time)&&Number.isFinite(duration)&&duration>0){
@@ -428,7 +434,7 @@ class NetworkView{
   for(const animation of this.svg.getAnimations?.({subtree:true})||[]){
    if(animation.animationName!=='motion-spin')continue;
    const effect=animation.effect;
-   const node=effect?.target?.parentElement;
+   const node=effect?.target?.closest('.node');
    const agent=node?.dataset.ringAgentKey;
    if(!agent)continue;
    const prior=priorPhases.get(agent);
@@ -503,6 +509,16 @@ class NetworkView{
     node.setAttribute('aria-label',(this.mode==='focus'&&name!==this.selected?'Focus on ':'Open Reader for ')+label+(g.roleLabel?' · '+g.roleLabel:''));
     node.addEventListener('keydown',event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();this.activateNode(name,{keyboard:true});}});
     node.dataset.name=name;node.dataset.ringAgentKey=g.ringAgentKey;
+    if(node.classList.contains('act-work')){
+     // Rotate an HTML box so each frame can reuse the painted SVG arc.
+     const arc=node.querySelector('.motion-ring');
+     const slot=core.svgEl('foreignObject',{class:'spin-slot',x:-40,y:-40,width:80,height:80,'pointer-events':'none'});
+     const rotor=document.createElement('div'),dial=core.svgEl('svg',{viewBox:'-40 -40 80 80'});
+     rotor.className='motion-ring';
+     arc.removeAttribute('class');
+     arc.style.cssText='stroke:inherit;stroke-width:inherit';
+     arc.replaceWith(slot);slot.append(rotor);rotor.append(dial);dial.append(arc);
+    }
     this.paintDecodeRing(node,g);return node;
  }
  drawElements(){
@@ -601,7 +617,7 @@ class NetworkView{
   this.net.classList.remove('node-dragging');
  }
  run(){
-  if(this.raf||document.hidden||document.getElementById('graph-panel').hidden)return;
+  if(this.raf||this.covered||document.hidden||document.getElementById('graph-panel').hidden)return;
   let settled=0,first=true;
   const frame=()=>{
    const dragging=this.draggedNodes.size>0||Boolean(this.dragged),cool=dragging?1:this.hot<30?.70:this.hot<60?.90:1;let move=0;
