@@ -304,7 +304,7 @@ const messages={
  history_unreadable:'The record could not be read.',
  record_too_large:'The latest record is too large to show.',
  page_expired:'Older page expired. Showing the latest page.',
- history_slow:'Taking longer than usual: the computer is busy. Retrying, or tap Retry.',
+ history_slow:'Taking longer than usual. Retrying, or tap Retry.',
  older_slow:'Older messages are taking longer than usual. Tap Show older again.',
  omitted:'Some messages are omitted here: too long to show or not loadable.',
  kept_limit:'Showing the latest 200 messages. Older messages are not loaded.',
@@ -326,7 +326,7 @@ const previewMessages={
  preview_path_denied:'Not previewable: outside the agent’s folders.',
  preview_permission_denied:'OS permissions do not allow reading this file.',
  preview_changed:'The file changed while it was read. Tap again.',
- history_slow:'Taking longer than usual: the computer is busy. Tap the file again.',
+ history_slow:'Taking longer than usual. Tap the file again.',
 };
 const diffMessages={
  diff_expired:'Diff expired. Reopen the conversation and try again.',
@@ -2466,12 +2466,21 @@ function showError(v){
  const reason=typeof v?.reason_code==='string'&&/^[a-z0-9_]{1,64}$/.test(v.reason_code)?' ('+v.reason_code+')':'';
  setStatus((messages[code]||'History is unavailable right now.')+reason);
 }
+// All workspace panes share the shell's connection and snapshot. A snapshot
+// recovery also wakes a stalled GET when the browser sent no online event.
+function reconnect(event){
+ if(!root||document.hidden)return;
+ if(event.type==='reader-recovered'&&(controllers.poll?Date.now()-pollSince<2000:!failures))return;
+ void poll();
+}
+let pollSince=0;
 async function poll(){
  const g=gen;clearTimeout(timer);timer=0;
  if(!root||document.hidden)return;
  const started=Date.now();
  try{
   if(window.OrreryMobileTerminal?.switchingModel?.(name))leftAt=started;
+  pollSince=started;
   const v=await request(null,'poll');if(g!==gen)return;
   const moving=events.length>0&&started-leftAt<30000;
   if(v.ok!==true){
@@ -2485,6 +2494,7 @@ async function poll(){
   }
   else{
    recordConfirmed=true;provider=({claude:'Claude',codex:'Codex',dsh:'dsh',hermes:'Hermes',antigravity:'Antigravity'})[v.provider]||'';
+   if(failures)playbackHost().OrreryMobileAgents?.historyRecovered?.();
    failures=0;slow(false);if(!events.length&&v.omitted===true)list.insertBefore(gap(),list.querySelector(':scope > .conversation-pending'));
    const replySince=lastRecordPoll===null?null:Math.max(lastRecordPoll,started-2*POLL)-POLL;
    // What was said before a model switch stays until it can be shown above the new record.
@@ -2659,6 +2669,8 @@ function mount(n,options={}){
   if(tail&&!selectionInRecord()&&!replyMotion()?.keepReplyInView())list.scrollTop=list.scrollHeight;
  });mailResize.observe(list);}
  refreshPins();
+ playbackHost().addEventListener('reader-reconnect',reconnect);
+ playbackHost().addEventListener('reader-recovered',reconnect);
  const g=gen;document.fonts?.ready?.then(()=>{if(g===gen)layoutMailRoutes();});poll();return root;
 }
 function element(){return root;}
@@ -2772,6 +2784,8 @@ function addPending(text,origin,display,at,queueAction){
  const item=beginPending(text,origin,display,true,at);if(item)finishPending(item,true,queueAction);
 }
 function unmount(){
+ playbackHost().removeEventListener?.('reader-reconnect',reconnect);
+ playbackHost().removeEventListener?.('reader-recovered',reconnect);
  forgetPreview();previewOwner='';
  stopReading();readChoice?.remove();readChoice=null;
  window.OrreryStickers?.avoidDraft?.(null);

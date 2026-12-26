@@ -218,7 +218,8 @@ function showSwitched(name,from,row){
  }
  return refreshNow();
 }
-window.OrreryMobileAgents={refresh:refreshNow,switched:showSwitched};
+window.OrreryMobileAgents={refresh:refreshNow,switched:showSwitched,
+ historyRecovered(){if(retryCount&&!active&&!document.hidden)refreshNow();}};
 let resources;
 function syncModelHosts(){
  const hosts=[],stale=new Set();
@@ -1134,6 +1135,21 @@ function settleLoading(){
 let retryCount=0,refreshCount=0,fastRefresh=true;
 const RETRY_DELAYS=[500,1000,2000,4000,10000];
 const REFRESH_DELAYS=[1000,1500,2000,3000,5000];
+// Restart only the two read paths. Link quality changes are frequent even
+// on a healthy connection, so ignore bandwidth/RTT-only notifications.
+const link=navigator.connection;
+let transport=link?.type,lastReconnect=-Infinity;
+function reconnect(){
+ if(document.hidden||performance.now()-lastReconnect<250)return;
+ lastReconnect=performance.now();retryCount=0;
+ active?.abort();refreshNow();
+ window.dispatchEvent(new Event('reader-reconnect'));
+}
+window.addEventListener('online',reconnect);
+link?.addEventListener('change',()=>{
+ const previous=transport;transport=link.type;
+ if(transport!==previous&&transport!=='none'&&navigator.onLine!==false)reconnect();
+});
 async function poll(){
  if(document.hidden)return;
  if(active){pending=true;return;}
@@ -1152,6 +1168,10 @@ async function poll(){
   const data=await response.json();
   if(windowAtStart!==desiredWindow){pending=true;return;}
   if(data.schema!==1)throw Error('unavailable');
+  if(retryCount){
+   retryCount=0;
+   window.dispatchEvent(new Event('reader-recovered'));
+  }
   if(data.refreshing===true){
    if(fastRefresh)nextDelay=REFRESH_DELAYS[Math.min(refreshCount++,REFRESH_DELAYS.length-1)];
   }else{
@@ -1161,6 +1181,7 @@ async function poll(){
   render(data);
   if(switched.size)nextDelay=2000;
  }catch(_){
+  if(controller.signal.aborted&&pending)return;
   if(windowAtStart===desiredWindow){
    nextDelay=RETRY_DELAYS[Math.min(retryCount++,RETRY_DELAYS.length-1)];
    if(!loadingSettled){
