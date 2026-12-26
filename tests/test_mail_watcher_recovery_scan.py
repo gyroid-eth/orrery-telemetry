@@ -282,6 +282,27 @@ def test_macos_still_waits_for_its_thirty_second_scan(tmp_path):
 
 # --- the lease gap -------------------------------------------------------------
 
+def test_repeated_generic_submit_failure_becomes_stalled(tmp_path, monkeypatch):
+    state = tmp_path / "state.json"
+    script = _function(WATCHER.read_text(encoding="utf-8"), "state_mark_result") + """
+log() { :; }
+state_mark_result ProbeAgent 777 "$1" watcher "$2"
+"""
+    signal = mail_signals.Signal(state, "ProbeAgent", tmp_path.stat(), "777")
+    monkeypatch.setattr(mail_signals, "session_names", lambda: {"ProbeAgent"})
+
+    def attempt(result):
+        subprocess.run(["bash", "-ec", script, "test", result, result if result != "success" else ""],
+                       env=dict(os.environ, STATE_FILE=str(state)), check=True)
+        return mail_signals.counts([], str(tmp_path), time.time(), signals=[signal],
+                                   notification_state=json.loads(state.read_text()))["stalled_recipients"]
+
+    assert attempt("submit_failed") == []
+    assert attempt("submit_failed") == []
+    assert attempt("submit_failed") == ["ProbeAgent"]
+    assert attempt("success") == []
+
+
 def _function(source: str, name: str) -> str:
     match = re.search(rf"^{re.escape(name)}\(\) \{{\n.*?^\}}\n", source, re.M | re.S)
     assert match, name

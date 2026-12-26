@@ -537,7 +537,7 @@ try:
             entry["source"] = "watcher-terminal"
     if result == "success" or entry.get("terminal") or not reason:
         entry.pop("editor_blocked_since_epoch", None)
-    elif reason in {"editor_not_empty", "editor_waiting", "input_not_found", "draft_not_confirmed", "enter_not_confirmed", "enter_failed", "prior_delivery_unconfirmed", "notice_will_not_fit"}:
+    elif reason in {"submit_failed", "editor_not_empty", "editor_waiting", "input_not_found", "draft_not_confirmed", "enter_not_confirmed", "enter_failed", "prior_delivery_unconfirmed", "notice_will_not_fit"}:
         entry.setdefault("editor_blocked_since_epoch", now)
     if result == "success" or entry.get("terminal"):
         entry.pop("editor_handoff_epoch", None)

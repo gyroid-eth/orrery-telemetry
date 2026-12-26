@@ -3,6 +3,8 @@
 Standard library only. Clients decode their own metadata, provide a ScreenParser
 subclass for their Frame and editor policies, and own all submission side effects.
 """
+from __future__ import annotations
+
 import hashlib
 import json
 import os
