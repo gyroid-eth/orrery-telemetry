@@ -2256,6 +2256,38 @@ function renderPending(){
  }
  if(addedReference)updateReferenceCards();
 }
+let pendingOrder=0;
+function settleJoinedImages(event){
+ let group;
+ if(relayPrefix||provider!=='Antigravity'||event.truncated||event.mail?.length||event.id.startsWith('past.'))return;
+ const ts=Date.parse(event.ts);
+ if(!Number.isFinite(ts)||!event.text.includes('[image: '))return;
+ for(const [i,first] of pending.entries()){
+  // A joined record can keep the first send's timestamp.
+  if(!first.choice||first.attachments.length||ts<Math.floor(first.at/1000)*1000)continue;
+  let text='',images=false;
+  for(let j=i;j<pending.length;j++){
+   const p=pending[j],files=p.attachments;
+   if(!p.accepted||p.choice!==first.choice||p.order!==first.order+j-i||p.before.has(event.id))break;
+   if(files.length){
+    if(files.some(f=>f.kind!=='image'||!f.marker)||!p.text.endsWith(files.map(f=>f.marker).join(' ')))break;
+    images=true;
+   }
+   text+=(j===i?'':'\n')+p.text;
+   if(!event.text.startsWith(text))break;
+   if(images&&event.text===text){
+    if(group){matchedSends.add(event.id);return;}
+    group=pending.slice(i,j+1);
+    break;
+   }
+  }
+ }
+ if(!group)return;
+ matchedSends.add(event.id);
+ if(pending.some(other=>!group.includes(other)&&group.some(row=>row.text===other.text)))return;
+ for(const p of group)p.recorded=true;
+ keepPending(p=>!group.includes(p));
+}
 function settlePending(){
  const now=Date.now();
  keepPending(p=>now-p.at<180000||p===pending.at(-1)&&p.queueAction&&p.queueProved);
@@ -2265,7 +2297,7 @@ function settlePending(){
   if(event.role!=='user'||event.kind!=='text'||matchedSends.has(event.id))continue;
   const text=(markdown()?.submissionText(event.text)||event.text).trim();
   const item=pending.find(p=>!p.before.has(event.id)&&text===p.text.trim());
-  if(!item)continue;
+  if(!item){settleJoinedImages(event);continue;}
   const from=replyMotion()?.promptPosition(pendingRows.get(item)?.row);
   const record=list.querySelector('[data-id="'+CSS.escape(event.id)+'"]');
   if(item.attachments.length)carryCrops(pendingRows.get(item)?.row,record);
@@ -2681,7 +2713,7 @@ function beginPending(text,origin,display,accepted=false,at=Date.now()){
  if(!root||typeof text!=='string'||!text.trim())return null;
  leaveOlder();
  const item={text,displayText:display?.text??text,attachments:(display?.attachments||[]).slice(0,8),
-  at,before:new Set(seen),tailId:latestPage.at(-1)?.id,owner:root,accepted,awaitingBaseline:!recordConfirmed};
+  choice:display?.choice,order:++pendingOrder,at,before:new Set(seen),tailId:latestPage.at(-1)?.id,owner:root,accepted,awaitingBaseline:!recordConfirmed};
  pending.push(item);renderPending();following=true;restore();
  if(origin)replyMotion()?.flyPrompt(pendingRows.get(item)?.row,origin);
  return item;
