@@ -230,6 +230,8 @@ def test_grace_window_still_clears_signals_older_than_the_window(
     ({}, []),
     ({"limit": 1}, ["1"]),
     ({"since_id": 1}, ["1"]),
+    ({"before_id": 2}, ["2"]),
+    ({"before_id": 1}, ["1", "2"]),
     ({"urgent_only": True}, ["1", "2"]),
     ({"topic": "elsewhere"}, ["1", "2"]),
 ])

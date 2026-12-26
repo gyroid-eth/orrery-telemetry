@@ -4653,11 +4653,14 @@ async def _list_inbox(
     since_ts: Optional[str],
     topic: Optional[str] = None,
     since_id: Optional[int] = None,
+    before_id: Optional[int] = None,
 ) -> list[dict[str, Any]]:
     if project.id is None or agent.id is None:
         raise ValueError("Project and agent must have ids before listing inbox.")
     if since_id is not None and (type(since_id) is not int or not 0 <= since_id <= INBOX_CURSOR_MAX):
         raise ValueError(f"since_id must be an integer between 0 and {INBOX_CURSOR_MAX}")
+    if before_id is not None and (type(before_id) is not int or not 0 <= before_id <= INBOX_CURSOR_MAX):
+        raise ValueError(f"before_id must be an integer between 0 and {INBOX_CURSOR_MAX}")
     sender_alias = aliased(Agent)
     await ensure_schema()
     async with get_session() as session:
@@ -4677,6 +4680,10 @@ async def _list_inbox(
         if since_id is not None:
             stmt = stmt.where(Message.id > since_id, MessageRecipient.message_id > since_id)
             stmt = stmt.order_by(desc(Message.id))
+        if before_id is not None:
+            # Creation times can run against IDs. Use the cursor's order on every page.
+            stmt = stmt.where(Message.id < before_id, MessageRecipient.message_id < before_id)
+            stmt = stmt.order_by(None).order_by(desc(Message.id))
         if urgent_only:
             # Match the predicate of the partial urgent-inbox index.
             stmt = stmt.where(text("messages.importance IN ('high', 'urgent')"))
@@ -7822,6 +7829,7 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
         topic: Optional[str] = None,
         format: Optional[str] = None,
         since_id: Optional[InboxCursor] = None,
+        before_id: Optional[InboxCursor] = None,
     ) -> list[dict[str, Any]]:
         """
         Retrieve recent messages for an agent without mutating read/ack state.
@@ -7831,7 +7839,8 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
         - `urgent_only`: only messages with importance in {high, urgent}
         - `since_ts`: ISO-8601 timestamp string; messages strictly newer than this are returned
         - `since_id`: message ID from 0 to 9223372036854775807; only greater IDs are returned
-        - `limit`: max number of messages (default 20)
+        - `before_id`: only smaller IDs are returned, in descending ID order
+        - `limit`: max number of messages (default 20, capped at 1000)
         - `include_bodies`: include full Markdown bodies in the payloads
         - `topic`: filter to messages with this topic tag
 
@@ -7839,6 +7848,8 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
 
         Usage patterns
         --------------
+        - For ID order from the first page, start with `before_id=9007199254740991`.
+          Pass the smallest ID from each page as the next `before_id` until the page is empty.
         - Poll after each editing step in an agent loop to pick up coordination messages.
         - Use `since_ts` with the timestamp from your last poll for efficient incremental fetches.
         - Combine with `acknowledge_message` if `ack_required` is true.
@@ -7887,6 +7898,7 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
             agent = await _get_agent(project, agent_name)
             items = await _list_inbox(
                 project, agent, limit, urgent_only, include_bodies, since_ts, topic=topic, since_id=since_id,
+                before_id=before_id,
             )
             if peer_mail_runtime is not None:
                 limited = {

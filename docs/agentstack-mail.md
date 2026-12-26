@@ -201,6 +201,9 @@ command の異なる live な PID、owned PID file のない健全な endpoint�
 
 - `fetch_inbox` に `since_id` を渡すと、その ID より大きい message だけを返します。
   `include_bodies` が `false`（既定）のときは、本文を DB から読みません。
+- `before_id` を渡すと、その ID より小さい message だけを、ID の大きい順に返します。
+  すべてをたどるときは、最初に `9007199254740991` を渡し、次からは受け取った中で
+  いちばん小さい ID を渡します。空の結果が返れば終わりです。`since_id` と併用できます。
 - `fetch_inbox` は、返した message の通知だけを消します。`agentstack-await-reply` で
   待っている間の確認では、どの通知も消しません。
 - 既定では message を DB から消しません。Mail の process に
