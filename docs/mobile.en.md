@@ -86,6 +86,8 @@ Update the cockpit and open a file from a conversation. Select text in Markdown 
 
 With LibreOffice on the computer holding the original, Word (.docx) and PowerPoint (.pptx) open as PDFs. In Excel (.xlsx), open a sheet and select cells to inspect formulas and attach the range address to a comment. Recalculation uses a copy.
 
+Pause a video, tap the pencil and outline an area to attach the time and a crop of that frame. Turn a 3D model (.stl or .obj, up to 4 MiB) with your fingers, then tap the pencil and mark its surface to attach the position and viewing direction. Tap an HTML file to step through it, then tap the pencil and select text or tap the spot you mean. Edit HTML text in the cockpit on a computer.
+
 Configure speech on the computer the phone connects to. Select text in a conversation or document and tap the speaker. PDFs and Markdown also support full playback and resuming on the same device. Choose a voice and speed in the playback bar. Where the device and browser allow it, playback continues with the screen off. Lock screen controls can pause, move between sentences or skip ten seconds in either direction. The document title and voice information may appear there.
 
 ## Find a message
