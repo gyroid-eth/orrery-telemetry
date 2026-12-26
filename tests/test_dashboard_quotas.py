@@ -515,7 +515,8 @@ def test_codex_auth_change_discards_cached_and_stale_quota_without_reading_file(
 
 
 @pytest.mark.parametrize("with_auth_file", [True, False])
-def test_codex_unchanged_or_missing_auth_keeps_stale_fallback(tmp_path, monkeypatch, with_auth_file):
+@pytest.mark.parametrize("identified", [True, False])
+def test_codex_fallback_requires_identity_and_unchanged_auth(tmp_path, monkeypatch, with_auth_file, identified):
     from dashboard.quotas.codex import CodexQuotaProvider
 
     codex_home = tmp_path / "codex-home"
@@ -527,15 +528,23 @@ def test_codex_unchanged_or_missing_auth_keeps_stale_fallback(tmp_path, monkeypa
     base = time.time()
     now = [base]
     outcomes: list[dict | Exception] = [_codex_payload(77, resets_at=int(base) + 4000)]
+    if identified:
+        outcomes[0]["accountId"] = "fixture-known"
     provider = CodexQuotaProvider(command="codex", reader=lambda _c, *, timeout: _pop_or_raise(outcomes))
     service = QuotaService([provider], stale_seconds=600, clock=lambda: now[0])
 
-    assert service.read_all()["providers"][0]["status"] == "ok"
+    current = service.read_all()["providers"][0]
+    assert current["status"] == "ok" and current["buckets"][0]["remaining_percent"] == 23.0
     now[0] = base + 130.0
     outcomes.append(RuntimeError("transient failure"))
     stale = service.read_all()["providers"][0]
-    assert stale["status"] == "stale"
-    assert stale["buckets"][0]["remaining_percent"] == 23.0
+    if identified and with_auth_file:
+        assert stale["status"] == "stale"
+        assert stale["buckets"][0]["remaining_percent"] == 23.0
+        assert stale["buckets"][0]["value_status"] == "previous"
+    else:
+        assert stale["status"] == "unavailable"
+        assert stale["buckets"] == [] and stale["last_observed_at"] is None
 
 
 def test_codex_token_refresh_with_successful_read_updates_without_blanking(tmp_path, monkeypatch):

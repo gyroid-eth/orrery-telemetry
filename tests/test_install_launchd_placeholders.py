@@ -1,6 +1,7 @@
 """Exercise the installer plist writer without installing or calling launchctl."""
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import plistlib
@@ -106,6 +107,18 @@ def test_service_renderers_set_or_clear_gemini_standalone_sandbox(tmp_path, writ
         assert f'Environment="{name}={mode}"' in output.read_text().splitlines()
     else:
         assert plistlib.loads(output.read_bytes())["EnvironmentVariables"][name] == mode
+
+
+@pytest.mark.parametrize("writer", ["installer", "controller", "systemd"])
+def test_codex_homes_reach_the_dashboard_as_literal_json(tmp_path, writer):
+    homes = json.dumps({"Garden": '/fixture/Notes & <Docs>/"10%"\\next'})
+    output = _render(tmp_path, writer, None, None, {"CODEX_HOMES_SETTING": homes})
+    if writer == "systemd":
+        escaped = homes.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%")
+        assert f'Environment="AGENTSTACK_CODEX_HOMES={escaped}"' in output.read_text().splitlines()
+    else:
+        env = plistlib.loads(output.read_bytes())["EnvironmentVariables"]
+        assert env.get("AGENTSTACK_CODEX_HOMES") == homes
 
 
 @pytest.mark.parametrize("writer,escaped", [
