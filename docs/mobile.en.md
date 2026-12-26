@@ -79,3 +79,19 @@ Never identify a physical device solely by a self-reported ID or label. A receiv
 Paired Mail services use the existing pinned mTLS `POST /v1/deliver`. Display extends sticker-v1 with sync. Checks, receipts and closes carry kind, action and key, plus revision and operation_id for mutations. Responses use HTTP 200 with code and optional state. Mail checks the certificate-bound peer, the recorded route, the origin's sticker_target or sticker_targets and the destination's sticker_sources. Further forwarding is forbidden.
 
 Upgrade Mail first and omit sync from the descriptor until support is known. Legacy displays remain display-only. Only an explicit invalid response to an extended display permits one fallback without sync. A timeout does not trigger an application-level display retry.
+
+## Comment on a file or listen to it
+
+Update the cockpit and open a file from a conversation. Select text in Markdown or a PDF, or outline an area in a PDF or image. Choose **Comment**, add more marks as needed, then review and send them together in the composer. Drafts remain until the submission is accepted. Use **Quote** for a single quotation.
+
+With LibreOffice on the computer holding the original, Word (.docx) and PowerPoint (.pptx) open as PDFs. In Excel (.xlsx), open a sheet and select cells to inspect formulas and attach the range address to a comment. Recalculation uses a copy.
+
+Configure speech on the computer the phone connects to. Select text in a conversation or document and tap the speaker. PDFs and Markdown also support full playback and resuming on the same device. Choose a voice and speed in the playback bar. Where the device and browser allow it, playback continues with the screen off. Lock screen controls can pause, move between sentences or skip ten seconds in either direction. The document title and voice information may appear there.
+
+## Find a message
+
+Tap the magnifier above a conversation, enter words and select a hit to jump to it. **Search all agents** at the end of the results includes named conversations that have ended. They open read-only. Full access peers receive your query and can also search your past conversations. Update the cockpit and ORRERY Mail on both computers. Mail-only peers receive no query.
+
+## Load or unload a model
+
+Tap the hexagon at the top, choose a computer and model, then select **Load** or **Unload**. Review affected models and waiting users before confirming. Active models cannot be unloaded. If the outcome is unclear, check the inventory. Requests are never automatically retried. Register for Web Push to receive results for phone requests even after closing the page. See [configuration](configuration.en.md).

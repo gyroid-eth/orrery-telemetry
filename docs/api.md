@@ -49,8 +49,10 @@ POST の Origin は、検証済み Host に対応する固定 origin とだけ�
 | GET | `/api/machine-resources` | なし | [マシンの状態とブラウザー](#machine-resources) |
 | POST | `/api/machine-resources/browsers/close` | `{id}` | 自動化ブラウザーへのローカル終了要求（`machine_resources: true`） |
 | GET | `/api/peer-snapshot` | なし | 接続コンピューター・エージェント・メッセージと `parent_party`（API 73） |
+| GET | `/api/peer-waiting` | なし | `{version, machines}`。スマホの通知が使う、ほかのコンピューターの agent の状態だけの短い答え。届かない時は `fresh: false` で、agent の行はありません |
 | GET / POST | `/api/computer-use` | operator capability | [起動世代の権限](#computer-use-api) |
-| GET | `/api/agents/<name>/history-binding` | なし | `{ok, agent}`（1人分の会話の記録の binding、API 36） |
+| GET | `/api/agents/<name>/history-binding` | なし | `{ok, agent}`（1人分の会話の記録の binding、API 36）。`<name>` に `/api/find` が返す `record` を渡すと、終わった会話の binding |
+| POST | `/api/find` | `{words, next?}` | `{ok, hits, next, back, unnamed, unread}`（この機体の会話の記録を探す。loopback だけ。約 4 秒で止め、`next` で続ける） |
 | POST | `/api/switch` | JSON | 同じ名前のまま別のプロバイダーで続ける |
 | GET | `/api/graph` | `days`, `all`, `reader`, `similarity`, `similar_to` | `{nodes, edges, spawn, timestamp_diagnostics, degraded, ts}` |
 | GET | `/api/history` | `session`, `limit` | transcript events |
@@ -73,6 +75,8 @@ POST の Origin は、検証済み Host に対応する固定 origin とだけ�
 | POST | `/api/peer-relay/<machine>/api/agent-role` | `{name, role}` | 接続先の role を保存または解除（API 73） |
 | GET | `/api/peer-relay/<machine>/api/machine-resources` | なし | 接続先の負荷と自動化ブラウザー（`machine_resources: true`） |
 | POST | `/api/peer-relay/<machine>/api/machine-resources/browsers/close` | `{id}` | 接続先の自動化ブラウザーへの終了要求（`machine_resources: true`） |
+| GET | `/api/peer-relay/<machine>/api/model-inventory` | なし | 接続先のローカルモデル一覧と利用状況（`ORRERY_MODEL_COMMAND` 設定時は直接 HTTP 検出を無効化し併用不可） |
+| POST | `/api/peer-relay/<machine>/api/model-control` | `{token}` | 接続先のローカルモデルの載せる・降ろす要求（512 byte 上限） |
 | POST | `/api/spawn` | spawn payload | child launch result |
 
 ## Machine resources

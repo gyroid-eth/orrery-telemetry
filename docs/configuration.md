@@ -9,3 +9,23 @@
 <a id="spawn-directory"></a><a id="claude-model-catalog"></a><a id="codex-model-catalog"></a><a id="portrait-overlay"></a>
 <a id="annotation"></a><a id="security-boundary"></a><a id="関連文書"></a><a id="agentstack_mail_launchd_label"></a>
 <a id="native-connections"></a>
+
+## エージェントが以前の会話を探す
+
+`orrery-find 設計 変更 --since 7d` は、この PC の過去 7 日間の発言から両方の語を含むものを探します。ツールの出力は対象外です。既定は 30 日間、最新 20 件です。`--since all` で全期間、`--agent NAME` で相手を限定します。`orrery-find --open ID --around 3` に結果の ID を渡すと前後も読めます。45 秒で中断した場合は、表示された `--continue` 付きの命令で再開できます。
+
+## ローカルモデルの操作
+
+通常は既存の Local 接続から対応する操作を検出します。管理用プログラムを使う場合は、モデルのある PC でダッシュボードの起動環境に次のように設定し、再起動します。実行ファイルは絶対パスで指定します。設定中は直接の HTTP 検出を使いません。解除するには変数を削除して再起動します。
+
+標準入力が `{"operation":"status"}` の場合の標準出力例を設定例の下に示します。
+
+```sh
+export ORRERY_MODEL_COMMAND='["/opt/example/model-control", "--json"]'
+```
+
+```json
+[{"provider":"example","url_index":0,"revision":"v1","busy":false,"inflight":0,"models":[{"id":"sample","phase":"idle","load":{"drops":[]}}]}]
+```
+
+`drops` は解放されるモデル ID の全件です。読み込み済みなら `phase` を `ready` にし、`unload.drops` に自身を含めます。確認後の要求には `operation`（`load` または `unload`）、`provider`、`url_index`、`model`、`revision`、`drops` が入ります。実行前に版と影響範囲を再確認し、変化があれば拒否します。成功時は `{"ok":true}` を返し、次の状態取得に結果を反映します。「全部」で接続した PC からも操作できます。

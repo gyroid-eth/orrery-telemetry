@@ -9,3 +9,23 @@ This guide moved to the ORRERY documentation. [Read this guide in ORRERY](https:
 <a id="spawn-directory"></a><a id="claude-model-catalog"></a><a id="codex-model-catalog"></a><a id="portrait-overlay"></a>
 <a id="annotations"></a><a id="security-boundary"></a><a id="related-documentation"></a><a id="agentstack_mail_launchd_label"></a>
 <a id="native-connections"></a>
+
+## Search earlier conversations as an agent
+
+`orrery-find design change --since 7d` finds messages containing both words on this computer in the last week. Tool output is excluded. The default is the latest 20 hits in 30 days. Use `--since all` for all dates or `--agent NAME` for one agent. Pass a hit ID to `orrery-find --open ID --around 3` for context. If the search stops after 45 seconds, run the printed command with `--continue`.
+
+## Control local models
+
+By default the dashboard detects supported actions from existing Local connections. To use a controller, set the variable below in the dashboard startup environment on the computer hosting the models and restart the dashboard. Use an absolute executable path. This disables direct HTTP discovery. Unset the variable and restart to restore it.
+
+The second example shows the expected stdout for `{"operation":"status"}` on stdin.
+
+```sh
+export ORRERY_MODEL_COMMAND='["/opt/example/model-control", "--json"]'
+```
+
+```json
+[{"provider":"example","url_index":0,"revision":"v1","busy":false,"inflight":0,"models":[{"id":"sample","phase":"idle","load":{"drops":[]}}]}]
+```
+
+List every model to evict in `drops`. For a loaded model use phase `ready` and include its own ID in `unload.drops`. After confirmation the controller receives `operation` (`load` or `unload`), `provider`, `url_index`, `model`, `revision` and `drops`. Recheck the revision and impact immediately before acting and reject changes. Return `{"ok":true}` on success and reflect the result in the next status response. Full access peers can also request actions.
