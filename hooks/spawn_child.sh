@@ -2764,10 +2764,10 @@ codex_watch_initial_task() {
     # Counted polls and wall-clock time both end the watch: the dialog handlers
     # sleep too, and the dashboard signals a launcher after 120s, whose exit
     # trap would then remove the child this watch means to leave running. So
-    # the watch also ends by CODEX_WATCH_END_BY seconds of this launcher's run,
-    # whatever came before it (registration, the codex probe budget, ...).
+    # the watch ends within the startup budget, which the dashboard restarts
+    # after worktree checkout. Registration and probes still count.
     local deadline=$((SECONDS + wait_max))
-    local end_by="${CODEX_WATCH_END_BY:-105}"
+    local end_by=$(( ${SPAWN_STARTUP_SECONDS:-0} + ${CODEX_WATCH_END_BY:-105} ))
     (( deadline > end_by )) && deadline=$end_by
     while (( waited < wait_max && SECONDS < deadline )); do
         # One early receipt-only check. Keep pane observations (including
