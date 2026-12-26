@@ -360,6 +360,11 @@ def project_event(raw, text_limit=MAX_TEXT, mail_limit=MAX_MAIL_BODY, issue=None
         chip = {'label': _label(r.get('label')), 'kind': 'image' if r.get('kind') == 'image' else 'file'}
         if issue is not None and isinstance(r.get('id'), str) and COCKPIT_REF.fullmatch(r['id']):
             chip['ref'] = issue(r['id'])
+            # Only verified show_files PDF/Office references carry this cockpit pin key.
+            # The call can be on another page. Keep its key out of the phone response.
+            if (raw['kind'] == 'tool_result' and step['status'] == 'done' and chip['kind'] == 'file'
+                    and isinstance(r.get('pdf_pin_key'), str) and re.fullmatch('[0-9a-f]{64}', r['pdf_pin_key'])):
+                result['shown'] = True
             if chip['kind'] == 'file' and r.get('format') == 'html':
                 chip['format'] = 'html'
             # Where a note is, so another computer can find its own copy.

@@ -350,6 +350,16 @@ def _new_page(browser, url: str, *, width=390, height=844, theme='dark', dpr=2, 
 
 
 def _make_state(pdf_bytes: bytes, *, media_ref='a' * 32, file_ref='b' * 32, label='report.pdf'):
+    ts = '2026-01-01T08:45:00Z'
+    if label.lower().endswith(('.pdf', '.docx', '.pptx')):
+        from dashboard.mobile_history import project_event
+        shown = project_event(dict(id='m1', kind='tool_result', role='assistant', text='', ts=ts,
+            step=dict(id='1'*32, phase='result', status='done'),
+            references=[dict(id='2'*32, label=label, kind='file', pdf_pin_key='3'*64)]),
+            issue=lambda _: file_ref, provider='claude')
+    else:
+        shown = dict(id='m1', kind='tool', role='assistant', text='mcp__orrery_mail__show_files',
+                     shown=True, ts=ts, files=[dict(label=label, kind='file', ref=file_ref)])
     return dict(
         requests=[],
         previews={
@@ -359,11 +369,7 @@ def _make_state(pdf_bytes: bytes, *, media_ref='a' * 32, file_ref='b' * 32, labe
             media_ref: dict(data=pdf_bytes, mime='application/pdf'),
         },
         events_by_agent={
-            'SampleAgent': [
-                dict(id='m1', kind='tool', role='assistant', text='mcp__orrery_mail__show_files',
-                     shown=True, ts='2026-01-01T08:45:00Z',
-                     files=[dict(label=label, kind='file', ref=file_ref)]),
-            ],
+            'SampleAgent': [shown],
             'OtherAgent': [
                 dict(id='o1', kind='text', role='assistant', text='Other conversation.',
                      ts='2026-01-01T08:46:00Z'),
