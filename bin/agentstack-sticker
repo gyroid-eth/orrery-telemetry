@@ -227,7 +227,7 @@ def _arguments(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--question")
     parser.add_argument("--detail", help='up to 240 characters; end with "Pick one: A | B" or "Pick any: A | B" for 2-6 choices')
     parser.add_argument("--color", choices=COLORS)
-    parser.add_argument("--file", help="file on this computer to show; the phone can read it, a sticker on another computer cannot")
+    parser.add_argument("--file", help="local absolute path; phone previews supported text and images only")
     parser.add_argument("--close", action="store_true",
                         help="close your sticker after an answer arrived elsewhere")
     args = parser.parse_args(argv)
@@ -266,6 +266,8 @@ def _send(args: argparse.Namespace) -> int:
     bearer = _bearer_token()
     call["sender_token"] = _owner_token(name)
     shown = _result(_call(url, bearer, call))
+    if args.file and shown["status"] in SENT:
+        shown["file_note"] = "Phone preview requires UTF-8 text or PNG/JPEG/GIF/WebP. File not checked."
     print(json.dumps(shown))
     if args.close:
         done = (shown["status"] == "closed" and shown.get("state") in ("replied", "dismissed")
