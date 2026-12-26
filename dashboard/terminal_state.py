@@ -27,7 +27,7 @@ _CODEX_WARNING_FOOTER_RE = re.compile(r"⚠\s+\d+\s+warnings?\s+·\s+f2 to view"
 _CODEX_SHORTCUT_FOOTER_RE = re.compile(
     r"\? for shortcuts(?:\s+⚠\s+\d+\s+warnings?\s+·\s+f2 to view)?")
 _CODEX_CARD_MODEL = r"gpt-[a-z0-9]+(?:[._-][a-z0-9]+)*"
-_CODEX_CARD_EFFORT = r"default|none|minimal|low|medium|high|xhigh|max|ultra"
+_CODEX_CARD_EFFORT = r"default|none|minimal|low|medium|high|xhigh|max|ultra|persistent"
 _CODEX_CARD_MODEL_RE = re.compile(
     rf"(?P<model>{_CODEX_CARD_MODEL}(?: [a-z0-9][a-z0-9_-]*)?)"
     rf"\s+(?P<effort>{_CODEX_CARD_EFFORT})"
@@ -62,9 +62,15 @@ _CODEX_WRAPPED_WEEKLY_FRAGMENT_RE = re.compile(
     r"weekly\b(?:[ \t]*(?:[+-]?[0-9.]+)?%|[ \t]+[+-]?[0-9.]+[ \t]+left\b"
     r"|[ \t]+left$|[^:]*%[ \t]+left$|$)")
 _CODEX_STARTUP_ROW = "  Waiting for startup  · esc cancel"
+_CODEX_WARNING_COUNT = r"⚠ \d+ warnings? · f2 to view"
+# Codex 0.179 shows the persistent state before the warning count: with the turn
+# clock during work, where newer builds leave the ∞ column blank.
+_CODEX_PERSISTENT_STATE = (
+    r"(?:(?:∞ )?Persistent \((?:\d+h )?(?:[0-5]?\dm )?[0-5]?\ds\)|∞ Persistent|∞ Sleeping)"
+    rf"(?: · (?:{_CODEX_WARNING_COUNT}|⚠ \d+ · f2))?")
 _CODEX_DISPLAY_SHORTCUT_RE = re.compile(
     r"(?:(?:← for agents(?: · \? for shortcuts)?|\? for shortcuts)"
-    r"(?: +⚠ \d+ warnings? · f2 to view)?|⚠ \d+ warnings? · f2 to view)")
+    rf"(?: +(?:{_CODEX_PERSISTENT_STATE}|{_CODEX_WARNING_COUNT}))?|{_CODEX_WARNING_COUNT})")
 _NUMBERED_OPTION_RE = re.compile(r"\d+[.)](?:\s|$)")
 _PANE_CODE_FENCE_RE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
 _WORK_RE = re.compile(
