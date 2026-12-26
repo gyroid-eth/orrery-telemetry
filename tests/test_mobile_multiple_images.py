@@ -62,6 +62,51 @@ def capture(client, theme, step):
         (path/(theme+'-'+step+suffix)).write_bytes(base64.b64decode(result['data']))
 
 
+@pytest.mark.parametrize('phone', [dict(provider='antigravity', native_queue=True, steer=True,
+                                       images=True, block_quota=True)], indirect=True)
+def test_joined_image_receipts(phone):
+    client, js, wait, state = phone
+    client.call('Emulation.setTouchEmulationEnabled', enabled=True)
+    state['snapshot']['agents'][0]['harness'] = 'antigravity'
+    js('OrreryMobileAgents.refresh()')
+    wait("OrreryMobileAgent.forName('SampleAgent')?.harness==='antigravity'")
+
+    def tap(selector):
+        wait(f"document.querySelector('{selector}')?.disabled===false")
+        point = js(f"""(()=>{{
+          const el=document.querySelector('{selector}');
+          el.scrollIntoView({{block:'nearest'}});
+          const r=el.getBoundingClientRect();
+          return {{x:r.x+r.width/2,y:r.y+r.height/2}};
+        }})()""")
+        client.call('Input.dispatchTouchEvent', type='touchStart', touchPoints=[point])
+        client.call('Input.dispatchTouchEvent', type='touchEnd', touchPoints=[])
+
+    first, caption = 'Count these tiles.', 'Which tile is blue?'
+    for i, text in enumerate((first, caption), 1):
+        draft(js, text)
+        if i == 2:
+            select(js, 1)
+            wait("!!document.querySelector('.reader-image-thumb')")
+        tap('#terminal-review')
+        tap('.reader-review .terminal-confirm')
+        wait(f"document.querySelectorAll('.conversation-pending[data-state=accepted]').length==={i}")
+    second = caption + " [image: '/workspace/.orrery-input-images/" + 'a'*32 + ".png']"
+    assert state['draft'] == second
+    stamp = js('new Date().toISOString()')
+    state['events'].extend([
+        dict(id='joined', role='user', kind='text', text=first+'\n'+second, ts=stamp),
+        dict(id='answer', role='assistant', kind='text', text='The second tile.', ts=stamp)])
+    js('OrreryMobileConversation.refresh()')
+    wait("!!document.querySelector('[data-id=answer]')", 10)
+    if os.environ.get('MOBILE_MULTI_IMAGE_CAPTURE_DIR'):
+        js("new Promise(resolve=>setTimeout(()=>resolve(true),900))")
+        capture(client, 'joined', 'phone')
+    assert js("document.querySelectorAll('.conversation-pending').length") == 0
+    assert [body['text'] for op, body in state['calls'] if op == 'queue' and body['action'] == 'queue'] == [first]
+    assert sum(op == 'commit' for op, _ in state['calls']) == 1
+
+
 @pytest.mark.parametrize('theme', ['dark', 'light'])
 def test_multiple_selection_add_remove_and_one_confirmed_send(phone, theme):
     client, js, wait, state = phone

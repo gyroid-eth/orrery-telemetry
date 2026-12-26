@@ -3264,7 +3264,7 @@ async function send(voiceSend=false){
  const box=q('.terminal-exact')?.getBoundingClientRect();
  const origin=box&&{top:box.top,right:box.right,width:box.width};
  const plain=lineEndings(text).replace(/\n+$/u,'');
- const display=pins?{text:prepared.text,attachments:[...attachments,...pins.cropPreviews]}:{text:steer||voiceSend===true?attachments.reduceRight((all,{marker})=>all.slice(0,-marker.length-1),prepared.text):inputText(plain,isNotesDraft()?plain:draftText()),attachments:attachments.map(({kind,label,file})=>({kind,label,file}))};
+ const display=pins?{text:prepared.text,attachments:[...attachments,...pins.cropPreviews]}:{choice:prepared.target.choice,text:steer||voiceSend===true?attachments.reduceRight((all,{marker})=>all.slice(0,-marker.length-1),prepared.text):inputText(plain,isNotesDraft()?plain:draftText()),attachments:attachments.map(({kind,label,file,marker})=>({kind,label,file,marker}))};
  const draft={text,reference:replyReference,attachments:attachments.map(({url,...attachment})=>attachment)};
  const p={pins,epoch:prepared.epoch,intent:prepared.intent,confirmation:prepared.confirmation,target:prepared.target,
   text:prepared.text,mode:prepared.mode,voiceSend:voiceSend===true,converse:voiceSend!==true&&!!voice?.conversing(),nativeQueue:prepared.nativeQueue,origin,at:Date.now(),display,draft,pending:null,question:prepared.question,
