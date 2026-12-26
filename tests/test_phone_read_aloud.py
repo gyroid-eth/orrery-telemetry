@@ -243,6 +243,7 @@ def document(kind, size, remote, pdf=None, *, media=None):
     state = _make_state(pdf or make_text_pdf(2), label='report.'+kind)
     if media is not None:
         media.update(state['media'])
+        media['state']=state
         media['preview']=state['previews']['b'*32]
         media['preview']['document_path']='/work/report.'+kind
         state['media']['c'*32]=media['a'*32]
@@ -435,8 +436,7 @@ def test_pdf_selection_tracks_ink():
         assert len(offsets)==3 and all(abs(x)<min(4,w/2) for x,w in offsets)
 
 
-@pytest.mark.parametrize('kind', ['pdf','docx','pptx'])
-@pytest.mark.parametrize('status', [400, 410])
+@pytest.mark.parametrize('kind,status', [(k,s) for k in ('pdf','docx','pptx') for s in (400,410)]+[('docx','restart')])
 def test_pdf_saved_words(kind, status, monkeypatch):
     import test_mobile_pdf_viewer_browser as reader
     from test_mobile_pdf_viewer_browser import make_text_pdf
@@ -458,11 +458,16 @@ def test_pdf_saved_words(kind, status, monkeypatch):
         before=js("placePdf()")
         media['a'*32]['data']=make_text_pdf(pages,title_prefix='Amount 45')
         media['preview']['media_ref']='c'*32
+        if status=='restart':
+            state=media['state']
+            state['previews']['d'*32]=state['previews'].pop('b'*32)
+            state['events_by_agent']['SampleAgent'][0]['files'][0]['ref']='d'*32
+            status=410
         js(f'window.headStatus={status}')
         js("""(()=>{const prior=window.fetch;
           window.oldViewer=document.querySelector('.pdf-viewer');
           window.fetch=(url,opts)=>opts?.method==='HEAD'&&String(url).includes('document-media')?
-           Promise.resolve(new Response(null,{status:headStatus})):String(url).includes('conversation/preview?')?
+           Promise.resolve(new Response(null,{status:headStatus})):String(url).includes('conversation/preview?')&&!window.releasePreview?
            new Promise(resolve=>{window.releasePreview=()=>resolve(prior(url,opts))}):prior(url,opts);
           document.querySelector('.conversation-preview').look?.();
         })()""")

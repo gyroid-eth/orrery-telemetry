@@ -1848,7 +1848,7 @@ async function openPreview(x,options={},renewed=null){
     }
     return value;
    };
-   card=async (ref,signal=c.signal)=>{
+   const lookup=async (ref,signal=c.signal)=>{
     let value=await once(ref,html,signal);
     while(value.error==='office_pending'&&!signal.aborted){
      await new Promise(resolve=>setTimeout(resolve,400));
@@ -1856,10 +1856,9 @@ async function openPreview(x,options={},renewed=null){
     }
     return value;
    };
-   let expiredRef;
-   if(!x.path){
-    v=renewed?.data??await card(x.ref);
-    if(v?.error==='preview_expired'&&!options.pinPath){
+   card=async signal=>{
+    const data=await lookup(x.ref,signal);
+    if(data?.error==='preview_expired'&&!options.pinPath){
      // Relay restart: only the same recorded delivery may replace this phone token.
      const old=events.find(e=>e.shown&&e.files?.includes(x));
      if(old){
@@ -1867,14 +1866,20 @@ async function openPreview(x,options={},renewed=null){
       const event=page?.ok&&page.events.find(e=>e.shown&&e.id===old.id&&e.ts===old.ts&&
        e.role===old.role&&e.kind===old.kind&&e.step?.id===old.step?.id);
       const file=event?.files?.[old.files.indexOf(x)];
-      if(!c.signal.aborted&&panel===box&&file&&file.label===x.label&&file.kind===x.kind&&
+      if(!signal.aborted&&panel===box&&file&&file.label===x.label&&file.kind===x.kind&&
          event.files.length===old.files.length&&event.files.filter(f=>f.label===x.label).length===1&&
          REF.test(file.ref)&&file.ref!==x.ref){
-       v=await card(file.ref);
-       if(v?.ok)x.ref=file.ref;
+       return {data:await lookup(file.ref,signal),ref:file.ref};
       }
      }
     }
+    return {data,ref:x.ref};
+   };
+   let expiredRef;
+   if(!x.path){
+    const found=renewed??await card(c.signal);
+    v=found.data;
+    if(v?.ok&&!c.signal.aborted&&panel===box)x.ref=found.ref;
     if(options.pinPath&&v?.error==='preview_expired'){
      expiredRef=x.ref;
      x={label:x.label,path:options.pinPath};v=null;
@@ -1888,7 +1893,7 @@ async function openPreview(x,options={},renewed=null){
     for(const file of events.flatMap(e=>e.files||[]).reverse()){
      if(file.label!==label||!REF.test(file.ref)||tried.has(file.ref))continue;
      tried.add(file.ref);
-     const data=await card(file.ref);
+     const data=await lookup(file.ref);
      if(!data.ok){v=data;continue;}
      if(data.document_path===x.path){v=data;x=file;break;}
     }
@@ -2057,12 +2062,12 @@ async function openPreview(x,options={},renewed=null){
      const timer=setTimeout(stop,office?100000:WAIT);
      signal.addEventListener('abort',stop,{once:true});
      try{
-      const data=await card(x.ref,controller.signal);
+      const {data,ref}=await card(controller.signal);
       if(!data.ok||data.kind!=='pdf'||data.mime!=='application/pdf'||!REF.test(data.media_ref??'')||
          !v.document_path||data.document_path!==v.document_path)throw Error('preview_expired');
       const viewer=await loadPdfViewer();
       const bytes=await viewer.fetchPdfBytes(mediaBase+data.media_ref,controller.signal,null,fetch);
-      fresh={data,bytes};
+      fresh={data,ref,bytes};
      }finally{clearTimeout(timer);signal.removeEventListener('abort',stop);}
      if(!window.OrreryDocumentChanges)await import('/view/conversation/document-changes.js').catch(()=>{});
      if(!ready()){due=true;return;}
