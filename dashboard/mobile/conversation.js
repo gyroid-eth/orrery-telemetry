@@ -2470,18 +2470,19 @@ function showError(v){
 // recovery also wakes a stalled GET when the browser sent no online event.
 function reconnect(event){
  if(!root||document.hidden)return;
- if(event.type==='reader-recovered'&&(controllers.poll?Date.now()-pollSince<2000:!failures))return;
+ if(event.type==='reader-recovered'&&timer&&!failures&&retryButton.hidden)return;
  void poll();
 }
-let pollSince=0;
+let pollSerial=0;
 async function poll(){
- const g=gen;clearTimeout(timer);timer=0;
+ // Follow-up pages can outlive the first GET, including across a reconnect.
+ const g=gen,serial=++pollSerial,current=()=>g===gen&&serial===pollSerial;
+ clearTimeout(timer);timer=0;
  if(!root||document.hidden)return;
  const started=Date.now();
  try{
   if(window.OrreryMobileTerminal?.switchingModel?.(name))leftAt=started;
-  pollSince=started;
-  const v=await request(null,'poll');if(g!==gen)return;
+  const v=await request(null,'poll');if(!current())return;
   const moving=events.length>0&&started-leftAt<30000;
   if(v.ok!==true){
    const switching=moving&&['history_changed','history_unconfirmed'].includes(v.error);
@@ -2502,14 +2503,16 @@ async function poll(){
    if(moving&&!v.events.some(e=>events.some(x=>x.id===e.id&&x.ts===e.ts&&x.text===e.text)))carried=true;
    const kept=carried&&events.length>0,top0=events[0];
    let earlier=kept&&v.older?await request(v.older,'older').catch(()=>null):null;
+   if(!current())return;
    // One page ends at the previous switch. Read on until everything that was shown is back.
    while(earlier?.ok===true&&earlier.older&&earlier.events.length+v.events.length<MAX_KEPT&&
      !earlier.events.some(e=>e.ts===top0.ts&&e.role===top0.role&&e.text===top0.text)){
     const more=await request(earlier.older,'older').catch(()=>null);
+    if(!current())return;
     if(more?.ok!==true||!more.events.length)break;
     earlier={...more,events:more.events.concat(earlier.events)};
    }
-   const page=await joinedPage(v);if(g!==gen)return;
+   const page=await joinedPage(v,current);if(!current())return;
    if(record||detached&&!kept){latestPage=page;lastRecordPoll=started;timer=setTimeout(poll,POLL);return;}
    if(kept&&moving&&(v.older?earlier?.ok!==true:!v.events.length)){timer=setTimeout(poll,window.OrreryMobileTerminal?.switchingModel?.(name)?POLL:1500);return;}
    const top=kept&&!atBottom()&&list.getBoundingClientRect().top;
@@ -2531,10 +2534,10 @@ async function poll(){
    selectionReply();window.OrreryMobileTerminal?.refreshReference?.();
   }
   updateReferenceCards();
- }catch(e){if(g!==gen||e?.superseded)return;failures++;if(e?.slow)slow(true);else setStatus(relayPrefix?'Remote machine unavailable. Retrying.':'History unavailable. Retrying.');}
+ }catch(e){if(!current()||e?.superseded)return;failures++;if(e?.slow)slow(true);else setStatus(relayPrefix?'Remote machine unavailable. Retrying.':'History unavailable. Retrying.');}
  // Just after a switch the first words on the new model are worth a closer look.
  const soon=started-leftAt<30000&&(carried||pending.length)&&!window.OrreryMobileTerminal?.switchingModel?.(name);
- if(g===gen&&root&&!document.hidden)timer=setTimeout(poll,failures?Math.min(30000,POLL*2**failures):soon?1500:POLL);
+ if(current()&&root&&!document.hidden)timer=setTimeout(poll,failures?Math.min(30000,POLL*2**failures):soon?1500:POLL);
 }
 function loadOlder(){
  if(olderLoad||!older)return olderLoad;
@@ -2758,13 +2761,14 @@ const typedAsks=new Set();
 function voiceTyped(item){typedAsks.add(item.text.trim());}
 // More events than one page holds can arrive between two refreshes. While
 // replies are read aloud, fetch the pages between the last one and this one.
-async function joinedPage(v){
+async function joinedPage(v,current){
  const item=spoken,known=new Set(latestPage.map(e=>e.id));
  let page=v.events,token=v.older;
  const apart=()=>page.length&&!page.some(e=>known.has(e.id));
  if(!known.size||!item||item.owner!==root||item.voiceTurn?.ended)return page;
  for(let i=0;i<5&&token&&apart();i++){
   const more=await request(token,'spoken').catch(()=>null);
+  if(!current())return;
   if(more?.ok!==true)break;
   page=more.events.concat(page);token=more.older;
  }

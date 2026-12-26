@@ -11,7 +11,28 @@ from mobile_reader_browser import phone
 BENCHMARK = os.getenv('ORRERY_TEST_LINK_TIMINGS') == '1'
 
 
-@pytest.mark.parametrize('mode',['online','change','silent'])
+def test_old_switch_page_cannot_overwrite_new_poll():
+    from test_mobile_history import run
+    run(r"""
+      El.prototype.getClientRects=()=>[];
+      const listeners={};context.addEventListener=(k,f)=>listeners[k]=f;
+      reply=async()=>page([ev(1)]);
+      const root=C.mount('Vega');body.append(root);await settle();
+      context.OrreryMobileTerminal={switchingModel:()=>true};
+      let release;
+      reply=url=>url.includes('&page=')?new Promise(r=>release=r):page([ev(2)],'a'.repeat(32));
+      const old=pollTimer()();await settle();assert.ok(release);
+      reply=async()=>page([ev(3)]);
+      listeners['reader-reconnect']({type:'reader-reconnect'});await settle();
+      assert.deepEqual(ids(root),['3']);
+      release(page([ev(1)]));await old;await settle();
+      assert.deepEqual(ids(root),['3']);
+      assert.equal([...timers.values()].filter(t=>t.ms===5000).length,1);
+      C.unmount();
+    """)
+
+
+@pytest.mark.parametrize('mode',['online','change','silent']+(['stall'] if BENCHMARK else []))
 def test_reconnect(phone,mode):
     _,js,wait,state=phone
     wait("!!document.querySelector('#terminal-text')")
@@ -26,7 +47,7 @@ def test_reconnect(phone,mode):
         if(!kind)return get(url,options);
         attempts[kind]++;
         if(down){
-          if(MODE==='online'||(MODE==='silent'&&!LONG&&kind==='snapshot'))throw TypeError('offline');
+          if(MODE==='online'||(MODE==='silent'&&kind==='snapshot'))throw TypeError('offline');
           return new Promise((_,reject)=>options.signal.addEventListener('abort',()=>reject(options.signal.reason),{once:true}));
         }
         const response=await get(url,options);
@@ -34,9 +55,9 @@ def test_reconnect(phone,mode):
         return response;
       };
       OrreryMobileAgents.refresh();OrreryMobileConversation.refresh();
-    })()""".replace('MODE',json.dumps(mode)).replace('LONG',json.dumps(BENCHMARK)))
+    })()""".replace('MODE',json.dumps(mode)))
     wait("attempts.snapshot>0&&attempts.conversation>0")
-    time.sleep(25 if BENCHMARK and mode=='silent' else .15)
+    time.sleep(25 if mode=='stall' else .15)
     state['events'].append(dict(id='fresh',kind='text',role='assistant',text='New record',ts='2026-01-01T08:47:00Z'))
     js("""window.back=performance.now();window.down=false;
       if(MODE==='online')window.dispatchEvent(new Event('online'));

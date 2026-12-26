@@ -1181,7 +1181,7 @@ async function poll(){
   render(data);
   if(switched.size)nextDelay=2000;
  }catch(_){
-  if(controller.signal.aborted&&pending)return;
+  if(controller.signal.aborted&&(pending||document.hidden))return;
   if(windowAtStart===desiredWindow){
    nextDelay=RETRY_DELAYS[Math.min(retryCount++,RETRY_DELAYS.length-1)];
    if(!loadingSettled){
@@ -1282,7 +1282,7 @@ function choosePeriod(all){
 range.oninput=()=>choosePeriod(false);
 $('#all-history').onclick=()=>choosePeriod(desiredWindow!=='all');
 document.addEventListener('visibilitychange',()=>{
- clearTimeout(timer);if(document.hidden){clearDetail();clearPair();cancelMail();active?.abort();network.pause();stopLoading();}else{fastRefresh=true;refreshCount=0;poll();network.run();}
+ clearTimeout(timer);if(document.hidden){clearDetail();clearPair();cancelMail();active?.abort();network.pause();stopLoading();}else{fastRefresh=true;refreshCount=0;retryCount=0;poll();network.run();}
 });
 window.addEventListener('pagehide',()=>{clearDetail();clearPair();cancelMail();active?.abort();network.pause();stopLoading();});
 
