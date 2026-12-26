@@ -51,6 +51,7 @@ POST の Origin は、検証済み Host に対応する固定 origin とだけ�
 | GET | `/api/peer-snapshot` | なし | 接続コンピューター・エージェント・メッセージと `parent_party`（API 73） |
 | GET / POST | `/api/computer-use` | operator capability | [起動世代の権限](#computer-use-api) |
 | GET | `/api/agents/<name>/history-binding` | なし | `{ok, agent}`（1人分の会話の記録の binding、API 36） |
+| GET | `/api/unpushed-work` | `name` | [作業フォルダーごとの、push していない作業](#get-apiunpushed-work)。この PC の中からだけ読める |
 | POST | `/api/switch` | JSON | 同じ名前のまま別のプロバイダーで続ける |
 | GET | `/api/graph` | `days`, `all`, `reader`, `similarity`, `similar_to` | `{nodes, edges, spawn, timestamp_diagnostics, degraded, ts}` |
 | GET | `/api/history` | `session`, `limit` | transcript events |
@@ -576,6 +577,41 @@ response（`?usage=1` なし）:
 - live roster の行でない名前（retired・gone・warm-up・未登録）と、形式の不正な名前は 404 `{"ok":false,"error":"agent_unavailable"}` です
 - 読むだけの GET で、Host・Origin の扱いは `/api/agents` と同じです（loopback）。fresh と global では 404 `agent_unavailable` を返し、legacy の判断はしません（global では、それより前の operator admission に失敗すると、どの route も 503 です）。fresh の保護された history 経路は変わりません
 - 利用者は `api` が 36 以上のときだけ使い、`agent_unavailable` 以外の失敗（他の 404・5xx・通信の失敗）や古い dashboard では、従来の `/api/agents?scope=live` で確かめてください
+
+## GET `/api/unpushed-work`
+
+1 人のエージェントが作業したフォルダーごとに、push していない commit の数と、commit していない変更の有無を返します。場所はファイルの予約の記録（解放した分も）から探すので、起動したフォルダーとは別の worktree も分かります。名前を付けて聞いた時に 1 回だけ調べ、fetch はしません。名簿や graph の応答には含めません。
+
+```bash
+curl -s -H 'X-Orrery-Unpushed-Work: 1' 'http://127.0.0.1:8770/api/unpushed-work?name=AgentName'
+```
+
+```json
+{"ok":true,"name":"AgentName","known":true,"source":"file_reservations",
+ "places":[{"folder":"topic","state":"git","unpushed":2,"uncommitted":true,"repository":null,"shared_with":[],"shared_more":0}],
+ "more":0,"unchecked":false,"checked_at":"2026-12-26T08:56:05+00:00"}
+```
+
+- `known`: 場所が 1 つも分からない時は `false`。`places` は空です
+- `places`: 新しく予約した順に最大 5 件。入らなかった件数は `more`
+- `unchecked`: 調べられずに飛ばした予約が 1 つでもあれば `true`。その場所の名前は返しません
+- `state`: `git`（数えられた）、`no_remote`（リモートの設定が無い）、`no_remote_refs`（リモートの branch の記録がまだ無い）、`unavailable`（Git で調べられなかった）、`missing`（フォルダーがもう無い）、`not_git`（Git のフォルダーではない）
+- `unpushed`: 今の HEAD にあって、手元に記録のあるどのリモートの branch にも無い commit の数。`state` が `git` の時だけ整数で、ほかは `null`
+- `uncommitted`: 変更（stage した分も）か、追跡していない新しいファイルがあれば `true`。読めないフォルダーがあるなど、分からない時は `null`。submodule の中は見ません。Git LFS など、外部の filter を使うファイルがある時も `null`
+- `repository`: 同じ名前のフォルダーが並んだ時だけ、見分けるためのリポジトリの名前。分からなければ `null`
+- `shared_with`: 同じ場所を予約した、同じプロジェクトのほかのエージェント。新しい順に最大 3 人で、残りの人数は `shared_more`。変更した人や、今使っている人とは限りません
+- `checked_at`: 調べ終えた時刻（UTC）
+
+`null` は「残っていない」ではなく「分からない」です。`AGENTSTACK_SPAWN_ROOTS`（指定が無ければホーム）の外、symbolic link の先、相対パスの予約、object をほかの場所から借りている clone は、`places` にも `more` にも入らず、`unchecked` が `true` になります。予約せずに書いた場所は、分かりません。全部の行が `0` と `false` でも、そのエージェントの作業が全部 push 済みとは限りません。
+
+パス、ファイル名、commit の文、リモートの URL は返しません。Git の命令は 1 つ最大 2 秒で止めます。記録の読み取りと合わせて 5 秒を過ぎたら、残りのフォルダーは調べず、分からない扱いにします。
+
+| 失敗 | いつ |
+| --- | --- |
+| 400 `invalid_request` | `name` が無い、2 つある、形が違う、ほかの引数がある |
+| 403 `local_browser_required` | この PC の loopback 以外、別の origin、転送されたリクエスト、`X-Orrery-Unpushed-Work: 1` が無い |
+| 404 `agent_unavailable` | 名簿に無い、つないだほかの PC のエージェント、同じ名前が複数のプロジェクトにある |
+| 503 `work_unavailable` | 予約の記録を読めない、または読むのに時間がかかりすぎた |
 
 ## GET `/api/graph`
 

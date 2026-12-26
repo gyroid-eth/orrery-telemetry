@@ -50,6 +50,7 @@ with HTTP 400. A media-type mismatch is HTTP 415, a cross-origin POST is HTTP 40
 | GET | `/api/peer-snapshot` | none | Peer machines, agents, messages, and `parent_party` (API 73) |
 | GET / POST | `/api/computer-use` | Operator capability | [Launch permission](#computer-use-api) |
 | GET | `/api/agents/<name>/history-binding` | none | `{ok, agent}` (one agent's conversation-record binding, API 36) |
+| GET | `/api/unpushed-work` | `name` | [unpushed work in each work folder](#get-apiunpushed-work). Readable only from this machine |
 | POST | `/api/switch` | JSON | continues an agent under the same name on another provider |
 | GET | `/api/graph` | `days`, `all`, `reader`, `similarity`, `similar_to` | `{nodes, edges, spawn, timestamp_diagnostics, degraded, ts}` |
 | GET | `/api/history` | `session`, `limit` | transcript events |
@@ -563,6 +564,41 @@ Response (without `?usage=1`):
 - A name that is not a live-roster row (retired, gone, warm-up, unregistered) or is malformed returns 404 `{"ok":false,"error":"agent_unavailable"}`
 - A read-only GET with the same Host/Origin handling as `/api/agents` (loopback). Fresh and global answer 404 `agent_unavailable` without a legacy judgement (in global, a failed operator admission before any route answers 503). The protected fresh history path is unchanged
 - Use it only when `api` is 36 or later; on any other failure (another 404, a 5xx, a transport failure) or with an older dashboard, confirm with `/api/agents?scope=live` as before
+
+## GET `/api/unpushed-work`
+
+For each folder one agent worked in, returns how many commits are not pushed and whether there are uncommitted changes. Folders come from the agent's file reservations, including released ones, so a worktree other than the launch folder is found too. It checks once, when asked by name, and never fetches. The roster and graph responses do not include it.
+
+```bash
+curl -s -H 'X-Orrery-Unpushed-Work: 1' 'http://127.0.0.1:8770/api/unpushed-work?name=AgentName'
+```
+
+```json
+{"ok":true,"name":"AgentName","known":true,"source":"file_reservations",
+ "places":[{"folder":"topic","state":"git","unpushed":2,"uncommitted":true,"repository":null,"shared_with":[],"shared_more":0}],
+ "more":0,"unchecked":false,"checked_at":"2026-12-26T08:56:05+00:00"}
+```
+
+- `known`: `false` when no folder could be identified. `places` is then empty
+- `places`: up to 5, most recently reserved first. `more` counts the rest
+- `unchecked`: `true` when any reservation was skipped because its folder could not be checked. The folder is not named
+- `state`: `git` (counted), `no_remote` (no remote is configured), `no_remote_refs` (no remote branch has been recorded yet), `unavailable` (Git could not check), `missing` (the folder is gone), `not_git` (not a Git folder)
+- `unpushed`: commits in the current HEAD that no locally recorded remote branch contains. An integer only when `state` is `git`, otherwise `null`
+- `uncommitted`: `true` when there are changes, staged or not, or untracked files. `null` when unknown, for example when a folder cannot be read. Submodule contents are not checked. Also `null` when a file uses an external filter such as Git LFS
+- `repository`: a repository name that tells apart listed folders with the same name, otherwise `null`
+- `shared_with`: other agents in the same project that reserved the same place, newest first, up to 3. `shared_more` counts the rest. They are not necessarily the ones who made the changes or who use the folder now
+- `checked_at`: when the check finished (UTC)
+
+`null` means unknown, not that nothing remains. Folders outside `AGENTSTACK_SPAWN_ROOTS` (the home directory when unset), paths through symbolic links, relative reservations, and clones that borrow objects from elsewhere appear in neither `places` nor `more` and set `unchecked` to `true`. Folders written to without a reservation are not known at all. Even when every row is `0` and `false`, some of the agent's work may still be unpushed.
+
+Paths, file names, commit messages, and remote URLs are never returned. Each Git command stops after 2 seconds. Once the whole check, including reading the reservations, has taken 5 seconds, the remaining folders are not checked and are reported as unknown.
+
+| Failure | When |
+| --- | --- |
+| 400 `invalid_request` | `name` is missing, repeated, or malformed, or another parameter is present |
+| 403 `local_browser_required` | the request is not from this machine's loopback, has another origin, was forwarded, or lacks `X-Orrery-Unpushed-Work: 1` |
+| 404 `agent_unavailable` | the name is not on the roster, belongs to an agent on a connected machine, or exists in more than one project |
+| 503 `work_unavailable` | the reservations could not be read, or reading them took too long |
 
 ## GET `/api/graph`
 
