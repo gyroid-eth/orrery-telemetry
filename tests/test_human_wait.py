@@ -168,6 +168,9 @@ def test_native_choices_require_the_current_complete_frame(case, tmp_path):
     screen = observed(text, program)
     assert screen.kind == case["kind"] and len(screen.lines) in (1, 2)
     assert all(line in text for line in screen.lines)
+    if case["id"] == "hermes-provider-picker":
+        body = screen.message("Child")[1]
+        assert "プロバイダー" in body and "cli.tui" not in body
     assert observed(text + "\n" * 60, program) == screen
     assert not isinstance(observed("\n".join(text.splitlines()[:-1]), program), human_wait.Screen)
     idle = next(row["dismissed"] for row in APPROVALS if row["program"] == program)
