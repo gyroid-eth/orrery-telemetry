@@ -824,6 +824,34 @@ class HistoryClient:
             raise HistoryUnavailable('preview_type_denied')
         return self._project_file(name, raw, issue_document=False, sticker_key=sticker_key)
 
+    def html_document(self, name, ref, image=None):
+        """Read only a recorded HTML file or one of its cockpit-checked images."""
+        token = self._resolve_ref(name, ref, 'preview')
+        if not isinstance(token, str):
+            raise HistoryUnavailable('preview_type_denied')
+        body = {'ref': token}
+        if image is not None:
+            # Relay URLs reject percent escapes, including non-ASCII file names.
+            try:
+                if not 0 < len(image) <= 3200:
+                    raise ValueError
+                body['image'] = bytes.fromhex(image).decode()
+            except ValueError:
+                raise HistoryUnavailable('invalid_query') from None
+        status, raw = self._get('/telemetry/conversation/html-document', body=body,
+                                limit=MAX_HTML_UPSTREAM, too_large='preview_too_large')
+        self._require_preview(status, raw)
+        if image is not None:
+            if not isinstance(raw.get('png'), str) or len(raw['png']) > 12 * 1024 * 1024:
+                raise HistoryUnavailable('preview_type_denied')
+            return {'ok': True, 'png': raw['png']}
+        if (raw.get('kind') != 'html' or raw.get('mime') != 'text/html'
+                or not isinstance(raw.get('text'), str) or not _document_path(raw.get('document_path'))):
+            raise HistoryUnavailable('preview_type_denied')
+        if len(raw['text'].encode()) > MAX_HTML_BYTES:
+            raise HistoryUnavailable('preview_too_large')
+        return {k: raw[k] for k in ('ok', 'kind', 'text', 'document_path')}
+
     def preview(self, name, ref, *, thumbnail=False, html=False):
         """One previewable file named by an ID this reader issued for ``name``."""
         cockpit_ref = self._resolve_ref(name, ref, 'preview')

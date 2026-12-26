@@ -1069,13 +1069,6 @@ function row(e){
 function chip(x){
  const label=(x.kind==='image'?'Image · ':'File · ')+x.label;
  if(typeof x.ref!=='string'||!REF.test(x.ref))return make('span','conversation-chip '+x.kind,label);
- if(x.format==='html'&&!source().prefix){
-  const link=make('a','conversation-chip file previewable',label);
-  link.href='/view/conversation/html?'+new URLSearchParams({name:source().key,ref:x.ref});
-  link.target='_blank';link.rel='noopener noreferrer';
-  link.title='Open in browser';link.setAttribute('aria-label','Open '+x.label+' in browser');
-  return link;
- }
  const b=make('button','conversation-chip '+x.kind+' previewable',label);b.type='button';
  b.setAttribute('aria-label','Preview '+x.label);b.onclick=()=>openPreview(x);return b;
 }
@@ -1218,7 +1211,7 @@ function openDocCommentSession({agent,path,source,storagePath=path,host,head,get
   if(!host?.isConnected)return null;
   if(!docCommentSession){
    docCommentSession=api.createSession({
-    agent,source:source&&{label:source.label,path:source.path,ref:source.ref,note:source.note},incarnation:window.OrreryMobileTerminal?.currentIncarnation?.()||'',path,storagePath,
+    agent,source:source&&{label:source.label,path:source.path,ref:source.ref,note:source.note,format:source.format},incarnation:window.OrreryMobileTerminal?.currentIncarnation?.()||'',path,storagePath,
     host,head,getScrollHost,getDocEl,getMarksHost,getPageMarksHost,getPageDocEl,
     terminal:window.OrreryMobileTerminal,onQuote,onJump,onChange,visible,meshVersion,
     onSend:(notes,meta)=>window.OrreryMobileTerminal?.sendDocNotes?.(notes,{agent,path,storageKey:meta?.storageKey,isCurrent,imageRegionTarget,pngBytes:pngBytesFn,onError:meta?.onError||onError}),
@@ -1813,7 +1806,7 @@ async function openPreview(x,options={}){
  syncPinOwner();
  pinJump=options.pin||null;
  previewRequest={x,options};
- const key=JSON.stringify([source().prefix,source().key,x.ref,x.path,x.note,options.pinPath]);
+ const html=x.format==='html',key=JSON.stringify([source().prefix,source().key,x.ref,x.path,x.note,html?null:options.pinPath]);
  previewFocus=focus;
  const g=gen,box=make('div','conversation-preview');panel=box;box.setAttribute('role','dialog');box.setAttribute('aria-label','Preview of '+x.label);
  const head=make('div','conversation-preview-head'),close=previewButton('conversation-preview-close','close','Close');close.onclick=()=>closePreview(true);
@@ -1841,10 +1834,10 @@ async function openPreview(x,options={}){
   }
   else{
    const once=async ref=>{
-    const r=await fetch(source().prefix+'/view/conversation/preview?name='+encodeURIComponent(source().key)+'&ref='+ref,
+    const r=await fetch(source().prefix+'/view/conversation/preview?name='+encodeURIComponent(source().key)+'&ref='+ref+(html?'&html=1':''),
      {credentials:'same-origin',cache:'no-store',referrerPolicy:'no-referrer',signal:c.signal});
     if(r.status===401||r.status===403)throw Error('denied');
-    const raw=await r.text();if(raw.length>MAX_PREVIEW_BYTES)throw Error('unavailable');
+    const raw=await r.text();if(raw.length>(html?16*1024*1024:MAX_PREVIEW_BYTES))throw Error('preview_too_large');
     return r.status===410?{error:'preview_expired'}:JSON.parse(raw);
    };
    const card=async ref=>{
@@ -1863,7 +1856,7 @@ async function openPreview(x,options={}){
      x={label:x.label,path:options.pinPath};v=null;
     }
    }
-   if(x.path&&!/\.(?:pdf|docx|pptx|xlsx|mp4|mov|webm|stl|obj)$/i.test(x.path))v=await pathRequest({path:x.path},c.signal);
+   if(x.path&&!html&&!/\.(?:pdf|docx|pptx|xlsx|mp4|mov|webm|stl|obj)$/i.test(x.path))v=await pathRequest({path:x.path},c.signal);
    else if(x.path){
     // Only a recorded card grants media access. A basename alone is ambiguous.
     const tried=new Set(),label=Array.from(x.path.split('/').pop()).slice(0,160).join('');
@@ -1897,7 +1890,17 @@ async function openPreview(x,options={}){
  };
  title.textContent=label;box.setAttribute('aria-label','Preview of '+label);
  if(offline)title.title='Offline copy';
- if(v?.ok===true&&v.kind==='workbook'&&x.ref){
+ if(html&&x.ref&&v?.ok===true&&v.kind==='html'&&typeof v.text==='string'){
+  const held=name,owner=root,version=recordVersion,live=()=>panel===box;
+  try{
+   const viewer=await import('/html_view.js');
+   if(!live())return;
+   const edit=!record&&window.OrreryMobileTerminal?.inputAvailable?.()?previewButton('conversation-preview-frame','pencil','Add notes'):null;
+   const session=edit&&openDocCommentSession({agent:held,source:x,path:v.document_path,host:box,head,getScrollHost:()=>view,
+    isCurrent:()=>root===owner&&name===held&&recordConfirmed&&recordVersion===version,onError:reason=>{state.textContent=reason;}});
+   box.stopFollowing=viewer.mount({view,head,close,state,edit,session,data:v,ref:x.ref,target:source(),live,fetch});
+  }catch{state.textContent='Could not load HTML preview.';}
+ }else if(v?.ok===true&&v.kind==='workbook'&&x.ref){
   const held=name,owner=root,version=recordVersion,current=()=>root===owner&&name===held&&recordConfirmed&&recordVersion===version;
   try{
    const book=await import('/view/conversation/workbook.js');

@@ -639,12 +639,13 @@ def test_conversation_source_has_no_html_sinks():
     assert "img.src=url;" in source
     source = source.replace('img.src=pngSource(v);', '').replace("img.src='';", '')
     source = source.replace('const url=URL.createObjectURL(attachment.file)', '').replace('img.src=url;', '')
-    # HTML opens at the fixed, owner-authenticated navigation route.
+    # HTML joins the ordinary preview flow. Only the trusted empty host is framed.
     chip = source.split('function chip(x){', 1)[1].split('\nfunction ', 1)[0]
-    html_link = "link.href='/view/conversation/html?'+new URLSearchParams({name:source().key,ref:x.ref});"
-    assert html_link in chip and source.count(html_link) == 1
-    assert "link.target='_blank';link.rel='noopener noreferrer';" in chip
-    source = source.replace(html_link, '', 1)
+    assert "openPreview(x)" in chip and 'href' not in chip
+    viewer = (ROOT / 'dashboard/mobile/html_view.js').read_text()
+    assert "host.src='/view/conversation/html-host'" in viewer and viewer.count('.src=') == 1
+    assert "import '/view/conversation/html.js'" in viewer and 'OrreryHtml.frame(' in viewer
+    assert not any(sink in viewer for sink in ('srcdoc', 'innerHTML', 'document.write', 'allow-same-origin'))
     # Save's hidden download anchor uses an object URL for the shown bytes.
     assert source.count('.href') == 1 and source.count('createObjectURL') == 1
     assert 'a.href=saveUrl;' in source and 'saveUrl=URL.createObjectURL(blob());' in source

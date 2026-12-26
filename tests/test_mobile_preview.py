@@ -94,6 +94,32 @@ def test_preview_calls_the_fixed_cockpit_route_for_a_mobile_rendition():
                       'truncated': False, 'notice': 'Current file · may differ from the recorded edit'}
 
 
+def test_html_preview_only_forwards_the_bound_ref_and_optional_image():
+    calls = []
+    def post(payload):
+        calls.append(payload)
+        if 'image' in payload:
+            return 200, dict(ok=True, png='AAAA')
+        return 200, dict(ok=True, kind='html', mime='text/html', text='<h1>Title</h1>',
+                         document_path='/tmp/deck.html', editable=['Title'], version='hidden')
+    with cockpit(lambda _: (200, dict(ok=True, events=[event(1, references=[
+            dict(id=COCKPIT_REF, label='deck.html', kind='file', format='html')])]))) as port:
+        Cockpit.post_reply = staticmethod(post)
+        with serving(reader(client=history.HistoryClient(port))) as relay:
+            ref = chip_ref(json.loads(get(relay, '/view/conversation?name=Vega')[1]))
+            url = '/view/conversation/preview?name=Vega&ref=' + ref + '&html=1'
+            assert get(relay, url, headers={'Host': OWNER['Host']})[0] == 403
+            assert get(relay, url.replace('Vega', 'Atlas'))[0] == 410
+            for extra in ('&edit=x', '&path=/tmp/a', '&thumbnail=1', '&image=a&image=b'):
+                assert get(relay, url + extra)[0] == 400
+            assert json.loads(get(relay, url)[1]) == dict(
+                ok=True, kind='html', text='<h1>Title</h1>', document_path='/tmp/deck.html')
+            image = 'p/図 1.png'
+            assert json.loads(get(relay, url + '&image=' + image.encode().hex())[1]) == dict(ok=True, png='AAAA')
+            assert calls == [{'ref': COCKPIT_REF}, {'ref': COCKPIT_REF, 'image': image}]
+            assert get(relay, '/view/conversation/html-host')[0] == 200
+
+
 def test_html_navigation_is_full_length_sandboxed_and_owner_authenticated():
     import http.client
 

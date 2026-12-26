@@ -278,6 +278,9 @@ HTML_PREVIEW_CSP = ("sandbox allow-scripts; default-src 'none'; script-src 'unsa
                     "style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; "
                     "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 PANE_CSP = SHELL_CSP.replace("frame-ancestors 'none'", "frame-ancestors 'self'")
+# A fixed, empty host isolates the slide's inline scripts from the phone shell's script-src.
+HTML_HOST_CSP = HTML_PREVIEW_CSP.removeprefix('sandbox allow-scripts; ').replace("frame-ancestors 'none'", "frame-ancestors 'self'")
+HTML_HOST = b'<!doctype html><style>html,body{height:100%;margin:0}</style><body id="html-host">'
 
 
 @dataclass(frozen=True)
@@ -692,6 +695,7 @@ def static_assets(root=HERE):
         '/conversation_visual.js': (root/'mobile/conversation_visual.js', 'text/javascript; charset=utf-8'),
         '/conversation_doc_comments.js': (root/'mobile/conversation_doc_comments.js', 'text/javascript; charset=utf-8'),
         '/conversation_doc_comments.css': (root/'mobile/conversation_doc_comments.css', 'text/css; charset=utf-8'),
+        '/html_view.js': (root/'mobile/html_view.js', 'text/javascript; charset=utf-8'),
         '/conversation_document.js': (root/'mobile/conversation_document.js', 'text/javascript; charset=utf-8'),
         '/conversation_steps.js': (root/'mobile/conversation_steps.js', 'text/javascript; charset=utf-8'),
         '/conversation_find.js': (root/'mobile/conversation_find.js', 'text/javascript; charset=utf-8'),
@@ -886,7 +890,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _send_headers(self, status, length, mime, *, page=None, extra=(), cache_control='no-store'):
         self.send_response(status)
-        policy={'shell':SHELL_CSP,'pane':PANE_CSP,'html':HTML_PREVIEW_CSP,
+        policy={'shell':SHELL_CSP,'pane':PANE_CSP,'html':HTML_PREVIEW_CSP,'html-host':HTML_HOST_CSP,
                 'media':"default-src 'none'; frame-ancestors 'self'"}.get(page,CSP)
         mic = '()'
         config = self.server.mobile_config
@@ -898,7 +902,7 @@ class Handler(BaseHTTPRequestHandler):
         for key,value in [('Content-Type',mime),('Content-Length',str(length)),
                           ('Cache-Control',cache_control),('Content-Security-Policy',policy),
                           ('X-Content-Type-Options','nosniff'),('Referrer-Policy','no-referrer'),
-                          ('X-Frame-Options','SAMEORIGIN' if page in {'pane','media'} else 'DENY'),
+                          ('X-Frame-Options','SAMEORIGIN' if page in {'pane','media','html-host'} else 'DENY'),
                           ('Permissions-Policy',f'camera=(), microphone={mic}, geolocation=()'), *extra]:
             self.send_header(key,value)
         self.end_headers()
@@ -1016,12 +1020,17 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(403,{'ok':False,'error':'request_denied'})
             return
         parts=urlsplit(self.path)
-        if parts.path in {'/view/conversation/document-changes.js','/view/conversation/workbook.js'} and self.server.mobile_config.history_enabled:
+        if self.path=='/view/conversation/html-host' and self.server.mobile_config.history_enabled:
+            self._send(200,HTML_HOST,'text/html; charset=utf-8',page='html-host');return
+        scripts={'/view/conversation/html.js':'/conversation_html.js',
+                 '/view/conversation/document-changes.js':'/conversation_document_changes.js',
+                 '/view/conversation/workbook.js':'/conversation_workbook.js'}
+        if parts.path in scripts and self.server.mobile_config.history_enabled:
             if parts.query:
                 self._send(400, {'error':'invalid_query'});return
             try:
                 data = Upstream(self.server.mobile_config.cockpit_port)._read(
-                    '/conversation_workbook.js' if parts.path.endswith('/workbook.js') else '/conversation_document_changes.js', ('text/javascript','application/javascript'), 128 * 1024)
+                    scripts[parts.path], ('text/javascript','application/javascript'), 128 * 1024)
             except (OSError, ValueError):
                 self._send(503, {'error':'unavailable'});return
             self._send(200, data, 'text/javascript; charset=utf-8');return
@@ -1200,6 +1209,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(403,{'ok':False,'error':kind+'_unavailable'});return
             allowed={'name','ref','thumbnail'} if kind=='preview' else {'name','ref'}
             query=parse_qs(parts.query,keep_blank_values=True)
+            if kind=='preview' and query.get('html')==['1']:
+                allowed={'name','ref','html','image'}
             nm=query.get('name',[''])[0];ref=query.get('ref',[''])[0]
             if (set(query)-allowed or not {'name','ref'}<=set(query)
                     or 'thumbnail' in query and query['thumbnail']!=['1']
@@ -1216,7 +1227,10 @@ class Handler(BaseHTTPRequestHandler):
                     body=client.preview(nm,ref,html=True)
                     self._send(200,body,'text/html; charset=utf-8',page='html')
                     return
-                value=getattr(client,kind)(nm,ref,**options)
+                if 'html' in query:
+                    value=client.html_document(nm,ref,query.get('image',[None])[0])
+                else:
+                    value=getattr(client,kind)(nm,ref,**options)
                 self._send(200,mobile_history.encode(value))
             except LookupError:self._send(410,{'ok':False,'error':kind+'_expired'})
             except mobile_history.HistoryUnavailable as exc:

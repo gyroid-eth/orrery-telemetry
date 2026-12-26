@@ -2,6 +2,7 @@
 import base64
 import io
 import os
+from pathlib import Path
 import pytest
 from test_mobile_pdf_viewer_browser import _make_state, _new_page, make_text_pdf, serve_pdf_reader, wait_until
 
@@ -23,8 +24,6 @@ def reader(browser, request):
     state = _make_state(make_text_pdf(24), label=label)
     if request.node.name.startswith('test_denied_other_file'):
         state['events_by_agent']['SampleAgent'][0]['files'].append(dict(label='other.md',kind='file',ref='c'*32))
-    if request.node.name=='test_browser_document':
-        state['events_by_agent']['SampleAgent'][0]['files'][0].update(format='html',label='paper.html')
     state['events_by_agent']['SampleAgent'].append(dict(
         id='q', kind='text', role='user', text='Review', ts='2026-01-01T08:45:01Z'))
     with serve_pdf_reader(state) as url:
@@ -223,17 +222,118 @@ def test_phases(reader,mode,phase):
         page.locator('.doc-comment-box:not(.is-draft)').first.wait_for()
 
 
-def test_browser_document(reader):
-    page,_=reader
-    page.context.route('**/view/conversation/html?*',lambda r:r.fulfill(
-        content_type='text/html',body='<button onclick="this.textContent=2">1</button>'))
-    with page.expect_popup() as opened:
-        page.locator('.conversation-chip').first.click()
-    document=opened.value
-    document.get_by_text('1').wait_for()
+@pytest.fixture
+def html_reader(browser,request):
+    from mobile_reader_browser import serve_reader
+    from dashboard.mobile_relay import HTML_HOST, HTML_HOST_CSP
+    if not os.getenv('ORRERY_DEMO_BRIDGE_ROOT'):
+        pytest.skip('paired desktop scripts required')
+    bridge=Path(os.environ['ORRERY_DEMO_BRIDGE_ROOT'])
+    with serve_reader() as (url,state):
+        identity=dict(mail_instance_id='12345678-1234-1234-1234-123456789abc',mail_agent_id=42)
+        state.update(live_identity=identity,reader_peer='beta',file_preview=dict(
+            ok=True,kind='html',document_path='/papers/paper.html',
+            text='<section><h1>Overview</h1><button onclick="this.textContent=2">1</button></section>'))
+        state['events'][0].update(kind='tool',text='mcp__orrery_mail__show_files',shown=True,
+            files=[dict(label='paper.html',kind='file',ref='b'*32,format='html')])
+        context,page,errors,_=_new_page(browser,url,dpr=getattr(request,'param',2))
+        try:
+            context.new_cdp_session(page).send('Emulation.setDeviceMetricsOverride',dict(
+                mobile=True,width=390,height=844,deviceScaleFactor=getattr(request,'param',2)))
+            page.set_default_timeout(5000)
+            page.route('**/view/conversation/html.js',lambda r:r.fulfill(
+                content_type='text/javascript',path=bridge/'conversation_html.js'))
+            page.route('**/view/conversation/html-host',lambda r:r.fulfill(
+                content_type='text/html',body=HTML_HOST,headers={'Content-Security-Policy':HTML_HOST_CSP}))
+            page.evaluate("id=>OrreryMobileTerminal.open('SampleAgent',id)",identity)
+            page.locator('.conversation-chip').first.wait_for()
+            yield page,state
+            assert not errors,errors
+        finally:
+            context.close()
+
+
+@pytest.mark.parametrize('html_reader',[1,2],indirect=True)
+def test_browser_document(html_reader):
+    page,state=html_reader
+    state['file_preview']['text']='<section><h1>Overview</h1><button style="width:90%;height:40vh" onclick="this.textContent=2">1</button></section>'
+    page.locator('.conversation-chip').first.click()
+    document=page.frame_locator('.conversation-preview-body iframe').frame_locator('iframe').frame_locator('iframe')
+    button=document.locator('button')
+    button.wait_for()
+    assert button.evaluate("()=>typeof RTCPeerConnection==='undefined' && origin==='null'")
+    edit=page.get_by_role('button',name='Add notes')
+    edit.wait_for()
+    page.wait_for_function("!document.querySelector('.conversation-preview-frame').disabled")
     page.context.set_offline(True)
-    document.locator('button').click()
-    assert document.locator('button').inner_text()=='2'
+    host=page.locator('.conversation-preview-body iframe').bounding_box()
+    button.tap()
+    document.get_by_text('2',exact=True).wait_for()
+    edit.tap()
+    document.locator('[data-reader-ink]').first.wait_for()
+    page.touchscreen.tap(host['x']+host['width']/3,host['y']+host['height']*.54)
+    page.locator('.doc-comment-input').fill('Review this slide')
+    page.locator('.doc-comment-act.is-primary').click()
+    assert button.inner_text()=='2'
+    page.context.set_offline(False)
+    page.locator('.conversation-preview-close').click()
+    page.locator('.pin-number').first.click()
+    page.locator('.doc-comment-input').wait_for()
+    assert page.locator('.doc-comment-input').input_value()=='Review this slide'
+    page.locator('.conversation-preview-close').click()
+    page.locator('#terminal-review').click()
+    page.locator('.terminal-confirm').click()
+    page.locator('.reader-receipt.accepted').wait_for()
+    assert sum(op=='commit' for op,_ in state['calls'])==1
+    for part in ('/papers/paper.html','Slide 1','Overview','Point ','Review this slide'):
+        assert part in state['draft']
+
+
+def test_browser_document_peer(html_reader):
+    page,state=html_reader
+    page.evaluate("""()=>{
+      const parent=document.querySelector('#conversation').parentNode;
+      parent.append(OrreryMobileConversation.mount('SampleAgent',
+        {relayPrefix:'/view/peer-relay/beta',baseName:'SampleAgent'}));
+    }""")
+    page.locator('.conversation-chip').first.click()
+    document=page.frame_locator('.conversation-preview-body iframe').frame_locator('iframe').frame_locator('iframe')
+    document.get_by_text('Overview').wait_for()
+    assert any(path.startswith('/view/peer-relay/beta/view/conversation/preview?') and '&html=1' in path
+               for path in state['get_calls'])
+
+
+@pytest.mark.parametrize('html_reader',[1],indirect=True)
+def test_browser_document_selection(html_reader):
+    page,_=html_reader
+    page.locator('.conversation-chip').first.click()
+    doc=page.frame_locator('.conversation-preview-body iframe').frame_locator('iframe').frame_locator('iframe')
+    page.get_by_role('button',name='Add notes').click()
+    doc.locator('h1[data-reader-ink]').dblclick(position={'x':35,'y':15})
+    page.locator('.doc-comment-input').wait_for()
+    assert page.locator('.doc-comment-pop-title').inner_text()=='Overview'
+
+
+def test_browser_document_demo_and_isolation(html_reader):
+    from test_mobile_demo_sync import ON
+    page,state=html_reader
+    state['demo']=dict(ON,words=['Overview'])
+    page.evaluate('OrreryMobileDemo.refresh()')
+    page.wait_for_function("document.documentElement.dataset.demo==='on'")
+    state['file_preview']['text']+='<img src="p/chart.png"><script>fetch("https://example.invalid/blocked").catch(()=>{})</script>'
+    blocked=[]
+    page.route('https://example.invalid/**',lambda r:(blocked.append(r.request.url),r.abort()))
+    page.route('**/view/conversation/preview?*image='+b'p/chart.png'.hex(),lambda r:r.fulfill(json=dict(
+        ok=True,png='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==')))
+    page.locator('.conversation-chip').first.click()
+    doc=page.frame_locator('.conversation-preview-body iframe').frame_locator('iframe').frame_locator('iframe')
+    doc.locator('img[src^="data:"]').wait_for()
+    assert doc.locator('img').evaluate("e=>e.naturalWidth===1")
+    assert 'Overview' not in doc.locator('h1').inner_text()
+    assert doc.locator('h1').evaluate("""()=>{
+      try{return !parent.document}catch(e){return e.name==='SecurityError'}
+    }""")
+    assert not blocked
 
 
 def test_offline_redraw(reader):
