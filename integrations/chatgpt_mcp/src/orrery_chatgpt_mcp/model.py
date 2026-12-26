@@ -12,6 +12,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 MAX_JSON = 2 * 1024 * 1024
+MAX_ROSTER_JSON = 16 * 1024 * 1024  # Allow about 3 KiB per agent at the 5,000-row limit.
 AGENT_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{0,63}")
 CAPABILITY_FIELDS = ("spawn", "roster", "mail", "graph", "terminal", "worktree", "browser", "tools")
 ALLOWED_STATES = {"unknown", "retired", "finished", "running", "active", "working", "idle", "waiting", "error"}
@@ -170,6 +171,7 @@ class Dashboard:
             path,
             timeout=self.timeout,
             user_agent="orrery-mcp-readonly",
+            max_bytes=MAX_ROSTER_JSON if path == LEGACY_ROSTER_PATH else MAX_JSON,
         )
 
 
