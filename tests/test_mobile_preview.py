@@ -120,6 +120,31 @@ def test_html_preview_only_forwards_the_bound_ref_and_optional_image():
             assert get(relay, '/view/conversation/html-host')[0] == 200
 
 
+def test_html_legacy_requires_the_missing_route_and_a_valid_read_grant(monkeypatch):
+    def missing(self):
+        self.send_response(404)
+        self.send_header('Content-Type', 'text/plain; charset=utf-8')
+        self.end_headers()
+        self.wfile.write(b'404: Not Found')
+
+    answer = dict(ok=True, kind='html', mime='text/html', text='<p>Deck</p>')
+    with cockpit(lambda query: (200 if answer['ok'] else 400, answer)) as port:
+        api = history.HistoryClient(port)
+        ref = api._issue_ref('Vega', COCKPIT_REF)
+        # A JSON 404 from a handler is not the missing aiohttp route.
+        with pytest.raises(history.HistoryUnavailable, match='history_unavailable'):
+            api.html_document('Vega', ref)
+        monkeypatch.setattr(Cockpit, 'do_POST', missing)
+        assert api.html_document('Vega', ref)['error'] == 'html_update_required'
+        assert api.preview('Vega', ref, html=True) == b'<p>Deck</p>'
+        answer = dict(ok=False, error='reference_expired')
+        with pytest.raises(LookupError):
+            api.html_document('Vega', ref)
+        answer = dict(ok=False, error='preview_too_large')
+        with pytest.raises(history.HistoryUnavailable, match='preview_too_large'):
+            api.html_document('Vega', ref)
+
+
 def test_html_navigation_is_full_length_sandboxed_and_owner_authenticated():
     import http.client
 

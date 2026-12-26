@@ -646,6 +646,9 @@ def test_conversation_source_has_no_html_sinks():
     assert "host.src='/view/conversation/html-host'" in viewer and viewer.count('.src=') == 1
     assert "import '/view/conversation/html.js'" in viewer and 'OrreryHtml.frame(' in viewer
     assert not any(sink in viewer for sink in ('srcdoc', 'innerHTML', 'document.write', 'allow-same-origin'))
+    legacy = "link.href='/view/conversation/html?'+new URLSearchParams({name:source().key,ref:x.ref});"
+    assert source.count(legacy) == 1 and "link.target='_blank';link.rel='noopener noreferrer'" in source
+    source = source.replace(legacy, '')
     # Save's hidden download anchor uses an object URL for the shown bytes.
     assert source.count('.href') == 1 and source.count('createObjectURL') == 1
     assert 'a.href=saveUrl;' in source and 'saveUrl=URL.createObjectURL(blob());' in source

@@ -840,6 +840,10 @@ class HistoryClient:
                 raise HistoryUnavailable('invalid_query') from None
         status, raw = self._get('/telemetry/conversation/html-document', body=body,
                                 limit=MAX_HTML_UPSTREAM, too_large='preview_too_large')
+        if status == 404 and image is None:
+            # Validate the same grant and size with the published read-only API.
+            self.preview(name, ref, html=True)
+            return {'ok': False, 'error': 'html_update_required'}
         self._require_preview(status, raw)
         if image is not None:
             if not isinstance(raw.get('png'), str) or len(raw['png']) > 12 * 1024 * 1024:
@@ -1220,6 +1224,11 @@ class HistoryClient:
                 con.request('POST', path, body=encode(body), headers=headers)
             response = con.getresponse()
             reason = f'http_{response.status}' if response.status != 200 else 'invalid_response'
+            if (path == '/telemetry/conversation/html-document' and response.status == 404
+                    and response.getheader('Content-Type', '').split(';')[0] == 'text/plain'
+                    and response.read(32) == b'404: Not Found'):
+                reason = None
+                return 404, {}
             if (response.status not in {200, 400, 409, 502}
                     or response.getheader('Content-Type', '').split(';')[0].strip().lower() != 'application/json'
                     or response.getheader('Content-Encoding', 'identity').lower() != 'identity'):

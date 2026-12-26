@@ -294,6 +294,38 @@ def test_browser_document(html_reader):
         assert part in state['draft']
 
 
+def test_browser_document_legacy_local(html_reader):
+    page,state=html_reader
+    state['file_preview']=dict(ok=False,error='html_update_required')
+    page.locator('.conversation-chip').first.click()
+    page.get_by_text('Update cockpit',exact=False).wait_for()
+    link=page.get_by_role('link',name='Open in browser')
+    assert link.get_attribute('href')=='/view/conversation/html?name=SampleAgent&ref='+'b'*32
+    assert link.get_attribute('rel')=='noopener noreferrer'
+
+
+def test_browser_document_legacy_peer(html_reader):
+    page,state=html_reader
+    page.evaluate("""()=>{
+      const parent=document.querySelector('#conversation').parentNode;
+      parent.append(OrreryMobileConversation.mount('SampleAgent',
+        {relayPrefix:'/view/peer-relay/beta',baseName:'SampleAgent'}));
+    }""")
+    calls=[]
+    def legacy(route):
+        calls.append(route.request.url)
+        if route.request.url.endswith('&html=1'):
+            route.fulfill(status=400,json=dict(ok=False,error='invalid_preview_query'))
+        else:
+            route.fulfill(json=dict(ok=True,kind='text',text='<b>Old slide</b>'))
+    page.route('**/view/peer-relay/beta/view/conversation/preview?*',legacy)
+    page.locator('.conversation-chip').first.click()
+    page.get_by_text('<b>Old slide</b>',exact=True).wait_for()
+    page.get_by_text('Update ORRERY',exact=False).wait_for()
+    assert len(calls)==2 and calls[0]==calls[1]+'&html=1'
+    assert not page.locator('.conversation-preview a').count()
+
+
 def test_browser_document_peer(html_reader):
     page,state=html_reader
     page.evaluate("""()=>{

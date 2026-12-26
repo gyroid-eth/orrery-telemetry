@@ -1833,12 +1833,20 @@ async function openPreview(x,options={}){
    v=await documentRequest(x.note.reference,wiki===false?{target,wiki}:{target},c.signal);
   }
   else{
-   const once=async ref=>{
-    const r=await fetch(source().prefix+'/view/conversation/preview?name='+encodeURIComponent(source().key)+'&ref='+ref+(html?'&html=1':''),
+   const target=source(),url=target.prefix+'/view/conversation/preview?name='+encodeURIComponent(target.key)+'&ref=';
+   const once=async (ref,asHtml=html)=>{
+    const r=await fetch(url+ref+(asHtml?'&html=1':''),
      {credentials:'same-origin',cache:'no-store',referrerPolicy:'no-referrer',signal:c.signal});
     if(r.status===401||r.status===403)throw Error('denied');
-    const raw=await r.text();if(raw.length>(html?16*1024*1024:MAX_PREVIEW_BYTES))throw Error('preview_too_large');
-    return r.status===410?{error:'preview_expired'}:JSON.parse(raw);
+    const raw=await r.text();if(raw.length>(asHtml?16*1024*1024:MAX_PREVIEW_BYTES))throw Error('preview_too_large');
+    const value=r.status===410?{error:'preview_expired'}:JSON.parse(raw);
+    if(asHtml&&target.prefix&&((r.status===400&&value.error==='invalid_preview_query')||
+       (r.ok&&value.error==='html_update_required'))){
+     const plain=await once(ref,false);
+     if(plain.ok&&plain.kind==='text')plain.notice='Update ORRERY on the other PC to comment on HTML.';
+     return plain;
+    }
+    return value;
    };
    const card=async ref=>{
     let value=await once(ref);
@@ -1890,7 +1898,12 @@ async function openPreview(x,options={}){
  };
  title.textContent=label;box.setAttribute('aria-label','Preview of '+label);
  if(offline)title.title='Offline copy';
- if(html&&x.ref&&v?.ok===true&&v.kind==='html'&&typeof v.text==='string'){
+ if(html&&x.ref&&!source().prefix&&v?.error==='html_update_required'){
+  state.textContent='Update cockpit on this PC to comment on HTML.';
+  const link=make('a','conversation-chip file previewable','Open in browser');
+  link.href='/view/conversation/html?'+new URLSearchParams({name:source().key,ref:x.ref});
+  link.target='_blank';link.rel='noopener noreferrer';view.append(link);
+ }else if(html&&x.ref&&v?.ok===true&&v.kind==='html'&&typeof v.text==='string'){
   const held=name,owner=root,version=recordVersion,live=()=>panel===box;
   try{
    const viewer=await import('/html_view.js');
