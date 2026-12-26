@@ -453,7 +453,8 @@ cleanup_failure() {
     fi
     if [[ "$WORKTREE_CREATED" == true ]]; then
       git -C "$SOURCE_REPO" worktree remove --force "$WORKTREE_DIR" >/dev/null 2>&1 || true
-      git -C "$SOURCE_REPO" branch -D "$BRANCH_NAME" >/dev/null 2>&1 || true
+      git -C "$SOURCE_REPO" branch -d "$BRANCH_NAME" >/dev/null 2>&1 ||
+        echo "Could not delete $BRANCH_NAME. Review its commits and merge or push before retrying." >&2
     fi
     rm -f "$TASK_EVENT_FILE" "$RUNNER_FILE" "$MCP_CONFIG" "$DURABLE_TOKEN" "$GIT_EXCLUDES_FILE" "$TASK_FILE"
     if [[ "$INTERACTIVE_PREPARED" == true ]]; then

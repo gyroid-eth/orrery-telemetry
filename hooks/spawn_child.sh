@@ -81,7 +81,8 @@ if [[ -f "$_ags_legacy_consumer" ]]; then . "$_ags_legacy_consumer"; fi || exit 
 #                          - 元 source は WORK_DIR (引数 $2 / pre-registered モードは $3)
 #                          - クリーンアップ: 子の作業完了後、親側から
 #                              git -C <source> worktree remove <worktree-dir>
-#                              git -C <source> branch -D exp/<NAME>
+#                              git -C <source> branch -d exp/<NAME>
+#                          削除を断られたら、コミットを確認し、マージまたは push してから再試行する。
 #   --worktree-base REV   --worktree と併用。worktree の起点 commit/branch/tag を明示指定。
 #                          未指定時は spawn 実行時の HEAD (時間差で drift する可能性あり)。
 #                          複数 sub-agent を同一 baseline で並列実行したい場合に使う。
@@ -1266,7 +1267,8 @@ maybe_create_worktree() {
     fi
 
     if git -C "$source_dir" show-ref --verify --quiet "refs/heads/$branch_name"; then
-        echo "Error: branch $branch_name already exists in $source_dir (delete it first: git -C $source_dir branch -D $branch_name)" >&2
+        echo "Error: branch $branch_name already exists in $source_dir. Pick another name or review and merge or push its commits before cleanup." >&2
+        printf 'Cleanup: git -C %q branch -d %q\n' "$source_dir" "$branch_name" >&2
         return 1
     fi
 
@@ -1307,7 +1309,8 @@ cleanup_worktree() {
         echo "[spawn_child] cleanup: removing worktree $WORKTREE_DIR" >&2
         git -C "$WORKTREE_SOURCE" worktree remove --force "$WORKTREE_DIR" 2>/dev/null || true
         if [[ -n "${CHILD_NAME:-}" ]]; then
-            git -C "$WORKTREE_SOURCE" branch -D "exp/${CHILD_NAME}" 2>/dev/null || true
+            git -C "$WORKTREE_SOURCE" branch -d "exp/${CHILD_NAME}" 2>/dev/null ||
+                echo "[spawn_child] Could not delete exp/$CHILD_NAME. Review its commits and merge or push before retrying." >&2
         fi
     fi
 }
@@ -2962,7 +2965,8 @@ codex_update_watch() {
     fi
     if [[ -n "$worktree" && -d "$worktree" && -n "$source" ]]; then
         git -C "$source" worktree remove --force "$worktree" 2>/dev/null || true
-        git -C "$source" branch -D "exp/${child}" 2>/dev/null || true
+        git -C "$source" branch -d "exp/${child}" 2>/dev/null ||
+            echo "Could not delete exp/$child. Review its commits and merge or push before retrying." >> "$log" 2>/dev/null || true
     fi
 }
 
@@ -4389,7 +4393,8 @@ ${TASK}"
         else
             echo "[spawn_child/pre-reg] worktree: $WORKTREE_DIR (branch: exp/${CHILD_NAME}, base: HEAD, source: $WORKTREE_SOURCE)" >&2
         fi
-        echo "[spawn_child/pre-reg] cleanup: git -C $WORKTREE_SOURCE worktree remove $WORKTREE_DIR && git -C $WORKTREE_SOURCE branch -d exp/${CHILD_NAME}" >&2
+        printf '[spawn_child/pre-reg] cleanup: git -C %q worktree remove %q && git -C %q branch -d %q\n' "$WORKTREE_SOURCE" "$WORKTREE_DIR" "$WORKTREE_SOURCE" "exp/$CHILD_NAME" >&2
+        echo "If Git refuses branch deletion, review the commits, merge or push with an upstream, then retry only the branch command." >&2
     fi
 
     spawn_tools_args=()
@@ -5237,5 +5242,6 @@ if [[ "$USE_WORKTREE" == true ]]; then
     else
         echo "[spawn_child] worktree: $WORKTREE_DIR (branch: exp/${CHILD_NAME}, base: HEAD, source: $WORKTREE_SOURCE)" >&2
     fi
-    echo "[spawn_child] cleanup: git -C $WORKTREE_SOURCE worktree remove $WORKTREE_DIR && git -C $WORKTREE_SOURCE branch -d exp/${CHILD_NAME}" >&2
+    printf '[spawn_child] cleanup: git -C %q worktree remove %q && git -C %q branch -d %q\n' "$WORKTREE_SOURCE" "$WORKTREE_DIR" "$WORKTREE_SOURCE" "exp/$CHILD_NAME" >&2
+    echo "If Git refuses branch deletion, review the commits, merge or push with an upstream, then retry only the branch command." >&2
 fi

@@ -249,7 +249,10 @@ cleanup_failure() {
     fi
     if [[ "$WORKTREE_CREATED" == true && -n "$WORKTREE_DIR" ]]; then
       git -C "$SOURCE_REPO" worktree remove --force "$WORKTREE_DIR" >/dev/null 2>&1 || true
-      [[ -n "$BRANCH_NAME" ]] && git -C "$SOURCE_REPO" branch -D "$BRANCH_NAME" >/dev/null 2>&1 || true
+      if [[ -n "$BRANCH_NAME" ]]; then
+        git -C "$SOURCE_REPO" branch -d "$BRANCH_NAME" >/dev/null 2>&1 ||
+          echo "Could not delete $BRANCH_NAME. Review its commits and merge or push before retrying." >&2
+      fi
     fi
     remove_managed_name
     [[ -n "$MCP_CONFIG" ]] && rm -f "$MCP_CONFIG" 2>/dev/null || true

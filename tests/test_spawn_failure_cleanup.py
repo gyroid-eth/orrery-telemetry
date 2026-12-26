@@ -20,6 +20,52 @@ ROOT = Path(__file__).resolve().parents[1]
 NAME = "FailureFixture"
 
 
+@pytest.mark.parametrize("route", ["spawn_child", "spawn_child/pre-reg", "rollback"])
+@pytest.mark.parametrize("saved", ["local", "merged", "pushed"])
+def test_worktree_cleanup_keeps_unique_commits(tmp_path, route, saved):
+    import os
+
+    repo, work, remote = (tmp_path / path for path in ("repo", "child", "remote.git"))
+    branch = "exp/" + NAME
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null", CHILD_NAME=NAME,
+               WORKTREE_SOURCE=str(repo), WORKTREE_DIR=str(work))
+
+    def git(*args, cwd=repo):
+        return subprocess.check_output(["git", *args], cwd=cwd, env=env, text=True).strip()
+
+    git("init", "-q", str(repo), cwd=tmp_path)
+    git("config", "user.email", "test@example.invalid")
+    git("config", "user.name", "Test")
+    git("commit", "--allow-empty", "-qm", "base")
+    git("worktree", "add", "-qb", branch, str(work))
+    git("commit", "--allow-empty", "-qm", "child work", cwd=work)
+    tip = git("rev-parse", branch)
+    if saved == "merged":
+        git("merge", "--ff-only", branch)
+    elif saved == "pushed":
+        git("init", "--bare", "-q", str(remote))
+        git("remote", "add", "origin", str(remote))
+        git("push", "-qu", "origin", branch)
+
+    source = (ROOT / "hooks/spawn_child.sh").read_text()
+    if route == "rollback":
+        start = source.index("cleanup_worktree() {")
+        command = source[start:source.index("\n}\n", start) + 3] + "cleanup_worktree"
+    else:
+        line = next(s for s in source.splitlines() if f"[{route}] cleanup: git " in s)
+        printed = subprocess.run(["bash", "-c", line], env=env, capture_output=True, text=True, check=True)
+        command = printed.stderr.split("cleanup: ", 1)[1].strip()
+    result = subprocess.run(["bash", "-c", command], env=env, cwd=tmp_path, capture_output=True, text=True)
+    assert not work.exists(), result.stderr
+    if saved == "local":
+        assert git("branch", "--list", branch) == branch
+        assert git("rev-parse", branch) == tip
+    else:
+        assert result.returncode == 0, result.stderr
+        assert not git("branch", "--list", branch)
+
+
 @contextmanager
 def mail_fixture(fail_method):
     state = {"calls": [], "registered": False, "retired": False}
