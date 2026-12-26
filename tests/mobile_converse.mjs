@@ -39,7 +39,7 @@ export function phone({page=40,poll=5000,steps=false,scientists,voices,name='Atl
  const refresh=async()=>{
   if(online&&history&&!page_.document.hidden){
    const at=now,start=Math.max(0,record.length-page);
-   reader.latestPage=await reader.joinedPage({events:record.slice(start),older:start||null});historyAt=at;
+   reader.latestPage=await reader.joinedPage({events:record.slice(start),older:start||null},()=>true);historyAt=at;
   }
   setTimeout(refresh,poll);
  };
