@@ -1428,13 +1428,13 @@ function loadPdfViewer(){
  }
  return pdfModulePromise;
 }
-function mountPdfInto(container,{url,page,signal,onRegion,onTextSelect,onQuote,bindRegionDraw,onPageRendered,onReady,cache}){
+function mountPdfInto(container,{url,page,resume,signal,onRegion,onTextSelect,onQuote,bindRegionDraw,onPageRendered,onReady,cache}){
  const loading=make('p','conversation-preview-status','Loading PDF…');loading.setAttribute('role','status');
  container.replaceChildren(loading);
  loadPdfViewer().then(mod=>{
   if(signal?.aborted||!container.isConnected)return;
   loading.remove();
-  const handle=mod.mountPdfViewer(container,{url,page,signal,onRegion,onTextSelect,onQuote,bindRegionDraw,onPageRendered,cache,fetch});
+  const handle=mod.mountPdfViewer(container,{url,page,resume,signal,onRegion,onTextSelect,onQuote,bindRegionDraw,onPageRendered,cache,fetch});
   const host=container.closest('.conversation-preview,.conversation-pdf-viewer');
   const head=host?.querySelector('.conversation-preview-head,.pdf-viewer-head');
   if(head&&window.OrreryMobileTerminal?.inputAvailable?.()){
@@ -1799,7 +1799,7 @@ function markdownPreview(text,head,close,view,{source:origin,reference,follow,sa
  return read;
 }
 function pngBytes(data){const raw=atob(data),out=new Uint8Array(raw.length);for(let i=0;i<raw.length;i++)out[i]=raw.charCodeAt(i);return out;}
-async function openPreview(x,options={}){
+async function openPreview(x,options={},renewed=null){
  stopReading();
  const {trail=[],saved,heading,wiki,focus=document.activeElement}=options;
  closePreview();if(!root)return;
@@ -1825,7 +1825,7 @@ async function openPreview(x,options={}){
  const view=make('div','conversation-preview-body');box.append(head,state,view);root.append(box);window.OrreryMobileBack?.sync();
  close.focus?.({preventScroll:true});
  const c=new AbortController();controllers.preview=c;let late=false;const t=setTimeout(()=>{late=true;c.abort();},office?100000:WAIT);
- let v=null;
+ let v=null,card;
  try{
   if(saved)v=saved.data;
   else if(x.note){
@@ -1834,9 +1834,9 @@ async function openPreview(x,options={}){
   }
   else{
    const target=source(),url=target.prefix+'/view/conversation/preview?name='+encodeURIComponent(target.key)+'&ref=';
-   const once=async (ref,asHtml=html)=>{
+   const once=async (ref,asHtml=html,signal=c.signal)=>{
     const r=await fetch(url+ref+(asHtml?'&html=1':''),
-     {credentials:'same-origin',cache:'no-store',referrerPolicy:'no-referrer',signal:c.signal});
+     {credentials:'same-origin',cache:'no-store',referrerPolicy:'no-referrer',signal});
     if(r.status===401||r.status===403)throw Error('denied');
     const raw=await r.text();if(raw.length>(asHtml?16*1024*1024:MAX_PREVIEW_BYTES))throw Error('preview_too_large');
     const value=r.status===410?{error:'preview_expired'}:JSON.parse(raw);
@@ -1848,17 +1848,38 @@ async function openPreview(x,options={}){
     }
     return value;
    };
-   const card=async ref=>{
-    let value=await once(ref);
-    while(value.error==='office_pending'&&!c.signal.aborted){
+   const lookup=async (ref,signal=c.signal)=>{
+    let value=await once(ref,html,signal);
+    while(value.error==='office_pending'&&!signal.aborted){
      await new Promise(resolve=>setTimeout(resolve,400));
-     value=await once(ref);
+     value=await once(ref,html,signal);
     }
     return value;
    };
+   card=async signal=>{
+    const data=await lookup(x.ref,signal);
+    if(data?.error==='preview_expired'&&!options.pinPath){
+     // Relay restart: only the same recorded delivery may replace this phone token.
+     const old=events.find(e=>e.shown&&e.files?.includes(x));
+     if(old){
+      const page=await request(null,'reissue');
+      const event=page?.ok&&page.events.find(e=>e.shown&&e.id===old.id&&e.ts===old.ts&&
+       e.role===old.role&&e.kind===old.kind&&e.step?.id===old.step?.id);
+      const file=event?.files?.[old.files.indexOf(x)];
+      if(!signal.aborted&&panel===box&&file&&file.label===x.label&&file.kind===x.kind&&
+         event.files.length===old.files.length&&event.files.filter(f=>f.label===x.label).length===1&&
+         REF.test(file.ref)&&file.ref!==x.ref){
+       return {data:await lookup(file.ref,signal),ref:file.ref};
+      }
+     }
+    }
+    return {data,ref:x.ref};
+   };
    let expiredRef;
    if(!x.path){
-    v=await card(x.ref);
+    const found=renewed??await card(c.signal);
+    v=found.data;
+    if(v?.ok&&!c.signal.aborted&&panel===box)x.ref=found.ref;
     if(options.pinPath&&v?.error==='preview_expired'){
      expiredRef=x.ref;
      x={label:x.label,path:options.pinPath};v=null;
@@ -1872,7 +1893,7 @@ async function openPreview(x,options={}){
     for(const file of events.flatMap(e=>e.files||[]).reverse()){
      if(file.label!==label||!REF.test(file.ref)||tried.has(file.ref))continue;
      tried.add(file.ref);
-     const data=await card(file.ref);
+     const data=await lookup(file.ref);
      if(!data.ok){v=data;continue;}
      if(data.document_path===x.path){v=data;x=file;break;}
     }
@@ -1888,6 +1909,7 @@ async function openPreview(x,options={}){
  else if(!saved&&(v?.ok===true||recent?.key===key))forgetPreview();
  if(!saved&&!offline&&v?.ok===true)recent={key,data:v};
  const cache=saved?null:recent;
+ if(renewed&&cache)cache.bytes=renewed.bytes;
  const label=(x.note||x.path)&&v?.label?v.label:x.label;
  const visualOptions=()=>{
   const version=recordVersion,agent=name;
@@ -2011,12 +2033,15 @@ async function openPreview(x,options={}){
    state.textContent='Animated images cannot be framed.';
   }
  }else if(v?.ok===true&&v.kind==='pdf'&&v.mime==='application/pdf'&&REF.test(v.media_ref??'')&&useInAppPdf()){
-  const url=source().prefix+'/view/conversation/document-media?name='+encodeURIComponent(source().key)+'&ref='+v.media_ref;
+  const mediaBase=source().prefix+'/view/conversation/document-media?name='+encodeURIComponent(source().key)+'&ref=';
+  const url=mediaBase+v.media_ref;
   const page=heading?.startsWith('page=')&&/^[1-9]\d{0,8}$/.test(heading.slice(5))?heading.slice(5):undefined;
   state.textContent='';view.classList.add('is-pdf-preview');
   previewPdfAbort=new AbortController();
   const canComment=!record&&window.OrreryMobileTerminal?.inputAvailable?.()===true;
-  if(office&&x.ref&&!saved){
+  let pdfHandle=null;
+  const resume=options.pdfResume;
+  if(x.ref&&!saved){
    const {signal}=previewPdfAbort;
    let due=false,checking=false;
    const ready=()=>!signal.aborted&&box===panel&&!document.hidden&&box.getClientRects().length&&
@@ -2029,21 +2054,36 @@ async function openPreview(x,options={}){
     due=false;checking=true;
     try{
      const response=await fetch(url,{method:'HEAD',cache:'no-store',signal});
-     if(response.status!==400)return;
+     if(response.status!==400&&response.status!==410)return;
      if(!ready()){due=true;return;}
-     const at=parseInt(view.querySelector('.pdf-viewer-page-info')?.textContent,10)||1;
-     void openPreview(x,{...options,focus:previewFocus,heading:'page='+at});
-    }catch{}finally{checking=false;}
+     let fresh;
+     // Keep the current pages through conversion and download, including expired media.
+     const controller=new AbortController(),stop=()=>controller.abort();
+     const timer=setTimeout(stop,office?100000:WAIT);
+     signal.addEventListener('abort',stop,{once:true});
+     try{
+      const {data,ref}=await card(controller.signal);
+      if(!data.ok||data.kind!=='pdf'||data.mime!=='application/pdf'||!REF.test(data.media_ref??'')||
+         !v.document_path||data.document_path!==v.document_path)throw Error('preview_expired');
+      const viewer=await loadPdfViewer();
+      const bytes=await viewer.fetchPdfBytes(mediaBase+data.media_ref,controller.signal,null,fetch);
+      fresh={data,ref,bytes};
+     }finally{clearTimeout(timer);signal.removeEventListener('abort',stop);}
+     if(!window.OrreryDocumentChanges)await import('/view/conversation/document-changes.js').catch(()=>{});
+     if(!ready()){due=true;return;}
+     const pdfResume=pdfHandle?.snapshot?.();
+     void openPreview(x,{...options,focus:previewFocus,pdfResume,heading:'page='+(pdfResume?.page||1)},fresh);
+    }catch{if(!signal.aborted)state.textContent='Could not refresh. Still showing the earlier file.';}
+    finally{checking=false;}
    };
   }
   if(!canComment){
-   mountPdfInto(view,{url,page,signal:previewPdfAbort.signal,cache});
+   mountPdfInto(view,{url,page,resume,signal:previewPdfAbort.signal,cache,onReady:h=>{pdfHandle=h;}});
   }else{
    const pdfPath=v.document_path||x.path||v.label||x.label||label;
    const pdfStorage=v.document_path||x.path||(x.ref?'ref:'+x.ref:label);
    const heldAgent=name,heldRoot=root,heldVersion=recordVersion;
    const currentPdf=()=>root===heldRoot&&recordConfirmed&&recordVersion===heldVersion&&name===heldAgent;
-   let pdfHandle=null;
    const ensureSession=()=>openDocCommentSession({
     agent:heldAgent,source:x,path:pdfPath,storagePath:pdfStorage,host:panel,head,
     getScrollHost:()=>view.querySelector('.pdf-viewer-scroll')||view,
@@ -2057,7 +2097,7 @@ async function openPreview(x,options={}){
    ensureSession().then(s=>{
     if(previewPdfAbort?.signal.aborted||!panel)return;
     mountPdfInto(view,{
-     url,page,signal:previewPdfAbort.signal,cache,
+     url,page,resume,signal:previewPdfAbort.signal,cache,
      bindRegionDraw:window.OrreryMobileDocComments?.bindRegionDraw,
      onPageRendered:()=>docCommentSession?.paintMarks?.(),
      onReady:h=>{pdfHandle=h;docCommentSession?.paintMarks?.();},

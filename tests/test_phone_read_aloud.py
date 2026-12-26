@@ -235,12 +235,18 @@ def test_video_requests_reach_both_routes(phone):
 
 
 @contextmanager
-def document(kind, size, remote, pdf=None):
+def document(kind, size, remote, pdf=None, *, media=None):
     from test_mobile_pdf_viewer_browser import _make_state, serve_pdf_reader, make_text_pdf, ANDROID_UA, IPAD_UA
     url = os.environ.get('ORRERY_CDP_URL')
     if not url:
         pytest.skip('requires CDP')
     state = _make_state(pdf or make_text_pdf(2), label='report.'+kind)
+    if media is not None:
+        media.update(state['media'])
+        media['state']=state
+        media['preview']=state['previews']['b'*32]
+        media['preview']['document_path']='/work/report.'+kind
+        state['media']['c'*32]=media['a'*32]
     state['block_quota'] = True
     if kind == 'md':
         state['previews']['b'*32].update(kind='text', text='# Reading notes\n\nFirst sentence.\n\nSecond sentence.',
@@ -299,7 +305,7 @@ def test_selected_document(kind,width,remote):
         js("""(()=>{const el=document.querySelector('.pdf-text-span,.conversation-preview-markdown p').firstChild;
           getSelection().setBaseAndExtent(el,1,el,6);window.expected=getSelection().toString().trim()})()""")
         wait("!!document.querySelector('.read-selection')")
-        if kind=='pdf' or width==360:
+        if kind in ('pdf','docx','pptx') or width==360:
             wait("""(()=>{const b=document.querySelector('.read-selection').getBoundingClientRect();
                 return [...document.querySelectorAll('.doc-comment-trigger:not([hidden])')].some(el=>{
                   const r=el.getBoundingClientRect();return Math.abs(r.top-b.top)<2&&Math.abs(b.left-r.right)<=6
@@ -370,6 +376,131 @@ def test_selected_document(kind,width,remote):
         else:
             tap(client,js,'.conversation-preview-close')
         wait('window.stopped')
+
+
+@pytest.mark.parametrize('same', [True, False])
+def test_relay_restart_rechecks_shown_file(same):
+    with document('docx',(412,915),False) as (client,js,wait):
+        tap(client,js,'.conversation-preview-close')
+        js("""(()=>{const prior=window.fetch;
+          window.opened=[];
+          window.fetch=async(url,opts)=>{
+            const path=String(url);
+            if(path.includes('conversation/preview?')){
+              const ref=new URL(path,location.href).searchParams.get('ref');
+              opened.push(ref);
+              if(ref!=='c'.repeat(32))return new Response('{}',{status:410});
+              return prior(path.replace(ref,'b'.repeat(32)),opts);
+            }
+            const res=await prior(url,opts);
+            if(!path.includes('/view/conversation?'))return res;
+            const page=await res.json(), event=page.events[0];
+            event.files[0].ref='c'.repeat(32);
+            if(!"""+json.dumps(same)+""")event.id='other';
+            return Response.json(page);
+          };
+        })()""")
+        tap(client,js,'.conversation-chip')
+        if same:
+            wait("!!document.querySelector('.pdf-text-span')")
+            assert js("opened")==['b'*32,'c'*32]
+        else:
+            wait("document.querySelector('.conversation-preview-status')?.textContent.includes('expired')")
+            assert js("opened")==['b'*32]
+
+
+def test_pdf_selection_tracks_ink():
+    from test_mobile_pdf_viewer_browser import make_text_pdf
+    pdf=make_text_pdf(1,title_prefix='O Amount1234 O Amount1234 O ')
+    with document('pdf', (412,915), False, pdf) as (_,js,wait):
+        # Compare the selectable letter centres with ink on the actual PDF canvas.
+        offsets=js("""(()=>{
+          const canvas=document.querySelector('.pdf-page canvas'), scale=canvas.width/595;
+          const image=canvas.getContext('2d').getImageData(0,Math.round(76*scale),canvas.width,Math.round(24*scale));
+          const runs=[];
+          for(let x=0;x<image.width;x++)for(let y=0;y<image.height;y++){
+            if(image.data[4*(y*image.width+x)]>=80)continue;
+            if(!runs.length||x-runs.at(-1)[1]>6*scale)runs.push([x,x]);
+            runs.at(-1)[1]=x;break;
+          }
+          const rect=canvas.getBoundingClientRect(), node=document.querySelector('.pdf-text-span').firstChild;
+          return [...node.data.matchAll(/O/g)].map(({index},i)=>{
+            const r=new Range();r.setStart(node,index);r.setEnd(node,index+1);
+            const box=r.getBoundingClientRect(), [a,b]=runs[2*i];
+            const pixel=rect.width/image.width;
+            return [box.x+box.width/2-rect.x-(a+b+1)/2*pixel,(b-a+1)*pixel];
+          });
+        })()""")
+        # Each selection centre must lie within the painted letter, even with a substitute font.
+        print('Selection offsets in CSS px',[(round(x,1),round(w,1)) for x,w in offsets])
+        assert len(offsets)==3 and all(abs(x)<min(4,w/2) for x,w in offsets)
+
+
+@pytest.mark.parametrize('kind,status', [(k,s) for k in ('pdf','docx','pptx') for s in (400,410)]+[('docx','restart')])
+def test_pdf_saved_words(kind, status, monkeypatch):
+    import test_mobile_pdf_viewer_browser as reader
+    from test_mobile_pdf_viewer_browser import make_text_pdf
+    bridge = os.getenv('ORRERY_GRAPH_EFFECTS_BRIDGE_ROOT')
+    if not bridge:
+        pytest.skip('needs the paired cockpit bridge')
+    assets=reader.static_assets
+    monkeypatch.setattr(reader, 'static_assets', lambda root: {**assets(root),
+        '/view/conversation/document-changes.js': (Path(bridge)/'conversation_document_changes.js','text/javascript')})
+    pages=120 if kind=='pdf' else 4
+    media={}
+    with document(kind, (412,915), False, make_text_pdf(pages, title_prefix='Amount 12'), media=media) as (client,js,wait):
+        tap(client,js,'.pdf-viewer-zoom button[aria-label="Zoom in"]')
+        js("""window.scrollPdf=()=>document.querySelector('.pdf-viewer-scroll');
+          window.placePdf=()=>[scrollPdf().scrollLeft,scrollPdf().scrollTop,document.querySelector('.pdf-viewer').dataset.zoom];
+          scrollPdf().scrollTo(29,820)""")
+        wait("""document.querySelector('.pdf-viewer').dataset.page==='2' &&
+          document.querySelector('.pdf-page[data-page="2"] .pdf-text-span')""")
+        before=js("placePdf()")
+        media['a'*32]['data']=make_text_pdf(pages,title_prefix='Amount 45')
+        media['preview']['media_ref']='c'*32
+        if status=='restart':
+            state=media['state']
+            state['previews']['d'*32]=state['previews'].pop('b'*32)
+            state['events_by_agent']['SampleAgent'][0]['files'][0]['ref']='d'*32
+            status=410
+        js(f'window.headStatus={status}')
+        js("""(()=>{const prior=window.fetch;
+          window.oldViewer=document.querySelector('.pdf-viewer');
+          window.fetch=(url,opts)=>opts?.method==='HEAD'&&String(url).includes('document-media')?
+           Promise.resolve(new Response(null,{status:headStatus})):String(url).includes('conversation/preview?')&&!window.releasePreview?
+           new Promise(resolve=>{window.releasePreview=()=>resolve(prior(url,opts))}):prior(url,opts);
+          document.querySelector('.conversation-preview').look?.();
+        })()""")
+        wait("!!window.releasePreview")
+        assert js("oldViewer.isConnected && oldViewer.getClientRects().length>0")
+        js("releasePreview()")
+        wait("""[...CSS.highlights.get('pdf-changed')||[]].some(r=>r.toString()==='45' &&
+           r.startContainer.parentElement.closest('.pdf-page').dataset.page==='2')""")
+        assert js('placePdf()') == before
+        js("window.oldText=document.querySelector('.pdf-page[data-page=\\\"2\\\"] .pdf-text-span')")
+        tap(client,js,'.pdf-viewer-zoom button[aria-label="Zoom in"]')
+        wait("!oldText.isConnected")
+        assert js("""CSS.highlights.get('pdf-changed').size<=12 &&
+          [...CSS.highlights.get('pdf-changed')].every(r=>r.toString()==='45')""")
+        tap(client,js,'.pdf-viewer-scroll')
+        wait("!CSS.highlights.has('pdf-changed')")
+
+
+@pytest.mark.parametrize('failure', ['different-path','missing-media'])
+def test_pdf_expired_keeps_original(failure):
+    media={}
+    with document('docx', (412,915), False, media=media) as (_,js,wait):
+        if failure=='different-path':
+            media['preview']['document_path']='/other/report.docx'
+        else:
+            media['preview']['media_ref']='e'*32
+        js("""(()=>{const prior=window.fetch;
+          window.originalPage=document.querySelector('.pdf-viewer');
+          window.fetch=(url,opts)=>opts?.method==='HEAD'?Promise.resolve(new Response(null,{status:410})):prior(url,opts);
+          document.querySelector('.conversation-preview').look();
+        })()""")
+        wait("document.querySelector('.conversation-preview-status').textContent.includes('Could not refresh')")
+        assert js("originalPage.isConnected && readPaths.filter(p=>p.includes('conversation/preview?')).length===2")
 
 
 def test_late_comment_badge_keeps_read_button_under_finger(monkeypatch):
