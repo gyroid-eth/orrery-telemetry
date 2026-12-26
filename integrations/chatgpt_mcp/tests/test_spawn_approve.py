@@ -179,6 +179,25 @@ def test_an_approved_request_is_sent_once_whatever_the_answer(adapter, dashboard
     assert adapter.call('orrery_spawn_preview', PREVIEW)['status'] == outcome['status']
 
 
+def test_flush_failure_stops_before_prompt(adapter, settings, monkeypatch, capsys):  # noqa: F811
+    from orrery_chatgpt_mcp import spawn_approve
+
+    adapter.call('orrery_spawn_preview', PREVIEW)
+    for key, value in settings.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(sys.stdin, 'isatty', lambda: True)
+    monkeypatch.setattr(sys.stdout, 'isatty', lambda: True)
+    monkeypatch.setattr(os, 'get_terminal_size', lambda: os.terminal_size((80, 24)))
+
+    def fail(*args):
+        raise termios.error(5, 'flush failed')
+
+    monkeypatch.setattr(termios, 'tcflush', fail)
+    assert spawn_approve.main() == 2
+    assert 'flush failed' in capsys.readouterr().err
+    assert status(adapter) == {'status': 'previewed'}
+
+
 def test_an_interrupted_launch_is_unknown(adapter, dashboard, terminal):  # noqa: F811
     adapter.call('orrery_spawn_preview', PREVIEW)
     sent, release = threading.Event(), threading.Event()

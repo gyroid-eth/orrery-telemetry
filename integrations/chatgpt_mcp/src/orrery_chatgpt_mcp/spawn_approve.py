@@ -101,7 +101,7 @@ def main() -> int:
     except (EOFError, KeyboardInterrupt):
         print('\nStopped.')
         return 130
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, termios.error) as exc:
         print('orrery-mcp-approve: ' + visible(str(exc)), file=sys.stderr)
         return 2
 
