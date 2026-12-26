@@ -377,6 +377,64 @@ def test_selected_document(kind,width,remote):
         wait('window.stopped')
 
 
+@pytest.mark.parametrize('same', [True, False])
+def test_relay_restart_rechecks_shown_file(same):
+    with document('docx',(412,915),False) as (client,js,wait):
+        tap(client,js,'.conversation-preview-close')
+        js("""(()=>{const prior=window.fetch;
+          window.opened=[];
+          window.fetch=async(url,opts)=>{
+            const path=String(url);
+            if(path.includes('conversation/preview?')){
+              const ref=new URL(path,location.href).searchParams.get('ref');
+              opened.push(ref);
+              if(ref!=='c'.repeat(32))return new Response('{}',{status:410});
+              return prior(path.replace(ref,'b'.repeat(32)),opts);
+            }
+            const res=await prior(url,opts);
+            if(!path.includes('/view/conversation?'))return res;
+            const page=await res.json(), event=page.events[0];
+            event.files[0].ref='c'.repeat(32);
+            if(!"""+json.dumps(same)+""")event.id='other';
+            return Response.json(page);
+          };
+        })()""")
+        tap(client,js,'.conversation-chip')
+        if same:
+            wait("!!document.querySelector('.pdf-text-span')")
+            assert js("opened")==['b'*32,'c'*32]
+        else:
+            wait("document.querySelector('.conversation-preview-status')?.textContent.includes('expired')")
+            assert js("opened")==['b'*32]
+
+
+def test_pdf_selection_tracks_ink():
+    from test_mobile_pdf_viewer_browser import make_text_pdf
+    pdf=make_text_pdf(1,title_prefix='O Amount1234 O Amount1234 O ')
+    with document('pdf', (412,915), False, pdf) as (_,js,wait):
+        # Compare the selectable letter centres with ink on the actual PDF canvas.
+        offsets=js("""(()=>{
+          const canvas=document.querySelector('.pdf-page canvas'), scale=canvas.width/595;
+          const image=canvas.getContext('2d').getImageData(0,Math.round(76*scale),canvas.width,Math.round(24*scale));
+          const runs=[];
+          for(let x=0;x<image.width;x++)for(let y=0;y<image.height;y++){
+            if(image.data[4*(y*image.width+x)]>=80)continue;
+            if(!runs.length||x-runs.at(-1)[1]>6*scale)runs.push([x,x]);
+            runs.at(-1)[1]=x;break;
+          }
+          const rect=canvas.getBoundingClientRect(), node=document.querySelector('.pdf-text-span').firstChild;
+          return [...node.data.matchAll(/O/g)].map(({index},i)=>{
+            const r=new Range();r.setStart(node,index);r.setEnd(node,index+1);
+            const box=r.getBoundingClientRect(), [a,b]=runs[2*i];
+            const pixel=rect.width/image.width;
+            return [box.x+box.width/2-rect.x-(a+b+1)/2*pixel,(b-a+1)*pixel];
+          });
+        })()""")
+        # Each selection centre must lie within the painted letter, even with a substitute font.
+        print('Selection offsets in CSS px',[(round(x,1),round(w,1)) for x,w in offsets])
+        assert len(offsets)==3 and all(abs(x)<min(4,w/2) for x,w in offsets)
+
+
 @pytest.mark.parametrize('kind', ['pdf','docx','pptx'])
 @pytest.mark.parametrize('status', [400, 410])
 def test_pdf_saved_words(kind, status, monkeypatch):
@@ -402,10 +460,15 @@ def test_pdf_saved_words(kind, status, monkeypatch):
         media['preview']['media_ref']='c'*32
         js(f'window.headStatus={status}')
         js("""(()=>{const prior=window.fetch;
+          window.oldViewer=document.querySelector('.pdf-viewer');
           window.fetch=(url,opts)=>opts?.method==='HEAD'&&String(url).includes('document-media')?
-           Promise.resolve(new Response(null,{status:headStatus})):prior(url,opts);
+           Promise.resolve(new Response(null,{status:headStatus})):String(url).includes('conversation/preview?')?
+           new Promise(resolve=>{window.releasePreview=()=>resolve(prior(url,opts))}):prior(url,opts);
           document.querySelector('.conversation-preview').look?.();
         })()""")
+        wait("!!window.releasePreview")
+        assert js("oldViewer.isConnected && oldViewer.getClientRects().length>0")
+        js("releasePreview()")
         wait("""[...CSS.highlights.get('pdf-changed')||[]].some(r=>r.toString()==='45' &&
            r.startContainer.parentElement.closest('.pdf-page').dataset.page==='2')""")
         assert js('placePdf()') == before

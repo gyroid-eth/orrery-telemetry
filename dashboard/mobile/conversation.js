@@ -1859,6 +1859,22 @@ async function openPreview(x,options={},renewed=null){
    let expiredRef;
    if(!x.path){
     v=renewed?.data??await card(x.ref);
+    if(v?.error==='preview_expired'&&!options.pinPath){
+     // Relay restart: only the same recorded delivery may replace this phone token.
+     const old=events.find(e=>e.shown&&e.files?.includes(x));
+     if(old){
+      const page=await request(null,'reissue');
+      const event=page?.ok&&page.events.find(e=>e.shown&&e.id===old.id&&e.ts===old.ts&&
+       e.role===old.role&&e.kind===old.kind&&e.step?.id===old.step?.id);
+      const file=event?.files?.[old.files.indexOf(x)];
+      if(!c.signal.aborted&&panel===box&&file&&file.label===x.label&&file.kind===x.kind&&
+         event.files.length===old.files.length&&event.files.filter(f=>f.label===x.label).length===1&&
+         REF.test(file.ref)&&file.ref!==x.ref){
+       v=await card(file.ref);
+       if(v?.ok)x.ref=file.ref;
+      }
+     }
+    }
     if(options.pinPath&&v?.error==='preview_expired'){
      expiredRef=x.ref;
      x={label:x.label,path:options.pinPath};v=null;
@@ -2036,20 +2052,18 @@ async function openPreview(x,options={},renewed=null){
      if(response.status!==400&&response.status!==410)return;
      if(!ready()){due=true;return;}
      let fresh;
-     if(response.status===410){
-      // The media token expires independently of the original conversation card.
-      const controller=new AbortController(),stop=()=>controller.abort();
-      const timer=setTimeout(stop,office?100000:WAIT);
-      signal.addEventListener('abort',stop,{once:true});
-      try{
-       const data=await card(x.ref,controller.signal);
-       if(!data.ok||data.kind!=='pdf'||data.mime!=='application/pdf'||!REF.test(data.media_ref??'')||
-          !v.document_path||data.document_path!==v.document_path)throw Error('preview_expired');
-       const viewer=await loadPdfViewer();
-       const bytes=await viewer.fetchPdfBytes(mediaBase+data.media_ref,controller.signal,null,fetch);
-       fresh={data,bytes};
-      }finally{clearTimeout(timer);signal.removeEventListener('abort',stop);}
-     }
+     // Keep the current pages through conversion and download, including expired media.
+     const controller=new AbortController(),stop=()=>controller.abort();
+     const timer=setTimeout(stop,office?100000:WAIT);
+     signal.addEventListener('abort',stop,{once:true});
+     try{
+      const data=await card(x.ref,controller.signal);
+      if(!data.ok||data.kind!=='pdf'||data.mime!=='application/pdf'||!REF.test(data.media_ref??'')||
+         !v.document_path||data.document_path!==v.document_path)throw Error('preview_expired');
+      const viewer=await loadPdfViewer();
+      const bytes=await viewer.fetchPdfBytes(mediaBase+data.media_ref,controller.signal,null,fetch);
+      fresh={data,bytes};
+     }finally{clearTimeout(timer);signal.removeEventListener('abort',stop);}
      if(!window.OrreryDocumentChanges)await import('/view/conversation/document-changes.js').catch(()=>{});
      if(!ready()){due=true;return;}
      const pdfResume=pdfHandle?.snapshot?.();

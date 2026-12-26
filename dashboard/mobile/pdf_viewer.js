@@ -495,6 +495,7 @@ export function mountPdfViewer(container, options = {}) {
     entry.linkLayer.replaceChildren(frag);
   };
 
+  const measure = document.createElement('canvas').getContext('2d');
   const renderTextLayer = async (entry, pageObj, displayViewport, renderZoom) => {
     if (destroyed || !entry.textLayer || entry.renderedZoom <= 0 || Math.abs(zoom - renderZoom) >= 0.001) return;
     let content;
@@ -524,13 +525,19 @@ export function mountPdfViewer(container, options = {}) {
       span.style.left = `${tx[4]}px`;
       span.style.top = `${tx[5] - fontH}px`;
       span.style.fontSize = `${fontH}px`;
-      const scaleX = Math.hypot(tx[0], tx[1]) / fontH;
-      const angle = Math.atan2(tx[1], tx[0]);
-      if (Math.abs(angle) > 0.01 || Math.abs(scaleX - 1) > 0.05) {
-        span.style.transform = `rotate(${angle}rad) scaleX(${scaleX.toFixed(3)})`;
-      } else if (item.width > 0) {
-        span.style.width = `${item.width * (displayViewport.scale || 1)}px`;
+      // Fit the selectable glyphs, not just their enclosing box. No DOM layout reads.
+      const fallback = content.styles?.[item.fontName]?.fontFamily || 'sans-serif';
+      const font = pageObj.commonObjs?.has(item.fontName) && pageObj.commonObjs.get(item.fontName);
+      const family = font?.loadedName ? '"' + font.loadedName + '", ' + fallback : fallback;
+      span.style.fontFamily = family;
+      let scaleX = Math.hypot(tx[0], tx[1]) / fontH;
+      if (measure && item.width > 0 && item.dir !== 'ttb') {
+        measure.font = fontH + 'px ' + family;
+        const width = measure.measureText(item.str).width;
+        if (width) scaleX = item.width * displayViewport.scale / width;
       }
+      const angle = Math.atan2(tx[1], tx[0]);
+      span.style.transform = `rotate(${angle}rad) scaleX(${scaleX})`;
       frag.append(span);
     }
     clearRanges(entry);
