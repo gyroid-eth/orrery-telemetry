@@ -2029,7 +2029,7 @@ async function sendDocNotes(notes,{agent,path,storageKey,isCurrent,imageRegionTa
    const region=note.region||imageRegionTarget;
    if(!note.visual&&(!note.imageVersion||!Array.isArray(note.box)||!region?.body))continue;
    if(!stillOk()){onError?.('Target changed before sending.');return false;}
-   const cropped=note.visual?await window.OrreryMobileVisual.prepare(note,controller.signal):await cropRegion(region,note,controller.signal,stillOk);
+   const cropped=note.visual?await window.OrreryMobileVisual.prepare({...note,region},controller.signal):await cropRegion(region,note,controller.signal,stillOk);
    if(!stillOk())return false;
    if(cropped.error){onError?.(cropped.error);return false;}
    const cropFile=new File([pngBytes(cropped.data)],note.visual?'frame.png':'crop.png',{type:'image/png'});

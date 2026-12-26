@@ -322,7 +322,7 @@
     }};
   }
 
-  function createSession({agent,source,incarnation='',path,storagePath=path,host,head,getScrollHost,getDocEl,getMarksHost,getPageMarksHost,getPageDocEl,onSend,onQuote,onJump,onChange,visible,terminal}){
+  function createSession({agent,source,incarnation='',path,storagePath=path,host,head,getScrollHost,getDocEl,getMarksHost,getPageMarksHost,getPageDocEl,onSend,onQuote,onJump,onChange,visible,meshVersion,terminal}){
     const legacy=safeKey({agent,incarnation,storagePath});
     let storageKey=terminal?.pinKey?.()||legacy;
     const warningEl=make('div','doc-comment-status pin-warning');
@@ -351,6 +351,12 @@
     }
     if(batch.unreadable||unsaved.has(storageKey))warningEl.textContent=warning;
 
+    // A fresh card can replace an expired reference only for the same revision.
+    if(meshVersion&&source?.ref&&!batch.pending){
+      const renewed=notes.filter(n=>n.visual?.version===meshVersion&&n.path===path&&n.source?.ref!==source.ref);
+      for(const note of renewed)note.source=source;
+      if(renewed.length)store();
+    }
     const badge=btn('doc-comment-badge','');
     const syncBadge=()=>{
       onChange?.(notes,durable(storageKey)?batch.notes:notes);

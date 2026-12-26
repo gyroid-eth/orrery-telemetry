@@ -120,12 +120,12 @@
   }
   return {toggle,select,dismiss(){api?.dismissLayer();return true;},isActive:()=>active,dispose(){++ticket;wrap.remove();},releaseVoice(){}};
  }
- function mount({viewer,box,head,close,view,state,x,v,label,agent,current,pngBytes,editable,loadDocComments,previewButton,openDocCommentSession}){
+ function mount({viewer,box,head,close,view,state,x,v,label,agent,current,recipient,region,pngBytes,editable,loadDocComments,previewButton,openDocCommentSession}){
   const path=v.document_path||x.path||v.label||label;
   let tool,closed=false;
   const isCurrent=()=>!closed&&current();
   const session=options=>openDocCommentSession({agent,source:x,path,storagePath:v.document_path||x.path||(x.ref?'ref:'+x.ref:label),
-   host:box,head,getScrollHost:()=>view,isCurrent,...options});
+   host:box,head,getScrollHost:()=>view,isCurrent:recipient,meshVersion:v.mesh_version,pngBytesFn:pngBytes,imageRegionTarget:region,...options});
   contexts.set(view,{session,state});
   function iconButton(cls,icon,title,fn){
    const b=previewButton(cls,icon==='edit'?'pencil':icon==='network'?'graph':icon,title);b.onclick=fn;return b;

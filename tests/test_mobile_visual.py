@@ -9,7 +9,7 @@ from mobile_reader_browser import phone
 from test_mobile_show_files_browser import shown
 
 
-def open_file(tab, name, prior=False, **preview):
+def open_file(tab, name, prior=False, legacy=False, **preview):
     client, js, wait, state = tab
     bridge = os.getenv('VISUAL_BRIDGE')
     if not bridge:
@@ -25,6 +25,8 @@ def open_file(tab, name, prior=False, **preview):
     client.call('Emulation.setTouchEmulationEnabled', enabled=True)
     js("window.q=s=>document.querySelector(s);OrreryMobileTerminal.close();OrreryMobileTerminal.open('SampleAgent',"+json.dumps(identity)+")")
     wait("q('#terminal-image-add')?.disabled===false&&!!q('.conversation-chip.previewable')")
+    if legacy:
+        js("OrreryMobileTerminal.pinKey=()=>''")
     if prior:
         js("""localStorage.setItem(OrreryMobileTerminal.pinKey(),JSON.stringify({notes:[
           {id:'previous',storagePath:'other',path:'other.md',text:'Previous',comment:'Keep',attachments:[]}]}))""")
@@ -41,7 +43,8 @@ def draw(tab, selector):
     js("q('.doc-comment-popover [title=Save]').click()")
 
 
-def test_video_frame(phone):
+@pytest.mark.parametrize('legacy',[False,True])
+def test_video_frame(phone,legacy):
     _, js, wait, state = phone
     # Two red/green frames at known positions, no audio or external material.
     import base64
@@ -58,7 +61,7 @@ def test_video_frame(phone):
       recorder.stop();stream.getTracks().forEach(t=>t.stop());
       return btoa(String.fromCharCode(...new Uint8Array(await (await data).arrayBuffer())))
     })()"""))
-    open_file(phone,'sample.webm',prior=True,kind='video',mime='video/webm',media_ref='a'*32)
+    open_file(phone,'sample.webm',legacy=legacy,prior=not legacy,kind='video',mime='video/webm',media_ref='a'*32)
     wait("q('video')?.readyState>=2&&!!q('.conversation-preview-add-video-note')")
     js("q('video').play()")
     wait("q('video').currentTime>.08")
@@ -66,11 +69,15 @@ def test_video_frame(phone):
     wait("!!q('.doc-region-layer.is-active')")
     draw(phone,'.doc-region-layer')
     wait("!!q('.conversation-video-pins button')")
-    assert js("q('.conversation-video-pins button').textContent")==js("q('.doc-comment-tag').textContent")=='2'
+    assert js("q('.conversation-video-pins button').textContent")==js("q('.doc-comment-tag').textContent")==('1' if legacy else '2')
     js("q('.conversation-preview-add-video-note').click();q('.conversation-video-pins button').click()")
     wait("!!q('.doc-region-layer.is-active')&&!q('.doc-comment-popover').hidden")
-    js("q('.conversation-preview-close').click()")
-    wait("!!q('.pin-line')")
+    if legacy:
+        js("q('.doc-comment-badge').click();q('.doc-comment-sheet-actions button').click()")
+        wait("!!q('.reader-reference-card')")
+    else:
+        js("q('.conversation-preview-close').click()")
+        wait("!!q('.pin-line')")
     js("q('#terminal-review').click()")
     wait("!!q('.terminal-confirm')")
     assert 'Video frame at ' in state['draft'] and 'Check detail' in state['draft']
@@ -97,7 +104,7 @@ def test_mesh_touch(phone,fmt):
         obj=b' '.ljust(80)+struct.pack('<I',2*n*n)+b''.join(
             struct.pack('<12fH',0,0,1,x,y,0,*mid,x+1,y+1,0,0)
             for x in range(n) for y in range(n) for mid in [(x+1,y,0),(x,y+1,0)])
-    open_file(phone,'part.'+fmt,kind='mesh',format=fmt,mesh_version='b'*64,
+    open_file(phone,'part.'+fmt,legacy=fmt=='obj',kind='mesh',format=fmt,mesh_version='b'*64,
               data=base64.b64encode(obj).decode())
     wait("!!q('.conversation-preview-add-mesh-note')")
     canvas='.conversation-preview-body canvas'
@@ -123,8 +130,19 @@ def test_mesh_touch(phone,fmt):
     js("q('.mesh-pin').click()")
     wait("!q('.doc-comment-popover').hidden")
     js("restoreNetwork();delete document.documentElement.dataset.demo")
-    js("q('.conversation-preview-close').click()")
-    wait("!!q('.pin-line')")
+    if fmt=='obj':
+        js("q('.doc-comment-badge').click();q('.doc-comment-sheet-actions button').click()")
+        wait("!!q('.reader-reference-card')")
+    else:
+        js("q('.conversation-preview-close').click()")
+        wait("!!q('.pin-line')")
+        js("""const k=OrreryMobileTerminal.pinKey(),saved=JSON.parse(localStorage.getItem(k));
+          saved.notes[0].source.ref='c'.repeat(32);localStorage.setItem(k,JSON.stringify(saved));
+          q('.conversation-chip.previewable').click()""")
+        wait("!!q('.mesh-pin')")
+        assert js("JSON.parse(localStorage.getItem(OrreryMobileTerminal.pinKey())).notes[0].source.ref")=='b'*32
+        js("q('.conversation-preview-close').click()")
+        wait("!!q('.pin-line')")
     js("q('#terminal-review').click()")
     wait("!!q('.terminal-confirm')")
     assert all(s in state['draft'] for s in ('Model XYZ (','Eye direction','Frame: ','Check detail'))
