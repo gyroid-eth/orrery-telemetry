@@ -960,8 +960,24 @@ def test_a_closed_notice_fits_a_child_that_is_gone_or_reopened(tmp_path, mail, m
     monkeypatch.setenv("CHILD_START_TOKEN_FILE", str(token))
     monkeypatch.setenv("CHILD_START_MCP_URL", mail)
     _Mail.calls.clear()
-    assert code["send_notice"](kind, "Alpha", "ParentAgent", 180, "Half way.") == ""
+    watch = code["watch"]
+    marks = iter(["closing", None])
+
+    def exit_mark(child):
+        token.unlink(missing_ok=True)
+        return next(marks)
+
+    monkeypatch.setitem(watch.__globals__, "_exit_mark", exit_mark)
+    monkeypatch.setitem(watch.__globals__, "find_transcript", lambda *_: None)
+    monkeypatch.setenv("CHILD_START_POLL_SECONDS", "0")
+    turn = code["FirstTurn"](HEAD, "ParentAgent")
+    monkeypatch.setattr(turn, "text", lambda: "Half way.")
+    if kind == "closed_undelivered":
+        turn.report_ids.add("unconfirmed")
+    monkeypatch.setitem(watch.__globals__, "FirstTurn", lambda *_: turn)
+    assert watch("Alpha", "ParentAgent", HEAD) == 0
     arguments = _Mail.calls[0]["params"]["arguments"]
+    assert arguments["sender_token"] == "child-owner-token"
     assert (arguments["importance"], arguments["subject"]) == (importance, subject)
     assert "開き直している事もあります。画面を見てから" in arguments["body_md"]
     assert "入力を待っています" not in arguments["body_md"] and "tmux session" not in arguments["body_md"]
