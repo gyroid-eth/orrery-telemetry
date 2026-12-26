@@ -894,6 +894,28 @@ def compact_refusal(readiness):
     return None
 
 
+# Claude's own hint in its empty input row, as ``tmux capture-pane -e`` returns
+# it: all dim, sometimes with the caret on its first letter. A draft is not dim.
+_CLAUDE_DIM_HINT_RE = re.compile(
+    r"(?:\s|\x1b\[[\d;]*m)*❯[ \xa0]*(?:\x1b\[(?:0;)?7m(?:\x1b\[39m)?[^\x1b])?"
+    r"\x1b\[(?:0;)?2m(?:\x1b\[39m)?[^\x1b]+(?:\x1b\[0m\s*)?")
+
+
+def claude_screen_without_queue_hint(text):
+    """A capture with styles as a plain one, with Claude's own hint about queued
+    messages read as the empty input row it stands in. A draft can have the same
+    words, and without a running turn nothing may ever send the queue: both stay."""
+    rows=text.splitlines()
+    plain=[normalize(row) for row in rows]
+    for i in reversed(range(len(rows))):
+        if plain[i].strip().startswith('❯'):
+            if (prompt_suffix(plain[i],'claude').startswith('Press up to edit queued messages')
+                    and _CLAUDE_DIM_HINT_RE.fullmatch(rows[i]) and 'esc to interrupt' in '\n'.join(plain[i+1:])):
+                plain[i]='❯'
+            break
+    return '\n'.join(plain)
+
+
 def spawn_prompt_ready(text):
     """Released Claude startup policy; stricter compact policy is separate."""
     tail='\n'.join([line for line in normalize(text).splitlines() if line.strip()][-8:])
@@ -1033,6 +1055,9 @@ if __name__=='__main__':
     import sys
     if sys.argv[1:]==['spawn-ready']:
         raise SystemExit(0 if spawn_prompt_ready(sys.stdin.read()) else 1)
+    if sys.argv[1:]==['claude-queue-hint']:
+        print(claude_screen_without_queue_hint(sys.stdin.read()))
+        raise SystemExit(0)
     if sys.argv[1:]==['claude-chrome-question']:
         raise SystemExit(0 if claude_chrome_question(normalize(sys.stdin.read()).splitlines()) else 1)
     raise SystemExit(2)
