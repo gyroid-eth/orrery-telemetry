@@ -201,10 +201,13 @@ class MessageRequests:
                     raise ToolError('idempotency_conflict', 'this key already belongs to different content')
                 record = old
             else:
-                if db.execute('SELECT count(*) FROM intents').fetchone()[0] >= MAX_INTENTS:
-                    raise ToolError(f'{self.kind}_ledger_full', 'local ledger is full; do not delete unresolved send evidence')
+                self._make_room(db, now)
                 self.state.put(db, key_hash, record)
         return self._public(record, preview=True)
+
+    def _make_room(self, db, now: float) -> None:
+        if db.execute('SELECT count(*) FROM intents').fetchone()[0] >= MAX_INTENTS:
+            raise ToolError(f'{self.kind}_ledger_full', 'local ledger is full; do not delete unresolved send evidence')
 
     def commit(self, key_hash: str, preview_id: str, content_digest: str) -> dict:
         with self.state.transaction() as db:
