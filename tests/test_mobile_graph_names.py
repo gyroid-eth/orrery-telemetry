@@ -71,6 +71,26 @@ def test_moving_graph_paints_the_working_rings_inline_then_releases_them(phone,p
     assert js("ring.getAnimations().includes(spin)&&spin.playState==='running'")
 
 
+def test_touch_highlights_edges_and_portraits_without_fading(phone):
+    client,js,wait,state=phone
+    client.call('Emulation.setTouchEmulationEnabled',enabled=True,maxTouchPoints=2)
+    named_graph(js,wait,state)
+    point=js("""(()=>{
+      const m=testNetwork.elements.node.get('Agent0').grp.getScreenCTM();
+      return {x:m.e,y:m.f,id:1};
+    })()""")
+    client.call('Input.dispatchTouchEvent',type='touchStart',touchPoints=[point])
+    try:
+        wait("testNetwork.highlighted==='Agent0'")
+        for selector in ['.edge.hl','.node.hl circle','.node.hl .portrait-shade','.node.hl text']:
+            assert js(f"""(()=>{{
+              const els=[...document.querySelectorAll('#gsvg {selector}')];
+              return els.length>0&&els.every(el=>getComputedStyle(el).transitionDuration==='0s');
+            }})()"""),selector
+    finally:
+        client.call('Input.dispatchTouchEvent',type='touchCancel',touchPoints=[])
+
+
 def test_overview_retains_the_selected_peer_name(phone):
     _,js,wait,state=phone
     named_graph(js,wait,state,'focus')
