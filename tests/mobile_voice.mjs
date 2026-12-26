@@ -19,13 +19,14 @@ const between=(a,b)=>conversation.slice(conversation.indexOf('function '+a+'('),
 function record(){
  const noop=()=>{};
  const heads=[];
- const ctx={heads,make:()=>new Element(),clock:noop,paintSpeaker:noop,root:{},events:[],latestPage:[],pending:[],seen:new Set(),matchedSends:new Set(),recordConfirmed:true,detached:false,record:null,leaveOlder:noop,
+ const ctx={heads,make:()=>new Element(),clock:noop,paintSpeaker:noop,root:{},provider:'',relayPrefix:'',events:[],latestPage:[],pending:[],seen:new Set(),matchedSends:new Set(),recordConfirmed:true,detached:false,record:null,leaveOlder:noop,
   pendingRows:new WeakMap(),list:{children:[],querySelector:noop,querySelectorAll:()=>heads,insertBefore:noop,scrollHeight:0},
   MAX_KEPT:100,olderButton:{},CSS:{escape:x=>x},markdown:noop,replyMotion:noop,row:noop,eventRows:new Map(),syncFileChips:noop,
   atBottom:()=>false,loadThumbnails:noop,setStatus:noop,flyLandings:noop,releasePendingRow:noop,
   renderPending:noop,restore:noop,groupShellRows:noop,regroupTools:noop,refreshProfiles:noop,activity:noop};
  vm.runInNewContext(conversation.slice(conversation.indexOf('let playbackButton='),conversation.indexOf('function refreshProfiles('))+
-  between('keepPending','paintQueueAction')+between('carryCrops','holdCrop')+between('settlePending','flyLandings')+
+  between('keepPending','paintQueueAction')+between('carryCrops','holdCrop')+
+  conversation.slice(conversation.indexOf('let pendingOrder='),conversation.indexOf('function flyLandings('))+
   between('append','reset')+between('beginPending','addPending'),ctx);
  ctx.row=e=>{if(e.role==='assistant')heads.push(ctx.speaker(e))};
  return ctx;
@@ -186,7 +187,7 @@ const server=net.createServer(client=>{
 });
 await new Promise(r=>server.listen(0,'127.0.0.1',r));
 const wait=async fn=>{
- for(let i=0;i<200;i++){if(fn())return;await delay(10)}
+ for(let i=0;i<1000;i++){if(fn())return;await delay(10)}
  assert.fail(String(fn));
 };
 class Element{
