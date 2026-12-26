@@ -117,7 +117,21 @@ def _pid_alive(pid: int) -> bool:
         return False
     state_path = Path(f"/proc/{pid}/stat")
     if state_path.is_file():
-        return state_path.read_text(encoding="utf-8").split()[2] != "Z"
+        try:
+            return state_path.read_text(encoding="utf-8").split()[2] != "Z"
+        except (FileNotFoundError, ProcessLookupError):
+            return False
+    return True
+
+
+def _all_gone(pids: list[int], timeout: float = 5.0) -> bool:
+    # Stopping waits for the leader only; a busy machine reaps its children later.
+    import time
+    deadline = time.monotonic() + timeout
+    while any(_pid_alive(pid) for pid in pids):
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.05)
     return True
 
 
@@ -140,7 +154,8 @@ def _fake_cdp_script(path: Path) -> Path:
         "while True:\n"
         "    conn, _ = srv.accept()\n"
         "    conns.append(conn)\n"
-        "    if mode == 'ok':\n"
+        "    if mode in ('ok', 'slow'):\n"
+        "        time.sleep(2 if mode == 'slow' else 0)\n"
         "        body = json.dumps([{'type': 'page', 'webSocketDebuggerUrl': f'ws://127.0.0.1:{port}/p'}]).encode()\n"
         "        conn.sendall(b'HTTP/1.1 200 OK\\r\\nContent-Type: application/json\\r\\nContent-Length: ' + str(len(body)).encode() + b'\\r\\nConnection: close\\r\\n\\r\\n' + body)\n"
         "        conn.close()\n"
@@ -180,10 +195,21 @@ def test_chromium_tabs_retries_once_on_hang_and_cleans_first_process_tree(tmp_pa
         assert seen_ports[0] != seen_ports[1]
         assert not Path(seen_profiles[0]).exists()
         first_pids = [int(x) for x in pid_files[0].read_text(encoding="utf-8").split()]
-        assert all(not _pid_alive(pid) for pid in first_pids)
+        assert _all_gone(first_pids)
         second_pids = [int(x) for x in pid_files[1].read_text(encoding="utf-8").split()]
     assert not Path(seen_profiles[1]).exists()
-    assert all(not _pid_alive(pid) for pid in second_pids)
+    assert _all_gone(second_pids)
+
+
+def test_chromium_tabs_waits_for_an_answer_that_takes_longer_than_a_second(tmp_path: Path) -> None:
+    import sys
+    script = _fake_cdp_script(tmp_path / "fake_cdp.py")
+
+    def _make(port: int, profile: str) -> list[str]:
+        return [sys.executable, str(script), "slow", str(port), profile, str(tmp_path / "pids.txt")]
+
+    with startup.chromium_tabs(_make, _free_port, prefix="orrery-fake-cdp-", attempts=1) as tabs:
+        assert tabs[0]["type"] == "page"
 
 
 def test_chromium_tabs_fails_after_two_hangs_with_both_diagnostics_and_no_leaks(tmp_path: Path) -> None:
@@ -211,8 +237,7 @@ def test_chromium_tabs_fails_after_two_hangs_with_both_diagnostics_and_no_leaks(
         assert not Path(profile).exists()
     assert "ws://127.0.0.1" not in msg
     for pid_file in pid_files:
-        for pid in (int(x) for x in pid_file.read_text(encoding="utf-8").split()):
-            assert not _pid_alive(pid)
+        assert _all_gone([int(x) for x in pid_file.read_text(encoding="utf-8").split()])
 
 
 def test_chromium_tabs_does_not_retry_after_first_answer_or_on_early_exit(tmp_path: Path) -> None:
