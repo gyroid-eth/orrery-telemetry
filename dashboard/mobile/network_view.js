@@ -443,7 +443,7 @@ class NetworkView{
     if(prior.animation===animation)continue;
     const duration=effect.getTiming().duration;
     if(Number.isFinite(duration)&&duration>0)animation.currentTime=prior.phase*duration;
-   }else if(!node.style.getPropertyValue('--decode-spin')&&animation.startTime!==0){
+   }else if(animation.playState!=='paused'&&!node.style.getPropertyValue('--decode-spin')&&animation.startTime!==0){
     animation.startTime=0;
    }
   }
