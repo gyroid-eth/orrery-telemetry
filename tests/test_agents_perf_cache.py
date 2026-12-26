@@ -1101,11 +1101,15 @@ def test_stopped_codex_checks_configured_cli_once_per_poll(mixed_roster, http, m
     (root / "env.sh").write_text(f"export AGENTSTACK_CODEX_BIN={binary}\n")
     calls, available = [], server._codex_resume_available
     monkeypatch.setattr(server, "_codex_resume_available", lambda path: calls.append(path) or available(path))
+    builds, build = [], server.build_agents
+    monkeypatch.setattr(server, "build_agents", lambda *args, **kwargs: builds.append(1) or build(*args, **kwargs))
     assert _post_and_read(http, name)["resume_capability"] == "ready"
-    assert calls == [str(root)]
+    # A roster invalidated while it is built is built again. Each build may check once, not once per agent.
+    assert set(calls) == {str(root)} and len(calls) <= len(builds)
     binary.unlink()
+    checked = len(calls)
     assert _post_and_read(http, name)["resume_capability"] == "cli_missing"
-    assert len(calls) == 2
+    assert checked < len(calls) <= len(builds)
 
 
 def test_stopped_claude_rechecks_launch_under_original_id(mixed_roster, http):
