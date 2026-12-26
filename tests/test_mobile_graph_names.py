@@ -73,13 +73,16 @@ def test_touch_highlights_edges_and_portraits_without_fading(phone):
     client.call('Emulation.setTouchEmulationEnabled',enabled=True,maxTouchPoints=2)
     named_graph(js,wait,state)
     point=js("""(()=>{
-      const m=testNetwork.elements.node.get('Agent0').grp.getScreenCTM();
+      const n=testNetwork,g=n.map.get('Agent0'),{w,h}=n.dimensions();
+      OrreryNetworkCore.paint(n.map,n.elements,n.params.NSIZE);
+      n.view={vx:g.x-w/2,vy:g.y-h/2,k:1};n.applyView();
+      const m=n.elements.node.get('Agent0').grp.getScreenCTM();
       return {x:m.e,y:m.f,id:1};
     })()""")
     client.call('Input.dispatchTouchEvent',type='touchStart',touchPoints=[point])
     try:
         wait("testNetwork.highlighted==='Agent0'")
-        for selector in ['.edge.hl','.node.hl circle','.node.hl .portrait-shade','.node.hl text']:
+        for selector in ['.edge.hl','.node.hl circle','.node.hl .portrait-shade','.node-labels-layer .node text']:
             assert js(f"""(()=>{{
               const els=[...document.querySelectorAll('#gsvg {selector}')];
               return els.length>0&&els.every(el=>getComputedStyle(el).transitionDuration==='0s');
