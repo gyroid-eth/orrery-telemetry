@@ -568,6 +568,10 @@ class Upstream:
             timer.start()
             types=(mime,) if isinstance(mime,str) else mime
             headers={'Host':f'127.0.0.1:{self.port}','Accept':', '.join(types),'Connection':'close'}
+            # Keep the signed path and response schema. Older dashboards
+            # ignore this hint and return the ordinary roster.
+            if path == '/api/agents':
+                headers['X-Orrery-Mobile-Roster']='1'
             if path.partition('?')[0] == '/api/mobile-cache-page':
                 headers['X-Orrery-Mail-Batch']='512'
             if self.sticker_bridge and path in ('/api/agents','/api/agents?scope=live'):

@@ -542,6 +542,7 @@ def test_upstream_redirect_wrong_type_size_and_headers(monkeypatch):
         upstream=relay.Upstream(port)
         assert upstream('agents')=={'agents':[]}
         assert seen[0][0]=='/api/agents'
+        assert seen[0][1]['X-Orrery-Mobile-Roster']=='1'
         assert seen[0][1]['Host']==f'127.0.0.1:{port}'
         assert 'Origin' not in seen[0][1] and 'Tailscale-User-Login' not in seen[0][1]
         for case in ['redirect','mime','large']:
