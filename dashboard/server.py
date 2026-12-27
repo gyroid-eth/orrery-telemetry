@@ -1415,13 +1415,6 @@ def _rotation_launch_revisions(rows):
     }
 
 
-def _codex_process_alive(
-    pane_pid: object,
-    process_tree: tuple[dict[int, str], dict[int, list[int]]] | None,
-) -> bool | None:
-    return _agent_process_alive(pane_pid, process_tree, "codex-cli")
-
-
 # --------------------------------------------------------------------------- #
 # ORRERY Mail SQLite (read-only)
 # --------------------------------------------------------------------------- #
@@ -10129,13 +10122,6 @@ def _do_resume_codex(session: str, *, open_terminal: bool | None = None,
                 result["warning"] = "Codex resumed detached; the terminal window could not be opened"
         return result
     return {"ok": False, "error": f"codex resume 起動失敗: {launch.get('error')}"}
-
-
-def _safe_mtime(p: str) -> float:
-    try:
-        return os.path.getmtime(p)
-    except OSError:
-        return 0.0
 
 
 def _resume_registration(session: str, programs: set[str] | None) -> dict | None:
@@ -18922,6 +18908,8 @@ def _mtls_peer_relay(
             raw = b""
         else:
             raw = resp.read(_PEER_RELAY_MAX_RESPONSE_BYTES + 1)
+            if relay_path == "/view/conversation/document-media" and resp.length:
+                raise http.client.IncompleteRead(raw)
             if len(raw) > _PEER_RELAY_MAX_RESPONSE_BYTES:
                 raise _PeerSnapshotError(502, "peer relay response too large")
         return status, content_type, raw, extra_headers, head_len
@@ -20393,9 +20381,13 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(400, b'{"ok":false,"error":"invalid_request"}', "application/json; charset=utf-8")
                 return
             req_headers[_INSTANCE_IDENTITY_HEADER] = "1"
+        media_tag = None
         if method in {"GET", "HEAD"} and relay_path == "/view/conversation/document-media":
+            # A media reference is pinned to one grant and file signature.
+            # The origin still revalidates that grant on every read.
+            media_tag = '"' + hashlib.sha256((peer_label + target).encode()).hexdigest() + '"'
             rng = _sanitize_peer_relay_header(self.headers.get("Range"))
-            if rng is not None:
+            if rng is not None and self.headers.get("If-Range", media_tag) == media_tag:
                 req_headers["Range"] = rng
 
         timeout = _PEER_RELAY_TIMEOUT
@@ -20462,6 +20454,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Security-Policy", _PEER_RELAY_RESPONSE_CSP)
+        if media_tag and status in (200, 206):
+            self.send_header("ETag", media_tag)
         for key, value in extra_headers:
             self.send_header(key, value)
         self.end_headers()

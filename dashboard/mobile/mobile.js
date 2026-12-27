@@ -35,6 +35,33 @@ function readUiGuard(){try{const r=window.name||'';return r.startsWith(UI_GUARD_
 function writeUiGuard(v){try{const r=window.name||'';if(r&&!r.startsWith(UI_GUARD_PREFIX))return false;const n=v?UI_GUARD_PREFIX+v:'';window.name=n;return window.name===n;}catch(_){return false;}}
 function hasPendingWork(){return Boolean(window.OrreryStickers?.pending?.()||window.OrreryMobileTerminal?.switchPending?.());}
 function hasUnsentLoss(){return Boolean(hasPendingWork()||document.querySelector('#terminal-text')?.value?.trim()||document.querySelector('#spawn-task')?.value?.trim()||window.OrreryMobileDocComments?.hasUnsentDraft?.());}
+function computerState(){
+ const states=[window.OrreryMobileTerminal?.computerState?.()];
+ for(const frame of document.querySelectorAll('iframe[src^="/reader-pane"]')){
+  const pane=frame.contentWindow;
+  states.push(pane?.OrreryMobileTerminal?.computerState?.());
+  if(pane?.OrreryMobileDocComments?.hasUnsentDraft?.())states.push('draft');
+ }
+ return states.every(s=>s==='clear')&&!hasUnsentLoss()&&!window.orreryLaunching?.()?'clear':'draft';
+}
+// Only the native app calls bind. The page never receives the other saved addresses.
+window.OrreryComputers={state:computerState,bind(){
+ const bar=$('.mobile-header-actions');
+ if(!bar||$('#switch-computer'))return;
+ const button=node('button','icon-button');button.id='switch-computer';button.type='button';
+ button.innerHTML='<svg class="mobile-icon" aria-hidden="true"><use href="#icon-launch-computer"/></svg>';
+ button.onclick=()=>window.prompt('orrery:computers','');
+ bar.prepend(button);
+ const html=document.documentElement;
+ function label(){
+  const mask=window.OrreryDemo?.on||html.dataset.demo==='on'||['pending','failed'].includes(html.dataset.demoSync);
+  button.title=mask?'Switch computer':'Switch computer · '+location.hostname.split('.')[0];
+  button.setAttribute('aria-label',button.title);
+  window.prompt('orrery:maskComputers',mask?'on':'off');
+ }
+ new MutationObserver(label).observe(html,{attributes:true,attributeFilter:['data-demo','data-demo-sync']});
+ label();
+}};
 function isSafeAutoReload(){
  if(document.hidden||document.querySelector('dialog[open],.workspace-card')||hasPendingWork())return false;
  if(document.querySelector('#settings')?.hidden===false||document.activeElement?.matches?.('input,textarea,[contenteditable]')||document.querySelector('#spawn-task')?.value?.trim())return false;
@@ -4445,7 +4472,10 @@ function currentIncarnation(){
  return (relayPrefix||remoteMachine?.slug||'')+':'+(target?.epoch||'');
 }
 window.OrreryMobileTerminal={bindView,restoringPeer:()=>!document.hidden&&restoreView?.agent.includes('@'),checkingSettings,permissionRow:pendingPermissions,open,close,store,dismissLayer,handlesBack:()=>sheet.open&&backEntry,layers,current:()=>name,currentIncarnation,pinKey,hasPins,canCheckPins,restorePins,checkPins,composerAttachmentCount:()=>attachments.length,invalidateDocNotes,switchingModel:key=>modelSwitch?.switching(key)===true,switchPending:()=>modelSwitch?.pending?.()===true,mail,restore:restoreSavedView,available:()=>enabled||history,inputAvailable:()=>enabled,reference:addReference,sendDocNotes,isInCall:()=>!!voice?.conversing?.(),startCommentDictation,stopCommentDictation,pickCommentAttachment,refreshReference,refreshAgent:()=>{conversation()?.syncPinOwner?.();q('.reader-input-bar')?.refreshPrimary?.();sendOptions?.refresh();modelSwitch?.refresh();},canReference:()=>['editing','accepted','refused'].includes(phase)&&tab==='conversation'&&previewOK&&!!target&&!conversation()?.reading?.(),
+ computerState:()=>['preparing','sending'].includes(phase)||modelSwitch?.pending?.()?'sending':
+  voice?.active()||window.OrreryReading?.state?'voice':hasDraft()||attachmentController||pendingAttachmentSelection||phase==='unknown'?'draft':'clear',
  finishTaskDictation:()=>{if(commentDictation?.taskOpen)voice.finishDictation();},
+ attachmentBusy:()=>!!(attachmentController||pendingAttachmentSelection),
  finishCommentDictation(){
   if(!commentDictation||commentDictation.taskOpen)return false;
   voice.finishDictation();return true;

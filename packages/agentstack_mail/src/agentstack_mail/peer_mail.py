@@ -1846,6 +1846,7 @@ class PeerMailRuntime:
             rng = _sanitize_header_value(req_headers.get("Range"))
             if rng is not None:
                 headers["Range"] = rng
+                headers["X-Orrery-Peer-Range"] = "1"
 
         ticket = None
         if req_headers.get("verified-child"):
@@ -1904,6 +1905,8 @@ class PeerMailRuntime:
                 raw_resp = b""
             else:
                 raw_resp = resp.read(MAX_RELAY_RESPONSE_BYTES + 1)
+                if relay_path == "/view/conversation/document-media" and resp.length:
+                    raise http.client.IncompleteRead(raw_resp)
                 # A bounded read can return a short body without raising.
                 if launch_started and (resp.length or len(raw_resp) > MAX_RELAY_RESPONSE_BYTES):
                     raise http.client.IncompleteRead(raw_resp)

@@ -28,8 +28,8 @@ def test_bundled_parser_matches_upstream_byte_for_byte():
 @pytest.mark.parametrize('name,blob,digest',[
     ('conversation_document.js','ef45204268b738d38ef30e1fc82ff750927cf0e6',
      '41f9708f94eb3c176bd65b1e0e15bcce6438d6916247e0715c317acb0017f08f'),
-    ('conversation_document_quote.js','432368c474cbef33ad40c8ad644356830ff7f1fa',
-     'f59db9a07c14f6344e1c11998f215523dd0eb462f914d7d803f4c46b21a1541f'),
+    ('conversation_document_quote.js','6492f9b037577d9f3ca7fe3278dd1b7c1f57d295',
+     '4f9bec8202957716da5c6077fdc189d6a0e5df156b3c58ae4026c5636cf9c3ea'),
     ('conversation_find.js','e71204266af0e255fef321cfd1fc08afb8ad2eea',
      '533c36019fe58468980960b65f2423c1aa35928dcc0d97b251cf7cbca12f15d5'),
     ('conversation_find.css','8bd234fe1d32ec50a714cdc7389ef83b52177409',

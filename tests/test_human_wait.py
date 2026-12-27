@@ -83,6 +83,28 @@ def test_unfamiliar_menu_is_visible_and_notifies_once_without_quoting(tmp_path, 
         assert not isinstance(observed(bad, program), human_wait.Screen)
 
 
+def test_codex_wrapped_numbered_choice_is_visible(monkeypatch):
+    # Codex 0.179.0 wraps descriptions in a second column.
+    text = """  Approaching rate limits
+  Switch models?
+
+› 1. Switch models        Alternative for
+                          short tasks
+  2. Keep current model
+  3. Keep and hide        Hide future
+                          reminders
+
+  enter select · esc back"""
+    for menu in ("› 1. first\n     2. second\n  enter select · esc back",
+                 text, text.replace("Approaching rate limits", "Another choice")
+                           .replace("› 1.", "  1.").replace("  2.", "› 2.")):
+        assert _capture(monkeypatch, "codex", menu) == ("ask", human_wait.Screen("choice", ()))
+    for bad in (text.replace("  2.", "  4."), text.replace("›", " "),
+                text.replace("  2.", "› 2."), text.replace("      reminders", "\noutput"),
+                text + "\n› draft", "```text\n" + text):
+        assert not isinstance(observed(bad, "codex"), human_wait.Screen)
+
+
 def test_unknown_menu_fallback_preserves_hook_review_checks():
     text = """Hooks need review
 1 hook is new or changed.

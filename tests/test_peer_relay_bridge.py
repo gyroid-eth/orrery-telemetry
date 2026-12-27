@@ -327,6 +327,95 @@ VOICE_HEADERS = {
 }
 
 
+def test_peer_video_ranges(tmp_path, monkeypatch):
+    from dashboard import mobile_history, mobile_relay
+    from test_mobile_history import Store
+
+    size = 200_000_000
+    chunk = 1024 * 1024
+    changed = False
+
+    class Media(BaseHTTPRequestHandler):
+        def do_HEAD(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "video/webm")
+            self.send_header("Content-Length", str(size))
+            self.end_headers()
+
+        def do_GET(self):
+            if changed:
+                self.send_response(400)
+                self.send_header("X-Orrery-Preview-Error", "preview_changed")
+                self.end_headers()
+                return
+            rng = self.headers.get("Range")
+            if not rng:
+                self.send_response(200)
+                self.send_header("Content-Type", "video/webm")
+                self.send_header("Content-Length", "4")
+                self.end_headers()
+                self.wfile.write(b"full")
+                return
+            start, end = rng[6:].split("-")
+            start, end = int(start), min(int(end or size), size - 1)
+            if end - start >= chunk:
+                self.send_error(413)
+                return
+            self.send_response(206)
+            self.send_header("Content-Type", "video/webm")
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+            self.send_header("Content-Length", str(end - start + 1))
+            self.end_headers()
+            if start != 123:  # Simulate a file that changed during a read.
+                self.wfile.write(b"x" * (end - start + 1))
+
+    origin = ThreadingHTTPServer(("127.0.0.1", 0), Media)
+    threading.Thread(target=origin.serve_forever, daemon=True).start()
+    history = mobile_history.HistoryClient(origin.server_port)
+
+    def start(*, expected_host, expected_login, expected_origin):
+        config = mobile_relay.Config(expected_login, expected_origin, phone_policy_reviewed=True,
+                                     history_enabled=True, cockpit_port=origin.server_port, upstream_port=_unused_port())
+        relay = mobile_relay.make_server(config, test_port=0, store=Store(), history_client=history)
+        threading.Thread(target=relay.serve_forever, daemon=True).start()
+        return relay, []
+
+    monkeypatch.setattr(sys.modules[__name__], "_start_mock_mobile_relay", start)
+    stack = _make_bridge_stack(tmp_path, monkeypatch)
+    try:
+        ref = history._issue_ref("Vega", ("X" * 32, "video"), kind="document-media")
+        url = "/api/peer-relay/node-b/view/conversation/document-media?name=Vega&ref=" + ref
+
+        def get(rng, **headers):
+            return _http_req(stack["dash_httpd"].server_port, "GET", url,
+                             headers={"Range": rng, **headers})
+
+        status, headers, body = get("bytes=0-1")
+        assert status == 206 and body == b"xx"
+        tag = headers["etag"]
+        phone = mobile_relay.Upstream(stack["dash_httpd"].server_port)
+        tail = url.removeprefix("/api/peer-relay/node-b")
+        assert phone.peer_relay("HEAD", "node-b", tail)[-1] == str(size)
+        status, _, body, extra, _ = phone.peer_relay(
+            "GET", "node-b", tail, req_headers={"Range": "bytes=5-199999999", "If-Range": tag})
+        assert status == 206 and len(body) == chunk and dict(extra)["ETag"] == tag
+        assert dict(extra)["Content-Range"] == f"bytes 5-{chunk + 4}/{size}"
+        for start in (0, chunk, 97_000_000, size - 7):
+            status, headers, body = get(f"bytes={start}-", **{"If-Range": tag})
+            end = min(start + chunk, size)
+            assert status == 206 and len(body) == end - start
+            assert headers["content-range"] == f"bytes {start}-{end - 1}/{size}"
+            assert headers["etag"] == tag
+        assert get("bytes=5-", **{"If-Range": '"old"'})[0] == 200
+        assert get("bytes=123-124")[0] == 503
+        changed = True
+        assert get("bytes=5-", **{"If-Range": tag})[0] != 206
+    finally:
+        _teardown_bridge_stack(stack)
+        origin.shutdown()
+        origin.server_close()
+
+
 def test_session_response_deadlines(tmp_path, monkeypatch):
     from dashboard import mobile_relay
     from test_mobile_spawn import OWNER, ORIGIN, Store, request, serving

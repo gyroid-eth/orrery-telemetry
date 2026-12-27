@@ -199,8 +199,13 @@ command の異なる live な PID、owned PID file のない健全な endpoint�
 
 ### 受信箱の取得と古い message の削除
 
+共通の指示では、Mail の依頼に取りかかるときに `acknowledge_message` を 1 回呼んで受領を知らせます。通知に本文がすべてあり、受信箱を開かずに始める場合も同じです。端末に通知が出たことを示す **Shown in terminal** だけでは、受領や作業の完了は分かりません。
+
 - `fetch_inbox` に `since_id` を渡すと、その ID より大きい message だけを返します。
   `include_bodies` が `false`（既定）のときは、本文を DB から読みません。
+- `before_id` を渡すと、その ID より小さい message だけを、ID の大きい順に返します。
+  すべてをたどるときは、最初に `9007199254740991` を渡し、次からは受け取った中で
+  いちばん小さい ID を渡します。空の結果が返れば終わりです。`since_id` と併用できます。
 - `fetch_inbox` は、返した message の通知だけを消します。`agentstack-await-reply` で
   待っている間の確認では、どの通知も消しません。
 - 既定では message を DB から消しません。Mail の process に

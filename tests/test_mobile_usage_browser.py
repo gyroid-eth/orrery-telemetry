@@ -4,6 +4,21 @@ import time
 from mobile_reader_browser import phone
 
 
+def test_primary_codex_updates_then_recovers(phone):
+    from dashboard.mobile_usage import project
+    _, js, wait, fixture = phone
+    now = int(time.time())
+    fixture['usage'] = project({'providers': [dict(provider='codex', status='unavailable',
+                                reason='refresh_in_progress')]}, now=now)
+    js('location.reload()')
+    wait("document.querySelector('.usage-compact')!==null")
+    assert js("document.querySelector('.usage-compact b').textContent") == 'Updating'
+    assert js("document.getElementById('usage-details').textContent.includes('Updating')")
+    fixture['usage']['providers'] = [dict(provider='codex', status='available', windows=[
+        dict(window_seconds=18000, remaining_percent=79, status='available', observed_at=now)])]
+    wait("document.querySelector('.usage-compact b').textContent==='79%'")
+
+
 def test_usage_opens_from_header_and_labels_stale_unavailable_and_reset(phone):
     client, js, wait, fixture = phone
     js('OrreryMobileTerminal.close()')

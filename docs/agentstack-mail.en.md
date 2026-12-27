@@ -195,9 +195,15 @@ closed, no probe result is added.
 
 ### Fetching the inbox and removing old messages
 
+The shared instructions ask agents to call `acknowledge_message` once when starting a task from Mail. This also applies when the notification contains the full request and the agent starts without opening the inbox. **Shown in terminal** only confirms that the notice appeared. It does not confirm acceptance or completion.
+
 - With `since_id`, `fetch_inbox` returns only messages with a greater ID.
   When `include_bodies` is `false` (the default), bodies are not read from the
   database.
+- With `before_id`, it returns only messages with a smaller ID, in descending ID
+  order. To read everything, start with `9007199254740991`, then pass the
+  smallest ID you received until the result is empty. It can be combined with
+  `since_id`.
 - `fetch_inbox` clears only the notifications of the messages it returns.
   Checks made while `agentstack-await-reply` waits clear none.
 - By default no message is removed from the database. Pass

@@ -10,6 +10,8 @@ import subprocess
 import threading
 import time
 from collections.abc import Callable, Mapping
+from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from queue import Empty, Queue
 from typing import Any
@@ -28,24 +30,48 @@ class CodexQuotaProvider:
         *,
         timeout: float = 8.0,
         reader: Callable[..., dict[str, Any]] | None = None,
+        home: Path | None = None,
+        account_name: str = "default",
+        primary: bool = True,
     ) -> None:
         configured = command or os.environ.get("AGENTSTACK_CODEX_BIN", "").strip()
         self.command = configured or shutil.which("codex") or "codex"
         self.timeout = timeout
-        self._reader = reader or _read_app_server_rate_limits
+        self.home = home or default_home()
+        self.account_name = account_name
+        if not primary:
+            self.provider_name = f"codex:{account_name}"
+        self._account_id: str | None = None
+        self._reader = reader or partial(_read_app_server_rate_limits, home=self.home)
 
     def credential_stamp(self) -> tuple[int, int, int] | None:
-        base = Path(os.environ.get("CODEX_HOME", "").strip() or "~/.codex").expanduser()
         try:
-            st = (base / "auth.json").stat()
+            st = (self.home / "auth.json").stat()
         except OSError:
             return None
         return (st.st_ino, st.st_size, st.st_mtime_ns)
 
+    def cache_key(self, stamp):
+        # Both the TTL entry and the previous value need an identified response
+        # and a way to tell that it still belongs to this login.
+        if self._account_id is None or stamp is None:
+            return None
+        return self.account_name, self.home, self._account_id, stamp
+
     def read(self) -> QuotaSnapshot:
         observed_at = int(time.time())
+        if self.provider_name != "codex" and not self.home.is_dir():
+            self._account_id = None
+            raise FileNotFoundError
         payload = self._reader(self.command, timeout=self.timeout)
-        return parse_codex_rate_limits(payload, observed_at=observed_at)
+        account = payload.get("accountId")
+        self._account_id = account if isinstance(account, str) and account.strip() else None
+        snapshot = parse_codex_rate_limits(payload, observed_at=observed_at)
+        return replace(snapshot, provider=self.provider_name)
+
+
+def default_home() -> Path:
+    return Path(os.environ.get("CODEX_HOME", "").strip() or "~/.codex").expanduser()
 
 
 def parse_codex_rate_limits(
@@ -138,9 +164,10 @@ def _shortest_valid_window_duration(record: Mapping[str, Any]) -> int:
     return min(durations, default=2**63 - 1)
 
 
-def _read_app_server_rate_limits(command: str, *, timeout: float) -> dict[str, Any]:
+def _read_app_server_rate_limits(command: str, *, timeout: float, home: Path | None = None) -> dict[str, Any]:
     process = subprocess.Popen(
         [command, "app-server"],
+        env=dict(os.environ, CODEX_HOME=str(home)) if home is not None else None,
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,

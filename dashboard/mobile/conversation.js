@@ -6,6 +6,13 @@
 (()=>{'use strict';
 const make=(t,c,txt)=>{const e=document.createElement(t);if(c)e.className=c;if(txt!==undefined)e.textContent=txt;return e;};
 // Sent notes. Keep in sync between conversation.js and conversation_view.js.
+function noteIcon(d){
+ const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg'),path=document.createElementNS(ns,'path');
+ svg.setAttribute('aria-hidden','true');svg.setAttribute('viewBox','0 0 24 24');
+ svg.setAttribute('fill','none');svg.setAttribute('stroke','currentColor');svg.setAttribute('stroke-width','1.7');
+ svg.setAttribute('stroke-linejoin','round');svg.setAttribute('stroke-linecap','round');
+ path.setAttribute('d',d);svg.append(path);return svg;
+}
 function sentNotes(source,raw=source,expanded=null,identity=null,layout=change=>change()){
  if(typeof source!=='string'||!/^(?:Document notes[:\r\n]|Overall(?: attachments)?: "|(?:\r?\n)?Note 1: File: ")/.test(source)||source.length>65536)return null;
  const multiline=/^(?:Document notes\r?\n|\r?\n|Overall: "(?:[^"\\]|\\.)*"\r?\n|Note 1: File: "(?:[^"\\]|\\.)*"\r?\n)/.test(source);
@@ -117,12 +124,22 @@ function sentNotes(source,raw=source,expanded=null,identity=null,layout=change=>
  }
  if(reply)add(box,'div',reply,'margin-top:12px;padding-top:8px;border-top:1px solid color-mix(in srgb,currentColor 20%,transparent);white-space:pre-wrap;overflow-wrap:anywhere');
  for(const file of overall)add(box,'small',attachmentName(file),'display:block');
- const details=add(box,'details','','font-size:12px;margin-top:6px');
- details.onclick=e=>e.stopPropagation();
- const toggle=add(details,'summary','⟨/⟩','cursor:pointer;list-style:none;width:fit-content;margin-left:auto;padding:4px');
+ const originalKey='original:'+JSON.stringify(identity);
+ const details=add(box,'details','');
+ const toggle=add(details,'summary','');
  toggle.title='Original';toggle.setAttribute('aria-label','Original');
- const copy=add(details,'button','Copy');copy.type='button';
- copy.onclick=async()=>{try{await navigator.clipboard.writeText(raw);copy.textContent='Copied';}catch{copy.textContent='Select text below';}};
+ toggle.append(noteIcon('M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8ZM14 2v6h6M8 12h8M8 16h6'), 'Original',noteIcon('M5 9l7 7 7-7'));
+ details.open=expanded?.has(originalKey)??false;
+ details.onclick=e=>e.stopPropagation();
+ details.ontoggle=()=>{
+  if(!details.isConnected)return;
+  if(details.open)expanded?.add(originalKey);else expanded?.delete(originalKey);
+ };
+ const bar=add(details,'span','Sent text');
+ const copy=add(bar,'button','');copy.type='button';copy.title='Copy original message';
+ copy.append(noteIcon('M10 8h9a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-9a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2ZM15 5V4a1 1 0 0 0-1-1H5a2 2 0 0 0-2 2v9a1 1 0 0 0 1 1h1'));
+ const label=add(copy,'span','Copy');
+ copy.onclick=async()=>{try{await navigator.clipboard.writeText(raw);label.textContent='Copied';}catch{label.textContent='Select text below';}};
  add(details,'div',raw,'white-space:pre-wrap;overflow-wrap:anywhere;user-select:text');
  box.placeCrops=tiles=>{if(!overall.length&&!rows.some(r=>r.files.length))placeCrops(box,tiles);};
  return box;
@@ -130,6 +147,8 @@ function sentNotes(source,raw=source,expanded=null,identity=null,layout=change=>
 // Carry already decoded local previews across the receipt transition.
 // No transcript path is ever used as a URL.
 function carryCrops(pending,record){
+ const original=record?.querySelector('.sent-notes details');
+ if(original&&pending?.querySelector('.sent-notes details[open]'))original.open=true;
  if(pending?.querySelector('.sent-notes button[aria-expanded="true"]'))record?.querySelector('.sent-notes')?.setExpanded?.(true);
  const images=pending?.querySelectorAll('.sent-crop img');
  if(!images?.length)return;
@@ -1964,16 +1983,33 @@ async function openPreview(x,options={},renewed=null){
    state.textContent='';
    const edit=!record&&window.OrreryMobileTerminal?.inputAvailable?.()?previewButton('conversation-preview-frame','pencil','Comment on cells'):null;
    if(edit)head.insertBefore(edit,close);
+   const quote=chosen=>window.OrreryMobileTerminal?.reference?.({...chosen,path:v.document_path,agent:held,kind:'document',
+    isCurrent:current,onError:reason=>{state.textContent=reason;}},()=>closePreview());
    const workbook=book.mount({body:view,data:v,edit,live:()=>panel===box&&!document.hidden,
     read:async signal=>{
      const r=await fetch(source().prefix+'/view/conversation/preview?name='+encodeURIComponent(source().key)+'&ref='+x.ref,
       {cache:'no-store',referrerPolicy:'no-referrer',signal});
      const data=await r.json();
      if(cache&&data.kind==='workbook')cache.data=data;
+     if(panel===box&&data.kind==='workbook'&&data.document_path===v.document_path)
+      (await comments)?.checkCells?.(data.version);
      return data;
     },
-    stage:({heading,text})=>window.OrreryMobileTerminal?.reference?.({heading,text,path:v.document_path,agent:held,kind:'document',
-      isCurrent:current,onError:reason=>{state.textContent=reason;}},()=>closePreview())});
+    stage:async({heading,text})=>{
+     const cellVersion=workbook.version,rect=view.querySelector('td[aria-selected=true]')?.getBoundingClientRect();
+     const session=await comments;
+     if(panel!==box||cellVersion!==workbook.version)return;
+     if(session?.openForSelection)session.openForSelection({heading,text,rect,cellVersion});
+     else quote({heading,text});
+    }});
+   const comments=edit&&workbook.markNotes&&openDocCommentSession({
+    agent:held,source:x,path:v.document_path,host:box,head,isCurrent:current,getScrollHost:()=>view.querySelector('.workbook section'),
+    onQuote:quote,onChange:workbook.markNotes,onError:reason=>{state.textContent=reason;},
+    onJump:note=>{
+     if(note.cellVersion===workbook.version)workbook.jump(note);
+     else state.textContent='This comment refers to an earlier version of the workbook.';
+    },
+   }).then(session=>{session?.checkCells?.(v.version);return session;});
    box.look=workbook.look;box.resumeCheck=workbook.free;box.stopFollowing=workbook.stop;
    box.working=window.OrreryMobileAgent?.forName(name)?.state==='work';
   }catch{state.textContent='Could not load the spreadsheet viewer.';}

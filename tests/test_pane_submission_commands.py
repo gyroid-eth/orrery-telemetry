@@ -2375,7 +2375,7 @@ def test_notice_retry_can_verify_pre_upgrade_receipts(monkeypatch, tmp_path, sha
                 assert candidate.startswith(header + submission['NOTICE_PREVIEW'] + submission['NOTICE_COMPLETE'])
 
 
-@pytest.mark.parametrize('delayed', ['paste', 'enter'])
+@pytest.mark.parametrize('delayed', ['paste', 'enter', 'choice'])
 @pytest.mark.parametrize('output_generation', [None, '10', 'invalid'])
 def test_codex_notice_waits_for_queued_input_without_replaying_it(monkeypatch, tmp_path, delayed, output_generation):
     submission = runpy.run_path(str(ROOT / 'bin/lib/pane_submission.py'))
@@ -2393,6 +2393,7 @@ def test_codex_notice_waits_for_queued_input_without_replaying_it(monkeypatch, t
     effects, waits = [], []
     draft = ''
     hold_key = delayed == 'enter'
+    choosing = delayed == 'choice'
 
     def notice(message_id):
         path = tmp_path / f'{message_id}.signal'
@@ -2410,8 +2411,10 @@ def test_codex_notice_waits_for_queued_input_without_replaying_it(monkeypatch, t
         if op == 'display-message':
             width = 2 + len(submission['SGR'].sub('', draft))
             metadata = f'{FIXTURE_SOCKET}\t100\t%1\t200\t0\t0\t{width}\t1\tcodex'
-            screen = capture_reply(args, metadata, [f'› {draft}', '', '  ? for shortcuts'],
-                                   generation=output_generation)
+            rows = [f'› {draft}', '', '  ? for shortcuts']
+            if choosing:
+                rows = ['› 1. Switch', '     description', '  2. Stay', '  enter select · esc back']
+            screen = capture_reply(args, metadata, rows, generation=output_generation)
             return subprocess.CompletedProcess(args, 0, screen, '')
         assert op != 'if-shell'  # A Mail notice keeps the existing submit and retry path.
         if op == 'paste-buffer':
@@ -2429,8 +2432,14 @@ def test_codex_notice_waits_for_queued_input_without_replaying_it(monkeypatch, t
                       claim_handoff=handoff.claim, enter_handoff=handoff,
                       retry_pending=retry, message_read=lambda: received)
 
-    assert attempt(old, text) == 'unknown'
-    if delayed == 'paste':
+    if choosing:
+        for _ in range(2):
+            assert attempt(old, text) == 'refused'
+            assert not effects and old.current()
+        choosing = False  # The operator dismissed the menu.
+        assert attempt(old, text) == 'accepted'
+    elif delayed == 'paste':
+        assert attempt(old, text) == 'unknown'
         assert waits == ['draft_not_confirmed']
         assert attempt(old, text, retry=True) == 'unknown'
         assert waits[-1] == 'prior_delivery_unconfirmed'
@@ -2438,6 +2447,7 @@ def test_codex_notice_waits_for_queued_input_without_replaying_it(monkeypatch, t
         draft = capsule  # The original paste is now visible.
         assert attempt(old, text, retry=True) == 'accepted'
     else:
+        assert attempt(old, text) == 'unknown'
         assert waits == ['enter_not_confirmed']
         assert attempt(old, text, retry=True) == 'unknown'
         assert waits[-1] == 'enter_not_confirmed'

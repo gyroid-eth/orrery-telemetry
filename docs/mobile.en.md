@@ -22,7 +22,8 @@ Finish composing and tap the up arrow to reply. Enter never sends. On stickers w
 - If a sticker closes before your reply is sent, your words stay with “Closed · Not sent” and can be copied. Pressing × or reloading the page discards them. “Unconfirmed · Retry” means the phone could not tell whether the reply arrived. Sending again never delivers it twice.
 - When the sender offers choices, they appear on one sheet with the reply field. If you can pick one, tapping it sends it. If you can pick several, tick them and tap the up arrow. Words you have already written go along. You can also ignore the choices and just write.
 - A sticker with a file shows its name. Tap it to read the file inside the sticker, above the reply field, and tap again to close it. Tap an image for full screen. Only the file attached to that open sticker can be read, and its path never reaches the phone. For a `.md` file in an Obsidian vault, the list also carries the vault’s folder name and the place inside it. A sticker on another computer uses this to open the same note in its own vault. The phone does not show it.
-  - Markdown and text longer than 32 KB show only the start. Markdown inside a vault can show more. PDFs open up to 16 MiB and videos up to 512 MiB. Videos shared by an agent on another computer open up to 16 MiB. On Android, iPhone and iPad, PDFs open inside the screen with vertical scrolling and zoom; desktop browsers keep their built-in PDF viewer for selection, search and print. Local images inside Markdown and links to other notes do not open. A file that cannot be shown gives a reason, and you can still reply.
+  - Markdown and text longer than 32 KiB show only the start. Markdown inside a vault can show more. PDFs open up to 16 MiB and videos up to 512 MiB. On Android, iPhone and iPad, PDFs open inside the screen with vertical scrolling and zoom; desktop browsers keep their built-in PDF viewer for selection, search and print. Local images inside Markdown and links to other notes do not open. A file that cannot be shown gives a reason, and you can still reply.
+  - The relay from another computer limits each response to 16 MiB. Videos arrive in small parts when the browser requests byte ranges. A video requested in one go or a file that grows during conversion or encoding may exceed this limit. Animated GIFs are view-only. The phone preview is limited to 300 frames and 16 million pixels across all frames.
   - Files on a paired computer appear only when its Mail, dashboard and phone relay are also up to date. An older computer, or a sticker sent before the update, shows neither the name nor a reason.
 - The existing roster carries peer counts. The local snapshot carries the count. Stale marks the last known count while a machine is disconnected and actions on that machine are disabled. More loads the next 50 per machine.
 - Enable Reply needed on the originating computer for background notifications. The first observation skips the backlog. With previews off, Demo on, or Demo status unavailable, the notification shows only ORRERY and Reply needed. When Demo status is unavailable, the question is hidden because the relay cannot check whether Demo should mask it. Opening it fetches pending stickers after owner authentication. Failed notifications leave the ledger intact.
@@ -82,17 +83,35 @@ Upgrade Mail first and omit sync from the descriptor until support is known. Leg
 
 ## Comment on a file or listen to it
 
-Update the cockpit and open a file from a conversation. Select text in Markdown or a PDF, or outline an area in a PDF or image. Choose **Comment**, add more marks as needed, then review and send them together in the composer. Drafts remain until the submission is accepted. Use **Quote** for a single quotation.
+Open a file from a conversation. To send comments, first enable input for that conversation on the phone.
 
-With LibreOffice on the computer holding the original, Word (.docx) and PowerPoint (.pptx) open as PDFs. In Excel (.xlsx), open a sheet and select cells to inspect formulas and attach the range address to a comment. Recalculation uses a copy.
+1. Select text in Markdown or a PDF, or use the pencil to box a PDF figure or still image.
+2. Enter a comment and tap **Add** or **Save**. To reply with just the quote, tap **Reply with quote** before typing if the button is available.
+3. Tap a number to edit or the count to list comments. Choose **Return to draft** (**Move to composer for review** for an unknown recipient). Check the recipient and comments, then send together. Drafts remain until accepted.
 
-Pause a video, tap the pencil and outline an area to attach the time and a crop of that frame. Turn a 3D model (.stl or .obj, up to 4 MiB) with your fingers, then tap the pencil and mark its surface to attach the position and viewing direction. Tap an HTML file to step through it, then tap the pencil and select text or tap the spot you mean. Edit HTML text in the cockpit on a computer.
+If the connection drops, you can still review the parts already loaded in the open preview. Send after reconnecting. Yellow marks show changed text in PDFs, Word and PowerPoint, changed passages in Markdown and changed cells in Excel.
+
+Word (.docx) and PowerPoint (.pptx) open as PDFs with LibreOffice on the computer holding the file. In Excel (.xlsx), select cells to inspect formulas, then tap the pencil. Add comments across sheets and return to a cell from the list. Only recalculating missing results needs LibreOffice, which works on a copy.
+
+- **Video**. Pause and box an area with the pencil to include the time and a crop. Tap the number to return to that frame or press play beside the pencil to resume.
+- **3D** (STL or OBJ, up to 4 MiB). Rotate with one finger and zoom or pan with two. Mark the surface with the pencil to send the position and viewing angle.
+- **HTML** (up to 8 MiB). On the slide, tap the pencil, then text or blank space. To quote a passage, press and hold a word, adjust the handles and tap the pencil beside the selection. **Select area** records one box as drawn and restores normal controls. Edit text on desktop. For comments, update cockpit and Telemetry on both computers. Older versions offer **Open in browser** locally or source text on a remote computer.
 
 Configure speech on the computer the phone connects to. Select text in a conversation or document and tap the speaker. PDFs and Markdown also support full playback and resuming on the same device. Choose a voice and speed in the playback bar. Where the device and browser allow it, playback continues with the screen off. Lock screen controls can pause, move between sentences or skip ten seconds in either direction. The document title and voice information may appear there.
+
+## Follow work on another computer
+
+On the home screen, pull the lower divider up to see Activity and down to return to the graph. With full access, you can change permissions and reasoning effort for agents on another computer when supported. Enable **Reply needed** for questions and approvals or **Work finished** for the end of the selected agent’s turn.
 
 ## Find a message
 
 Tap the magnifier above a conversation, enter words and select a hit to jump to it. **Search all agents** at the end of the results includes named conversations that have ended. They open read-only. Full access peers receive your query and can also search your past conversations. Update the cockpit and ORRERY Mail on both computers. Mail-only peers receive no query.
+
+Use **Copy** on a reply to copy the original Markdown. If you sent more than three comments, tap the remaining count in the message to expand it. Selecting dot or Muse without a terminal opens the Mail exchanged with that agent.
+
+## Close an agent after its current task
+
+If **Exit** shows **Closes when the work is done**, the agent will close after the task finishes. The request expires if the task is still running after 30 minutes. If you see **Exit again to stop now**, press **Exit** again to interrupt the task. Check the warning before closing an agent waiting for approval or an answer.
 
 ## Load or unload a model
 

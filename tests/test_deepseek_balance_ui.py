@@ -12,7 +12,7 @@ FIXTURE = json.loads((ROOT / 'tests/fixtures/deepseek_usage_null.json').read_tex
 
 def render(providers, enabled=True, failure=None):
     html = (ROOT / 'dashboard/index.html').read_text()
-    block = html.split('const USAGE_WARN=', 1)[1].split('async function usageTick()', 1)[0]
+    block = html.split('const USAGE_WARN=', 1)[1].split('async function usageTick(', 1)[0]
     script = '''
 const elements={'usage-pill-list':{innerHTML:''},'usage-pill':{hidden:true,title:''},
 'usage-body':{innerHTML:''},'usage-kick':{textContent:''}};
@@ -31,7 +31,7 @@ console.log(JSON.stringify({pill:{html:elements['usage-pill-list'].innerHTML,
  popover:{html:elements['usage-body'].innerHTML,kick:elements['usage-kick'].textContent}}));
 '''
     if failure:
-        tick = re.search(r'async function usageTick\(\)\{.*?^}', html, re.M | re.S).group(0)
+        tick = re.search(r'async function usageTick\(.*?^}', html, re.M | re.S).group(0)
         script = script.split('const original=JSON.stringify(providers);', 1)[0] + tick + '''
 let reads=0;
 const original=JSON.stringify(providers);

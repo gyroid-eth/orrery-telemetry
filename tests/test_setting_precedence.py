@@ -241,6 +241,18 @@ def _resolve_like_the_installer(
     return result.stdout.splitlines()
 
 
+def test_installer_keeps_named_codex_homes_as_data(tmp_path):
+    homes = json.dumps({"Garden": '/fixture/Notes & "one"/$HOME', "Studio": "/fixture/it's here"})
+    home, _ = _previous_install(tmp_path, CODEX_HOMES_SETTING=homes)
+    key = "AGENTSTACK_CODEX_HOMES"
+    installed = (home / ".agentstack/env.sh").read_text()
+    assert f"export {key}={shlex.quote(homes)}" in installed.splitlines()
+    assert _resolve_like_the_installer(home, "CODEX_HOMES_SETTING") == [homes]
+    assert _resolve_like_the_installer(home, "CODEX_HOMES_SETTING", env={key: "{}"}) == ["{}"]
+    assert _resolve_like_the_installer(home, "CODEX_HOMES_SETTING", env={key: ""}) == [""]
+    assert _resolve_like_the_installer(home, "CODEX_HOMES_SETTING", args=("--reset-settings",)) == [""]
+
+
 def test_gemini_cli_defaults_are_preserved_and_explicit_override_wins(tmp_path):
     home, chosen = _previous_install(tmp_path)
     env_file = home / ".agentstack/env.sh"

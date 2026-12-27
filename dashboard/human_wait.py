@@ -93,13 +93,16 @@ def _controls(row):
     return " ".join(row.casefold().split()).replace(" • ", " · ")
 
 
+_MENU_ROW = re.compile(r"([❯›>→]\s+)?([1-9]\d?)[.)]\s+\S.*")
+
+
 def _menu_start(rows):
     """A contiguous 1..N menu ending immediately before the controls."""
     selected = 0
     index = len(rows) - 1
     numbers = []
     while index > 0:
-        match = re.fullmatch(r"([❯›>→]\s+)?([1-9]\d?)[.)]\s+\S.*", rows[index - 1])
+        match = _MENU_ROW.fullmatch(rows[index - 1])
         if not match:
             break
         index -= 1
@@ -307,7 +310,8 @@ _CHOICE = {"codex": _codex_choice, "claude": _claude_choice, "dsh": _dsh_choice,
 def observe(text, program, activity):
     """Return a safe Screen, positive clear evidence, or unknown (None)."""
     lines = normalize(text).splitlines()
-    rows = [line.strip() for line in lines if line.strip()][-45:]
+    visible = [line for line in lines if line.strip()][-45:]
+    rows = [line.strip() for line in visible]
     if not rows:
         return None
     choice = _CHOICE.get(program)
@@ -352,6 +356,16 @@ def observe(text, program, activity):
             notice += (f"Wait until quota resets {quota['reset']}",)
         return Screen("quota_limit", notice)
     choice_rows = rows[:-1] if program == "agy" and len(rows) >= 4 and _agy_status_current([rows[-1]]) else rows
+    if program == "codex" and _controls(rows[-1]) == "enter select · esc back":
+        # Codex wraps descriptions under the second column. Keep the numbered
+        # rows, cursor and controls intact for the usual menu checks.
+        choice_rows = []
+        for line in visible:
+            row = line.strip()
+            if (line.startswith("     ") and choice_rows and _MENU_ROW.fullmatch(choice_rows[-1])
+                    and not _MENU_ROW.fullmatch(row)):
+                continue
+            choice_rows.append(row)
     if (choice and activity not in {"work", "question"} and (screen := _unfamiliar_choice(choice_rows))
             and len(choice_rows) - 1 not in pane_fenced_rows(choice_rows)):
         return screen

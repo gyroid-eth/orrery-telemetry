@@ -37,6 +37,7 @@
   };
 
   function humanHeading(note){
+    if(note?.cellVersion&&note.around)return 'Previous version · '+note.heading;
     const h=String(note?.heading||'').replace(/\s*·\s*TeX location unverified/gu,'').trim();
     if(note?.kind==='area'&&/^PDF area\b/u.test(h))return h.replace(/^PDF area\b/u,'PDF');
     return h||(note?.kind==='area'?(note?.page?'PDF · page '+note.page:'Selected area'):'Document note');
@@ -314,7 +315,12 @@
     const reposition=()=>{if(draft&&!pop.hidden){setKbOffset();ensureVisible(draft.getRect?.()||draft.rect);}};
     root.visualViewport?.addEventListener('resize',reposition);
     root.visualViewport?.addEventListener('scroll',reposition);
-    return {open,close,isOpen:()=>!pop.hidden,destroy:()=>{
+    function canResume(){
+      if(pop.hidden)return true;
+      if(finishDictation()||!draft.editingId)return false;
+      close();return true;
+    }
+    return {open,close,canResume,isOpen:()=>!pop.hidden,destroy:()=>{
       close();
       root.visualViewport?.removeEventListener('resize',reposition);
       root.visualViewport?.removeEventListener('scroll',reposition);
@@ -357,6 +363,21 @@
       for(const note of renewed)note.source=source;
       if(renewed.length)store();
     }
+    let latestCells;
+    const cellContext=version=>version&&latestCells&&version!==latestCells?
+      'Address from a previous version. Locate the cells by the quoted contents.':undefined;
+    function checkCells(version){
+      if(!version||batch.pending)return;
+      latestCells=version;
+      let changed=false;
+      for(const note of notes){
+        if(!note.cellVersion||note.around===cellContext(note.cellVersion))continue;
+        note.around=cellContext(note.cellVersion);changed=true;
+      }
+      if(!changed)return;
+      store();
+      sheetEl?.querySelectorAll('.doc-comment-meta').forEach((el,i)=>{el.textContent=humanHeading(notes[i]);});
+    }
     const badge=btn('doc-comment-badge','');
     const syncBadge=()=>{
       onChange?.(notes,durable(storageKey)?batch.notes:notes);
@@ -393,7 +414,7 @@
           notes.push({
             id:'dn-'+Date.now()+'-'+Math.random().toString(36).slice(2,7),
             agent,path,storagePath,source,kind:saved.kind||'text',heading:saved.heading||'',text:saved.text,
-            comment:saved.comment,page:saved.page,box:saved.box,offsets:saved.offsets||null,
+            comment:saved.comment,page:saved.page,box:saved.box,offsets:saved.offsets||null,cellVersion:saved.cellVersion,around:cellContext(saved.cellVersion),
             visual:saved.visual,imageVersion:saved.imageVersion||undefined,htmlScene:saved.htmlScene,attachments:saved.attachments,
           });
         }
@@ -539,10 +560,10 @@
       if(local.length&&store())writeDraft(legacy,{notes:[]});
       syncBadge();paintMarks();
     }
-    const openForHtml=({heading,text,rect,htmlScene})=>{
-      if(!popover.isOpen()&&!sheetEl)popover.open({kind:'text',heading,text,htmlScene,selectionTitle:text,rect,getRect:()=>rect});
+    const openForSelection=({heading,text,rect,htmlScene,cellVersion})=>{
+      if(!popover.isOpen()&&!sheetEl)popover.open({kind:'text',heading,text,htmlScene,cellVersion,selectionTitle:text,rect,getRect:()=>rect});
     };
-    return {identify,openForRange,openForArea,openForHtml,paintMarks,relocate,dismissLayer,destroy,jump,
+    return {identify,canResume:popover.canResume,openForRange,openForArea,openForHtml:openForSelection,openForSelection,checkCells,paintMarks,relocate,dismissLayer,destroy,jump,
       hasDraft:()=>popover.isOpen()||!!sheetEl||notes.length>0};
   }
 
