@@ -100,6 +100,11 @@ def test_sheet_comments(phone):
     touch('.workbook tbody tr:last-child td:last-child')
     wait("document.querySelector('.workbook aside').textContent.includes('B2:C2')")
     comment('Check the total')
+    touch('.doc-comment-badge')
+    wait("document.querySelectorAll('.doc-comment-card').length===2")
+    assert js("[...document.querySelectorAll('.doc-comment-meta')].map(e=>e.textContent)") == ['Orders!B2','Sales!Final!B2:C2']
+    assert 'Around:' not in js("OrreryDocumentQuote.formatPins(OrreryMobileDocComments.readDraft(OrreryMobileTerminal.pinKey())).body")
+    touch('.doc-comment-sheet-head button')
     state['file_preview']['version']='v2'
     state['file_preview']['sheets'][1]['rows'].insert(1,[['Mint'],['9'],['18']])
     state['events'].append(dict(state['events'][-1], id='updated'))
@@ -108,6 +113,7 @@ def test_sheet_comments(phone):
     assert js("document.querySelector('.workbook td[data-pin]').textContent") == '36'
     touch('.doc-comment-badge')
     wait("document.querySelectorAll('.doc-comment-card').length===2")
+    wait("[...document.querySelectorAll('.doc-comment-meta')].every(e=>e.textContent.includes('Previous version'))")
     if out := os.getenv('WORKBOOK_SCREENSHOT'):
         Path(out).write_bytes(base64.b64decode(client.call('Page.captureScreenshot',format='png')['data']))
     touch('.doc-comment-card [aria-label="Jump to comment"]')
@@ -121,10 +127,12 @@ def test_sheet_comments(phone):
     assert not js("!!document.querySelector('.workbook td[data-pin]')")
     touch('.doc-comment-badge')
     wait("document.querySelectorAll('.doc-comment-card').length===2")
+    assert js("[...document.querySelectorAll('.doc-comment-meta')].every(e=>e.textContent.includes('Previous version'))")
     touch('.doc-comment-sheet-actions .is-primary')
     touch('#terminal-review')
     wait("!!document.querySelector('.terminal-confirm')")
     wire = state['draft']
+    assert wire.count('Around: "Address from a previous version. Locate the cells by the quoted contents."') == 2
     assert all(s in wire for s in ('/fiction/Orders.xlsx','Orders!B2','Increase quantity',
                                     'Sales!Final!B2:C2','36 · =B2*2 (72)','Check the total'))
     touch('.terminal-confirm')

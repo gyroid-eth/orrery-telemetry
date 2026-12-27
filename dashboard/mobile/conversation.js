@@ -1972,6 +1972,8 @@ async function openPreview(x,options={},renewed=null){
       {cache:'no-store',referrerPolicy:'no-referrer',signal});
      const data=await r.json();
      if(cache&&data.kind==='workbook')cache.data=data;
+     if(panel===box&&data.kind==='workbook'&&data.document_path===v.document_path)
+      (await comments)?.checkCells?.(data.version);
      return data;
     },
     stage:async({heading,text})=>{
@@ -1988,7 +1990,7 @@ async function openPreview(x,options={},renewed=null){
      if(note.cellVersion===workbook.version)workbook.jump(note);
      else state.textContent='This comment refers to an earlier version of the workbook.';
     },
-   });
+   }).then(session=>{session?.checkCells?.(v.version);return session;});
    box.look=workbook.look;box.resumeCheck=workbook.free;box.stopFollowing=workbook.stop;
    box.working=window.OrreryMobileAgent?.forName(name)?.state==='work';
   }catch{state.textContent='Could not load the spreadsheet viewer.';}
