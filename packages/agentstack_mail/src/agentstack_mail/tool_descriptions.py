@@ -25,7 +25,8 @@ COMPACT_TOOL_DESCRIPTIONS = MappingProxyType(
         "ensure_project": "Get or create a project before registration. All agents must use the same absolute path as human_key.",
         "fetch_inbox": (
             "List mail without marking read/ack. since_id < ID < before_id. "
-            "before_id pages by descending ID. Bodies only for incomplete notices."
+            "before_id pages by descending ID. unread_only filters unread mail. "
+            "unacked_only filters pending ACK requests. Bodies only for incomplete notices."
         ),
         "fetch_summary": "Check unread and urgent counts with short previews.",
         "fetch_topic": "List recent messages tagged with a project topic.",

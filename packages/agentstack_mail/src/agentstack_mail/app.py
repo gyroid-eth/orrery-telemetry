@@ -4654,6 +4654,9 @@ async def _list_inbox(
     topic: Optional[str] = None,
     since_id: Optional[int] = None,
     before_id: Optional[int] = None,
+    unread_only: bool = False,
+    unacked_only: bool = False,
+    include_state: bool = False,
 ) -> list[dict[str, Any]]:
     if project.id is None or agent.id is None:
         raise ValueError("Project and agent must have ids before listing inbox.")
@@ -4684,6 +4687,14 @@ async def _list_inbox(
             # Creation times can run against IDs. Use the cursor's order on every page.
             stmt = stmt.where(Message.id < before_id, MessageRecipient.message_id < before_id)
             stmt = stmt.order_by(None).order_by(desc(Message.id))
+        if unread_only:
+            stmt = stmt.where(cast(Any, MessageRecipient.read_ts).is_(None))
+        if unacked_only:
+            stmt = stmt.where(
+                cast(Any, Message.ack_required).is_(True), cast(Any, MessageRecipient.ack_ts).is_(None)
+            )
+        if include_state:  # Keep macro_start_session's inbox unchanged.
+            stmt = stmt.add_columns(MessageRecipient.read_ts, MessageRecipient.ack_ts)
         if urgent_only:
             # Match the predicate of the partial urgent-inbox index.
             stmt = stmt.where(text("messages.importance IN ('high', 'urgent')"))
@@ -4698,11 +4709,15 @@ async def _list_inbox(
         mapped = {}
         if project.__dict__.get("_instance_scope") is not None:
             mapped = await read_legacy_attachment_paths(
-                session, [message.id for message, _, _ in rows if message.id is not None and message.attachments],
+                session, [message.id for message, *_ in rows if message.id is not None and message.attachments],
             )
     messages: list[dict[str, Any]] = []
-    for message, recipient_kind, sender_name in rows:
+    for message, recipient_kind, sender_name, *state in rows:
         payload = _message_to_dict(message, include_body=include_bodies)
+        if include_state:
+            read_ts, ack_ts = state
+            payload["read_ts"] = _iso(read_ts) if read_ts is not None else None
+            payload["ack_ts"] = _iso(ack_ts) if ack_ts is not None else None
         if paths := mapped.get(message.id):
             payload["attachments"] = [
                 {key: paths.get(value, value) if key in ("path", "original_path") and isinstance(value, str)
@@ -7830,6 +7845,8 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
         format: Optional[str] = None,
         since_id: Optional[InboxCursor] = None,
         before_id: Optional[InboxCursor] = None,
+        unread_only: Annotated[bool, Field(strict=True)] = False,
+        unacked_only: Annotated[bool, Field(strict=True)] = False,
     ) -> list[dict[str, Any]]:
         """
         Retrieve recent messages for an agent without mutating read/ack state.
@@ -7840,6 +7857,9 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
         - `since_ts`: ISO-8601 timestamp string; messages strictly newer than this are returned
         - `since_id`: message ID from 0 to 9223372036854775807; only greater IDs are returned
         - `before_id`: only smaller IDs are returned, in descending ID order
+        - `unread_only`: only messages this recipient has not marked read
+        - `unacked_only`: only pending acknowledgement requests, even if already read
+        - Set both flags to require both conditions.
         - `limit`: max number of messages (default 20, capped at 1000)
         - `include_bodies`: include full Markdown bodies in the payloads
         - `topic`: filter to messages with this topic tag
@@ -7857,7 +7877,8 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
         Returns
         -------
         list[dict]
-            Each message includes: { id, subject, from, created_ts, importance, ack_required, kind, [body_md] }
+            Each message includes: { id, subject, from, created_ts, importance, ack_required, kind,
+            read_ts, ack_ts, [body_md] }. The two receipt times are this recipient's own, or null if unset.
 
         Example
         -------
@@ -7898,7 +7919,7 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
             agent = await _get_agent(project, agent_name)
             items = await _list_inbox(
                 project, agent, limit, urgent_only, include_bodies, since_ts, topic=topic, since_id=since_id,
-                before_id=before_id,
+                before_id=before_id, unread_only=unread_only, unacked_only=unacked_only, include_state=True,
             )
             if peer_mail_runtime is not None:
                 limited = {
