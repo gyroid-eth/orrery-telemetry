@@ -205,7 +205,7 @@ let finder=null,detached=false,newer=null,newerLoad=null; // An older part opene
 let record=null; // An ended conversation, or one on another computer, read in place of this one's rows.
 let spoken=null;  // The prompt whose replies are being read aloud.
 const referenceCards=new WeakMap();
-const referenceClock=new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Tokyo',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
+const referenceClock=new Intl.DateTimeFormat('en-GB',{hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
 const missingReference='The quoted message is not in the loaded part of this conversation.';
 let referenceSerial=0,referenceJump=null,referenceFlash=null,referenceTimer=0;
 function dismissReferenceSelection(){replySelection?.remove();replySelection=null;}
@@ -671,7 +671,7 @@ function referenceCard(ref){
  const quote=make('span','conversation-reply-reference-quote',ref.quote.trimStart().split('\n',1)[0].trimEnd());
  quote.id='reader-reply-quote-'+(++referenceSerial);card.setAttribute('aria-describedby',quote.id);
  const arrow=make('span','conversation-reply-reference-icon','↗');arrow.setAttribute('aria-hidden','true');
- ref.label='quoted message from '+ref.agent+(at?' at '+at+' JST':'');
+ ref.label='quoted message from '+ref.agent+(at?' at '+at:'');
  referenceCards.set(card,ref);card.append(avatar,agentLabel,quote,arrow);card.onclick=()=>jumpReference(card,ref);
  return card;
 }
