@@ -107,6 +107,8 @@ On the home screen, pull the lower divider up to see Activity and down to return
 
 Tap the magnifier above a conversation, enter words and select a hit to jump to it. **Search all agents** at the end of the results includes named conversations that have ended. They open read-only. Full access peers receive your query and can also search your past conversations. Update the cockpit and ORRERY Mail on both computers. Mail-only peers receive no query.
 
+Tap **Copy** on a message you sent to copy your words without the quoted passages or attachment details. Individual comments come in display order, followed by your overall message. A blank line separates each part. Line breaks and Markdown within each part stay intact. The button is hidden when the text was shortened, or when the Reader cannot separate your words from quotes or attachments. Text in the same form as the record's own headings, such as a line with only `Message:`, may be left out.
+
 Use **Copy** on a reply to copy the original Markdown. If you sent more than three comments, tap the remaining count in the message to expand it. Selecting dot or Muse without a terminal opens the Mail exchanged with that agent.
 
 ## Close an agent after its current task
