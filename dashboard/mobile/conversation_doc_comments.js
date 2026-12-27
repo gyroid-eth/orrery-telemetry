@@ -315,7 +315,12 @@
     const reposition=()=>{if(draft&&!pop.hidden){setKbOffset();ensureVisible(draft.getRect?.()||draft.rect);}};
     root.visualViewport?.addEventListener('resize',reposition);
     root.visualViewport?.addEventListener('scroll',reposition);
-    return {open,close,isOpen:()=>!pop.hidden,destroy:()=>{
+    function canResume(){
+      if(pop.hidden)return true;
+      if(finishDictation()||!draft.editingId)return false;
+      close();return true;
+    }
+    return {open,close,canResume,isOpen:()=>!pop.hidden,destroy:()=>{
       close();
       root.visualViewport?.removeEventListener('resize',reposition);
       root.visualViewport?.removeEventListener('scroll',reposition);
@@ -558,7 +563,7 @@
     const openForSelection=({heading,text,rect,htmlScene,cellVersion})=>{
       if(!popover.isOpen()&&!sheetEl)popover.open({kind:'text',heading,text,htmlScene,cellVersion,selectionTitle:text,rect,getRect:()=>rect});
     };
-    return {identify,openForRange,openForArea,openForHtml:openForSelection,openForSelection,checkCells,paintMarks,relocate,dismissLayer,destroy,jump,
+    return {identify,canResume:popover.canResume,openForRange,openForArea,openForHtml:openForSelection,openForSelection,checkCells,paintMarks,relocate,dismissLayer,destroy,jump,
       hasDraft:()=>popover.isOpen()||!!sheetEl||notes.length>0};
   }
 
