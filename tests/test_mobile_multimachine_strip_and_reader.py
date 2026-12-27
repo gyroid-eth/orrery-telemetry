@@ -226,6 +226,7 @@ def test_mobile_peer_relay_forwards_allowlisted_routes_and_preserves_binary_rang
                 self.send_header("Content-Type", "application/pdf")
                 self.send_header("Accept-Ranges", "bytes")
                 self.send_header("Content-Range", "bytes 0-3/10")
+                self.send_header("ETag", '"media"')
                 self.send_header("Content-Length", "4")
                 self.end_headers()
                 if method != "HEAD":
@@ -303,9 +304,10 @@ def test_mobile_peer_relay_forwards_allowlisted_routes_and_preserves_binary_rang
             st, hdrs, raw = _mobile_req(
                 port,
                 f"/view/peer-relay/host-b/view/conversation/document-media?name=RemoteWorker&ref={'a' * 32}",
-                headers={"Range": "bytes=0-3"},
+                headers={"Range": "bytes=0-3", "If-Range": '"media"'},
             )
             assert st == 206 and hdrs["content-type"] == "application/pdf"
+            assert hdrs["etag"] == recorded[-1][2]["if-range"] == '"media"'
             assert hdrs["accept-ranges"] == "bytes" and hdrs["content-range"] == "bytes 0-3/10"
             assert raw == b"%PDF" and "frame-ancestors 'self'" in hdrs["content-security-policy"]
 

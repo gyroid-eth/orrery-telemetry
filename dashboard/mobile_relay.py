@@ -464,7 +464,8 @@ class Upstream:
                 raise ValueError('upstream_encoding')
             ctype = _sanitize_peer_relay_header(response.getheader('Content-Type')) or 'application/octet-stream'
             extra_headers = []
-            for passthrough in ('Accept-Ranges', 'Content-Range'):
+            media = target.partition('?')[0] == '/view/conversation/document-media'
+            for passthrough in ('Accept-Ranges', 'Content-Range', 'ETag') if media else ('Accept-Ranges', 'Content-Range'):
                 pval = _sanitize_peer_relay_header(response.getheader(passthrough))
                 if pval is not None:
                     extra_headers.append((passthrough, pval))
@@ -472,7 +473,10 @@ class Upstream:
             head_len = None
             if method == 'HEAD':
                 if length is not None:
-                    if not length.isdigit() or int(length) > PEER_RELAY_MAX_RESPONSE_BYTES:
+                    # HEAD describes the entire video and carries no body.
+                    limit = (512 * 1024 * 1024 if media
+                             and ctype.startswith('video/') else PEER_RELAY_MAX_RESPONSE_BYTES)
+                    if not length.isdigit() or int(length) > limit:
                         reason = 'size'
                         raise ValueError('upstream_size')
                     head_len = length
@@ -482,6 +486,8 @@ class Upstream:
                     reason = 'size'
                     raise ValueError('upstream_size')
                 raw = response.read(PEER_RELAY_MAX_RESPONSE_BYTES + 1)
+                if media and response.length:
+                    raise ValueError('incomplete_media')
                 if len(raw) > PEER_RELAY_MAX_RESPONSE_BYTES:
                     reason = 'size'
                     raise ValueError('upstream_size')
@@ -1631,8 +1637,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         started = False
         try:
+            options = {'peer': True} if self.headers.get('X-Orrery-Peer-Range') == '1' else {}
             with self.server.mobile_history.document_stream(
-                    name, reference, self.command, ranges[0] if ranges else None) as (source, mime, length):
+                    name, reference, self.command, ranges[0] if ranges else None, **options) as (source, mime, length):
                 if cross_site and mime != 'application/pdf':
                     self._send_document_notice(403, DOCUMENT_DENIED_TEXT)
                     return
@@ -1967,6 +1974,8 @@ class Handler(BaseHTTPRequestHandler):
                 return None
             if ranges:
                 req_headers['Range'] = ranges[0]
+                if 'If-Range' in self.headers:
+                    req_headers['If-Range'] = self.headers['If-Range']
         return req_headers
 
     def _peer_relay_forward(self, method, machine, relay_path, target, body_bytes=None):

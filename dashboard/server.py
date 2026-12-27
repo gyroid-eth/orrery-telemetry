@@ -18908,6 +18908,8 @@ def _mtls_peer_relay(
             raw = b""
         else:
             raw = resp.read(_PEER_RELAY_MAX_RESPONSE_BYTES + 1)
+            if relay_path == "/view/conversation/document-media" and resp.length:
+                raise http.client.IncompleteRead(raw)
             if len(raw) > _PEER_RELAY_MAX_RESPONSE_BYTES:
                 raise _PeerSnapshotError(502, "peer relay response too large")
         return status, content_type, raw, extra_headers, head_len
@@ -20379,9 +20381,13 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(400, b'{"ok":false,"error":"invalid_request"}', "application/json; charset=utf-8")
                 return
             req_headers[_INSTANCE_IDENTITY_HEADER] = "1"
+        media_tag = None
         if method in {"GET", "HEAD"} and relay_path == "/view/conversation/document-media":
+            # A media reference is pinned to one grant and file signature.
+            # The origin still revalidates that grant on every read.
+            media_tag = '"' + hashlib.sha256((peer_label + target).encode()).hexdigest() + '"'
             rng = _sanitize_peer_relay_header(self.headers.get("Range"))
-            if rng is not None:
+            if rng is not None and self.headers.get("If-Range", media_tag) == media_tag:
                 req_headers["Range"] = rng
 
         timeout = _PEER_RELAY_TIMEOUT
@@ -20448,6 +20454,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Security-Policy", _PEER_RELAY_RESPONSE_CSP)
+        if media_tag and status in (200, 206):
+            self.send_header("ETag", media_tag)
         for key, value in extra_headers:
             self.send_header(key, value)
         self.end_headers()

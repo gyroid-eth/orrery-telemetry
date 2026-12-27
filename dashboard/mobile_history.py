@@ -1065,12 +1065,21 @@ class HistoryClient:
                 return ''
             return self._document_labels.get(ref, '')
 
-    def document_stream(self, name, ref, method, range_header):
+    def document_stream(self, name, ref, method, range_header, *, peer=False):
         resolved = self._resolve_ref(name, ref, 'document-media')
         token, kind = resolved[0], resolved[1]
         if len(resolved) > 2 and not self.sticker_file(resolved[2]):
             raise LookupError('preview_expired')
         path = '/telemetry/conversation/markdown-media?' + urlencode({'media': token})
+        # The peer bridge buffers a complete answer. Native players normally
+        # ask for bytes=0- and continue from the end of each short 206.
+        if peer and method == 'GET' and kind == 'video' and range_header:
+            match = re.fullmatch(r'bytes=([0-9]{1,19})-([0-9]{0,19})', range_header)
+            if match:
+                start, end = match.groups()
+                last = int(start) + 1024 * 1024 - 1
+                if not end or int(end) > last:
+                    range_header = f'bytes={start}-{last}'
         return self._document_binary(path, kind, method, range_header)
 
     @contextmanager
