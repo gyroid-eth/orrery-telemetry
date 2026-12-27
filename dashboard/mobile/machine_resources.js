@@ -297,6 +297,9 @@ function resume(){
  }
 }
 entry.onclick=()=>{
+ // A new visit must not inherit an unconfirmed action, even on a quick reopen.
+ review?.panel.remove();
+ review=null;
  sheet.showModal();
  for(const host of hosts.values())render(host);
  resume();
@@ -307,6 +310,8 @@ sheet.addEventListener('click',event=>{
  if(event.target===sheet&&(event.clientY<box.top||event.clientX<box.left||event.clientX>box.right))sheet.close();
 });
 sheet.addEventListener('close',()=>{
+ // The previous close event can arrive after showModal() has run again.
+ if(sheet.open)return;
  review=null;
  for(const host of hosts.values()){
   invalidate(host);

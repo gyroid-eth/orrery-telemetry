@@ -138,9 +138,13 @@ def test_model_sheet_survives_roster_gap(phone,remote,stage):
             roster('unavailable')
             wait("document.querySelector('.model-stale')?.innerText.includes('Kite · Loaded · verified')")
             assert 'Kite · Loaded · verified' in js("document.querySelector('#model-result').textContent")
-            tap(client,js,'#model-close')
-            wait("!document.querySelector('#model-sheet').open")
-            tap(client,js,'#model-open')
+            # Reopen before the browser dispatches the previous dialog's close event.
+            js("""new Promise(resolve=>{
+                const sheet=document.querySelector('#model-sheet');
+                sheet.addEventListener('close',()=>resolve(true),{once:true});
+                document.querySelector('#model-close').click();
+                document.querySelector('#model-open').click();
+            })""")
             wait("document.querySelector('.model-stale')?.innerText.includes('Kite · Loaded · verified')")
         if stage=='submit':
             if status=='unavailable':
