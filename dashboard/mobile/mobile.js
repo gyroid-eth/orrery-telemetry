@@ -45,6 +45,7 @@ function computerState(){
  return states.every(s=>s==='clear')&&!hasUnsentLoss()&&!window.orreryLaunching?.()?'clear':'draft';
 }
 // Only the native app calls bind. The page never receives the other saved addresses.
+const computerRequested=window.OrreryComputers?.requested;
 window.OrreryComputers={state:computerState,bind(){
  const bar=$('.mobile-header-actions');
  if(!bar||$('#switch-computer'))return;
@@ -62,6 +63,7 @@ window.OrreryComputers={state:computerState,bind(){
  new MutationObserver(label).observe(html,{attributes:true,attributeFilter:['data-demo','data-demo-sync']});
  label();
 }};
+if(computerRequested)window.OrreryComputers.bind();
 function isSafeAutoReload(){
  if(document.hidden||document.querySelector('dialog[open],.workspace-card')||hasPendingWork())return false;
  if(document.querySelector('#settings')?.hidden===false||document.activeElement?.matches?.('input,textarea,[contenteditable]')||document.querySelector('#spawn-task')?.value?.trim())return false;
