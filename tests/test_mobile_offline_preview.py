@@ -452,7 +452,7 @@ def test_browser_document_box(html_reader):
     for part in ['Slide 1','River flow','Spring','svg#delta','Slide 2','canvas#gust','Wind map','Point ',
                  'Label the curve','Draw the wind','Shorten the heading','Move this point']:
         assert part in state['draft']
-    assert state['draft'].count('Box ')==2
+    assert state['draft'].count('Box left ')==2 and state['draft'].count('%, top ')==2
 
 
 @pytest.mark.parametrize('html_reader,case',[(1,c) for c in
@@ -553,7 +553,7 @@ def test_browser_document_demo_and_isolation(html_reader):
         cdp.send('Input.dispatchTouchEvent',dict(type='touch'+event,touchPoints=points))
     page.locator('.doc-comment-input').wait_for()
     title=page.locator('.doc-comment-pop-title').inner_text()
-    assert title.startswith('Box ') and 'Overview' not in title
+    assert title.startswith('Box left ') and '%, top ' in title and 'Overview' not in title
     assert not blocked
 
 
