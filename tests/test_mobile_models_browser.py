@@ -82,6 +82,32 @@ def test_phone_inventory(phone,mode):
     assert state['controls']==[('/view/model-control',{'token':'a'*64})]
 
 
+def reopen_immediately(js):
+    # Reopen before the browser dispatches the previous dialog's close event.
+    js("""new Promise(resolve=>{
+        const sheet=document.querySelector('#model-sheet');
+        sheet.addEventListener('close',()=>resolve(true),{once:true});
+        document.querySelector('#model-close').click();
+        document.querySelector('#model-open').click();
+    })""")
+
+
+def test_reopen_discards_unconfirmed_load(phone):
+    client,js,wait,state=prepare(phone)
+    state['snapshot']['model_inventory']=True
+    refresh(js)
+    wait("!document.querySelector('#model-open').hidden")
+    tap(client,js,'#model-open')
+    wait("!!document.querySelector('#model-list summary')")
+    tap(client,js,'#model-list summary')
+    tap(client,js,'#model-list details button')
+    wait("!!document.querySelector('.model-review')")
+    reopen_immediately(js)
+    assert js("document.querySelector('#model-sheet').open && !!document.querySelector('#model-list summary')")
+    assert js("!document.querySelector('.model-review')")
+    assert not state.get('controls')
+
+
 @pytest.mark.parametrize('remote',[False,True])
 @pytest.mark.parametrize('stage',['open','review','loading','submit','progress'])
 def test_model_sheet_survives_roster_gap(phone,remote,stage):
@@ -138,13 +164,7 @@ def test_model_sheet_survives_roster_gap(phone,remote,stage):
             roster('unavailable')
             wait("document.querySelector('.model-stale')?.innerText.includes('Kite · Loaded · verified')")
             assert 'Kite · Loaded · verified' in js("document.querySelector('#model-result').textContent")
-            # Reopen before the browser dispatches the previous dialog's close event.
-            js("""new Promise(resolve=>{
-                const sheet=document.querySelector('#model-sheet');
-                sheet.addEventListener('close',()=>resolve(true),{once:true});
-                document.querySelector('#model-close').click();
-                document.querySelector('#model-open').click();
-            })""")
+            reopen_immediately(js)
             wait("document.querySelector('.model-stale')?.innerText.includes('Kite · Loaded · verified')")
         if stage=='submit':
             if status=='unavailable':
