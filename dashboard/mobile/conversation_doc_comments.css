@@ -3,6 +3,7 @@
 .doc-comment-badge span{position:absolute;right:0;top:0;padding:1px 4px;border-radius:9px;background:var(--amber);color:var(--bg);font:600 11px/1.2 var(--mono)}
 .mobile .doc-comment-trigger{position:fixed;z-index:10;background:var(--panel);color:var(--amber);box-shadow:0 2px 8px var(--hair)}
 .mobile .doc-comment-trigger[hidden],.doc-comment-popover[hidden]{display:none}
+.conversation-preview:has(.doc-comment-popover:not([hidden])) .conversation-preview-body>iframe[title="HTML preview"]{margin-bottom:50vh}
 .doc-region-layer{position:absolute;inset:0;pointer-events:none;z-index:4}
 .doc-region-layer.is-active{pointer-events:auto;touch-action:none;cursor:crosshair}
 .doc-comment-marks{position:absolute;inset:0;pointer-events:none;z-index:6}

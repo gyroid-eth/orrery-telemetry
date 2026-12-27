@@ -371,6 +371,9 @@ def test_browser_document_touch_text(html_reader,gesture):
     touch('Start')
     if gesture=='hold':
         page.wait_for_timeout(800)
+        # Desktop CDP does not supply Android's native selection handles.
+        paragraph.evaluate("p=>getSelection().setBaseAndExtent(p.firstChild,0,p.firstChild,5)")
+        page.locator('.doc-comment-trigger').wait_for()
     if gesture=='scroll':
         for dy in (12,36,60,84):
             touch('Move',dy)
@@ -379,9 +382,49 @@ def test_browser_document_touch_text(html_reader,gesture):
         page.wait_for_timeout(250)
         assert paragraph.evaluate('()=>scrollY')>0
         assert not page.locator('.doc-comment-input').is_visible()
+    elif gesture=='hold':
+        pencil=page.get_by_role('button',name='Add comment on selection')
+        pencil.wait_for(timeout=1800)
+        assert not page.locator('.doc-comment-input').is_visible()
+        assert paragraph.evaluate("()=>getSelection().toString().trim()")=='Slide'
+        pencil.tap()
+        page.locator('.doc-comment-input').wait_for()
+        assert page.locator('.doc-comment-pop-title').inner_text()=='Slide'
     else:
         page.locator('.doc-comment-input').wait_for(timeout=1800)
         assert page.locator('.doc-comment-pop-title').inner_text()=='Slide details'
+
+
+@pytest.mark.parametrize('html_reader',[1],indirect=True)
+def test_browser_document_adjust_selection(html_reader):
+    page,state=html_reader
+    page.set_viewport_size(dict(width=374,height=665))
+    state['file_preview']['text']="""<style>body{font:20px/1.6 sans-serif;margin:24px}</style>
+        <section><h1>River map</h1><p style="margin-top:60vh">Follow the river past the <b>old bridge</b>. Turn left at the gate.</p></section>"""
+    page.locator('.conversation-chip').first.tap()
+    doc=page.frame_locator('.conversation-preview-body iframe').frame_locator('iframe').frame_locator('iframe')
+    page.get_by_role('button',name='Add notes').tap()
+    p=doc.locator('p[data-reader-ink]')
+    box=p.bounding_box()
+    cdp=page.context.new_cdp_session(page)
+    cdp.send('Input.dispatchTouchEvent',dict(type='touchStart',touchPoints=[dict(x=box['x']+122,y=box['y']+16)]))
+    p.evaluate('e=>getSelection().setBaseAndExtent(e.firstChild,11,e.firstChild,16)')
+    pencil=page.get_by_role('button',name='Add comment on selection')
+    pencil.wait_for()
+    cdp.send('Input.dispatchTouchEvent',dict(type='touchEnd',touchPoints=[]))
+    p.evaluate('e=>getSelection().extend(e.lastChild,6)')
+    assert not page.locator('.doc-comment-input').is_visible()
+    pencil.tap()
+    title=page.locator('.doc-comment-pop-title')
+    title.wait_for()
+    assert title.inner_text()=='river past the old bridge. Turn'
+    rect=p.evaluate('()=>getSelection().getRangeAt(0).getBoundingClientRect().bottom')
+    frame=page.locator('.conversation-preview-body iframe').bounding_box()
+    assert frame['y']+rect<page.locator('.doc-comment-popover').bounding_box()['y']
+    page.locator('.doc-comment-input').fill('Review the turn')
+    page.locator('.doc-comment-act.is-primary').tap()
+    page.locator('.doc-comment-badge').tap()
+    assert 'river past the old bridge. Turn' in page.locator('.doc-comment-sheet').inner_text()
 
 
 @pytest.mark.parametrize('html_reader',[1],indirect=True)
