@@ -690,7 +690,9 @@ class ScreenParser:
         # native dim placeholder at the initial caret proves these are stars.
         if (column == 2 and 0 < cursor < len(plain) - 1
                 and CODEX_STAR_PROMPT.fullmatch(plain[cursor]) and CODEX_DIM_HINT.search(lines[cursor])
-                and not plain[cursor-1].strip(CODEX_STARS) and not plain[cursor+1].strip(CODEX_STARS)):
+                and not plain[cursor-1].strip(CODEX_STARS) and not plain[cursor+1].strip(CODEX_STARS)
+                and (status := next((row.strip() for row in plain[cursor+2:] if row.strip()), ''))
+                and (CODEX_EFFORT_FOOTER.fullmatch(status) or status.startswith(('← for agents', '? for shortcuts')))):
             plain[cursor] = plain[cursor][0] + ' Ask Codex to do anything'
             plain[cursor+1] = ''
         colorless = lines == plain

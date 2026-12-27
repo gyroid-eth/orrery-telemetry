@@ -93,13 +93,16 @@ def _controls(row):
     return " ".join(row.casefold().split()).replace(" • ", " · ")
 
 
+_MENU_ROW = re.compile(r"([❯›>→]\s+)?([1-9]\d?)[.)]\s+\S.*")
+
+
 def _menu_start(rows):
     """A contiguous 1..N menu ending immediately before the controls."""
     selected = 0
     index = len(rows) - 1
     numbers = []
     while index > 0:
-        match = re.fullmatch(r"([❯›>→]\s+)?([1-9]\d?)[.)]\s+\S.*", rows[index - 1])
+        match = _MENU_ROW.fullmatch(rows[index - 1])
         if not match:
             break
         index -= 1
@@ -358,10 +361,11 @@ def observe(text, program, activity):
         # rows, cursor and controls intact for the usual menu checks.
         choice_rows = []
         for line in visible:
-            if (line.startswith("     ") and choice_rows
-                    and re.match(r"^(?:› )?[1-9]\d?\. ", choice_rows[-1])):
+            row = line.strip()
+            if (line.startswith("     ") and choice_rows and _MENU_ROW.fullmatch(choice_rows[-1])
+                    and not _MENU_ROW.fullmatch(row)):
                 continue
-            choice_rows.append(line.strip())
+            choice_rows.append(row)
     if (choice and activity not in {"work", "question"} and (screen := _unfamiliar_choice(choice_rows))
             and len(choice_rows) - 1 not in pane_fenced_rows(choice_rows)):
         return screen

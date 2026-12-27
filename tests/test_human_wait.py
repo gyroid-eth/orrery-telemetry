@@ -95,7 +95,8 @@ def test_codex_wrapped_numbered_choice_is_visible(monkeypatch):
                           reminders
 
   enter select · esc back"""
-    for menu in (text, text.replace("Approaching rate limits", "Another choice")
+    for menu in ("› 1. first\n     2. second\n  enter select · esc back",
+                 text, text.replace("Approaching rate limits", "Another choice")
                            .replace("› 1.", "  1.").replace("  2.", "› 2.")):
         assert _capture(monkeypatch, "codex", menu) == ("ask", human_wait.Screen("choice", ()))
     for bad in (text.replace("  2.", "  4."), text.replace("›", " "),

@@ -29,8 +29,8 @@ def test_codex_astra_startup_stars_are_not_a_draft():
     hint = "\x1b[2m\x1b[38;2;218;218;218mAsk Codex to do anything\x1b[0m"
     dot = "\x1b[38;2;103;103;103m⠁"
 
-    def frame(prompt, below=dot, column=2):
-        lines = ["  ⢀   ⠐", prompt, below, "  GPT-6-Astra default · ~/work", "  ← for agents · ? for shortcuts"]
+    def frame(prompt, below=dot, column=2, status="  GPT-6-Astra default · ~/work"):
+        lines = ["  ⢀   ⠐", prompt, below, status, "  ← for agents · ? for shortcuts"]
         return submission["frame"](f"/tmp/test.sock\t100\t%1\t200\t1\t0\t{column}\t1\tcodex", lines, "%1")
 
     for prompt in (f"›{dot}{hint}  {dot}", f"› {hint}", f"» {hint} ⡀"):
@@ -38,6 +38,8 @@ def test_codex_astra_startup_stars_are_not_a_draft():
     prompt = f"› {hint} ⠁"
     assert not frame(prompt, column=3).empty
     assert not frame(prompt, below="  user draft").empty
+    assert not frame(prompt, status="  user draft").empty
+    assert frame(prompt, status="").empty
     assert not frame(prompt.replace("\x1b[2m", "")).empty
     assert not frame(prompt + " draft").empty
     assert not frame("› ⠁").empty
