@@ -143,7 +143,8 @@ def make_security_pdf() -> bytes:
 
 def canvas_nonwhite_ratio(png_bytes: bytes) -> float:
     img = Image.open(io.BytesIO(png_bytes)).convert('RGB')
-    pixels = list(img.get_flattened_data())
+    data = img.tobytes()
+    pixels = list(zip(data[::3], data[1::3], data[2::3]))
     if not pixels:
         return 0.0
     nonwhite = sum(1 for r, g, b in pixels if r < 245 or g < 245 or b < 245)

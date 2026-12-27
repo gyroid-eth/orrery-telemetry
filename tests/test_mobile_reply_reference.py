@@ -28,7 +28,11 @@ def publish(phone, *events):
 CARD = 'document.querySelector("[data-id=reply] .conversation-reply-reference")'
 
 
-def test_recorded_reply_separates_literal_quote_and_preserves_body(phone):
+@pytest.mark.parametrize('phone,clock', [
+    (dict(timezone='UTC'), '00:35'),
+    (dict(timezone='Asia/Tokyo'), '09:35'),
+], indirect=['phone'])
+def test_recorded_reply_separates_literal_quote_and_preserves_body(phone, clock):
     _, js, _, _ = phone
     quote = 'Check <img src=/fixture-pixel onerror=alert(1)>\n\nThen review the trace.'
     body = '  Reply to https://example.test/report\nwith the new result.  '
@@ -48,8 +52,8 @@ def test_recorded_reply_separates_literal_quote_and_preserves_body(phone):
     assert observed['portrait'] == 'SampleAgent' or observed['fallback'] == 'S'
     observed.pop('portrait')
     observed.pop('fallback')
-    assert observed == dict(quote=quote.split('\n')[0], title='quoted message from SampleAgent at 09:35 JST\n'+quote,
-                            label='Jump to quoted message from SampleAgent at 09:35 JST',
+    assert observed == dict(quote=quote.split('\n')[0], title=f'quoted message from SampleAgent at {clock}\n'+quote,
+                            label=f'Jump to quoted message from SampleAgent at {clock}',
                             arrow='↗', body=body, link='https://example.test/report', literal=True, ordered=True,
                             whiteSpace='nowrap', overflow='ellipsis', hasTime=False,
                             noClock='Jump to quoted message from SampleAgent')

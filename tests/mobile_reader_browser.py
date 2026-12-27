@@ -474,6 +474,8 @@ def cdp_reader(cdp, origin, size, state):
         for method in ['Page.enable', 'Runtime.enable', 'Network.enable']:
             client.call(method)
         client.call('Network.setCacheDisabled', cacheDisabled=True)
+        if state.get('timezone'):
+            client.call('Emulation.setTimezoneOverride', timezoneId=state['timezone'])
         if state.get('block_quota'):
             client.call('Network.setBlockedURLs', urls=['*/view/quotas*'])
         client.call('Emulation.setFocusEmulationEnabled', enabled=True)

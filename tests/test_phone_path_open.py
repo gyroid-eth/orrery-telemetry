@@ -1,10 +1,13 @@
 
+import os
+from pathlib import Path
+
 import pytest
 
 from mobile_reader_browser import phone
 from test_mobile_pdf_viewer_browser import ANDROID_UA, make_text_pdf
 from test_mobile_preview import image, png
-from test_phone_read_aloud import tap
+from test_phone_read_aloud import silent_webm, tap
 
 
 def test_body_media_requires_recorded_card():
@@ -68,7 +71,14 @@ def test_body_path(phone, remote, ext):
     media = ext in ('pdf', 'webm')
     preview = dict(ok=True, label=label, document_path=path, media_ref='e'*32,
                    kind='pdf' if ext=='pdf' else 'video', mime='application/pdf' if ext=='pdf' else 'video/webm')
-    state.update(reader_peer='sample', pdf_bytes=make_text_pdf(1), path_files=[shown], path_targets={shown:path},
+    if ext == 'pdf':
+        state['pdf_bytes'] = make_text_pdf(1)
+    elif ext == 'webm':
+        state['silent_video'] = silent_webm(js)
+        if bridge := os.getenv('VISUAL_BRIDGE'):
+            script = Path(bridge) / 'conversation_video_region.js'
+            state['visual_assets'] = {'/view/visual/'+script.name: script.read_bytes()}
+    state.update(reader_peer='sample', path_files=[shown], path_targets={shown:path},
                  previews={'a'*32: dict(preview, document_path='/other/'+label, media_ref='f'*32),
                            'b'*32: preview},
                  events=[dict(id='body', kind='text', role='assistant', ts='', text=f'Read `{shown}` or `docs/{label}`',
@@ -87,9 +97,15 @@ def test_body_path(phone, remote, ext):
     assert js("Array.from(document.querySelectorAll('a[data-local-path]'),a=>a.dataset.localPath)") == [path]
     assert js("document.querySelector('a[data-local-path]').textContent") == shown
     tap(client, js, 'a[data-local-path]')
-    wait("document.querySelector('.conversation-preview-status')?.textContent==='' || "
-         "document.querySelector('.conversation-preview-status')?.textContent.includes('cannot')")
-    assert js("document.querySelector('.conversation-preview-status').textContent") == ''
+    if ext == 'webm':
+        wait("document.querySelector('.conversation-preview video')?.videoWidth===32")
+        assert any(p.startswith(prefix+'/view/conversation/document-media?') and 'e'*32 in p for p in state['get_calls'])
+        if state.get('visual_assets'):
+            wait("!!document.querySelector('.conversation-preview-add-video-note')")
+    if ext != 'webm' or state.get('visual_assets'):
+        wait("document.querySelector('.conversation-preview-status')?.textContent==='' || "
+             "document.querySelector('.conversation-preview-status')?.textContent.includes('cannot')")
+        assert js("document.querySelector('.conversation-preview-status').textContent") == ''
     selector = {'pdf': '.pdf-text-span', 'webm': 'video', 'md': '.conversation-preview-markdown h1',
                 'png': '.conversation-preview-image'}[ext]
     wait(f"!!document.querySelector('.conversation-preview {selector}')")

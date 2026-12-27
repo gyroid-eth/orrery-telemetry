@@ -12,6 +12,7 @@ case "$1" in
 esac
 export PYTHONPATH=. ORRERY_TEST_TELEMETRY_ROOT="$telemetry" ORRERY_COCKPIT_CONTRACT_ROOT="$cockpit"
 export ORRERY_TELEMETRY_DIR="$telemetry" ORRERY_TELEMETRY_ROOT="$telemetry"
+export ORRERY_TELEMETRY_NETWORK_CORE="$telemetry/dashboard/network_core.js"
 export ORRERY_GRAPH_EFFECTS_BRIDGE_ROOT="$cockpit/bridge" ORRERY_DEMO_BRIDGE_ROOT="$cockpit/bridge"
 export VISUAL_BRIDGE="$cockpit/bridge" READ_PLAYER="$cockpit/bridge/conversation_pdf_speech.js"
 export ORRERY_TEST_WEBKIT=1 AGENTSTACK_THEME_BROWSER=1 ORRERY_TEST_CDP_TIMEOUT=60

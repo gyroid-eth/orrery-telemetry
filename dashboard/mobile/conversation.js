@@ -671,7 +671,7 @@ function referenceCard(ref){
  const quote=make('span','conversation-reply-reference-quote',ref.quote.trimStart().split('\n',1)[0].trimEnd());
  quote.id='reader-reply-quote-'+(++referenceSerial);card.setAttribute('aria-describedby',quote.id);
  const arrow=make('span','conversation-reply-reference-icon','↗');arrow.setAttribute('aria-hidden','true');
- ref.label='quoted message from '+ref.agent+(at?' at '+at+' JST':'');
+ ref.label='quoted message from '+ref.agent+(at?' at '+at:'');
  referenceCards.set(card,ref);card.append(avatar,agentLabel,quote,arrow);card.onclick=()=>jumpReference(card,ref);
  return card;
 }

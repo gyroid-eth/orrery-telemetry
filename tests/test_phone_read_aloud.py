@@ -204,12 +204,9 @@ def test_reading_lifetime(phone,action):
     assert js("!document.querySelector('.read-bar')")
 
 
-@pytest.mark.parametrize('phone',[dict(block_quota=True)],indirect=True)
-def test_video_requests_reach_both_routes(phone):
-    _,js,wait,state=phone
+def silent_webm(js):
     # Make a tiny silent clip in this browser's own codec, with no microphone.
-    state['reader_peer']='remote-test'
-    state['silent_video']=base64.b64decode(js("""(async()=>{
+    return base64.b64decode(js("""(async()=>{
         const c=document.createElement('canvas');c.width=c.height=32;
         const ctx=c.getContext('2d'),stream=c.captureStream(30);
         const recorder=new MediaRecorder(stream,{mimeType:'video/webm'});
@@ -221,6 +218,13 @@ def test_video_requests_reach_both_routes(phone):
         recorder.stop();stream.getTracks().forEach(t=>t.stop());
         return btoa(String.fromCharCode(...new Uint8Array(await (await data).arrayBuffer())))
     })()"""))
+
+
+@pytest.mark.parametrize('phone',[dict(block_quota=True)],indirect=True)
+def test_video_requests_reach_both_routes(phone):
+    _,js,wait,state=phone
+    state['reader_peer']='remote-test'
+    state['silent_video']=silent_webm(js)
     js("""window.blockedMedia=[];
         document.addEventListener('securitypolicyviolation',e=>blockedMedia.push(e.effectiveDirective));
         for(const prefix of ['', '/view/peer-relay/remote-test']){
