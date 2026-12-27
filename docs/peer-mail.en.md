@@ -484,4 +484,4 @@ These features need the other computer's Mail to allow the relay they use. Updat
 
 ### Known limitations
 
-A Reader on another computer cannot open PDFs or videos larger than 16 MiB.
+A Reader on another computer cannot open PDFs larger than 16 MiB. Videos up to 512 MiB play in small parts. For videos larger than 16 MiB, update ORRERY, Telemetry and Mail on both computers.

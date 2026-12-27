@@ -487,4 +487,4 @@ ORRERY Mail は既定で Peer Mail が **オフ** であり、MCP ツール一�
 
 ### 既知の制限
 
-別のコンピューターの Reader では、16 MiB を超える PDF・動画は開けません。
+別のコンピューターの Reader では、16 MiB を超える PDF は開けません。動画は 512 MiB まで、少しずつ受け取って再生します。16 MiB を超える動画には、両方のコンピューターで ORRERY・Telemetry・Mail の更新が必要です。
