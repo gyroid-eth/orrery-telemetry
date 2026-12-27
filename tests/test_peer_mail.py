@@ -2547,6 +2547,32 @@ def test_self_label_bcc_reply_and_bad_addresses(mtls_pair):
     assert len(other.call("fetch_inbox", dict(project_key=other.project_key, agent_name=remote))) == 1
 
 
+def test_peer_only_send_and_reply_refresh_sender_activity(
+    mtls_pair: tuple[_NodeHandle, _NodeHandle],
+) -> None:
+    a, b = mtls_pair
+    sender = a.register("ActivitySender")["name"]
+    recipient = b.register("ActivityRecipient")["name"]
+
+    def activity(node: _NodeHandle, name: str) -> str:
+        return node.call("whois", {
+            "project_key": node.project_key, "agent_name": name, "include_recent_commits": False,
+        })["last_active_ts"]
+
+    before_send = activity(a, sender)
+    a.call("send_message", {
+        "project_key": a.project_key, "sender_name": sender, "to": [f"{recipient}@peer-b"],
+        "subject": "activity", "body_md": "request",
+    })
+    inbox = b.call("fetch_inbox", {"project_key": b.project_key, "agent_name": recipient})
+    before_reply = activity(b, recipient)
+    b.call("reply_message", {
+        "project_key": b.project_key, "sender_name": recipient,
+        "message_id": inbox[0]["id"], "body_md": "reply",
+    })
+    assert (activity(a, sender) > before_send, activity(b, recipient) > before_reply) == (True, True)
+
+
 def test_cross_machine_send_assigns_unique_thread_id_and_preserves_explicit_and_local(
     mtls_pair: tuple[_NodeHandle, _NodeHandle],
 ) -> None:

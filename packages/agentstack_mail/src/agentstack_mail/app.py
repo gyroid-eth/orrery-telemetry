@@ -5407,6 +5407,8 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
             if thread_id_val is not None:
                 payload_entry.setdefault("thread_id", thread_id_val)
             delivered.append({"project": f"peer:{peer_label}", "payload": payload_entry})
+        if delivered:
+            await _touch_agent_activity(sender_val)
         return delivered, errors, first_exc
 
     def _merge_peer_delivery_results(
