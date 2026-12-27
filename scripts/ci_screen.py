@@ -61,6 +61,8 @@ class Screen:
         self.cases = {digest(i.nodeid): i.nodeid for i in items if i.nodeid not in OTHER_OS}
         if len(self.cases) != sum(i.nodeid not in OTHER_OS for i in items):
             raise pytest.UsageError("duplicate screen IDs")
+        self.webkit = {digest(i.nodeid) for i in items
+                       if "webkit" in i.fixturenames or "[webkit-" in i.nodeid}
         if self.expected is None:
             return
         kept, rest = [], []
@@ -89,9 +91,7 @@ def main(target, path, mode):
         if set(paths) != {name.split("::")[0] for name in screen.cases.values()}:
             raise SystemExit("a listed file collected no screen cases")
         path.write_text(json.dumps(sorted(screen.cases)))
-        webkit = {key for key, name in screen.cases.items()
-                  if "test_mobile_ios_reader.py::" in name or "[webkit-" in name}
-        jobs = [dict(target=target, part=i, webkit=bool(webkit.intersection(
+        jobs = [dict(target=target, part=i, webkit=bool(screen.webkit.intersection(
             partition(screen.cases, i, PARTS[target])))) for i in range(1, PARTS[target] + 1)]
         print(target, len(screen.cases), "cases")
         path.with_suffix(".jobs").write_text(json.dumps(jobs))

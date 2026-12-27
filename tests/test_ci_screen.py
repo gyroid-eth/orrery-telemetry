@@ -50,7 +50,13 @@ def test_real_collection_and_replay(tmp_path):
     run("collect", True)
     ids = json.loads(manifest.read_text())
     assert len(ids) == 6
-    assert len(json.loads(manifest.with_suffix(".jobs").read_text())) == 6
+    assert [job["webkit"] for job in json.loads(manifest.with_suffix(".jobs").read_text())] == [False] * 6
+    page.write_text(original.replace("import pytest\n", "import pytest\n@pytest.fixture\ndef webkit(): pass\n")
+                    .replace("test_tab_2()", "test_tab_2(webkit)"))
+    run("collect", True)
+    needs = [job["part"] for job in json.loads(manifest.with_suffix(".jobs").read_text()) if job["webkit"]]
+    assert needs == [ids.index(screen.digest("tests/mobile_reader_browser.py::test_tab_2")) + 1]
+    page.write_text(original)
     run("1", True)
     page.write_text(original.replace("pass", "pytest.skip('unfamiliar message')"))
     assert "unfamiliar message" in run("1", False)
