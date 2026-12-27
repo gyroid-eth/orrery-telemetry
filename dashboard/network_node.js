@@ -113,6 +113,7 @@ const _PROVIDER_ASPECT = {
   openai:    256/260,   // ~0.98 (ほぼ正方形)
   google:    1,         // 24x24 正方形（Gemini logo）
   dot:       1,         // 16x16 正方形（OpenAI dot）
+  chatgpt:   1,
   muse:      1,         // 16x16 正方形（Meta Muse）
   'opencode-go': 4/5,
   ...Object.fromEntries(Object.entries(window.OrreryLocalModelMakers).map(
@@ -132,6 +133,7 @@ function assetURL(name){
 function providerKeyFor(g){
   const raw=String((g&&g.provider)||'').toLowerCase();
   const prog=String((g&&g.program)||'').toLowerCase();
+  if(raw==='chatgpt'||prog==='orrery-chatgpt')return 'chatgpt';
   if(raw==='dot'||prog==='orrery-dot')return 'dot';
   if(raw==='muse'||prog==='orrery-muse')return 'muse';
   // Localは公開backend/localityだけから判定し、engine名やURLから推測しない。
@@ -181,7 +183,7 @@ function providerBadge(provider,x,y,size=14){
     x:(-w/2).toFixed(2), y:(-h/2).toFixed(2),
     width:w.toFixed(2), height:h.toFixed(2),
     preserveAspectRatio:'xMidYMid meet'});
-  const label=maker==='dot'?'OpenAI dot':maker==='muse'?'Meta Muse':null;
+  const label=({dot:'OpenAI dot',muse:'Meta Muse',chatgpt:'ChatGPT'})[maker];
   if(label){
     image.setAttribute('title',label);
     image.setAttribute('aria-label',label);

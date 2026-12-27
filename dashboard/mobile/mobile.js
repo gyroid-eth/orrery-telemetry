@@ -282,7 +282,7 @@ window.OrreryMobileGraph={
  resize(){if(network.svg.clientHeight&&network.svg.clientWidth){if(network.userView)network.applyView();else network.fit();}},
 };
 function mailOnly(agent){
- return agent?.terminal!==true&&(agent?.mail_only===true||agent?.program==='orrery-dot'||agent?.program==='orrery-muse');
+ return agent?.terminal!==true&&(agent?.mail_only===true||['orrery-dot','orrery-muse','orrery-chatgpt'].includes(agent?.program));
 }
 function showAgentActivity(name,filter){
  if($('#message-sheet').open)clearDetail();

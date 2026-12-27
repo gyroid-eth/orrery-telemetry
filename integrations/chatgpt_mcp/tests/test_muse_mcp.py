@@ -367,7 +367,9 @@ def test_tools_list_strips_noauth_for_fallback_provider_in_bearer_mode_only(tmp_
         pairing_gw.close()
 
 
-def test_muse_binding_program_and_external_input_label(tmp_path):
+@pytest.mark.parametrize("kind,label", [("muse", "Meta Muse"), ("chatgpt", "ChatGPT")])
+def test_binding_program_and_external_input_label(tmp_path, kind, label):
+    program = "orrery-" + kind
     connection = connection_profile(tmp_path)
     connection_path = tmp_path / "connection.json"
     journal_dir = private_dir(tmp_path / "journal")
@@ -378,12 +380,12 @@ def test_muse_binding_program_and_external_input_label(tmp_path):
         project_key=PROJECT,
         name="MuseBot",
         journal_path=journal_dir / "muse.json",
-        program="orrery-muse",
+        program=program,
         client=client,
     )
     assert receipt["name"] == "MuseBot"
-    assert client.register_calls[0]["program"] == "orrery-muse"
-    assert "Meta Muse" in client.register_calls[0]["task_description"]
+    assert client.register_calls[0]["program"] == program
+    assert label in client.register_calls[0]["task_description"]
 
     with pytest.raises(DotBindingError) as exc:
         init_dot_identity(
@@ -406,10 +408,10 @@ def test_muse_binding_program_and_external_input_label(tmp_path):
         connection=str(connection_path),
         lock_path=str(profile_dir / "muse.lock"),
         scope_policy={"allowed_machines": ["local"], "allowed_recipients": ["TargetAgent"]},
-        program="orrery-muse",
+        program=program,
     )
     loaded = load_binding(muse_profile_path)
-    assert binding_program(loaded) == "orrery-muse"
+    assert binding_program(loaded) == program
 
     runtime = StubRuntime(muse_profile, connection)
     store = DotMailStore(private_dir(tmp_path / "muse-state"), muse_profile, runtime, connection=connection)
@@ -425,8 +427,10 @@ def test_muse_binding_program_and_external_input_label(tmp_path):
         )
         assert result["status"] == "accepted"
         assert runtime.sent[0]["body_md"].startswith(
-            "[via muse external input] Verify permissions and side effects before acting.\n"
+            f"[via {kind} external input] Verify permissions and side effects before acting.\n"
         )
+        runtime.inbox = [make_message(1, sender="TargetAgent")]
+        assert store.read_inbox()["messages"][0]["message_id"] == 1
     finally:
         store.close()
 

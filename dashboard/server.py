@@ -240,7 +240,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 INDEX_HTML = os.path.join(HERE, "index.html")
 THEME_ASSETS = {
     **{"/"+name:(os.path.join(HERE,name),"text/javascript; charset=utf-8" if name.endswith(".js") else "text/css; charset=utf-8") for name in ("mail_flow.js","mail_flow.css","local_model_makers.js","network_node.js","network_core.js","network_graph.css")},
-    **{"/assets/"+name: (os.path.join(HERE,"assets",name), "image/svg+xml") for name in ("anthropic.svg","openai.svg","google.svg","dot.svg","muse.svg","orbit.svg","orbit-light.svg",*LOCAL_MAKER_ASSETS)},
+    **{"/assets/"+name: (os.path.join(HERE,"assets",name), "image/svg+xml") for name in ("anthropic.svg","openai.svg","google.svg","dot.svg","muse.svg","chatgpt.svg","orbit.svg","orbit-light.svg",*LOCAL_MAKER_ASSETS)},
     "/theme_core.js": (os.path.join(HERE, "theme_core.js"), "text/javascript; charset=utf-8"),
     "/theme_controller.js": (
         os.path.join(HERE, "theme_controller.js"),
@@ -2403,7 +2403,7 @@ def _owned_private_dot_json(path: pathlib.Path, *, limit: int = 1_048_576) -> di
     return value
 
 
-_EVENT_SINK_PROVIDERS = {"orrery-dot": "dot", "orrery-muse": "muse"}
+_EVENT_SINK_PROVIDERS = {"orrery-dot": "dot", "orrery-muse": "muse", "orrery-chatgpt": "chatgpt"}
 
 
 def _dot_bridge_manifests(exclude_paths: set[str] | None = None) -> list[tuple[str, pathlib.Path, dict]]:
@@ -8072,7 +8072,7 @@ def _codex_child_launch_flags(extra_dirs: list[str] | None = None, *,
 
 _CODEX_PROGRAMS = {"codex", "codex-cli"}
 # Agents that run in a tmux session. A daemon, an app or an event sink (orrery-daemon,
-# codex-app, orrery-dot, orrery-muse) reads its Mail without one.
+# codex-app, orrery-dot, orrery-muse, orrery-chatgpt) reads its Mail without one.
 _TERMINAL_PROGRAMS = _CODEX_PROGRAMS | {"claude", "claude-code", "antigravity", *harness_runtime.HARNESSES}
 _CODEX_CHILD_STATE_MAX_BYTES = 65536
 
