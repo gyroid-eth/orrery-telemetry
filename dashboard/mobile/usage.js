@@ -19,7 +19,7 @@
   const date = new Intl.DateTimeFormat([], {month: 'short', day: 'numeric'});
   const usd = new Intl.NumberFormat('en-US', {style: 'currency', currency: 'USD'});
   const pollInterval = 60_000;
-  let snapshot, receivedAt, request, nextRead = 0;
+  let snapshot, receivedAt, request, retryTimer, nextRead = 0;
 
   function element(tag, className, text) {
     const node = document.createElement(tag);
@@ -225,7 +225,7 @@
     const header = element('div', 'usage-provider-head');
     const heading = element('h3');
     heading.append(logo(asset), name);
-    header.append(heading, element('span', '', observationLabel(mainReading.state, mainReading.observed_at, now)));
+    header.append(heading, element('span', '', entry.updating ? 'Updating' : observationLabel(mainReading.state, mainReading.observed_at, now)));
     section.append(header);
     if (entry.balance_usd !== undefined) {
       const balance = element('p', 'usage-balance');
@@ -269,7 +269,7 @@
       const main = binding || {...entry, state: state(entry, now)};
       const percent = binding?.remaining_percent ?? null;
       left.set(entry.provider, percent);
-      const value = main.state === 'unavailable' ? 'Unavailable'
+      const value = entry.updating ? 'Updating' : main.state === 'unavailable' ? 'Unavailable'
         : percent !== null ? Math.round(percent) + '%' : usd.format(entry.balance_usd);
       const item = element('span', 'usage-compact');
       const label = name + ' ' + value + (percent === null ? '' : ' remaining');
@@ -300,8 +300,9 @@
     strip.setAttribute('aria-label', 'Provider usage. ' + labels.join('. '));
   }
 
-  async function refresh() {
+  async function refresh(retry = true) {
     if (document.hidden || request) return;
+    clearTimeout(retryTimer);
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 35_000);
     request = controller;
@@ -318,6 +319,9 @@
       snapshot = {...data, providers: data.providers.filter(entry =>
         entry && Object.hasOwn(providers, entry.provider) && Array.isArray(entry.windows))};
       receivedAt = {wall: Date.now(), mono: performance.now()};
+      if (retry && snapshot.providers.some(entry => entry.updating)) {
+        retryTimer = setTimeout(() => refresh(false), 2000);
+      }
     } catch (_) {
       if (request !== controller) return;
       snapshot = null;
@@ -331,6 +335,7 @@
   }
 
   function pause() {
+    clearTimeout(retryTimer);
     request?.abort();
     request = null;
   }

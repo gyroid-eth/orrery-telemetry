@@ -150,6 +150,29 @@ def test_named_codex_uses_the_ordinary_limit_and_lists_the_extra_separately():
     assert "additional limit · Codex" not in details
 
 
+def test_updating_only_replaces_one_row_and_retries_once():
+    pending = dict(provider='codex:仕事', status='unavailable', reason='refresh_in_progress', buckets=[])
+    rows = [_provider('ok'), pending]
+    pill = _render(rows)['html']
+    assert 'Updating' in pill and '%' in pill
+    assert 'Updating' in _render_popover(rows)['html']
+    html = INDEX.read_text()
+    script = html[html.index('let usageSeen='):html.index('\nusageTick();')]
+    script += """
+      const timers=[], document={hidden:false};
+      let count=0;
+      global.setTimeout=(fn,ms)=>timers.push({fn,ms});
+      usageDraw=renderUsageSettings=()=>{};
+      global.fetch=async()=>{count++;return {ok:true,json:async()=>({providers:[PENDING]})}};
+      (async()=>{
+        await Promise.all([usageTick(),usageTick()]);
+        await timers[0].fn();
+        console.log(JSON.stringify([count,timers.map(t=>t.ms)]));
+      })();
+    """.replace('PENDING', json.dumps(pending))
+    assert json.loads(subprocess.check_output(['node', '-e', script])) == [2, [2000]]
+
+
 def test_a_complete_reading_carries_no_partial_marks():
     rendered = _render([_provider("ok")])
 

@@ -175,7 +175,7 @@ AGENTSTACK_CODEX_HOMES='{"work":"/demo/work","personal":"/demo/personal"}' scrip
 ```
 
 - The current home (`CODEX_HOME`, or `~/.codex` without it) is always included, even when it is not listed. Its name is `default`. If the setting lists the same folder, it appears once, under that name.
-- A folder must already exist, given as an absolute path or a path starting with `~`. When the configuration loads, two entries cannot point to the same folder, including through a link. If a link changes, the next read follows its new target.
+- A folder must already exist, given as an absolute path or a path starting with `~`. When the configuration loads, two entries cannot point to the same folder, including through a link. The Dashboard service matches names to folders at startup. If you change a link target, restart the Dashboard service before checking usage. Reloading the browser alone does not update the mapping.
 - A name cannot be empty, start or end with a space, or contain `/`, `\`, `:` or unprintable characters. Only the current home can be named `default`.
 - If the JSON, a name or a folder cannot be used, none of the added homes are read and only the current home is returned. The response then has `codex_homes_error: "invalid_config"`. It does not repeat what was written.
 
