@@ -31,6 +31,9 @@ def test_demo_fetches_peer_snapshot_and_mail_and_masks_its_output(phone):
     if not os.environ.get('ORRERY_DEMO_BRIDGE_ROOT') or not os.environ.get('ORRERY_GRAPH_EFFECTS_BRIDGE_ROOT'):
         pytest.skip('paired desktop demo and graph-effect scripts required')
     _client,js,wait,state=phone
+    # The phone fixture opens the full-screen Reader, which pauses the graph.
+    js("OrreryMobileTerminal.close()")
+    wait("!document.querySelector('#terminal-sheet').open&&!document.querySelector('#graph-panel').hidden")
     now=int(time.time())
     state['demo']=ON
     state['peer_snapshot']=dict(configured=True,version=1,machines=[LOCAL,REMOTE],
