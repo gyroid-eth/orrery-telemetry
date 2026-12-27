@@ -155,7 +155,6 @@ def _run_browser_contract(chrome: str | None = None) -> dict[str, object]:
                 executable,
                 "--headless=new",
                 "--no-sandbox",
-                "--single-process",
                 "--disable-gpu",
                 f"--remote-debugging-port={cdp_port}",
                 "--window-size=1600,1000",

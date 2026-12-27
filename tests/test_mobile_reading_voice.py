@@ -134,8 +134,9 @@ def test_voice_offline_and_resume(action):
         assert js("document.querySelectorAll('.read-bar > button').length===3 && !!document.querySelector('.read-bar[data-reading] [title=\"Stop reading\"]')")
         depth=js('history.state.orreryLayer')
         tap(client, js, '.reading-more')
+        # The popover can be visible before its toggle event adds a Back entry.
+        wait(f"history.state.orreryLayer==={depth+1}")
         if action=='stop':
-            wait(f"history.state.orreryLayer==={depth+1}")
             tap(client,js,'.reading-actions [title="Stop reading"]')
             wait("!document.querySelector('.read-bar')")
             wait(f"history.state.orreryLayer==={depth}")
@@ -149,9 +150,12 @@ def test_voice_offline_and_resume(action):
             assert js("!!document.querySelector('.reading-actions:popover-open')")
         js("history.back()")
         wait("!document.querySelector('.reading-actions:popover-open')")
+        wait(f"history.state.orreryLayer==={depth}")
+        assert js("!!document.querySelector('.conversation-preview .read-bar[data-reading] .reading-voice')")
         tap(client, js, '.read-bar .reading-voice')
         wait("document.querySelector('.reading-faces button')?.offsetWidth>0")
         if action in ('escape','back'):
+            wait(f"history.state.orreryLayer==={depth+1}")
             if action == 'escape':
                 js("document.querySelector('.reading-faces button').focus()")
                 for kind in ('keyDown','keyUp'):
@@ -159,6 +163,7 @@ def test_voice_offline_and_resume(action):
             else:
                 js("history.back()")
             wait("!document.querySelector('.reading-menu:popover-open')")
+            wait(f"history.state.orreryLayer==={depth}")
             assert js("!!document.querySelector('.conversation-preview .read-bar[data-reading]')")
             return
         tap(client, js, '.reading-faces button')

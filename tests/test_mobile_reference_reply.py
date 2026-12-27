@@ -125,7 +125,12 @@ def test_overlong_document_citation_leaves_preview_open_with_reason(phone):
     document_fixture(phone,path='/workspace/'+'folder/'*80+'rollout.md',heading='long heading '*280)
     draft(js,DOCUMENT_REPLY)
     open_document(js,wait)
+    # The comment gutter rewraps the long heading when its stylesheet arrives.
+    wait("Boolean(document.querySelector('link[data-doc-comments-css]')?.sheet)")
     js("document.querySelector('.conversation-preview-markdown p').scrollIntoView({block:'center'})")
+    assert js("""(()=>{const p=document.querySelector('.conversation-preview-markdown p');
+      const rect=p.getBoundingClientRect(),view=p.closest('.conversation-preview-body').getBoundingClientRect();
+      return rect.top>=view.top&&rect.bottom<=view.bottom;})()""")
     select_document(js)
     wait("Boolean(document.querySelector('.document-quote-button:not([hidden])'))")
     js("document.querySelector('.document-quote-button').click()")
