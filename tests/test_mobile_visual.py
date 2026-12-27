@@ -1,6 +1,7 @@
 """Exercise the actual shared reader scripts in the phone shell."""
 import json
 import os
+import time
 from pathlib import Path
 
 import pytest
@@ -33,14 +34,28 @@ def open_file(tab, name, prior=False, legacy=False, **preview):
     js("window.beginPreview=performance.now();q('.conversation-chip.previewable').click()")
 
 
-def draw(tab, selector):
+def tap(tab, selector):
+    client, js, _, _ = tab
+    js("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))")
+    x,y = js("(()=>{const r=q('"+selector+"').getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]})()")
+    assert js(f"q('{selector}').contains(document.elementFromPoint({x},{y}))"), selector
+    client.call('Input.dispatchTouchEvent',type='touchStart',touchPoints=[dict(x=x,y=y,id=1)])
+    time.sleep(.08)
+    client.call('Input.dispatchTouchEvent',type='touchEnd',touchPoints=[])
+
+
+def draw(tab, selector, start=.4, pending=False):
     client, js, wait, _ = tab
+    js("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))")
     x,y,w,h = js("(()=>{const r=q('"+selector+"').getBoundingClientRect();return [r.x,r.y,r.width,r.height]})()")
-    for event,f in [('touchStart',.4),('touchMove',.6),('touchEnd',None)]:
+    for event,f in [('touchStart',start),*(('touchMove',start+i*.025) for i in range(1,9)),('touchEnd',None)]:
         client.call('Input.dispatchTouchEvent',type=event,touchPoints=[dict(x=x+w*f,y=y+h*f)] if f else [])
+        time.sleep(.03)
     wait("document.activeElement?.classList.contains('doc-comment-input')")
-    client.call('Input.insertText',text='Check detail')
-    js("q('.doc-comment-popover [title=Save]').click()")
+    tap(tab,'.doc-comment-input')
+    client.call('Input.insertText',text='Later detail' if pending else 'Check detail')
+    tap(tab,'.conversation-preview-resume-video' if pending else '.doc-comment-popover [title=Save]')
+    wait("q('.doc-comment-popover').hidden")
 
 
 @pytest.mark.parametrize('legacy',[False,True])
@@ -54,8 +69,9 @@ def test_video_frame(phone,legacy):
       const recorder=new MediaRecorder(stream,{mimeType:'video/webm'});
       const data=new Promise(resolve=>recorder.ondataavailable=e=>resolve(e.data));
       recorder.start();
-      for(let i=0;i<40;i++){
-        ctx.fillStyle=i<20?'red':'green';ctx.fillRect(0,0,320,180);
+      const start=performance.now();
+      while(performance.now()-start<2000){
+        ctx.fillStyle=performance.now()-start<700?'red':'green';ctx.fillRect(0,0,320,180);
         await new Promise(r=>setTimeout(r,35));
       }
       recorder.stop();stream.getTracks().forEach(t=>t.stop());
@@ -65,12 +81,22 @@ def test_video_frame(phone,legacy):
     wait("q('video')?.readyState>=2&&!!q('.conversation-preview-add-video-note')")
     js("q('video').play()")
     wait("q('video').currentTime>.08")
-    js("q('.conversation-preview-add-video-note').click()")
+    tap(phone,'.conversation-preview-add-video-note')
     wait("!!q('.doc-region-layer.is-active')")
     draw(phone,'.doc-region-layer')
     wait("!!q('.conversation-video-pins button')")
     assert js("q('.conversation-video-pins button').textContent")==js("q('.doc-comment-tag').textContent")==('1' if legacy else '2')
-    js("q('.conversation-preview-add-video-note').click();q('.conversation-video-pins button').click()")
+    state['image_paths']=['/workspace/.orrery-input-images/'+c*32+'.png' for c in 'ab']
+    before=js("q('video').currentTime")
+    tap(phone,'.conversation-preview-resume-video')
+    wait("!q('video').paused&&q('video').currentTime>"+str(before+.08))
+    wait("q('video').currentTime>1.1")
+    tap(phone,'.conversation-preview-add-video-note')
+    wait("!!q('.doc-region-layer.is-active')")
+    draw(phone,'.doc-region-layer',start=.6,pending=True)
+    wait("document.querySelectorAll('.conversation-video-pins button').length===2")
+    wait("!q('video').paused")
+    tap(phone,'.conversation-video-pins button')
     wait("!!q('.doc-region-layer.is-active')&&!q('.doc-comment-popover').hidden")
     if legacy:
         js("q('.doc-comment-badge').click();q('.doc-comment-sheet-actions button').click()")
@@ -81,13 +107,20 @@ def test_video_frame(phone,legacy):
     js("q('#terminal-review').click()")
     wait("!!q('.terminal-confirm')")
     assert 'Video frame at ' in state['draft'] and 'Check detail' in state['draft']
+    assert 'Later detail' in state['draft']
     assert 'Frame: ' in state['draft'] and '/work/sample.webm' in state['draft']
     import io, re
     from PIL import Image
-    image, = [payload['image'] for op,payload in state['calls'] if op=='image' and payload.get('image')]
+    image, second = [payload['image'] for op,payload in state['calls'] if op=='image' and payload.get('image')]
     sent = Image.open(io.BytesIO(base64.b64decode(image)))
     assert sent.width==320 and sent.height>180
     red,green,*_ = sent.getpixel((5,5))
+    later=Image.open(io.BytesIO(base64.b64decode(second)))
+    r,g,*_=later.getpixel((5,5))
+    assert g>r and float(re.findall(r'Video frame at ([0-9.]+)',state['draft'])[1])>.7
+    boxes=re.findall(r'x0,y0,x1,y1=([0-9,]+) px',state['draft'])
+    for box,expected in zip(boxes,[(128,72,192,108),(192,108,256,144)],strict=True):
+        assert tuple(map(int,box.split(',')))==pytest.approx(expected,abs=2)
     assert red>green and float(re.search(r'Video frame at ([0-9.]+)',state['draft'])[1])<.7
     js("q('.terminal-confirm').click()")
     wait("!!q('.reader-receipt.accepted')")

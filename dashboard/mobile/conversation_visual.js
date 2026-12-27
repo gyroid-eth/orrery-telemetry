@@ -118,7 +118,7 @@
     });
     api.openForArea({box,rect,visual,...(video||mesh).describe(box)});
   }
-  return {toggle,select,dismiss(){api?.dismissLayer();return true;},isActive:()=>active,dispose(){++ticket;wrap.remove();},releaseVoice(){}};
+  return {toggle,select,canResume:()=>api?.canResume(),dismiss(){api?.dismissLayer();return true;},isActive:()=>active,dispose(){++ticket;wrap.remove();},releaseVoice(){}};
  }
  function mount({viewer,box,head,close,view,state,x,v,label,agent,current,recipient,region,pngBytes,editable,loadDocComments,previewButton,openDocCommentSession}){
   const path=v.document_path||x.path||v.label||label;
