@@ -111,13 +111,14 @@ def published_input_schema(tool: str, legacy_schema: dict) -> dict:
     else:
         schema.pop("required")
     if tool == "fetch_inbox":
-        schema["properties"]["since_id"] = {
-            "anyOf": [
-                {"type": "integer", "minimum": 0, "maximum": INBOX_CURSOR_MAX},
-                {"type": "null"},
-            ],
-            "default": None,
-        }
+        for cursor in ("since_id", "before_id"):
+            schema["properties"][cursor] = {
+                "anyOf": [
+                    {"type": "integer", "minimum": 0, "maximum": INBOX_CURSOR_MAX},
+                    {"type": "null"},
+                ],
+                "default": None,
+            }
     if tool in {"send_message", "reply_message"}:
         schema["properties"]["wake"] = {
             "anyOf": [{"type": "string"}, {"type": "null"}],
