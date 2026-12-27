@@ -1,0 +1,89 @@
+name: Manual Linux screen tests
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: manual-linux-screen
+  cancel-in-progress: false
+env:
+  COCKPIT_ROOT: ${{ github.workspace }}/cockpit
+
+jobs:
+  collect:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      cockpit: ${{ steps.plan.outputs.cockpit }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: telemetry
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: gyroid-eth/orrery
+          ref: master
+          path: cockpit
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.3.0'
+      - run: python -m pip install -r cockpit/bridge/requirements.txt -e telemetry/packages/agentstack_mail pytest pytest-asyncio pytest-timeout pyyaml playwright
+      - id: plan
+        working-directory: telemetry
+        run: |
+          echo "cockpit=$(git -C "$COCKPIT_ROOT" rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          bash scripts/manual_screen.sh cockpit collect
+          bash scripts/manual_screen.sh telemetry collect
+          cd "$RUNNER_TEMP/screen"
+          python -c 'import json; print("matrix="+json.dumps(json.load(open("cockpit.jobs"))+json.load(open("telemetry.jobs"))))' >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: screen
+          path: ${{ runner.temp }}/screen/*.json
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
+  replay:
+    needs: collect
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        include: ${{ fromJSON(needs.collect.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: telemetry
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: gyroid-eth/orrery
+          ref: ${{ needs.collect.outputs.cockpit }}
+          path: cockpit
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.target == 'cockpit' && '22' || '24.3.0' }}
+      - run: python -m pip install -r cockpit/bridge/requirements.txt -e telemetry/packages/agentstack_mail pytest pytest-asyncio pytest-timeout pyyaml playwright
+      - run: sudo apt-get update && sudo apt-get install -y tmux
+      - if: matrix.webkit
+        run: python -m playwright install --with-deps webkit
+      - uses: actions/download-artifact@v4
+        with:
+          name: screen
+          path: ${{ runner.temp }}/screen
+      - working-directory: telemetry
+        run: bash scripts/manual_screen.sh ${{ matrix.target }} ${{ matrix.part }}

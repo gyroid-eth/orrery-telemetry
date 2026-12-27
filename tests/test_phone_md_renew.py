@@ -93,6 +93,23 @@ def test_renew_at_reading_position(phone, peer):
     assert calls[0].startswith('/view/peer-relay/beta/' if peer else '/view/conversation/')
 
 
+def test_new_save_cancels_pending_highlights(phone):
+    _, js, wait, state = open_notes(phone)
+    js("""(()=>{
+      window.scheduler??={};
+      scheduler.yield=()=>new Promise(resolve=>{
+        window.resumeMark=resolve;delete scheduler.yield;delete performance.now;
+      });
+      let tick=performance.now();performance.now=()=>tick+=20;
+    })()""")
+    show(state, js, TEXT.replace('Paragraph 0 with original', 'Paragraph 0 with stale'))
+    wait("typeof window.resumeMark==='function'", 9)
+    show(state, js, TEXT.replace('Paragraph 1 with original', 'Paragraph 1 with fresh'))
+    wait("String(Array.from(CSS.highlights.get('document-changed')||[]))==='fresh'", 9)
+    js("resumeMark();new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)))")
+    assert js("Array.from(CSS.highlights.get('document-changed'),String)") == ['fresh']
+
+
 def test_large_replacement_skips_word_diff(phone):
     _, js, wait, state = open_notes(phone)
     show(state, js, 'Large replacement ' + 'word ' * 40000)

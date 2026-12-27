@@ -1,6 +1,10 @@
 /* Apply an explicit reader theme before the stylesheet loads. */
 (() => {
   'use strict';
+  // Android can request its switch button before deferred mobile.js runs.
+  if (location.pathname !== '/reader-pane') {
+    window.OrreryComputers = {bind() { this.requested = true; }};
+  }
   const key = 'orrery.mobile.theme.v1';
   const root = document.documentElement;
   if (location.pathname === '/reader-pane') root.dataset.readerPane = '';

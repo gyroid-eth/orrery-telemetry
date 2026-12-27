@@ -55,6 +55,25 @@ def test_android_switch_guard():
     """], check=True)
 
 
+@pytest.mark.parametrize('app', ['browser', 'old', 'current'])
+def test_computer_request_before_deferred_scripts(phone, app):
+    client, js, wait, _ = phone
+    client.call('Page.addScriptToEvaluateOnNewDocument', source="""
+        window.prompts=[];
+        window.prompt=what=>prompts.push(what);
+        if('%s'!=='browser')window.__orreryPush={};
+        document.addEventListener('readystatechange',()=>{
+          if(document.readyState!=='interactive')return;
+          window.beforeMobile=!window.OrreryComputers?.state;
+          if('%s'==='current')window.OrreryComputers?.bind();
+        });
+    """ % (app, app))
+    client.call('Page.reload')
+    wait("window.beforeMobile && !!window.OrreryComputers?.state")
+    assert js("document.querySelectorAll('#switch-computer').length") == int(app == 'current')
+    assert js("prompts.includes('orrery:maskComputers')") == (app == 'current')
+
+
 def test_only_bound_apps_offer_the_switch(phone):
     client, js, wait, _ = phone
     js("OrreryMobileTerminal.close()")

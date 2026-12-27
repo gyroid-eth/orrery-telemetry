@@ -209,6 +209,7 @@ def http():
                 assert response.status == expected_status
             return json.load(response)
 
+    request_json.port = listener.server_port
     try:
         yield request_json
     finally:
@@ -2380,6 +2381,72 @@ def test_stopped_bindings_survive_unrelated_mail_write_and_reflect_stop_resume(m
     after_resume = named_rows(http())
     assert after_resume[stopped_name]["running"] is True
     assert after_resume[stopped_name]["category"] == "agent"
+
+
+@pytest.mark.parametrize("instance", [False, True])
+def test_mobile_roster_matches_list_and_push_for_all_harnesses(mixed_roster, http, monkeypatch, instance):
+    from dashboard import mobile_projection, mobile_push, mobile_relay
+
+    programs = ("claude-code", "codex-cli", "antigravity", "dsh", "hermes")
+    db, _, _, sessions, names = mixed_roster(dict.fromkeys(programs, 3), running=5)
+    with sqlite3.connect(db) as con:
+        con.executemany("UPDATE agents SET program=? WHERE name=?", zip(programs, sessions))
+    if instance:
+        enable_instance_scope(db, monkeypatch)
+    owner = names["claude-code"][0]
+    monkeypatch.setattr(server, "_annotations", lambda: {owner: {"role": "Review", "task": "private"}})
+    full = http()
+    upstream = mobile_relay.Upstream(http.port)
+    compact = upstream("agents")
+    assert mobile_projection.project_agents(compact, retain_decode_at=True) == mobile_projection.project_agents(
+        full, retain_decode_at=True)
+    assert mobile_push.project_roster(compact) == mobile_push.project_roster(full)
+    assert named_rows(compact)[owner]["annot"] == {"role": "Review"}
+    assert all("task" not in row and "transcript_path" not in row for row in compact["agents"])
+    if instance:
+        assert all("project_key" not in row for row in compact["agents"])
+    assert http()["agents"] == full["agents"]
+    assert http("/api/agents?scope=mobile")["agents"] == full["agents"]
+    assert upstream("agents:live")["agents"] == http("/api/agents?scope=live")["agents"]
+
+
+def test_mobile_roster_over_legacy_size_limit_keeps_effort_and_push(roster_world, http, monkeypatch):
+    from dashboard import mobile_projection, mobile_push, mobile_relay
+
+    db, _, _, _ = roster_world(2, running=1)
+    with sqlite3.connect(db) as con:
+        con.execute("UPDATE agents SET task_description=? WHERE id=1", ("x" * mobile_relay.MAX_UPSTREAM_BYTES,))
+    full = http()
+    assert len(json.dumps(full)) > mobile_relay.MAX_UPSTREAM_BYTES
+    upstream = mobile_relay.Upstream(http.port)
+    name = "Worker0000"
+    stopped = named_rows(full)[name]
+    transcript = Path(stopped["transcript_path"])
+    original = server._agent_card_fields
+
+    def live_card(row, *args, **kwargs):
+        assert row["running"]
+        return original(row, *args, **kwargs)
+
+    monkeypatch.setattr(server, "_agent_card_fields", live_card)
+    _clear_roster_caches()
+    compact = upstream("agents")
+    assert mobile_push.project_roster(compact) == mobile_push.project_roster(full)
+
+    def fetch(key):
+        if key == "agents":
+            return upstream(key)
+        return {"nodes": [], "spawn": []} if key == "graph" else {"events": [], "edges": []}
+
+    snapshot = mobile_projection.SnapshotStore(fetch).snapshot(wait=True)
+    assert snapshot["sources"]["agents"]["status"] == "available"
+    assert set(named_rows(snapshot)) == set(named_rows(full))
+    with transcript.open("a") as fp:
+        fp.write(json.dumps(dict(type="assistant", sessionId=stopped["history_session_id"], effort="high",
+                                 message={"model": "claude-sonnet-5-5"})) + "\n")
+    assert mobile_projection.project_agent(named_rows(upstream("agents"))[name])["effort"] == "high"
+    transcript.unlink()
+    assert "effort" not in mobile_projection.project_agent(named_rows(upstream("agents"))[name])
 
 
 @pytest.mark.parametrize("instance", [False, True])
