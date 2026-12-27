@@ -567,6 +567,43 @@ def test_browser_document_box_target(html_reader,case):
         assert ('Point ' if case=='point' else 'canvas#Orchid') in state['draft']
 
 
+@pytest.mark.parametrize('html_reader',[1],indirect=True)
+@pytest.mark.parametrize('gesture',['range','tap'])
+def test_browser_document_demo_quote(html_reader,gesture):
+    from test_mobile_demo_sync import ON
+    page,state=html_reader
+    state['demo']=ON
+    page.evaluate('OrreryMobileDemo.refresh()')
+    page.wait_for_function("document.documentElement.dataset.demo==='on'")
+    state['file_preview']['text']='<section><h1>Survey</h1><p>Orchid   report <b>and Orchid</b> results here</p></section>'
+    page.locator('.conversation-chip').first.tap()
+    doc=page.frame_locator('.conversation-preview-body iframe').frame_locator('iframe').frame_locator('iframe')
+    page.get_by_role('button',name='Add notes').tap()
+    p=doc.locator('p[data-reader-ink]')
+    assert 'Orchid' not in p.inner_text()
+    box=p.bounding_box()
+    cdp=page.context.new_cdp_session(page)
+    cdp.send('Input.dispatchTouchEvent',dict(type='touchStart',touchPoints=[dict(x=box['x']+12,y=box['y']+8)]))
+    pencil=page.get_by_role('button',name='Add comment on selection')
+    if gesture=='range':
+        p.evaluate("p=>getSelection().setBaseAndExtent(p.firstChild,0,p.lastChild,8)")
+        pencil.wait_for()
+    cdp.send('Input.dispatchTouchEvent',dict(type='touchEnd',touchPoints=[]))
+    if gesture=='range':
+        pencil.tap()
+    title=page.locator('.doc-comment-pop-title')
+    title.wait_for()
+    assert 'Orchid' not in title.inner_text() and 'report' in title.inner_text()
+    page.locator('.doc-comment-input').fill('Check')
+    page.locator('.doc-comment-act.is-primary').tap()
+    page.locator('.conversation-preview-close').tap()
+    page.locator('#terminal-review').tap()
+    page.locator('.terminal-confirm').tap()
+    page.locator('.reader-receipt.accepted').wait_for()
+    quote='Orchid report and Orchid results' if gesture=='range' else 'Orchid report'
+    assert quote in state['draft'] and 'results here' not in state['draft']
+
+
 def test_browser_document_demo_and_isolation(html_reader):
     from test_mobile_demo_sync import ON
     page,state=html_reader
