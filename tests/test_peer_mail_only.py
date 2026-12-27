@@ -47,7 +47,9 @@ PRIVATE_ROW = {
 
 
 def test_every_relay_path_has_a_decided_level():
-    from dashboard import mobile_relay
+    from dashboard import mobile_relay, server
+    assert server._PEER_RELAY_ALLOWED_GET_PATHS == REFUSED_GET
+    assert server._PEER_RELAY_ALLOWED_POST_PATHS == REFUSED_POST
     assert mobile_relay.PEER_RELAY_ALLOWED_GET_PATHS <= REFUSED_GET
     assert mobile_relay.PEER_RELAY_ALLOWED_POST_PATHS <= REFUSED_POST
     assert "/api/model-control" in mobile_relay.PEER_RELAY_ALLOWED_POST_PATHS

@@ -48,7 +48,7 @@ with HTTP 400. A media-type mismatch is HTTP 415, a cross-origin POST is HTTP 40
 | GET | `/api/machine-resources` | none | [Machine resources and browsers](#machine-resources) |
 | POST | `/api/machine-resources/browsers/close` | `{id}` | Request local automation browser termination (`machine_resources: true`) |
 | GET | `/api/peer-snapshot` | none | Peer machines, agents, messages, and `parent_party` (API 73) |
-| GET | `/api/peer-waiting` | none | `{version, machines}`: a short answer for phone notifications with only the state of agents on other computers. A computer out of reach has `fresh: false` and no agent rows |
+| GET | `/api/peer-waiting` | none | `{version, machines}` for notifications includes connection state, identifiers, stickers, activity and supported model results. Unreachable peers have `fresh: false` and `agents: []`. |
 | GET / POST | `/api/computer-use` | Operator capability | [Launch permission](#computer-use-api) |
 | GET | `/api/agents/<name>/history-binding` | none | `{ok, agent}` (one agent's conversation-record binding, API 36). With a `record` returned by `/api/find` as `<name>`, the binding of an ended conversation |
 | POST | `/api/find` | `{words, next?}` | `{ok, hits, next, back, unnamed, unread}` (searches this computer's recorded conversations. Loopback only. Stops after about 4 seconds; continue with `next`) |
@@ -1322,6 +1322,9 @@ See the [phone guide](https://github.com/gyroid-eth/orrery/blob/master/docs/en/m
 
 ## Mobile reader (API 30)
 
+- On the directly connected computer, `GET /view/model-inventory` omits `review` when sending is disabled. `POST /view/model-control` requires sending permission and accepts only the reviewed `{token}` (512 bytes maximum on both phone and peer relays). A `202` with a `ticket` acknowledges receipt. The controller rechecks the current inventory before running the operation.
+- Each machine in `GET /api/peer-waiting` has `slug`, `fresh` and `agents`. Fresh entries include `mail_instance_id` and `stickers`. Activity rows contain only `name`, `id`, `created` and `act_state`, excluding message bodies and working directories. Mail-only peers have no activity rows. Supported full-access peers include `done` and `error` results from the last 16 entries, with up to 160 characters per message. Example field `"model_results":[{"ticket":"0123456789abcdef0123456789abcdef","phase":"done","message":"Loaded"}]`
+
 From API 39, snapshot agents optionally include `work_disp` only while running with `act_state: work` and a validated compact upstream duration such as `2m05s`. The field is omitted for stopped agents, other states, missing or invalid values. The viewer does not invent elapsed time.
 
 API 67 projects `decode_tps` and `decode_active` for running agents when the speed is finite, between 0.1 and 5000 tok/s, and measured within the last 300 seconds. The same expiry applies to retained snapshots after upstream polls fail. A valid `decode_avg_tps` and `decode_estimated: true` are optional. The relay keeps the source and measurement timestamp private. When the browser marks its locally retained snapshot stale, it immediately clears the Decode readings. API 69 applies the same projection to interactive Hermes and Antigravity sessions.
@@ -1413,11 +1416,13 @@ For ordinary text and images, the reader makes an originless fixed loopback `GET
 
 Other preview responses depend on the format.
 
-- PDFs (including Word and PowerPoint conversions) and videos return `kind` set to `pdf` or `video` and a `media_ref` for fetching the bytes. Excel returns a `workbook` with `sheets`. STL and OBJ return a `mesh` with `format`, `mesh_version` and `data`. Markdown with a document reference can exceed the ordinary 32 KiB text preview.
+- PDFs (including Word and PowerPoint conversions) and videos return `kind` set to `pdf` or `video` and a `media_ref` for fetching the bytes. Excel returns a `workbook` with `sheets`. STL and OBJ return a `mesh` with `format`, `mesh_version` and `data`. Workbooks and meshes also include `document_path`. Markdown with a document reference can exceed the ordinary 32 KiB text preview.
 - For HTML, add `html=1`. The relay calls `POST /telemetry/conversation/html-document` with the bound reference and returns `kind: "html"`, `text` (up to 8 MiB of source HTML) and `document_path`. For a related image, also pass `image` with the hex-encoded UTF-8 bytes of its relative name. Omit `thumbnail=1`.
 - If an older local cockpit lacks the HTML route but the existing viewer can read the file, the relay returns `html_update_required`. Open `GET /view/conversation/html` locally with the same `name` and `ref`. When an older peer rejects the HTML request with `400 invalid_preview_query` or `html_update_required`, the phone retries once on that peer without `html=1` to display the source.
 
-Only while History is on, `POST /view/conversation/path` also exists. `{name,texts}` takes up to 32 literal candidates of at most 2,000 characters each and 32,768 in total, and returns only the longest existing path prefixes from cockpit's existing `POST /telemetry/conversation/path-probe`. `{name,path}` previews one literal path through the cockpit’s clicked-path checks. For Markdown the relay sends `{name,path}` to `POST /telemetry/conversation/path-image?mobile=1`. A vault note receives a phone document reference bound to the conversation. Older cockpits return a text preview through the original path endpoint. Only this route accepts a path; the `ref` preview route is unchanged.
+With History enabled, ordinary previews use `ref`. For paths, use `POST /view/conversation/path`. Given `{name,texts}` (up to 32 candidates, 2,000 characters each and 32,768 total), it returns the longest displayed prefix `shown` matched by `POST /telemetry/conversation/path-probe` and the absolute `path`. The `{name,path}` form applies desktop path checks. Markdown uses `POST /telemetry/conversation/path-image?mobile=1`, giving vault notes a conversation-bound document reference. Older versions return text. Unanswered stickers omit the document reference and `document_path`.
+
+`POST /view/conversation/image-region` verifies `name`, `image_version` and one of `ref`, `path` or `{document,target,wiki}`. Success returns `{"ok":true}`. Only requests with `box` include a cropped PNG, original and crop dimensions, and pixel coordinates in the response.
 
 Phone access exposes recorded step details to the authenticated owner when Terminal is enabled. Cockpit verifies the conversation reference, selects display fields for Shell, Edit, Read, MCP and Web, and applies masking and size limits. The relay verifies the owner, agent, reference, response shape and size, then forwards the prepared display content.
 

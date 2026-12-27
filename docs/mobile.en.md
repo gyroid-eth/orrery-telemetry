@@ -85,17 +85,17 @@ Upgrade Mail first and omit sync from the descriptor until support is known. Leg
 
 Open a file from a conversation. To send comments, first enable input for that conversation on the phone.
 
-1. Select text in Markdown or a PDF. For a PDF figure or an image, tap the pencil and draw a rectangle.
-2. Enter a comment and tap **Add** (or **Save** when editing). Keep the file open to mark another spot. To reply with just the passage, use **Reply with quote** when available.
-3. Tap a number on the document to edit that comment. Tap the count in the header to open the list, then choose **Return to draft**. If the app cannot identify the recipient, choose **Move to composer for review**. Check the recipient and comments, add any overall request in the composer and send once. Drafts remain until the submission is accepted.
+1. Select text in Markdown or a PDF, or use the pencil to box a PDF figure or still image.
+2. Enter a comment and tap **Add** (**Save** for edits). To quote only, use **Reply with quote** if available.
+3. Tap a number to edit or the count to list comments. Choose **Return to draft** (**Move to composer for review** for an unknown recipient). Check the recipient and comments, then send together. Drafts remain until accepted.
 
 If the connection drops, you can still review the parts already loaded in the open preview. Send after reconnecting. Yellow marks show changed text in PDFs, Word and PowerPoint, changed passages in Markdown and changed cells in Excel.
 
-With LibreOffice on the computer holding the original, Word (.docx) and PowerPoint (.pptx) open as PDFs. In Excel (.xlsx), open a sheet and select cells to inspect formulas and attach the range address to a comment. Recalculation uses a copy.
+Word (.docx) and PowerPoint (.pptx) open as PDFs with LibreOffice on the computer holding the file. In Excel (.xlsx), select cells to inspect formulas, then tap the pencil. Add comments across sheets and return to a cell from the list. Only recalculating missing results needs LibreOffice, which works on a copy.
 
-- **Video**. Pause, tap the pencil and outline an area to attach the time and a crop. Tap the number to return to that frame.
-- **3D** (STL or OBJ, up to 4 MiB). Rotate the model with your fingers, tap the pencil and mark the surface. The agent receives the position and viewing angle.
-- **HTML** (up to 8 MiB). Navigate to the slide and tap the pencil. Tap a passage once to quote it or tap blank space to mark a position. To select part of a sentence or several sentences, press and hold a word, adjust the handles, then tap the pencil next to the selection. To mark a region, tap **Select area** (the rectangle) and drag diagonally. Finish a rectangle or tap the button again to resume scrolling and text selection. The note keeps the bounds from the time of selection. Edit text directly in the desktop cockpit. With an older version, **Open in browser** opens a local file and a remote computer can show the source. To comment, update cockpit and Telemetry on both computers.
+- **Video**. Pause and box an area with the pencil to include the time and a crop. Tap the number to return to that frame or press play beside the pencil to resume.
+- **3D** (STL or OBJ, up to 4 MiB). Rotate with one finger and zoom or pan with two. Mark the surface with the pencil to send the position and viewing angle.
+- **HTML** (up to 8 MiB). On the slide, tap the pencil, then text or blank space. To quote a passage, press and hold a word, adjust the handles and tap the pencil beside the selection. **Select area** records one box as drawn and restores normal controls. Edit text on desktop. For comments, update cockpit and Telemetry on both computers. Older versions offer **Open in browser** locally or source text on a remote computer.
 
 Configure speech on the computer the phone connects to. Select text in a conversation or document and tap the speaker. PDFs and Markdown also support full playback and resuming on the same device. Choose a voice and speed in the playback bar. Where the device and browser allow it, playback continues with the screen off. Lock screen controls can pause, move between sentences or skip ten seconds in either direction. The document title and voice information may appear there.
 

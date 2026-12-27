@@ -49,7 +49,7 @@ POST の Origin は、検証済み Host に対応する固定 origin とだけ�
 | GET | `/api/machine-resources` | なし | [マシンの状態とブラウザー](#machine-resources) |
 | POST | `/api/machine-resources/browsers/close` | `{id}` | 自動化ブラウザーへのローカル終了要求（`machine_resources: true`） |
 | GET | `/api/peer-snapshot` | なし | 接続コンピューター・エージェント・メッセージと `parent_party`（API 73） |
-| GET | `/api/peer-waiting` | なし | `{version, machines}`。スマホの通知が使う、ほかのコンピューターの agent の状態だけの短い答え。届かない時は `fresh: false` で、agent の行はありません |
+| GET | `/api/peer-waiting` | なし | `{version, machines}`。通知用の接続状態、識別情報、付箋、活動状況、対応先のモデル操作結果。未到達なら `fresh: false`、`agents: []` |
 | GET / POST | `/api/computer-use` | operator capability | [起動世代の権限](#computer-use-api) |
 | GET | `/api/agents/<name>/history-binding` | なし | `{ok, agent}`（1人分の会話の記録の binding、API 36）。`<name>` に `/api/find` が返す `record` を渡すと、終わった会話の binding |
 | POST | `/api/find` | `{words, next?}` | `{ok, hits, next, back, unnamed, unread}`（この機体の会話の記録を探す。loopback だけ。約 4 秒で止め、`next` で続ける） |
@@ -1355,6 +1355,9 @@ API 25: 旧 managed の `attempt_id` による起動・状態照会は廃止し�
 
 ## スマホ閲覧用（API 30）
 
+- スマホの直結先では `GET /view/model-inventory` で一覧を取得します。送信不可なら `review` は付きません。`POST /view/model-control` は送信可能なときだけ、確認時の `{token}` を受け取ります（スマホ・PC 間の中継とも上限 512 バイト）。`202` と `ticket` は受付を示し、最新の一覧と再照合してから実行します。
+- `GET /api/peer-waiting` の各 PC は `slug`、`fresh`、`agents` を持ち、最新なら `mail_instance_id` と `stickers` も返します。活動行は `name`、`id`、`created`、`act_state` のみで、本文や作業フォルダは含みません。「メールだけ」では活動行は空です。対応する「全部」の接続では直近 16 件のうち `done` と `error` を返します（`message` は 160 文字まで）。例　`"model_results":[{"ticket":"0123456789abcdef0123456789abcdef","phase":"done","message":"Loaded"}]`
+
 API 39から、snapshotのagentに任意の`work_disp`を含めます。稼働中かつ`act_state: work`で、上流の短い経過表示（例`2m05s`）を検証できたときだけです。停止・別状態・欠損・不正値では欄を付けず、表示側で経過を推測しません。
 
 API 67 では、稼働中の agent の速度が有限の 0.1〜5000 tok/s で、測定から 300 秒以内なら `decode_tps` と `decode_active` を投影します。上流の取得に失敗して保持したスナップショットにも同じ期限を適用します。有効な `decode_avg_tps` と `decode_estimated: true` は任意です。測定元と測定時刻はリレー内部に留めます。ブラウザーが手元に保持したスナップショットを stale と判定した時点で、Decode の測定値を取り除きます。API 69 では Hermes と Antigravity の対話セッションにも同じ投影を適用します。
@@ -1446,11 +1449,13 @@ Historyがオンの間だけ`GET /view/conversation/preview?name=<NAME>&ref=<id>
 
 ファイル形式によっては別の応答を返します。
 
-- PDF（Word・PowerPoint の変換後も含む）と動画は `kind` が `pdf` または `video` で、データ取得用の `media_ref` を返します。Excel の `workbook` は `sheets`、STL・OBJ の `mesh` は `format`・`mesh_version`・`data` を含みます。
+- PDF（Word・PowerPoint の変換後も含む）と動画は `kind` が `pdf` または `video` で、データ取得用の `media_ref` を返します。Excel の `workbook` は `sheets`、STL・OBJ の `mesh` は `format`・`mesh_version`・`data` を含みます。 表と 3D には `document_path` も付きます。文書参照付き Markdown は通常の 32 KiB を超えて表示できます。
 - HTML には `html=1` を付けます。中継が同じ参照で `POST /telemetry/conversation/html-document` を呼び、`kind: "html"` と `text`（元の HTML は 8 MiB まで）・`document_path` を返します。関連画像はさらに `image` に相対名の UTF-8 バイトを 16 進数で渡します。`thumbnail=1` とは併用できません。
 - 手元の旧版で HTML 専用の経路がなく、従来の閲覧経路で読める場合は `html_update_required` を返します。手元では `GET /view/conversation/html` に同じ `name` と `ref` を渡します。旧版の接続先が専用の要求を `400 invalid_preview_query` または `html_update_required` で断ったときは、同じ接続先に `html=1` を付けずに一度だけ要求し、原文を表示します。
 
-Historyがオンの間だけ`POST /view/conversation/path`もあります。`{name,texts}`は最大32件・各2000文字・合計32768文字のliteralな候補から、cockpitの既存`POST /telemetry/conversation/path-probe`が返す実在する最長のpathだけを返します。`{name,path}`は1つのliteralなpathをPC と同じ検査で開きます。Markdown では relay が `POST /telemetry/conversation/path-image?mobile=1` に `{name,path}` を送り、vault 内のノートには会話に紐づくスマホ用の文書参照が付きます。旧版の cockpit では従来の経路で本文を表示します。pathを受け取るのはこのrouteだけで、`ref`のpreview経路は変わりません。
+History がオンのとき、通常のプレビューは `ref`、パス指定は `POST /view/conversation/path` を使います。`{name,texts}`（32 件、各 2,000 文字、計 32,768 文字まで）に対し、`POST /telemetry/conversation/path-probe` が照合した最長の表示部分 `shown` と絶対パス `path` を返します。`{name,path}` は PC と同じ検査で開きます。Markdown は `POST /telemetry/conversation/path-image?mobile=1` を使い、vault 内のノートに会話の文書参照が付きます。旧版は本文を返します。未回答の付箋では文書参照と `document_path` を除きます。
+
+`POST /view/conversation/image-region` は `name`、`image_version` と、`ref`・`path`・`{document,target,wiki}` のいずれかで画像を確認します。成功時は `{"ok":true}` を返し、`box` 指定時だけ切り抜いた PNG、原寸、切り抜き寸法と画素位置を含めます。
 
 Phone access の Agent step 詳細は Terminal を有効にした本人に公開します。cockpit が会話参照を検証し、Shell・Edit・Read・MCP・Web の表示フィールドの選択、伏せ字、上限を適用します。relay は本人認証、agent と参照の対応、応答の型とサイズを検証し、その表示内容を中継します。
 
