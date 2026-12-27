@@ -195,6 +195,8 @@ closed, no probe result is added.
 
 ### Fetching the inbox and removing old messages
 
+The shared instructions ask agents to call `acknowledge_message` once when starting a task from Mail. This also applies when the notification contains the full request and the agent starts without opening the inbox. **Shown in terminal** only confirms that the notice appeared. It does not confirm acceptance or completion.
+
 - With `since_id`, `fetch_inbox` returns only messages with a greater ID.
   When `include_bodies` is `false` (the default), bodies are not read from the
   database.

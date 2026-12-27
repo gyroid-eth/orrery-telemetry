@@ -199,6 +199,8 @@ command の異なる live な PID、owned PID file のない健全な endpoint�
 
 ### 受信箱の取得と古い message の削除
 
+共通の指示では、Mail の依頼に取りかかるときに `acknowledge_message` を 1 回呼んで受領を知らせます。通知に本文がすべてあり、受信箱を開かずに始める場合も同じです。端末に通知が出たことを示す **Shown in terminal** だけでは、受領や作業の完了は分かりません。
+
 - `fetch_inbox` に `since_id` を渡すと、その ID より大きい message だけを返します。
   `include_bodies` が `false`（既定）のときは、本文を DB から読みません。
 - `before_id` を渡すと、その ID より小さい message だけを、ID の大きい順に返します。
