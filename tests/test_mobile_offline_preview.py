@@ -519,6 +519,11 @@ def test_browser_document_box_target(html_reader,case):
     title=page.locator('.doc-comment-pop-title')
     cdp=page.context.new_cdp_session(page)
     target=doc.locator({'paragraph':'p','outside':'svg'}.get(case,'canvas'))
+    if case=='outside':
+        # The full-width conversation list overflows its wrapper by 16px.
+        # Even programmatic scrolling must not move the frame under the gutter.
+        outer=page.locator('.terminal-scroll.conversation-mode')
+        assert outer.evaluate('e=>{e.scrollLeft=16;return e.scrollLeft}')==0
     r=target.bounding_box()
     def touch(event,x,y):
         points=[] if event=='End' else [dict(x=r['x']+x,y=r['y']+r['height']-y)]
