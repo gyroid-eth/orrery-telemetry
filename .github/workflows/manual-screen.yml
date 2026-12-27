@@ -4,23 +4,19 @@ on:
 
 permissions:
   contents: read
-
 concurrency:
   group: manual-linux-screen
   cancel-in-progress: false
-
 env:
-  COCKPIT_SHA: 6fbc6a11a5ad140bd3e3374240621ab2c05fce8f
   COCKPIT_ROOT: ${{ github.workspace }}/cockpit
 
 jobs:
-  discover:
+  collect:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        target: [cockpit, telemetry]
+    timeout-minutes: 20
+    outputs:
+      cockpit: ${{ steps.plan.outputs.cockpit }}
+      matrix: ${{ steps.plan.outputs.matrix }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -29,7 +25,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: gyroid-eth/orrery
-          ref: ${{ env.COCKPIT_SHA }}
+          ref: master
           path: cockpit
           persist-credentials: false
       - uses: actions/setup-python@v5
@@ -37,56 +33,33 @@ jobs:
           python-version: '3.12'
       - uses: actions/setup-node@v4
         with:
-          node-version: ${{ matrix.target == 'cockpit' && '22' || '24.3.0' }}
-      - name: Install Linux test dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y tmux
-          python -m pip install -r cockpit/bridge/requirements.txt -e telemetry/packages/agentstack_mail pytest pytest-asyncio pytest-timeout pyyaml
-      - name: Record actual skips without a connected browser
+          node-version: '24.3.0'
+      - run: python -m pip install -r cockpit/bridge/requirements.txt -e telemetry/packages/agentstack_mail pytest pytest-asyncio pytest-timeout pyyaml playwright
+      - id: plan
         working-directory: telemetry
-        run: bash scripts/manual_screen.sh ${{ matrix.target }} discover ${{ matrix.target == 'cockpit' && 2800 || 1150 }}
+        run: |
+          echo "cockpit=$(git -C "$COCKPIT_ROOT" rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          bash scripts/manual_screen.sh cockpit collect
+          bash scripts/manual_screen.sh telemetry collect
+          cd "$RUNNER_TEMP/screen"
+          python -c 'import json; print("matrix="+json.dumps(json.load(open("cockpit.jobs"))+json.load(open("telemetry.jobs"))))' >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         with:
-          name: screen-${{ matrix.target }}
-          path: ${{ runner.temp }}/screen/${{ matrix.target }}.json
+          name: screen
+          path: ${{ runner.temp }}/screen/*.json
           if-no-files-found: error
           retention-days: 1
           overwrite: true
 
   replay:
-    needs: discover
+    needs: collect
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
       fail-fast: false
       max-parallel: 3
       matrix:
-        include:
-          - {target: cockpit, part: '1/18'}
-          - {target: cockpit, part: '2/18'}
-          - {target: cockpit, part: '3/18'}
-          - {target: cockpit, part: '4/18'}
-          - {target: cockpit, part: '5/18'}
-          - {target: cockpit, part: '6/18'}
-          - {target: cockpit, part: '7/18'}
-          - {target: cockpit, part: '8/18'}
-          - {target: cockpit, part: '9/18'}
-          - {target: cockpit, part: '10/18'}
-          - {target: cockpit, part: '11/18'}
-          - {target: cockpit, part: '12/18'}
-          - {target: cockpit, part: '13/18'}
-          - {target: cockpit, part: '14/18'}
-          - {target: cockpit, part: '15/18'}
-          - {target: cockpit, part: '16/18'}
-          - {target: cockpit, part: '17/18'}
-          - {target: cockpit, part: '18/18'}
-          - {target: telemetry, part: '1/6'}
-          - {target: telemetry, part: '2/6'}
-          - {target: telemetry, part: '3/6'}
-          - {target: telemetry, part: '4/6'}
-          - {target: telemetry, part: '5/6'}
-          - {target: telemetry, part: '6/6'}
+        include: ${{ fromJSON(needs.collect.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -95,7 +68,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: gyroid-eth/orrery
-          ref: ${{ env.COCKPIT_SHA }}
+          ref: ${{ needs.collect.outputs.cockpit }}
           path: cockpit
           persist-credentials: false
       - uses: actions/setup-python@v5
@@ -104,17 +77,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.target == 'cockpit' && '22' || '24.3.0' }}
-      - name: Install Linux test dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y tmux
-          python -m pip install -r cockpit/bridge/requirements.txt -e telemetry/packages/agentstack_mail pytest pytest-asyncio pytest-timeout pyyaml
+      - run: python -m pip install -r cockpit/bridge/requirements.txt -e telemetry/packages/agentstack_mail pytest pytest-asyncio pytest-timeout pyyaml playwright
+      - run: sudo apt-get update && sudo apt-get install -y tmux
+      - if: matrix.webkit
+        run: python -m playwright install --with-deps webkit
       - uses: actions/download-artifact@v4
         with:
-          name: screen-${{ matrix.target }}
+          name: screen
           path: ${{ runner.temp }}/screen
-      - name: Run one partition in an isolated browser
-        working-directory: telemetry
-        run: |
-          python -m pip install playwright
-          bash scripts/manual_screen.sh ${{ matrix.target }} ${{ matrix.part }}
+      - working-directory: telemetry
+        run: bash scripts/manual_screen.sh ${{ matrix.target }} ${{ matrix.part }}

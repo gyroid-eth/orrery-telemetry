@@ -1,165 +1,103 @@
-"""Record missing browser cases on Linux and replay a partition by exact node ID.
-
-Put the directory containing this plugin on PYTHONPATH. Run from bridge/
-for the cockpit or the repository root for telemetry. For example:
-
-    pytest --rootdir=. -p ci_screen --screen-save=missed.json tests
-    pytest --rootdir=. -p ci_screen --screen-credit=done.json @required.ids
-    pytest --rootdir=. -p ci_screen --screen-from=missed.json \
-        --screen-covered=done.json --screen-part=1/4 tests
-
-Keep the same revision, working directory and rootdir. Pytest may otherwise
-infer a different root from existing manifest paths. Pass --screen-from once
-per source shard. Credit only successful browser jobs. Start a private browser
-before replay and export both CDP URLs. Files contain no test arguments.
-"""
-import ast
+"""Collect the listed files once, then require exactly one pass per assigned ID."""
 from collections import Counter
 import hashlib
 import json
 from pathlib import Path
 import re
+import sys
 
 import pytest
 
-
-def browser_files(directory):
-    """Include tests using a shared phone/CDP fixture, even via another test."""
-    dependencies = {}
-    screens = set()
-    for path in sorted(directory.glob("*.py")):
-        source = path.read_text(encoding="utf-8")
-        imports = dependencies[path.stem] = set()
-        for node in ast.walk(ast.parse(source, filename=str(path))):
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-                if node.func.attr in ("skip", "skipif", "importorskip"):
-                    labels = [*node.args, *(kw.value for kw in node.keywords if kw.arg == "reason")]
-                    if any(isinstance(arg, ast.Constant) and isinstance(arg.value, str)
-                           and (reason(arg.value) or arg.value == "playwright.sync_api") for arg in labels):
-                        screens.add(path.stem)
-            if isinstance(node, ast.ImportFrom):
-                # These transport helpers do not require a shared CDP browser.
-                if all(alias.name in {"_WebSocket", "serve_reader"} for alias in node.names):
-                    continue
-                imports.add((node.module or "").split(".")[-1])
-            if isinstance(node, ast.Import) or (isinstance(node, ast.ImportFrom) and node.module == "tests"):
-                imports.update(alias.name.split(".")[-1] for alias in node.names)
-    while more := {name for name, refs in dependencies.items() if refs & screens} - screens:
-        screens.update(more)
-    return sorted(directory / (name + ".py") for name in screens if name.startswith("test_"))
+PARTS = {"cockpit": 18, "telemetry": 6}
+# Four non-screen cases mixed into the Linux files need macOS or a case-insensitive disk.
+OTHER_OS = {
+    "tests/test_pdf_links.py::test_the_reader_gives_only_web_links_and_places_in_the_document",
+    "tests/test_markdown_wikilinks.py::test_home_directory_never_becomes_a_document_scope[True]",
+    *("tests/test_markdown_wikilinks.py::test_macos_data_volume_never_becomes_a_document_scope"
+      f"[/System/Volumes/{name}]" for name in ("Data", "dATA")),
+}
 
 
-def key(nodeid):
+def files(target):
+    names = Path(__file__).with_name(f"ci_screen_{target}.txt").read_text().split()
+    # Flag common new page drivers and shared fixture imports for review.
+    driver = re.compile(r"CDP_URL|Page\.navigate|Runtime\.evaluate|playwright\.sync_api|chromium_tabs|"
+                        r"chrome_command\(|shutil\.which\(['\"]chromium|(?:from|import) (?:"
+                        + "|".join(map(re.escape, names)) + r")\b")
+    helpers = {"test_ci_screen", "test_ci_mobile_reader_browser", "test_test_browser_script",
+               "test_claude_chrome_local_browser", "test_ego_browser",
+               "test_chromium_startup", "test_browser_fixture_startup", "test_browser_launch_keychain"}
+    paths = [f"tests/{name}.py" for name in names]
+    missing = [p for p in Path("tests").rglob("*.py") if p.stem not in helpers and p.as_posix() not in paths
+               and "def test_" in (source := p.read_text(encoding="utf-8"))
+               and (p.stem.endswith("_browser") or driver.search(source))]
+    if missing or len(names) != len(set(names)):
+        raise SystemExit(f"Review duplicate entries or unlisted screen files for {target}: {missing}")
+    return paths
+
+
+def digest(nodeid):
     return hashlib.sha256(nodeid.encode()).hexdigest()
 
 
-def reason(message):
-    if re.search(r"\b(?:ORRERY_(?:TEST_)?CDP_URL|CDP)\b|needs test browser", message, re.I):
-        return "cdp"
-    if "could not import 'playwright.sync_api'" in message:
-        return "playwright"
-    if any(word in message for word in ("paired cockpit", "paired desktop", "paired Demo", "cockpit Demo assets",
-                                        "requires cockpit READ_PLAYER", "ORRERY_DEMO_BRIDGE_ROOT",
-                                        "ORRERY_GRAPH_EFFECTS_BRIDGE_ROOT",
-                                        "set VISUAL_BRIDGE", "needs Demo")):
-        return "assets"
-    return None
-
-
-def partition(paths, part, covered=()):
-    match = re.fullmatch(r"([1-9][0-9]*)/([1-9][0-9]*)", part)
-    if not match:
-        raise pytest.UsageError("expected --screen-part INDEX/COUNT (one-based)")
-    index, count = map(int, match.groups())
-    ids = set()
-    for path in paths:
-        rows = json.loads(Path(path).read_text(encoding="utf-8"))
-        if not isinstance(rows, dict) or any(not re.fullmatch("[a-f0-9]{64}", k)
-                                             or v not in ("assets", "cdp", "playwright")
-                                             for k, v in rows.items()):
-            raise pytest.UsageError("invalid screen manifest")
-        if ids.intersection(rows):
-            raise pytest.UsageError("duplicate screen IDs across manifests")
-        ids.update(rows)
-    for path in covered:
-        done = json.loads(Path(path).read_text(encoding="utf-8"))
-        if not isinstance(done, list) or any(
-            not isinstance(k, str) or not re.fullmatch("[a-f0-9]{64}", k) for k in done
-        ):
-            raise pytest.UsageError("invalid screen coverage")
-        ids.difference_update(done)
-    if not index <= count <= len(ids):
-        raise pytest.UsageError("invalid or empty screen partition")
-    return set(sorted(ids)[index - 1::count])
-
-
-def pytest_addoption(parser):
-    group = parser.getgroup("screen")
-    group.addoption("--screen-save", type=Path)
-    group.addoption("--screen-credit", type=Path)
-    group.addoption("--screen-covered", action="append", default=[])
-    group.addoption("--screen-from", action="append", default=[])
-    group.addoption("--screen-part", default="1/1")
-
-
-def pytest_configure(config):
-    save, sources = config.option.screen_save, config.option.screen_from
-    credit, covered = config.option.screen_credit, config.option.screen_covered
-    if not sources and (covered or config.option.screen_part != "1/1"):
-        raise pytest.UsageError("screen partition options require --screen-from")
-    if not (save or sources or credit):
-        return
-    if credit and (save or sources):
-        raise pytest.UsageError("--screen-credit is a separate run")
-    if sources and (save or getattr(config.option, "numprocesses", None)):
-        raise pytest.UsageError("replay needs one serial pytest process and no --screen-save")
-    if not hasattr(config, "workerinput"):
-        selected = partition(sources, config.option.screen_part, covered) if sources else None
-        config.pluginmanager.register(Screen(save, selected, credit))
+def partition(ids, part, total):
+    if len(ids) != len(set(ids)) or not 1 <= part <= total <= len(ids):
+        raise ValueError("duplicate IDs or invalid/empty screen partition")
+    return sorted(ids)[part - 1::total]
 
 
 class Screen:
-    def __init__(self, save, selected, credit=None):
-        self.save = save
-        self.credit = credit
-        self.selected = selected
-        self.missed = {}
+    def __init__(self, expected=None):
+        self.expected = expected
         self.passed = Counter()
-        self.skipped = False
+        self.skipped = []
+
+    def pytest_collectreport(self, report):
+        if report.skipped:
+            self.skipped.append(report.nodeid)
 
     @pytest.hookimpl(trylast=True)
-    def pytest_collection_modifyitems(self, config, items):
-        if self.selected is None:
+    def pytest_collection_modifyitems(self, items, config):
+        self.cases = {digest(i.nodeid): i.nodeid for i in items if i.nodeid not in OTHER_OS}
+        if len(self.cases) != sum(i.nodeid not in OTHER_OS for i in items):
+            raise pytest.UsageError("duplicate screen IDs")
+        if self.expected is None:
             return
         kept, rest = [], []
         for item in items:
-            (kept if key(item.nodeid) in self.selected else rest).append(item)
-        if Counter(key(item.nodeid) for item in kept) != Counter(self.selected):
-            raise pytest.UsageError("screen IDs missing or collected twice on this checkout")
+            (kept if digest(item.nodeid) in self.expected else rest).append(item)
         config.hook.pytest_deselected(items=rest)
         items[:] = kept
 
     def pytest_runtest_logreport(self, report):
         if report.skipped:
-            self.skipped = True
-            if self.save:
-                detail = report.longrepr
-                category = reason(str(detail[2] if isinstance(detail, tuple) else detail))
-                if category:
-                    self.missed[key(report.nodeid)] = category
-        elif not self.save and report.when == "call" and report.passed:
-            self.passed[key(report.nodeid)] += 1
+            self.skipped.append(report.nodeid)
+        elif report.when == "call" and report.passed:
+            self.passed[digest(report.nodeid)] += 1
 
-    def pytest_sessionfinish(self, session):
-        if self.save:
-            self.save.write_text(json.dumps(self.missed, sort_keys=True) + "\n", encoding="utf-8")
-        elif self.credit:
-            if not session.exitstatus:
-                self.credit.write_text(json.dumps(sorted(self.passed)) + "\n", encoding="utf-8")
-        elif not session.exitstatus and (self.skipped or self.passed != Counter(self.selected)):
-            session.exitstatus = pytest.ExitCode.TESTS_FAILED
+
+def main(target, path, mode):
+    paths = files(target)
+    collecting = mode == "collect"
+    ids = [] if collecting else json.loads(path.read_text())
+    screen = Screen(None if collecting else set(partition(ids, int(mode), PARTS[target])))
+    options = ["--collect-only", "-qq"] if collecting else ["-q", "-rs", "--durations=10", "--tb=short"]
+    status = pytest.main(["--rootdir=.", *options, *paths], plugins=[screen])
+    if status or screen.skipped:
+        raise SystemExit(f"pytest exit {status}, skipped {screen.skipped}")
+    if collecting:
+        if set(paths) != {name.split("::")[0] for name in screen.cases.values()}:
+            raise SystemExit("a listed file collected no screen cases")
+        path.write_text(json.dumps(sorted(screen.cases)))
+        webkit = {key for key, name in screen.cases.items()
+                  if "test_mobile_ios_reader.py::" in name or "[webkit-" in name}
+        jobs = [dict(target=target, part=i, webkit=bool(webkit.intersection(
+            partition(screen.cases, i, PARTS[target])))) for i in range(1, PARTS[target] + 1)]
+        print(target, len(screen.cases), "cases")
+        path.with_suffix(".jobs").write_text(json.dumps(jobs))
+    elif set(ids) != screen.cases.keys() or screen.passed != Counter(screen.expected):
+        raise SystemExit("collection changed or assigned tests did not pass exactly once")
 
 
 if __name__ == "__main__":
-    for candidate in browser_files(Path("tests")):
-        print(candidate)
+    main(sys.argv[1], Path(sys.argv[2]), sys.argv[3])
