@@ -7380,8 +7380,8 @@ function renderUsageSettings(providers){
   const box=document.getElementById('usage-provider-rows');
   if(!box) return;
   if(!providers.length){ box.innerHTML='<p class="st-note">NO PROVIDER ANSWERED</p>'; return; }
-  box.innerHTML=providers.map(pv=>{
-    const id='usage-show-'+pv.provider.replace(/[^a-z0-9_-]/gi,'');
+  box.innerHTML=providers.map((pv,index)=>{
+    const id='usage-show-'+index;
     const on=usageShown(pv);
     const hint=pv.measurement_kind==='balance'?usageBalanceState(pv).text:
       pv.buckets&&pv.buckets.length?`${pv.buckets.length} window${pv.buckets.length===1?'':'s'}`:(usageReason(pv.reason)||'not observed');
@@ -7449,11 +7449,12 @@ function usageReset(ts,compact){
 // carry theirs.
 function usageGroups(provider,buckets){
   const ordinary=[], extra=new Map();
+  const base=provider.startsWith('codex:')?'codex':provider.toLowerCase();
   for(const b of buckets){
     const i=b.label.indexOf(' · ');
     if(i<0){ ordinary.push(b); continue; }
     const name=b.label.slice(0,i), win={...b,label:b.label.slice(i+3)};
-    if(name.toLowerCase()===provider.toLowerCase()){ ordinary.push(win); continue; }
+    if(name.toLowerCase()===base){ ordinary.push(win); continue; }
     if(!extra.has(name)) extra.set(name,[]);
     extra.get(name).push(win);
   }

@@ -18,6 +18,7 @@ INDEX = ROOT / "dashboard" / "index.html"
 
 HARNESS = r"""
 const elements={'usage-pill-list':{innerHTML:''},'usage-pill':{hidden:true,title:''}};
+elements['usage-provider-rows']={innerHTML:'',querySelectorAll:()=>[]};
 const document={getElementById:id=>elements[id]||null};
 const esc=s=>String(s);
 const assetURL=name=>`assets/${name}.svg`;
@@ -47,11 +48,15 @@ def _render(providers: list[dict]) -> dict:
         block(r"function usageClock\(ts\)\{.*?\n\}\n"),
         block(r"function usageGroups\(provider,buckets\)\{.*?\n\}\n"),
         block(r"function usageBinding\(provider,buckets\)\{.*?\n\}\n"),
+        block(r"function usageShown\(pv\).*?\n"),
+        block(r"function renderUsageSettings\(providers\)\{.*?\n\}\n"),
         block(r"function renderUsagePill\(providers\)\{.*?\n\}\n"),
     ]
     script = "\n".join([
-        f"function run(){{ renderUsagePill({json.dumps(providers)});",
+        f"function run(){{ const providers={json.dumps(providers)};",
+        "  renderUsagePill(providers); renderUsageSettings(providers);",
         "  return {html: elements['usage-pill-list'].innerHTML,",
+        "          settings: elements['usage-provider-rows'].innerHTML,",
         "          title: elements['usage-pill'].title,",
         "          hidden: elements['usage-pill'].hidden}; }",
         *parts,
@@ -122,6 +127,27 @@ def _provider(status: str, reason: str = "", observed_at: int = 1_789_380_000) -
         "buckets": [{"id": "five_hour", "label": "5h", "remaining_percent": 57.0,
                      "resets_at": observed_at + 3600, "window_seconds": 18000}],
     }
+
+
+def test_non_ascii_codex_names_have_separate_switches():
+    names = ["codex", "codex:仕事", "codex:自宅"]
+    settings = _render([dict(_provider("ok"), provider=name) for name in names])["settings"]
+    labels = re.findall(r'<label [^>]*for="([^"]+)"', settings)
+    switches = re.findall(r'<input [^>]*id="([^"]+)" data-provider="([^"]+)"', settings)
+    assert len(set(labels)) == len(names)
+    assert switches == list(zip(labels, names))
+
+
+def test_named_codex_uses_the_ordinary_limit_and_lists_the_extra_separately():
+    row = dict(_provider("ok"), provider="codex:仕事", buckets=[
+        {"label": "Codex · 5h", "remaining_percent": 79},
+        {"label": "Extra · 5h", "remaining_percent": 2},
+    ])
+    pill = _render([row])
+    assert "Codex:仕事 5h 79% left" in pill["title"]
+    details = _render_popover([row])["html"]
+    assert "additional limit · Extra" in details
+    assert "additional limit · Codex" not in details
 
 
 def test_a_complete_reading_carries_no_partial_marks():

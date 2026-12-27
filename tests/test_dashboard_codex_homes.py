@@ -163,6 +163,86 @@ def _service(monkeypatch, home, setting, read):
     return service
 
 
+@pytest.mark.parametrize("named,previous", [(False, False), (False, True), (True, True)])
+def test_overlapping_codex_reads_return_without_waiting_or_reusing_quota(tmp_path, monkeypatch, named, previous):
+    from concurrent.futures import ThreadPoolExecutor, wait
+    from threading import Event
+
+    now = [1000]
+    monkeypatch.setattr(codex, "time", SimpleNamespace(time=lambda: now[0]))
+    home = tmp_path / "extra" if named else tmp_path
+    home.mkdir(exist_ok=True)
+    (home / "auth.json").touch()
+    setting = json.dumps({"Garden": str(home)}) if named else None
+    entered, release = Event(), Event()
+    calls = []
+
+    def read(command, *, timeout, home):
+        if previous and now[0] == 1000:
+            return _usage("fixture-known", 21)
+        calls.append(home)
+        entered.set()
+        release.wait(10)
+        raise TimeoutError
+
+    service = _service(monkeypatch, tmp_path, setting, read)
+    service.providers = service.providers[-1:]  # Only contend for the selected home.
+    service._clock = lambda: now[0]
+    if previous:
+        assert service.read_all()["providers"][-1]["buckets"][0]["remaining_percent"] == 79
+        now[0] += 121
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        first = pool.submit(service.read_all)
+        try:
+            assert entered.wait(3)
+            others = [pool.submit(service.read_all) for _ in range(3)]
+            _, pending = wait(others, timeout=3)
+            assert not pending, "overlapping requests queued behind the reader"
+            for future in others:
+                [row] = future.result()["providers"]
+                assert row["provider"] == ("codex:Garden" if named else "codex")
+                assert row["status"] == "unavailable" and row["reason"] == "refresh_in_progress"
+                assert row["buckets"] == [] and row["last_observed_at"] is None
+                assert row["checked_at"] is None
+        finally:
+            release.set()
+    assert calls == [home]
+    failed = first.result()["providers"][-1]
+    assert failed["reason"] == "provider_read_failed"
+    if previous:
+        assert failed["buckets"][0]["value_status"] == "previous"
+    else:
+        assert failed["buckets"] == []
+
+
+@pytest.mark.parametrize("primary", [True, False])
+def test_codex_reads_follow_a_retargeted_home_link(tmp_path, monkeypatch, primary):
+    first, second = tmp_path / "first", tmp_path / "second"
+    for folder in (first, second):
+        folder.mkdir()
+        (folder / "auth.json").touch()
+    link = tmp_path / "selected"
+    link.symlink_to(first, target_is_directory=True)
+    # The default can also be named through a different path to the same folder.
+    setting = json.dumps({"Garden": str(first if primary else link)})
+
+    def read(command, *, timeout, home):
+        if home.resolve() == second.resolve():
+            return _usage("fixture-second", 52)
+        return _usage("fixture-first", 21)
+
+    service = _service(monkeypatch, link if primary else tmp_path, setting, read)
+    before = service.read_all()["providers"]
+    assert len(before) == (1 if primary else 2)
+    assert before[-1]["buckets"][0]["remaining_percent"] == 79
+    link.unlink()
+    link.symlink_to(second, target_is_directory=True)
+    row = service.read_all()["providers"][-1]
+    assert row["provider"] == ("codex" if primary else "codex:Garden")
+    assert row["account_name"] == "Garden"
+    assert row["buckets"][0]["remaining_percent"] == 48
+
+
 @pytest.mark.parametrize("alias", [False, True])
 def test_default_and_named_homes_are_distinct_and_do_not_expose_ids(tmp_path, monkeypatch, caplog, alias):
     current, other = tmp_path / "start", tmp_path / "extra"

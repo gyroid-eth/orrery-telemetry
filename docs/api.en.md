@@ -175,7 +175,7 @@ AGENTSTACK_CODEX_HOMES='{"work":"/demo/work","personal":"/demo/personal"}' scrip
 ```
 
 - The current home (`CODEX_HOME`, or `~/.codex` without it) is always included, even when it is not listed. Its name is `default`. If the setting lists the same folder, it appears once, under that name.
-- A folder must already exist, given as an absolute path or a path starting with `~`. Two entries cannot lead to the same folder, including through a link.
+- A folder must already exist, given as an absolute path or a path starting with `~`. When the configuration loads, two entries cannot point to the same folder, including through a link. If a link changes, the next read follows its new target.
 - A name cannot be empty, start or end with a space, or contain `/`, `\`, `:` or unprintable characters. Only the current home can be named `default`.
 - If the JSON, a name or a folder cannot be used, none of the added homes are read and only the current home is returned. The response then has `codex_homes_error: "invalid_config"`. It does not repeat what was written.
 
@@ -187,8 +187,9 @@ Two fields identify a Codex row. Other rows are unchanged.
 | `account_name` | The given name, or `default` when none was given |
 
 - A home that cannot be read does not affect the other rows.
+- If another request arrives during a read of the same home, that row immediately returns `status: "unavailable"` and `reason: "refresh_in_progress"` with no previous value. This also applies when the setting is unset.
 - After a failed read, the previous value is returned only if the earlier Codex response carried an account identifier and `auth.json` has not changed since then. Its window has `value_status: "previous"`. Once the window passes its reset time, the status becomes `unknown` and the numbers are left out.
-- If the response carries no identifier, or if changes to `auth.json` cannot be checked (for example, because the file is missing), only that reading is returned, and every request reads again. This also applies when the setting is unset.
+- If the response carries no identifier, or if changes to `auth.json` cannot be checked (for example, because the file is missing), only that reading is returned. The next request after it finishes starts a new read.
 - Account identifiers and folders do not appear in the response or the log. ORRERY checks only whether `auth.json` has changed. It never reads the file's contents.
 
 ## GET `/api/spawn-names`

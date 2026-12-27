@@ -70,7 +70,8 @@ class QuotaService:
         snapshots = []
         for provider, (snapshot, stamp) in zip(providers, readings):
             # Another provider may have kept this response waiting through a login.
-            if hasattr(provider, "credential_stamp") and stamp != provider.credential_stamp():
+            if (hasattr(provider, "credential_stamp") and snapshot.reason != "refresh_in_progress"
+                    and stamp != provider.credential_stamp()):
                 snapshot = QuotaSnapshot(provider.provider_name, provider.source_name, int(now),
                                          "unavailable", reason="login_changed")
             snapshots.append(self._bounded_snapshot(provider, snapshot, now))
@@ -91,6 +92,8 @@ class QuotaService:
         payload = snapshot.to_dict()
         if hasattr(provider, "account_name"):
             payload["account_name"] = provider.account_name
+        if snapshot.reason == "refresh_in_progress" and hasattr(provider, "credential_stamp"):
+            return dict(payload, last_observed_at=None, checked_at=None)
         if snapshot.reason == "login_changed":
             return dict(payload, last_observed_at=None, checked_at=int(now))
         key = self._keys[snapshot.provider]
@@ -127,8 +130,14 @@ class QuotaService:
         # resurrect a value while that refresh discovers a sign-out.
         managed_fallback = bool(getattr(provider, "manages_fallback", False))
         stamp_fn = getattr(provider, "credential_stamp", None)
-        if not lock.acquire(blocking=managed_fallback or stamp_fn is not None):
-            return self._stale_or_unavailable(provider, self._clock(), "refresh_in_progress"), None
+        if not lock.acquire(blocking=managed_fallback):
+            now = self._clock()
+            if stamp_fn:
+                # The in-flight read may discover a different account. Do not
+                # wait for it or borrow the last value while its identity is unknown.
+                return QuotaSnapshot(name, provider.source_name, int(now), "unavailable",
+                                     reason="refresh_in_progress"), None
+            return self._stale_or_unavailable(provider, now, "refresh_in_progress"), None
         try:
             now = self._clock()
             stamp = stamp_fn() if stamp_fn else None

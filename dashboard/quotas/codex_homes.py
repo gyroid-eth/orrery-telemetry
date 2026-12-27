@@ -25,8 +25,10 @@ def codex_providers() -> tuple[list[CodexQuotaProvider], str | None]:
         entries = json.loads(raw, object_pairs_hook=_unique_names)
         if not isinstance(entries, dict):
             raise ValueError
-        current = default_home().resolve()
-        homes: dict[Path, str] = {}
+        # Resolve only for duplicate detection. A link can change between reads.
+        current = default_home()
+        current_key = current.resolve()
+        homes: dict[Path, tuple[str, Path]] = {}
         for name, value in entries.items():
             if (not name or name != name.strip() or not name.isprintable()
                     or any(c in name for c in "/\\:") or not isinstance(value, str)):
@@ -34,14 +36,15 @@ def codex_providers() -> tuple[list[CodexQuotaProvider], str | None]:
             path = Path(value).expanduser()
             if not path.is_absolute() or not path.is_dir():
                 raise ValueError
-            home = path.resolve(strict=True)
-            if home in homes or (name == "default" and home != current):
+            key = path.resolve(strict=True)
+            if key in homes or (name == "default" and key != current_key):
                 raise ValueError
-            homes[home] = name
+            homes[key] = name, path
     except (OSError, RuntimeError, ValueError):
         return [CodexQuotaProvider()], "invalid_config"
 
-    providers = [CodexQuotaProvider(home=current, account_name=homes.pop(current, "default"))]
-    for home, name in homes.items():
+    current_name, _ = homes.pop(current_key, ("default", current))
+    providers = [CodexQuotaProvider(home=current, account_name=current_name)]
+    for name, home in homes.values():
         providers.append(CodexQuotaProvider(home=home, account_name=name, primary=False))
     return providers, None
