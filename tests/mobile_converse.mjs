@@ -795,12 +795,16 @@ const cases={
    [{name:'MistyPlanck@studio',scientists,voices:{off:false,own}},'Preston+Planck'],
    [{name:'MistyPlanck',remote:true,scientists,voices:{off:false,own}},'Preston+Planck'],
    [{name:'MistyPlanck',scientists,demo:'MistyPlanck'},'Preston'],
+   [{name:'MistyPlanck',scientists,demo:'MistyPlanck',voices:{own}},'Preston+Curie'],
+   [{name:'MistyPlanck',scientists,demo:'MistyPlanck',voices:{own},remote:true},'Preston'],
+   [{name:'MistyPlanck',scientists,demo:'MistyPlanck',voices:{own,off:true}},'Preston'],
   ]){
-   // Demo hides words. It changes no voice, unless the name itself is hidden.
+   // A hidden name cannot choose a voice automatically. A person still can.
    for(const demo of options.demo?[options.demo]:[false,true]){
     const p=phone({...options,demo});await p.open();p.agent.plan([[2400,'say','It is done.']]);
     await p.talk('How is it?');await p.pass(20000);
     assert.deepEqual(p.spoke,[voice],JSON.stringify({...options,demo}));
+    if(options.demo)assert.ok(!p.screen.includes(options.name));
    }
   }
  },
