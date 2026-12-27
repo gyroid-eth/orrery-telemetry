@@ -1682,7 +1682,7 @@ function markdownPreview(text,head,close,view,{source:origin,reference,follow,sa
  const owner=head.parentElement;
  // Reuse conversation observations. A deferred check runs after selection or editing ends.
  const scope=new AbortController(),{signal}=scope;
- let due=false,checking=null,baseline=null,stopped=false;
+ let due=false,checking=null,baseline=null,stopped=false,revision=0;
  const visible=()=>!signal.aborted&&owner===panel&&current()&&!document.hidden&&owner.getClientRects().length&&
   (!window.frameElement||window.frameElement.getClientRects().length);
  const touches=new Set();
@@ -1698,9 +1698,14 @@ function markdownPreview(text,head,close,view,{source:origin,reference,follow,sa
   const raw=await response.text();
   if(raw.length<=MAX_PREVIEW_BYTES)return JSON.parse(raw);
  }
- // Run the desktop word marker on a copy. Splitting displayed text nodes
+ // Older cockpits only offer synchronous marking on a copy. Splitting displayed text nodes
  // would break Demo's reversible masks across words and selection copying.
  function highlight(changes,before){
+  if(changes.markRanges){
+   const saved=revision;
+   void changes.markRanges(doc,before,()=>!signal.aborted&&revision===saved);
+   return;
+  }
   const demo=window.OrreryDemo;
   if(demo?.on){demo.maskContent(doc);demo.maskContent(before);}
   const copy=doc.cloneNode(true);
@@ -1719,6 +1724,7 @@ function markdownPreview(text,head,close,view,{source:origin,reference,follow,sa
   CSS.highlights.set('document-changed',ranges);
  }
  function redraw(value,changes){
+  revision++;
   const next=value.text;
   // Keep the document root, its selection listeners and the pending comment session.
   const marks=doc.querySelector(':scope > .doc-comment-marks');
@@ -1823,7 +1829,7 @@ function markdownPreview(text,head,close,view,{source:origin,reference,follow,sa
  toggle.onclick=()=>{
   const editing=!source.isConnected;
   const value=read();
-  if(editing){documentQuoting?.abort();documentQuoting=null;CSS.highlights?.delete('document-changed');}
+  if(editing){revision++;documentQuoting?.abort();documentQuoting=null;CSS.highlights?.delete('document-changed');}
   if(editing&&REF.test(reference??'')){
    documentReading?.abort();documentReading=null;
    stopPreviewMedia(doc);mediaObserver=null;doc=null;
