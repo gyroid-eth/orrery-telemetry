@@ -1,6 +1,10 @@
 name: Manual Linux screen tests
 on:
   workflow_dispatch:
+    inputs:
+      only:
+        description: 'Groups to replay, such as "telemetry:6 cockpit:8". Empty replays every group.'
+        default: ''
 
 permissions:
   contents: read
@@ -37,12 +41,20 @@ jobs:
       - run: python -m pip install -r cockpit/bridge/requirements.txt -e telemetry/packages/agentstack_mail pytest pytest-asyncio pytest-timeout pyyaml playwright
       - id: plan
         working-directory: telemetry
+        env:
+          ONLY: ${{ inputs.only }}
         run: |
           echo "cockpit=$(git -C "$COCKPIT_ROOT" rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           bash scripts/manual_screen.sh cockpit collect
           bash scripts/manual_screen.sh telemetry collect
           cd "$RUNNER_TEMP/screen"
-          python -c 'import json; print("matrix="+json.dumps(json.load(open("cockpit.jobs"))+json.load(open("telemetry.jobs"))))' >> "$GITHUB_OUTPUT"
+          python - >> "$GITHUB_OUTPUT" <<'PY'
+          import json, os
+          jobs = {f"{job['target']}:{job['part']}": job for name in ("cockpit", "telemetry")
+                  for job in json.load(open(name + ".jobs"))}
+          chosen = os.environ["ONLY"].split() or list(jobs)
+          print("matrix=" + json.dumps([jobs[key] for key in dict.fromkeys(chosen)]))
+          PY
       - uses: actions/upload-artifact@v4
         with:
           name: screen
