@@ -97,6 +97,8 @@ def test_video_frame(phone,legacy):
 def test_mesh_touch(phone,fmt):
     import base64
     client, js, wait, state = phone
+    client.call('Emulation.setDeviceMetricsOverride',width=393,height=873,deviceScaleFactor=2.75,mobile=True)
+    js("WebGL2RenderingContext.prototype.readPixels=(...args)=>args[6].fill(0)")
     obj=b'v -5 -5 2\nv 5 -5 2\nv 5 5 2\nv -5 5 2\nf 1 2 3 4\n'
     if fmt=='stl':
         import struct
@@ -124,7 +126,22 @@ def test_mesh_touch(phone,fmt):
     client.call('Input.dispatchTouchEvent',type='touchEnd',touchPoints=[])
     print('rotation frames, ms', js("[stamps.length/2,stamps.at(-1)-stamps[0]]"))
     assert js('stamps.length>3')
-    js("q('.conversation-preview-add-mesh-note').click();q('.conversation-mesh-mode').click()")
+    js("q('.conversation-preview-add-mesh-note').click()")
+    def touch(event,*offsets):
+        client.call('Input.dispatchTouchEvent',type='touch'+event,
+                    touchPoints=[dict(id=i+1,x=x+dx,y=y+dy) for i,(dx,dy) in enumerate(offsets)])
+    assert js("canvas.parentNode.innerText.includes('Tap a surface')")
+    touch('Start',(0,0))
+    touch('Start',(0,0),(40,0))
+    touch('End')
+    js("q('.conversation-mesh-mode').click()")
+    touch('Start',(-30,-10))
+    touch('Move',(-20,0))
+    touch('Start',(-20,0),(20,0))
+    touch('Move',(-30,10),(50,10))
+    touch('End')
+    js("new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))))")
+    assert not js("document.activeElement?.classList.contains('doc-comment-input')")
     draw(phone,canvas)
     wait("!!q('.mesh-pin')")
     js("q('.mesh-pin').click()")
@@ -139,6 +156,8 @@ def test_mesh_touch(phone,fmt):
         js("""const k=OrreryMobileTerminal.pinKey(),saved=JSON.parse(localStorage.getItem(k));
           saved.notes[0].source.ref='c'.repeat(32);localStorage.setItem(k,JSON.stringify(saved));
           q('.conversation-chip.previewable').click()""")
+        camera=js("saved.notes[0].visual.camera")
+        assert camera[2]==pytest.approx(2,abs=.05) and camera[3]>0 and camera[4]<0
         wait("!!q('.mesh-pin')")
         assert js("JSON.parse(localStorage.getItem(OrreryMobileTerminal.pinKey())).notes[0].source.ref")=='b'*32
         js("q('.conversation-preview-close').click()")
