@@ -1161,7 +1161,7 @@ function settleLoading(){
  const netLoading=$('#net-loading');
  if(netLoading)netLoading.hidden=true;
 }
-let retryCount=0,refreshCount=0,fastRefresh=true;
+let retryCount=0,refreshCount=0,fastRefresh=true,followedObservation=null;
 const RETRY_DELAYS=[500,1000,2000,4000,10000];
 const REFRESH_DELAYS=[1000,1500,2000,3000,5000];
 // Restart only the two read paths. Link quality changes are frequent even
@@ -1203,6 +1203,12 @@ async function poll(){
   }
   if(data.refreshing===true){
    if(fastRefresh)nextDelay=REFRESH_DELAYS[Math.min(refreshCount++,REFRESH_DELAYS.length-1)];
+   // Collect the background refresh once per healthy observation. A stuck
+   // or failed roster must not turn the regular poll into a retry loop.
+   else if(data.sources.agents.status==='available'&&data.sources.agents.observed_at!==followedObservation){
+    followedObservation=data.sources.agents.observed_at;
+    nextDelay=2000;
+   }
   }else{
    retryCount=0;refreshCount=0;fastRefresh=false;
   }

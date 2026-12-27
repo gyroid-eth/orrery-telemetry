@@ -8,6 +8,86 @@ import pytest
 from mobile_reader_browser import AREA, MAIL_MARKDOWN, assert_mail_markdown, fail_snapshot_fetch, phone  # noqa: F401
 
 
+def capture_reader_poll(js, wait):
+    # Run the real scheduled callback without sleeping through each 13s cycle.
+    js("""(() => {
+      const schedule=window.setTimeout;
+      window.setTimeout=(fn,ms,...args)=>{
+        if(fn.name==='poll'){window.nextPoll=fn;window.pollDelay=ms;return 0;}
+        return schedule(fn,ms,...args);
+      };
+      document.dispatchEvent(new Event('visibilitychange'));
+    })()""")
+    wait("window.pollDelay===13000")
+
+
+def test_open_reader_collects_refresh_before_expiry_once(phone):
+    _, js, wait, state = phone
+    capture_reader_poll(js, wait)
+    data = state["snapshot"]
+    source = data["sources"]["agents"]
+    for age in (18, 13):
+        data["refreshing"] = True
+        source.update(age_seconds=age, observed_at=time.time()-age)
+        js("window.nextPoll()")
+        delay = js("window.pollDelay")
+        assert age + delay/1000 <= 30
+        assert delay == 2000
+        assert js("!OrreryMobileAgent.forName('SampleAgent').stale")
+        data["refreshing"] = False
+        source.update(age_seconds=2, observed_at=time.time()-2)
+        js("window.nextPoll()")
+        assert js("window.pollDelay") == 13000
+
+    # A slow refresh gets one extra read, never a two-second retry loop.
+    data["refreshing"] = True
+    for expected in (2000, 13000, 13000):
+        js("window.nextPoll()")
+        assert js("window.pollDelay") == expected
+    source.update(status="unavailable", age_seconds=None, observed_at=None)
+    js("window.nextPoll()")
+    assert js("window.pollDelay") == 13000
+    assert js("OrreryMobileAgent.forName('SampleAgent').stale")
+
+
+def test_open_reader_does_not_offer_stop_after_graph_expires(phone):
+    _, js, wait, state = phone
+    # The relay returns the union, so a working row can come only from the graph.
+    state["snapshot"]["sources"]["graph"] = dict(status="available", observed_at=time.time()-26, age_seconds=26)
+    capture_reader_poll(js, wait)
+    js("document.querySelector('[aria-label=Terminal]').click()")
+    wait("document.querySelector('#terminal-stop')?.hidden===false")
+    wait("OrreryMobileAgent.forName('SampleAgent').stale", timeout=10)
+    wait("document.querySelector('#terminal-stop')?.hidden===true")
+    assert not any(op == "interrupt" for op, _ in state["calls"])
+
+
+@pytest.mark.parametrize("disconnect", [True, False], ids=["link-lost", "pending-past-expiry"])
+def test_open_reader_does_not_extend_activity_while_waiting_for_poll(phone, disconnect):
+    _, js, wait, _ = phone
+    capture_reader_poll(js, wait)
+    js("""(() => {
+      const request=window.fetch, now=performance.now.bind(performance);
+      window.elapsed=13000;
+      performance.now=()=>now()+window.elapsed;
+      window.fetch=(url,opts)=>{
+        if(!String(url).startsWith('/view/snapshot?'))return request(url,opts);
+        return new Promise((_,reject)=>{
+          window.disconnect=()=>reject(new TypeError('Network lost'));
+          opts.signal.addEventListener('abort',window.disconnect);
+        });
+      };
+      window.nextPoll();
+    })()""")
+    assert js("typeof window.disconnect==='function' && !OrreryMobileAgent.forName('SampleAgent').stale")
+    js("window.disconnect()" if disconnect else "window.elapsed=31000")
+    # A rejected fetch marks the display immediately. A hung one cannot
+    # suppress the normal five-second age check until the eight-second abort.
+    wait("document.querySelector('.reader-state').dataset.state==='unknown'", timeout=1 if disconnect else 6)
+    assert js("OrreryMobileAgent.forName('SampleAgent').stale")
+    assert js("document.querySelector('.conversation-activity')?.textContent") == "Activity observation unavailable"
+
+
 def test_mobile_lists_update_an_antigravity_context_meter(phone):
     _, js, wait, state = phone
     agent = state["snapshot"]["agents"][0]
