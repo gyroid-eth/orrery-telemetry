@@ -111,7 +111,7 @@ Use **Copy** on a reply to copy the original Markdown. If you sent more than thr
 
 ## Close an agent after its current task
 
-If **Exit** shows **Closes when the work is done**, you can leave the agent to finish. Choosing **Exit** again interrupts the work. Check the warning before closing an agent waiting for approval or an answer.
+If **Exit** shows **Closes when the work is done**, the agent will close after the task finishes. The request expires if the task is still running after 30 minutes. If you see **Exit again to stop now**, press **Exit** again to interrupt the task. Check the warning before closing an agent waiting for approval or an answer.
 
 ## Load or unload a model
 
