@@ -57,6 +57,7 @@ export function mount({view,head,close,state,edit,session,data,ref,target,scene,
    }
    if(msg.type==='image')return image(msg.name,port);
    if(msg.type==='missing')return missing();
+   if(msg.type==='moved'){state.textContent='View changed. Select the area again.';return;}
    const {page,step,heading,text,box}=msg;
    if(msg.type==='read'&&Number.isSafeInteger(page)&&Number.isSafeInteger(step)){
     if(resume){port.postMessage({type:'restore',page:resume.page,step:resume.step});resume=null;return;}
@@ -71,7 +72,7 @@ export function mount({view,head,close,state,edit,session,data,ref,target,scene,
    state.textContent='';
    const htmlScene={page:Number.isSafeInteger(page)?page:0,step:scene?.step||0};
    (await session)?.openForHtml({text,heading:title,htmlScene,rect:new DOMRect(r.left+x,r.top+y,w,h)});
-  },signal,edit);
+  },signal,edit,()=>view.parentElement?.querySelector('.doc-comment-popover:not([hidden]),.doc-comment-sheet'));
  }
  const demo=new MutationObserver(show);
  host.addEventListener('load',()=>{

@@ -419,6 +419,7 @@ def test_browser_document_box(html_reader):
     def area(target,comment):
         pencil.click()
         tool.click()
+        page.evaluate('()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))))')
         r=doc.locator(target).bounding_box()
         for event,x,y in [('Start',3,3),('Move',120,60),('Move',240,100),('End',0,0)]:
             points=[] if event=='End' else [dict(x=r['x']+x,y=r['y']+y)]
@@ -452,6 +453,75 @@ def test_browser_document_box(html_reader):
                  'Label the curve','Draw the wind','Shorten the heading','Move this point']:
         assert part in state['draft']
     assert state['draft'].count('Box ')==2
+
+
+@pytest.mark.parametrize('html_reader,case',[(1,c) for c in
+    ('busy','paragraph','outside','scroll','slide','heading','demo','point')],indirect=['html_reader'])
+def test_browser_document_box_target(html_reader,case):
+    from test_mobile_demo_sync import ON
+    page,state=html_reader
+    if case in ('demo','point'):
+        state['demo']=dict(ON,words=['Orchid'])
+        page.evaluate('OrreryMobileDemo.refresh()')
+        page.wait_for_function("document.documentElement.dataset.demo==='on'")
+    state['file_preview']['text']='''<style>*{margin:0}body{height:200vh}p{font:14px/18px monospace}</style>
+        <section><h1>Orchid report</h1><canvas id="Orchid" width="180" height="64"></canvas>
+        <p>Opening '''+'alpha '*98+'''Final line</p></section>
+        <section hidden>Other slide</section><svg id="extra" width="200" height="60"></svg>'''
+    page.locator('.conversation-chip').first.click()
+    doc=page.frame_locator('.conversation-preview-body iframe').frame_locator('iframe').frame_locator('iframe')
+    page.get_by_role('button',name='Add notes').click()
+    doc.locator('h1[data-reader-ink]').wait_for()
+    tool=page.get_by_role('button',name='Select area')
+    title=page.locator('.doc-comment-pop-title')
+    cdp=page.context.new_cdp_session(page)
+    target=doc.locator({'paragraph':'p','outside':'svg'}.get(case,'canvas'))
+    r=target.bounding_box()
+    def touch(event,x,y):
+        points=[] if event=='End' else [dict(x=r['x']+x,y=r['y']+r['height']-y)]
+        cdp.send('Input.dispatchTouchEvent',dict(type='touch'+event,touchPoints=points))
+    if case=='point':
+        page.touchscreen.tap(r['x']+12,r['y']+10)
+    else:
+        tool.click()
+        page.evaluate('()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))))')
+        touch('Start',4,16 if case=='paragraph' else 48)
+        touch('Move',min(r['width']-4,320),2)
+        if case=='scroll':
+            target.evaluate('()=>scrollBy(0,60)')
+            target.evaluate('()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))))')
+        if case=='slide':
+            target.evaluate('()=>document.querySelectorAll("section").forEach(s=>s.hidden=!s.hidden)')
+        if case=='heading':
+            target.evaluate('()=>document.querySelector("h1").textContent="Other report"')
+        touch('End',0,0)
+    if case in ('scroll','slide','heading'):
+        page.get_by_text('View changed. Select the area again.').wait_for()
+        assert tool.get_attribute('aria-pressed')=='false'
+        assert not title.is_visible()
+        return
+    title.wait_for()
+    if case=='busy':
+        page.locator('.doc-comment-input').fill('First note')
+        tool.click()
+        assert tool.get_attribute('aria-pressed')=='false'
+        assert page.locator('.doc-comment-input').input_value()=='First note'
+        return
+    if case=='paragraph':
+        assert 'Final line' in title.inner_text() and 'Opening' not in title.inner_text()
+        return
+    assert 'Orchid' not in title.inner_text()
+    page.locator('.doc-comment-input').fill('Check')
+    page.get_by_role('button',name='Add',exact=True).click()
+    page.locator('.conversation-preview-close').click()
+    page.locator('#terminal-review').click()
+    page.locator('.terminal-confirm').click()
+    page.locator('.reader-receipt.accepted').wait_for()
+    if case=='outside':
+        assert 'svg#extra' in state['draft'] and 'Slide 1' not in state['draft'] and 'Orchid' not in state['draft']
+    else:
+        assert 'Orchid report' in state['draft']
+        assert ('Point ' if case=='point' else 'canvas#Orchid') in state['draft']
 
 
 def test_browser_document_demo_and_isolation(html_reader):
