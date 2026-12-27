@@ -12,17 +12,27 @@ from mobile_reader_browser import cdp_reader, serve_reader
 
 @pytest.mark.parametrize('count', [3, 4, 20])
 def test_sent_notes_disclosure(count):
-    raw = ' | '.join(f'Note {n}: File: "/work/guide.md" | Quote: "Section {n}" | Instruction: "Review paragraph {n}."'
+    names = ['field-notes-'*9+'guide.md', 'tides.md']
+    raw = ' | '.join(f'Note {n}: File: "/work/{names[int(n>1)]}" | Quote: "Section {n}" | Instruction: "Review paragraph {n}."'
                      for n in range(1, count+1))
     url = os.getenv('ORRERY_CDP_URL')
     if not url:
         pytest.skip('needs test browser')
     event = dict(id='question', kind='text', role='user', text=raw, ts='2026-01-01T08:47:00Z')
-    with serve_reader(dict(events=[event], block_quota=True)) as (origin,state), contextmanager(cdp_reader)(url,origin,(412,915),state) as (client,js,wait,_):
+    with serve_reader(dict(events=[event], block_quota=True)) as (origin,state), contextmanager(cdp_reader)(url,origin,(374,915),state) as (client,js,wait,_):
         wait("!!document.querySelector('.sent-notes')")
         js("""window.cards=()=>[...document.querySelectorAll('.sent-notes b')].filter(b=>b.getClientRects().length).length;
               window.more=()=>document.querySelector('.sent-notes button[aria-expanded]')""")
         assert js('cards()') == 3
+        assert js("""(()=>{
+              const box=document.querySelector('.sent-notes'),title=box.querySelector('small'),toggle=box.querySelector('summary');
+              const rect=toggle.getBoundingClientRect(),name=title.getBoundingClientRect();
+              return toggle.title==='Original'&&toggle.getAttribute('aria-label')==='Original'&&
+                toggle.textContent==='Original'&&rect.height>=44&&rect.left>=name.right&&
+                rect.right<=box.getBoundingClientRect().right+1&&Math.abs(name.top+name.height/2-rect.top-rect.height/2)<6;
+            })()""")
+        js("document.querySelector('.sent-notes summary').click()")
+        wait("!!document.querySelector('.sent-notes details[open]')")
         assert js("document.querySelector('.sent-notes details div').textContent") == raw
         def capture(mode):
             if out := os.getenv('NOTES_SCREENSHOTS'):
@@ -45,6 +55,7 @@ def test_sent_notes_disclosure(count):
         state['events'].append(dict(event,id='answer',role='assistant',text='Done.'))
         js('OrreryMobileConversation.refresh()')
         wait("!!document.querySelector('[data-id=answer]')")
+        assert js("document.querySelector('.sent-notes details').open")
         assert js('cards()') == count
         js('more().click()')
         assert js('cards()') == 3
@@ -106,7 +117,10 @@ def test_sent_notes(case):
                 state['demo'] = dict(ON, words=['boat','てすと'])
                 js('OrreryMobileDemo.refresh()')
                 wait("window.OrreryDemo?.on && document.querySelector('.sent-notes small').textContent==='****.png'")
+                js("document.querySelector('.sent-notes summary').click()")
+                wait("!!document.querySelector('.sent-notes details[open]')")
                 visible = js("document.querySelector('.sent-notes').innerText")
+                assert 'boat' not in visible and 'Copy' in visible
                 assert 'てすと' not in visible and 'あ' in visible and 'い' in visible
             else:
                 js("document.documentElement.dataset.demo='on'")
@@ -114,12 +128,14 @@ def test_sent_notes(case):
         js("document.fonts.ready")
 
         if case == 'pending':
+            js("document.querySelector('.sent-notes summary').click()")
             width = js("document.querySelector('.sent-notes').getBoundingClientRect().width")
             state['events'].append(dict(id='arrived',kind='text',role='user',text=wire,input_display_text=raw,
                                         ts='2026-01-01T08:47:00Z',files=files,shown=True))
             js('OrreryMobileConversation.refresh()')
             wait("!!document.querySelector('[data-id=arrived] .sent-notes')&&!document.querySelector('.conversation-pending')")
             assert js("document.querySelector('.sent-notes').getBoundingClientRect().width")==width
+            assert js("document.querySelector('.sent-notes details').open")
             wait("document.querySelectorAll('button.sent-crop img:not([hidden])').length===2")
 
 
