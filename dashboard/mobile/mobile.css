@@ -57,6 +57,9 @@ body.mobile {
 .mobile-brand img{width:30px;height:30px}
 .mobile-brand strong{font:600 23px/1 var(--serif);letter-spacing:.035em}
 .mobile-header-actions{display:flex;align-items:center;gap:3px}
+#switch-computer{color:var(--amber)}
+@media(max-width:390px){.mobile:has(#switch-computer) .mobile-brand img{display:none}}
+@media(max-width:360px){.mobile:has(#switch-computer) .mobile-brand strong{font-size:16px}}
 .mobile #mobile-new-agent{color:var(--amber);background:var(--control-active)}
 html[data-color-theme=light] .mobile #mobile-new-agent{
   box-shadow:inset 0 0 0 1px var(--theme-accent-edge);

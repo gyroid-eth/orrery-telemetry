@@ -170,6 +170,7 @@
   const folderChoices = new Map();
   let modelIndex = -1;
   let catalog, route, selection, receipt = '', submitting = false, timer = 0, catalogRequest;
+  window.orreryLaunching = () => submitting;
   let folderBrowse, folderMatches, folderRequest, folderTimer, folderRetryAction;
   let folderRootsOpen = false;
   let picking = null;
