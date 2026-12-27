@@ -86,7 +86,7 @@ Upgrade Mail first and omit sync from the descriptor until support is known. Leg
 Open a file from a conversation. To send comments, first enable input for that conversation on the phone.
 
 1. Select text in Markdown or a PDF, or use the pencil to box a PDF figure or still image.
-2. Enter a comment and tap **Add** (**Save** for edits). To quote only, use **Reply with quote** if available.
+2. Enter a comment and tap **Add** or **Save**. To reply with just the quote, tap **Reply with quote** before typing if the button is available.
 3. Tap a number to edit or the count to list comments. Choose **Return to draft** (**Move to composer for review** for an unknown recipient). Check the recipient and comments, then send together. Drafts remain until accepted.
 
 If the connection drops, you can still review the parts already loaded in the open preview. Send after reconnecting. Yellow marks show changed text in PDFs, Word and PowerPoint, changed passages in Markdown and changed cells in Excel.
