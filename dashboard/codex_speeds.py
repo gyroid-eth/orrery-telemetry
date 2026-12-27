@@ -26,6 +26,7 @@ else:
 
 _TIERS = {"standard": "default", "fast": "priority"}
 _REFRESH_LOCK = threading.Lock()
+_IN_FLIGHT: tuple[tuple, threading.Event] | None = None
 _REFRESH_SECONDS = 8
 _UNAVAILABLE = "speed_catalog_unavailable"
 _STALE = "speed_catalog_stale"
@@ -71,15 +72,18 @@ def _preference() -> tuple[bool, str | None]:
         return True, ""
 
 
-def _location(launcher, catalog) -> tuple[Path, str]:
+def _location(launcher, catalog) -> tuple[Path, str, tuple]:
     runtime = Path(os.environ.get("AGENTSTACK_RUNTIME_DIR") or "~/.agentstack/runtime").expanduser()
     if not runtime.is_absolute():
         raise ValueError("invalid runtime directory")
+    path = runtime / "codex-speeds.json"
     snapshot = catalog.snapshot
-    # Bind the supplement to this CLI, Codex home and observed cache identity.
-    source = (os.path.realpath(_home()), launcher.binary, models._file_identity(launcher.binary),
-              launcher.version, (snapshot.scope, snapshot.timestamp) if snapshot else None)
-    return runtime / "codex-speeds.json", hashlib.sha256(repr(source).encode()).hexdigest()
+    cli = (os.path.realpath(_home()), launcher.binary, models._file_identity(launcher.binary), launcher.version)
+    # The CLI may update fetched_at during a query. Join by target, but only
+    # trust saved speed data for the exact catalog revision we observed.
+    target = (path, cli, snapshot.scope if snapshot else None)
+    source = (*cli, (snapshot.scope, snapshot.timestamp) if snapshot else None)
+    return path, hashlib.sha256(repr(source).encode()).hexdigest(), target
 
 
 def _evidence(launcher, catalog) -> tuple[dict[str, str], str]:
@@ -90,7 +94,7 @@ def _evidence(launcher, catalog) -> tuple[dict[str, str], str]:
             and snapshot.client_version in (None, launcher.version)):
         return snapshot.speed_defaults, ""
     try:
-        path, source = _location(launcher, catalog)
+        path, source, _ = _location(launcher, catalog)
         data = json.loads(models.read_metadata(path))
         if isinstance(data, dict) and data.get("source") == source:
             defaults, fetched = data.get("defaults"), data.get("fetched")
@@ -201,8 +205,11 @@ def _list_models(process) -> dict[str, str]:
 
 
 def _query(binary: str) -> dict[str, str]:
+    # Match the Codex launcher's `env -u OPENAI_API_KEY` without changing the dashboard.
+    env = os.environ.copy()
+    env.pop("OPENAI_API_KEY", None)
     process = subprocess.Popen(
-        [binary, "app-server", "--stdio"], cwd=Path.home(), start_new_session=True,
+        [binary, "app-server", "--stdio"], cwd=Path.home(), env=env, start_new_session=True,
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
     try:
         return _list_models(process)
@@ -220,19 +227,34 @@ def _query(binary: str) -> dict[str, str]:
 
 
 def refresh() -> None:
-    """A successful refresh is shared with concurrent pickers and the launcher's process."""
+    """Share an overlapping query, including failure. Later requests can retry."""
+    global _IN_FLIGHT
     if os.name != "posix":
         return
-    launcher = models.resolve_launcher()
-    if not launcher.binary or not launcher.version:
-        return
-    with _REFRESH_LOCK:
-        catalog = models.resolve_catalog(launcher=launcher)
-        if not catalog.models or not _evidence(launcher, catalog)[1]:
+    while True:
+        with _REFRESH_LOCK:
+            launcher = models.resolve_launcher()
+            if not launcher.binary or not launcher.version:
+                return
+            catalog = models.resolve_catalog(launcher=launcher)
+            if not catalog.models or not _evidence(launcher, catalog)[1]:
+                return
+            try:
+                path, source, target = _location(launcher, catalog)
+            except (OSError, ValueError, RuntimeError, OverflowError):
+                return
+            if _IN_FLIGHT is None:
+                done = threading.Event()
+                _IN_FLIGHT = target, done
+                break
+            active, done = _IN_FLIGHT
+        done.wait()
+        if active == target:
             return
+        # A different target uses the same writer. Recheck it after the wait.
+    try:
         temporary = None
         try:
-            path, source = _location(launcher, catalog)
             defaults = _query(launcher.binary)
             path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as stream:
@@ -245,6 +267,10 @@ def refresh() -> None:
         finally:
             if temporary is not None:
                 temporary.unlink(missing_ok=True)
+    finally:
+        with _REFRESH_LOCK:
+            _IN_FLIGHT = None
+            done.set()
 
 
 def main(model: str, speed: str) -> int:

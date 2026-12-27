@@ -3,8 +3,10 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 from pathlib import Path
 import sys
+import threading
 import urllib.error
 import urllib.request
 
@@ -76,6 +78,104 @@ def selected_cli(monkeypatch, tmp_path):
     monkeypatch.setattr(server.codex_models, "resolve_launcher", lambda: policy)
     monkeypatch.setattr(server, "_spawn_picker_fields", lambda *_: {})
     return home
+
+
+@pytest.mark.parametrize("key", ["fixture", "", None], ids=["set", "empty", "unset"])
+def test_speed_probe_omits_api_key_only_in_child(monkeypatch, tmp_path, key):
+    expected = {"HOME": str(tmp_path), "CODEX_HOME": str(tmp_path / "codex"), "PATH": "/fixture/bin"}
+    parent = expected.copy()
+    if key is not None:
+        parent["OPENAI_API_KEY"] = key
+    monkeypatch.setattr(os, "environ", parent.copy())
+
+    def probe(command, *, env=None, **kwargs):
+        assert command == ["fixture-cli", "app-server", "--stdio"]
+        assert os.environ == parent
+        child = os.environ if env is None else env
+        assert child == expected
+        raise OSError("fixture launch failure")
+
+    monkeypatch.setattr(server.codex_speeds.subprocess, "Popen", probe)
+    with pytest.raises(OSError, match="fixture launch failure"):
+        server.codex_speeds._query("fixture-cli")
+    assert os.environ == parent
+
+
+@pytest.mark.parametrize("change", [
+    "none", "timestamp", "timestamp-success", "settings", "exception",
+    "identity", "home", "cli", "replacement", "version", "runtime",
+])
+def test_overlapping_refresh_shares_only_the_same_target(selected_cli, monkeypatch, change):
+    speeds = server.codex_speeds
+    home = selected_cli
+    cache(home, age=301)
+    launcher = server.codex_models.resolve_launcher()
+    started, joined, release = threading.Event(), threading.Event(), threading.Event()
+    calls = []
+
+    def resolve():
+        if started.is_set():
+            joined.set()
+        return launcher
+
+    def query(binary):
+        calls.append(binary)
+        if len(calls) == 1:
+            started.set()
+            assert release.wait(5)
+            if change == "exception":
+                raise ArithmeticError("fixture exception")
+            if change != "timestamp-success":
+                raise TimeoutError("fixture timeout")
+        assert release.is_set()
+        return {MODEL: "fast"}
+
+    monkeypatch.setattr(server.codex_models, "resolve_launcher", resolve)
+    monkeypatch.setattr(speeds, "_query", query)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(speeds.refresh)
+        try:
+            assert started.wait(5)
+            if change in ("timestamp", "timestamp-success"):
+                cache(home, age=600)
+            elif change == "settings":
+                (home / "config.toml").write_text('service_tier = "default"\n')
+            elif change == "identity":
+                cache(home, age=301, identity="other")
+            elif change == "home":
+                home = home.parent / "other-home"
+                home.mkdir()
+                monkeypatch.setenv("CODEX_HOME", str(home))
+                cache(home, age=301)
+            elif change == "cli":
+                launcher = server.codex_models.LauncherPolicy(str(home / "other-cli"), launcher.version)
+            elif change == "replacement":
+                Path(launcher.binary).write_text("replacement")
+            elif change == "runtime":
+                monkeypatch.setenv("AGENTSTACK_RUNTIME_DIR", str(home.parent / "other-runtime"))
+            elif change == "version":
+                launcher = server.codex_models.LauncherPolicy(launcher.binary, (0, 178, 0))
+            second = pool.submit(speeds.refresh)
+            assert joined.wait(5)
+            assert not second.done()
+        finally:
+            release.set()
+        if change == "exception":
+            with pytest.raises(ArithmeticError, match="fixture exception"):
+                first.result(timeout=5)
+        else:
+            first.result(timeout=5)
+        second.result(timeout=5)
+
+    if change in ("none", "timestamp", "timestamp-success", "settings", "exception"):
+        assert len(calls) == 1
+        assert server.codex_models.provider_catalog()["model_speeds"][MODEL] == []
+        assert server.do_spawn(request(home, speed="fast"))["error_code"] == "speed_catalog_stale"
+        speeds.refresh()  # A later request can retry, even with no change to the target.
+    assert len(calls) == 2 and calls[-1] == launcher.binary
+    expected = "standard" if change == "settings" else "fast"
+    assert server.codex_models.provider_catalog()["model_speed_defaults"][MODEL] == expected
+    assert server.do_spawn(request(home, speed="fast"))["ok"]
 
 
 def test_only_explicit_refresh_reads_all_pages_once_and_spawn_uses_the_result(selected_cli, spawn_http):
