@@ -71,7 +71,7 @@ export function mount({view,head,close,state,edit,session,data,ref,target,scene,
    state.textContent='';
    const htmlScene={page:Number.isSafeInteger(page)?page:0,step:scene?.step||0};
    (await session)?.openForHtml({text,heading:title,htmlScene,rect:new DOMRect(r.left+x,r.top+y,w,h)});
-  },signal);
+  },signal,edit);
  }
  const demo=new MutationObserver(show);
  host.addEventListener('load',()=>{
