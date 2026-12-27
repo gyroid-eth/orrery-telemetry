@@ -13,8 +13,8 @@ def capture_reader_poll(js, wait):
     js("""(() => {
       const schedule=window.setTimeout;
       window.setTimeout=(fn,ms,...args)=>{
-        // A poll already in flight asks for an immediate follow-up; let it run.
-        if(fn.name==='poll'&&ms>0){window.nextPoll=fn;window.pollDelay=ms;return 0;}
+        // The conversation has its own 5s poll(). A follow-up at 0ms must still run.
+        if(fn.name==='poll'&&ms>0&&String(fn).includes('/view/snapshot?window=')){window.nextPoll=fn;window.pollDelay=ms;return 0;}
         return schedule(fn,ms,...args);
       };
       document.dispatchEvent(new Event('visibilitychange'));
