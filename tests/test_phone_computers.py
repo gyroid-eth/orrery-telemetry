@@ -1,7 +1,36 @@
 """Switching the Android host must not silently discard a draft or interrupt a send."""
 import subprocess
+import pytest
 from pathlib import Path
 from mobile_reader_browser import phone
+from test_sticker_swipe_browser import Deck
+
+
+@pytest.mark.parametrize('outage', ['lost', 'asleep', 'timeout'])
+def test_unconfirmed_sticker_allows_confirmed_switch(phone, outage):
+    deck = Deck(phone, answer=0)
+    deck.rest()
+    deck.js("""(()=>{
+        const send=window.fetch;
+        window.fetch=(url,opts)=>{
+          if(url!=='/view/stickers/reply')return send(url,opts);
+          return new Promise((resolve,reject)=>{
+            window.disconnect=()=>reject(new TypeError('offline'));
+            opts.signal.onabort=()=>reject(opts.signal.reason);
+          });
+        };
+        const timeout=AbortSignal.timeout.bind(AbortSignal);
+        AbortSignal.timeout=ms=>timeout(ms===18000?1200:ms);
+    })()""")
+    deck.tap('.sticker-ok')
+    deck.wait('!!window.disconnect')
+    assert deck.js('OrreryComputers.state()') == 'draft'
+    if outage == 'lost':
+        deck.js('disconnect()')
+    elif outage == 'asleep':
+        deck.js("window.fetch=async()=>{throw Error('asleep')};disconnect()")
+    deck.wait("document.querySelector('.sticker-notice')?.textContent.includes('Unconfirmed')")
+    assert deck.js('OrreryComputers.state()') == 'draft'
 
 
 def test_android_switch_guard():
@@ -16,11 +45,13 @@ def test_android_switch_guard():
       draft=true;
       assert.equal(computerState(), 'draft');
       window.OrreryMobileTerminal.computerState=()=> 'sending';
-      assert.equal(computerState(), 'sending');
+      assert.equal(computerState(), 'draft');
       window.OrreryMobileTerminal.computerState=()=> 'voice';
-      assert.equal(computerState(), 'voice');
-      window.OrreryStickers={sending:()=>true};
-      assert.equal(computerState(), 'sending');
+      assert.equal(computerState(), 'draft');
+      draft=false;
+      window.OrreryMobileTerminal.computerState=()=> 'clear';
+      window.orreryLaunching=()=>true;
+      assert.equal(computerState(), 'draft');
     """], check=True)
 
 

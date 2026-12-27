@@ -42,9 +42,7 @@ function computerState(){
   states.push(pane?.OrreryMobileTerminal?.computerState?.());
   if(pane?.OrreryMobileDocComments?.hasUnsentDraft?.())states.push('draft');
  }
- if(states.includes('sending')||window.OrreryStickers?.sending?.()||window.orreryLaunching?.())return 'sending';
- if(states.includes('voice'))return 'voice';
- return states.every(s=>s==='clear')&&!hasUnsentLoss()?'clear':'draft';
+ return states.every(s=>s==='clear')&&!hasUnsentLoss()&&!window.orreryLaunching?.()?'clear':'draft';
 }
 // Only the native app calls bind. The page never receives the other saved addresses.
 window.OrreryComputers={state:computerState,bind(){
