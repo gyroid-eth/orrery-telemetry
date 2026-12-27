@@ -427,6 +427,13 @@ def test_browser_document_adjust_selection(html_reader):
     assert 'river past the old bridge. Turn' in page.locator('.doc-comment-sheet').inner_text()
 
 
+def select_area(tool):
+    tool.click()
+    # Let the new drawing layer paint before CDP picks a frame for touchStart.
+    tool.page.evaluate('()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))))')
+    assert tool.get_attribute('aria-pressed')=='true'
+
+
 @pytest.mark.parametrize('html_reader',[1],indirect=True)
 def test_browser_document_box(html_reader):
     page,state=html_reader
@@ -461,8 +468,7 @@ def test_browser_document_box(html_reader):
 
     def area(target,comment):
         pencil.click()
-        tool.click()
-        page.evaluate('()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))))')
+        select_area(tool)
         r=doc.locator(target).bounding_box()
         for event,x,y in [('Start',3,3),('Move',120,60),('Move',240,100),('End',0,0)]:
             points=[] if event=='End' else [dict(x=r['x']+x,y=r['y']+y)]
@@ -531,8 +537,7 @@ def test_browser_document_box_target(html_reader,case):
     if case=='point':
         page.touchscreen.tap(r['x']+12,r['y']+10)
     else:
-        tool.click()
-        page.evaluate('()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))))')
+        select_area(tool)
         touch('Start',4,16 if case=='paragraph' else 48)
         touch('Move',min(r['width']-4,320),2)
         if case=='scroll':
@@ -630,7 +635,7 @@ def test_browser_document_demo_and_isolation(html_reader):
     }""")
     page.get_by_role('button',name='Add notes').click()
     tool=page.get_by_role('button',name='Select area')
-    tool.click()
+    select_area(tool)
     host=page.locator('.conversation-preview-body iframe').bounding_box()
     cdp=page.context.new_cdp_session(page)
     for event,x,y in [('Start',120,70),('Move',4,5),('End',0,0)]:
