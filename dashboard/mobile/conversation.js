@@ -1964,6 +1964,8 @@ async function openPreview(x,options={},renewed=null){
    state.textContent='';
    const edit=!record&&window.OrreryMobileTerminal?.inputAvailable?.()?previewButton('conversation-preview-frame','pencil','Comment on cells'):null;
    if(edit)head.insertBefore(edit,close);
+   const quote=chosen=>window.OrreryMobileTerminal?.reference?.({...chosen,path:v.document_path,agent:held,kind:'document',
+    isCurrent:current,onError:reason=>{state.textContent=reason;}},()=>closePreview());
    const workbook=book.mount({body:view,data:v,edit,live:()=>panel===box&&!document.hidden,
     read:async signal=>{
      const r=await fetch(source().prefix+'/view/conversation/preview?name='+encodeURIComponent(source().key)+'&ref='+x.ref,
@@ -1972,8 +1974,21 @@ async function openPreview(x,options={},renewed=null){
      if(cache&&data.kind==='workbook')cache.data=data;
      return data;
     },
-    stage:({heading,text})=>window.OrreryMobileTerminal?.reference?.({heading,text,path:v.document_path,agent:held,kind:'document',
-      isCurrent:current,onError:reason=>{state.textContent=reason;}},()=>closePreview())});
+    stage:async({heading,text})=>{
+     const cellVersion=workbook.version,rect=view.querySelector('td[aria-selected=true]')?.getBoundingClientRect();
+     const session=await comments;
+     if(panel!==box||cellVersion!==workbook.version)return;
+     if(session?.openForSelection)session.openForSelection({heading,text,rect,cellVersion});
+     else quote({heading,text});
+    }});
+   const comments=edit&&workbook.markNotes&&openDocCommentSession({
+    agent:held,source:x,path:v.document_path,host:box,head,isCurrent:current,getScrollHost:()=>view.querySelector('.workbook section'),
+    onQuote:quote,onChange:workbook.markNotes,onError:reason=>{state.textContent=reason;},
+    onJump:note=>{
+     if(note.cellVersion===workbook.version)workbook.jump(note);
+     else state.textContent='This comment refers to an earlier version of the workbook.';
+    },
+   });
    box.look=workbook.look;box.resumeCheck=workbook.free;box.stopFollowing=workbook.stop;
    box.working=window.OrreryMobileAgent?.forName(name)?.state==='work';
   }catch{state.textContent='Could not load the spreadsheet viewer.';}

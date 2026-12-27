@@ -393,7 +393,7 @@
           notes.push({
             id:'dn-'+Date.now()+'-'+Math.random().toString(36).slice(2,7),
             agent,path,storagePath,source,kind:saved.kind||'text',heading:saved.heading||'',text:saved.text,
-            comment:saved.comment,page:saved.page,box:saved.box,offsets:saved.offsets||null,
+            comment:saved.comment,page:saved.page,box:saved.box,offsets:saved.offsets||null,cellVersion:saved.cellVersion,
             visual:saved.visual,imageVersion:saved.imageVersion||undefined,htmlScene:saved.htmlScene,attachments:saved.attachments,
           });
         }
@@ -539,10 +539,10 @@
       if(local.length&&store())writeDraft(legacy,{notes:[]});
       syncBadge();paintMarks();
     }
-    const openForHtml=({heading,text,rect,htmlScene})=>{
-      if(!popover.isOpen()&&!sheetEl)popover.open({kind:'text',heading,text,htmlScene,selectionTitle:text,rect,getRect:()=>rect});
+    const openForSelection=({heading,text,rect,htmlScene,cellVersion})=>{
+      if(!popover.isOpen()&&!sheetEl)popover.open({kind:'text',heading,text,htmlScene,cellVersion,selectionTitle:text,rect,getRect:()=>rect});
     };
-    return {identify,openForRange,openForArea,openForHtml,paintMarks,relocate,dismissLayer,destroy,jump,
+    return {identify,openForRange,openForArea,openForHtml:openForSelection,openForSelection,paintMarks,relocate,dismissLayer,destroy,jump,
       hasDraft:()=>popover.isOpen()||!!sheetEl||notes.length>0};
   }
 
