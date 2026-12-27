@@ -2896,15 +2896,6 @@ function setActiveThemeProfile(values,axes={}){
   }
   observeThemeProfileAdditions(activeThemeProfileValues);
 }
-function setActiveThemeAxis(axis,value,counts={
-    mutation:{unit:null,expected:0,applied:0}}){
-  const values=emptyThemeProfileValues(),axes={};
-  if(axis!==null){
-    values[axis]=value;
-    axes[axis]={status:'applied',mutation:counts.mutation};
-  }
-  setActiveThemeProfile(values,axes);
-}
 function themeProfileMutationError(mutation){
   return mutation.expected===0||mutation.applied!==mutation.expected
     ?`partial-axis:${mutation.applied}/${mutation.expected}`:null;
@@ -4169,14 +4160,6 @@ function netPatchNode(name){
   return true;
 }
 function netPairKey(a,b){return a<b?a+'\u0000'+b:b+'\u0000'+a;}
-function netPairTotals(edges){
-  const totals=new Map();
-  for(const e of edges){
-    const k=netPairKey(e.source,e.target);
-    totals.set(k,(totals.get(k)||0)+(+e.count||0));
-  }
-  return totals;
-}
 function netPairSet(edges){
   const set=new Set();
   for(const e of edges)set.add(netPairKey(e.source,e.target));
@@ -5937,13 +5920,6 @@ function _rbFireSpawnEdge(parent, child){
       }
     }
   }
-}
-function _rbNodeFadeIn(name){
-  if(!name)return;
-  const o=gEls.node&&gEls.node.get&&gEls.node.get(name);
-  if(!o||!o.grp)return;
-  o.grp.classList.add('node-spawn-fadein');
-  setTimeout(()=>o.grp.classList.remove('node-spawn-fadein'), 1200);
 }
 function _rbNodeRetireFlash(name){
   if(!name)return;

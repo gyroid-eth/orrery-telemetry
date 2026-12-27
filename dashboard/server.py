@@ -1415,13 +1415,6 @@ def _rotation_launch_revisions(rows):
     }
 
 
-def _codex_process_alive(
-    pane_pid: object,
-    process_tree: tuple[dict[int, str], dict[int, list[int]]] | None,
-) -> bool | None:
-    return _agent_process_alive(pane_pid, process_tree, "codex-cli")
-
-
 # --------------------------------------------------------------------------- #
 # ORRERY Mail SQLite (read-only)
 # --------------------------------------------------------------------------- #
@@ -10129,13 +10122,6 @@ def _do_resume_codex(session: str, *, open_terminal: bool | None = None,
                 result["warning"] = "Codex resumed detached; the terminal window could not be opened"
         return result
     return {"ok": False, "error": f"codex resume 起動失敗: {launch.get('error')}"}
-
-
-def _safe_mtime(p: str) -> float:
-    try:
-        return os.path.getmtime(p)
-    except OSError:
-        return 0.0
 
 
 def _resume_registration(session: str, programs: set[str] | None) -> dict | None:
