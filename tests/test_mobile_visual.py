@@ -10,7 +10,7 @@ from mobile_reader_browser import phone
 from test_mobile_show_files_browser import shown
 
 
-def open_file(tab, name, prior=False, legacy=False, **preview):
+def open_file(tab, name, prior=False, legacy=False, old_picker=False, **preview):
     client, js, wait, state = tab
     bridge = os.getenv('VISUAL_BRIDGE')
     if not bridge:
@@ -22,6 +22,11 @@ def open_file(tab, name, prior=False, legacy=False, **preview):
                  document_path='/work/'+name, **preview),
                  visual_assets={'/view/visual/'+p.name:p.read_bytes() for p in
                                 Path(bridge).glob('conversation_*.js')})
+    if old_picker:
+        state['visual_assets']['/view/visual/conversation_video_region.js'] += b"""
+          ;(()=>{const tools=OrreryImageRegionNote,mount=tools.mount;
+            tools.mount=options=>{const picker=mount(options);delete picker.canResume;return picker;};
+          })()"""
     identity = state['live_identity'] = dict(mail_instance_id='12345678-1234-1234-1234-123456789abc', mail_agent_id=42)
     client.call('Emulation.setTouchEmulationEnabled', enabled=True)
     js("window.q=s=>document.querySelector(s);OrreryMobileTerminal.close();OrreryMobileTerminal.open('SampleAgent',"+json.dumps(identity)+")")
@@ -44,7 +49,7 @@ def tap(tab, selector):
     client.call('Input.dispatchTouchEvent',type='touchEnd',touchPoints=[])
 
 
-def draw(tab, selector, start=.4, pending=False):
+def select_box(tab, selector, start):
     client, js, wait, _ = tab
     js("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))")
     x,y,w,h = js("(()=>{const r=q('"+selector+"').getBoundingClientRect();return [r.x,r.y,r.width,r.height]})()")
@@ -53,13 +58,17 @@ def draw(tab, selector, start=.4, pending=False):
         time.sleep(.03)
     wait("document.activeElement?.classList.contains('doc-comment-input')")
     tap(tab,'.doc-comment-input')
+
+
+def draw(tab, selector, start=.4, pending=False):
+    client, js, wait, _ = tab
+    select_box(tab, selector, start)
     client.call('Input.insertText',text='Later detail' if pending else 'Check detail')
     tap(tab,'.conversation-preview-resume-video' if pending else '.doc-comment-popover [title=Save]')
     wait("q('.doc-comment-popover').hidden")
 
 
-@pytest.mark.parametrize('legacy',[False,True])
-def test_video_frame(phone,legacy):
+def freeze_video(phone, legacy=False, old_picker=False):
     _, js, wait, state = phone
     # Two red/green frames at known positions, no audio or external material.
     import base64
@@ -77,12 +86,64 @@ def test_video_frame(phone,legacy):
       recorder.stop();stream.getTracks().forEach(t=>t.stop());
       return btoa(String.fromCharCode(...new Uint8Array(await (await data).arrayBuffer())))
     })()"""))
-    open_file(phone,'sample.webm',legacy=legacy,prior=not legacy,kind='video',mime='video/webm',media_ref='a'*32)
+    open_file(phone,'sample.webm',legacy=legacy,prior=not legacy,old_picker=old_picker,kind='video',mime='video/webm',media_ref='a'*32)
     wait("q('video')?.readyState>=2&&!!q('.conversation-preview-add-video-note')")
     js("q('video').play()")
     wait("q('video').currentTime>.08")
     tap(phone,'.conversation-preview-add-video-note')
     wait("!!q('.doc-region-layer.is-active')")
+
+
+def test_video_old_picker(phone):
+    _, js, wait, _ = phone
+    freeze_video(phone, old_picker=True)
+    assert js("!q('.conversation-preview-resume-video')")
+    tap(phone,'.conversation-preview-add-video-note')
+    wait("q('video').offsetWidth>0&&q('video').paused")
+
+
+def test_video_resume_during_attachments(phone):
+    _, js, wait, state = phone
+    freeze_video(phone, legacy=True)
+    select_box(phone,'.doc-region-layer',.4)
+    state['image_paths']=['/workspace/.orrery-input-images/'+c*32+'.png' for c in 'ab']
+    js("""(async()=>{
+      const dt=new DataTransfer(),png=await new Promise(r=>document.createElement('canvas').toBlob(r));
+      for(const name of ['first.png','second.png'])dt.items.add(new File([png],name,{type:'image/png'}));
+      const click=HTMLInputElement.prototype.click,read=FileReader.prototype.readAsDataURL;
+      HTMLInputElement.prototype.click=function(){
+        HTMLInputElement.prototype.click=click;
+        Object.defineProperty(document,'hidden',{configurable:true,value:true});
+        this.files=dt.files;this.dispatchEvent(new Event('change'));
+      };
+      FileReader.prototype.readAsDataURL=function(file){
+        if(file.name==='second.png')window.finishSecond=()=>read.call(this,file);
+        else read.call(this,file);
+      };
+    })()""")
+    tap(phone,'.doc-comment-popover [title^=Attach]')
+    wait("q('.doc-comment-popover .doc-comment-status').textContent.includes('Checking')")
+    resume='.conversation-preview-resume-video'
+    tap(phone,resume)
+    assert js("q('video').paused&&!q('.doc-comment-popover').hidden")
+    js("delete document.hidden;OrreryMobileTerminal.flushAttachmentSelection()")
+    wait("!!window.finishSecond")
+    tap(phone,resume)
+    assert js("q('video').paused&&!q('.doc-comment-popover').hidden")
+    js("finishSecond()")
+    wait("document.querySelectorAll('.doc-comment-popover .doc-comment-att').length===2")
+    tap(phone,resume)
+    wait("!q('video').paused")
+    tap(phone,'.conversation-video-pins button')
+    wait("!q('.doc-comment-popover').hidden")
+    assert js("Array.from(document.querySelectorAll('.doc-comment-popover .doc-comment-att'),e=>e.textContent)")==['first.png','second.png']
+
+
+@pytest.mark.parametrize('legacy',[False,True])
+def test_video_frame(phone,legacy):
+    import base64
+    _, js, wait, state = phone
+    freeze_video(phone,legacy)
     draw(phone,'.doc-region-layer')
     wait("!!q('.conversation-video-pins button')")
     assert js("q('.conversation-video-pins button').textContent")==js("q('.doc-comment-tag').textContent")==('1' if legacy else '2')
