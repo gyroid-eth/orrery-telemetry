@@ -2225,10 +2225,34 @@ def test_one_named_agent_does_not_read_every_registration(mixed_roster, http, mo
 
     monkeypatch.setattr(server, "_db", connect)
     assert len(http()["agents"]) == 102 and len(rows) > 300
+    monkeypatch.setattr(server, "tmux_state", lambda: sessions)
+    for name in sessions:
+        rows.clear()
+        assert server.history_binding_row(name)["name"] == name
+        assert len(rows) < 15, name
     for name in (*(names[program][0] for program in programs), *sessions, "Nobody"):
         rows.clear()
         assert len(http(f"/api/agents?name={name}")["agents"]) == (name != "Nobody")
         assert len(rows) < 15, name
+
+
+def test_bulk_scan_yields_once_even_when_readers_keep_arriving(monkeypatch):
+    calls = []
+    real_wait = server.wait
+
+    def observe(readers, *, timeout):
+        calls.append((len(readers), timeout))
+        return real_wait(readers, timeout=timeout)
+
+    monkeypatch.setattr(server, "wait", observe)
+    checkpoint = server._bulk_checkpoint()
+    checkpoint()  # A reader may arrive after the scan has started.
+    with ThreadPoolExecutor(1) as pool, server._interactive_read():
+        pool.submit(checkpoint).result(timeout=2)
+        for _ in range(5):
+            with server._interactive_read():
+                checkpoint()
+    assert calls == [(1, 0.3)]
 
 
 def test_a_read_of_one_registration_does_not_answer_for_another(roster_world):
