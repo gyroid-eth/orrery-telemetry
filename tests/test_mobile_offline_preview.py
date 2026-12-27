@@ -384,6 +384,146 @@ def test_browser_document_touch_text(html_reader,gesture):
         assert page.locator('.doc-comment-pop-title').inner_text()=='Slide details'
 
 
+@pytest.mark.parametrize('html_reader',[1],indirect=True)
+def test_browser_document_box(html_reader):
+    page,state=html_reader
+    state['file_preview']['text']='''<style>body{margin:0;font:18px system-ui;color:#203856;background:#fffdfa}
+        section{padding:24px;height:110vh}h1{font-size:26px;margin:0 0 12px}
+        svg{display:block;background:#eef6fa;border-radius:12px}</style>
+        <section><h1>River flow</h1><svg id="delta" width="260" height="110">
+        <path d="M0 95 Q100 90 130 63 T260 24" stroke="#228083" fill="none" stroke-width="5"/>
+        <text x="24" y="34">Spring</text></svg></section>
+        <section hidden><h1>Wind map</h1><canvas id="gust" width="260" height="110"></canvas></section>
+        <script>
+        const c=gust.getContext('2d');c.fillStyle='#ecf6fa';c.fillRect(0,0,260,110);
+        c.lineWidth=3;c.lineCap='round';
+        for(let i=0;i<5;i++){
+          c.strokeStyle=['#1a657e','#218d91','#20adab','#edac4d','#ef804b'][i];
+          const y=i*14+25;c.beginPath();c.moveTo(12,y);
+          c.bezierCurveTo(118,y+48,130,y-47,247,y);c.stroke();
+        }
+        function next(){document.querySelector('section').hidden=true;
+        document.querySelectorAll('section')[1].hidden=false}
+        document.onclick=next;document.onkeydown=e=>{if(e.key==='ArrowRight')next()}</script>'''
+    page.locator('.conversation-chip').first.tap()
+    doc=page.frame_locator('.conversation-preview-body iframe').frame_locator('iframe').frame_locator('iframe')
+    pencil=page.get_by_role('button',name='Add notes')
+    tool=page.get_by_role('button',name='Select area')
+    cdp=page.context.new_cdp_session(page)
+
+    def save(comment):
+        page.locator('.doc-comment-input').fill(comment)
+        page.get_by_role('button',name='Add',exact=True).click()
+        page.locator('.doc-comment-input').wait_for(state='hidden')
+
+    def area(target,comment):
+        pencil.click()
+        tool.click()
+        page.evaluate('()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))))')
+        r=doc.locator(target).bounding_box()
+        for event,x,y in [('Start',3,3),('Move',120,60),('Move',240,100),('End',0,0)]:
+            points=[] if event=='End' else [dict(x=r['x']+x,y=r['y']+y)]
+            cdp.send('Input.dispatchTouchEvent',dict(type='touch'+event,touchPoints=points))
+        save(comment)
+        assert tool.get_attribute('aria-pressed')=='false'
+    area('#delta','Label the curve')
+    shell=page.frame_locator('.conversation-preview-body iframe').frame_locator('iframe')
+    mark=shell.locator('body > div')
+    mark.wait_for()
+    cdp.send('Emulation.setDeviceMetricsOverride',dict(mobile=True,width=700,height=390,deviceScaleFactor=1))
+    mark.wait_for(state='detached')
+    cdp.send('Emulation.setDeviceMetricsOverride',dict(mobile=True,width=390,height=844,deviceScaleFactor=1))
+    pencil.click()
+    doc.locator('#delta').tap()
+    doc.locator('#gust').wait_for()
+    area('#gust','Draw the wind')
+    rect=doc.get_by_text('Wind map').bounding_box()
+    page.touchscreen.tap(rect['x']+25,rect['y']+15)
+    save('Shorten the heading')
+    mark.wait_for(state='detached')
+    page.touchscreen.tap(rect['x']+55,rect['y']+125)
+    save('Move this point')
+    page.locator('.doc-comment-badge').click()
+    page.get_by_role('button',name='Return to draft').click()
+    page.locator('#terminal-review').click()
+    page.locator('.terminal-confirm').click()
+    page.locator('.reader-receipt.accepted').wait_for()
+    assert sum(op=='commit' for op,_ in state['calls'])==1
+    for part in ['Slide 1','River flow','Spring','svg#delta','Slide 2','canvas#gust','Wind map','Point ',
+                 'Label the curve','Draw the wind','Shorten the heading','Move this point']:
+        assert part in state['draft']
+    assert state['draft'].count('Box ')==2
+
+
+@pytest.mark.parametrize('html_reader,case',[(1,c) for c in
+    ('busy','paragraph','outside','scroll','slide','heading','demo','point')],indirect=['html_reader'])
+def test_browser_document_box_target(html_reader,case):
+    from test_mobile_demo_sync import ON
+    page,state=html_reader
+    if case in ('demo','point'):
+        state['demo']=dict(ON,words=['Orchid'])
+        page.evaluate('OrreryMobileDemo.refresh()')
+        page.wait_for_function("document.documentElement.dataset.demo==='on'")
+    state['file_preview']['text']='''<style>*{margin:0}body{height:200vh}p{font:14px/18px monospace}</style>
+        <section><h1>Orchid report</h1><canvas id="Orchid" width="180" height="64"></canvas>
+        <p>Opening '''+'alpha '*98+'''Final line</p></section>
+        <section hidden>Other slide</section><svg id="extra" width="200" height="60"></svg>'''
+    page.locator('.conversation-chip').first.click()
+    doc=page.frame_locator('.conversation-preview-body iframe').frame_locator('iframe').frame_locator('iframe')
+    page.get_by_role('button',name='Add notes').click()
+    doc.locator('h1[data-reader-ink]').wait_for()
+    tool=page.get_by_role('button',name='Select area')
+    title=page.locator('.doc-comment-pop-title')
+    cdp=page.context.new_cdp_session(page)
+    target=doc.locator({'paragraph':'p','outside':'svg'}.get(case,'canvas'))
+    r=target.bounding_box()
+    def touch(event,x,y):
+        points=[] if event=='End' else [dict(x=r['x']+x,y=r['y']+r['height']-y)]
+        cdp.send('Input.dispatchTouchEvent',dict(type='touch'+event,touchPoints=points))
+    if case=='point':
+        page.touchscreen.tap(r['x']+12,r['y']+10)
+    else:
+        tool.click()
+        page.evaluate('()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))))')
+        touch('Start',4,16 if case=='paragraph' else 48)
+        touch('Move',min(r['width']-4,320),2)
+        if case=='scroll':
+            target.evaluate('()=>scrollBy(0,60)')
+            target.evaluate('()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))))')
+        if case=='slide':
+            target.evaluate('()=>document.querySelectorAll("section").forEach(s=>s.hidden=!s.hidden)')
+        if case=='heading':
+            target.evaluate('()=>document.querySelector("h1").textContent="Other report"')
+        touch('End',0,0)
+    if case in ('scroll','slide','heading'):
+        page.get_by_text('View changed. Select the area again.').wait_for()
+        assert tool.get_attribute('aria-pressed')=='false'
+        assert not title.is_visible()
+        return
+    title.wait_for()
+    if case=='busy':
+        page.locator('.doc-comment-input').fill('First note')
+        tool.click()
+        assert tool.get_attribute('aria-pressed')=='false'
+        assert page.locator('.doc-comment-input').input_value()=='First note'
+        return
+    if case=='paragraph':
+        assert 'Final line' in title.inner_text() and 'Opening' not in title.inner_text()
+        return
+    assert 'Orchid' not in title.inner_text()
+    page.locator('.doc-comment-input').fill('Check')
+    page.get_by_role('button',name='Add',exact=True).click()
+    page.locator('.conversation-preview-close').click()
+    page.locator('#terminal-review').click()
+    page.locator('.terminal-confirm').click()
+    page.locator('.reader-receipt.accepted').wait_for()
+    if case=='outside':
+        assert 'svg#extra' in state['draft'] and 'Slide 1' not in state['draft'] and 'Orchid' not in state['draft']
+    else:
+        assert 'Orchid report' in state['draft']
+        assert ('Point ' if case=='point' else 'canvas#Orchid') in state['draft']
+
+
 def test_browser_document_demo_and_isolation(html_reader):
     from test_mobile_demo_sync import ON
     page,state=html_reader
@@ -403,6 +543,17 @@ def test_browser_document_demo_and_isolation(html_reader):
     assert doc.locator('h1').evaluate("""()=>{
       try{return !parent.document}catch(e){return e.name==='SecurityError'}
     }""")
+    page.get_by_role('button',name='Add notes').click()
+    tool=page.get_by_role('button',name='Select area')
+    tool.click()
+    host=page.locator('.conversation-preview-body iframe').bounding_box()
+    cdp=page.context.new_cdp_session(page)
+    for event,x,y in [('Start',120,70),('Move',4,5),('End',0,0)]:
+        points=[] if not x else [dict(x=host['x']+x,y=host['y']+y)]
+        cdp.send('Input.dispatchTouchEvent',dict(type='touch'+event,touchPoints=points))
+    page.locator('.doc-comment-input').wait_for()
+    title=page.locator('.doc-comment-pop-title').inner_text()
+    assert title.startswith('Box ') and 'Overview' not in title
     assert not blocked
 
 
