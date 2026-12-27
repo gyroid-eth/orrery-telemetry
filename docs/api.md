@@ -283,6 +283,10 @@ adjective は ORRERY Mail の正典 `SIMPLE_ADJECTIVES` Round 3 と逐語同期�
 
 Codex は同梱候補にCLIローカルcacheの公開候補（visibility=list）を追加します。取得から300秒を過ぎても公開IDを一覧と別名の解決に使います。既定に astra などの別名を設定した場合も、許可された公開候補のうち版番号が最大のものを選びます。期限切れの情報で推論の段の指定、同梱候補の非表示は行いません。`AGENTSTACK_CODEX_MODELS` 明示時はその許可リストだけを使い、不正設定は `model_error` に返します。`model_source` は `bundled` / `local_cache` / `override` です。既定設定も許可リストもなく、起動対象 CLI が 0.159.0 以上か版不明なら、省略時のモデルは cache の公開候補の先頭（cache の `priority` 順）です。期限切れの cache でも同じです。公開候補が無い、CLI が古い、または許可リストがある場合は、CLI が 0.159.0 以上なら `gpt-6.1-sol`、古い版なら `gpt-6-sol`、版不明なら新鮮な catalog で初期判定します。その ID が選択された `CODEX_HOME` の cache に無ければ、`gpt-6.1-sol` → `gpt-6-sol` → `gpt-6-luna` → `gpt-5.6-terra` → `gpt-5.6-luna` の順で次の掲載候補へ下げます。既定を下げる判断には期限切れの cache も使いますが、古い CLI を GPT-6.1 Sol へ上げることはありません。使える cache や次の候補が無ければ従来の既定を維持します。正式 ID の明示要求は置き換えません。provider の `model_note` は優先する既定から変更が無ければ空文字列で、変更があれば変更前後と理由を伝え、期限切れの場合は取得日時と `codex` 起動による更新案内も含みます。cache の `identity` は現在のログインと照合しておらず、fallback は利用権限の証明ではありません。provider の `model_efforts` と `model_effort_defaults` はモデルIDをkeyとする辞書で、UIはこちらを優先します。新鮮な cache に新しい effort の段があれば、それも一覧に加えます。空のeffort一覧はCLI既定を使うため、effortを省略してください。詳細は [設定](https://github.com/gyroid-eth/orrery/blob/master/docs/telemetry-configuration.md#codex-model-catalog) を参照してください。
 
+対応する provider は、モデル ID ごとの選択肢を `model_speeds`、初期値を `model_speed_defaults` で返します。現在は Codex の公開一覧に `priority` があるモデルで `["standard", "fast"]` を選べます。初期値は子向けの上書き、保存した設定、モデルの既定の順に決まります。空文字列なら初期値は不明です。選択肢が空の配列、または旧版などで欄がない場合は `speed` を送らないでください。
+
+起動画面を開くときは同一オリジンから `GET /api/spawn-names?view=models&refresh=1` を呼びます。速度情報がないか、取得から300秒を過ぎている場合に、選択した Codex CLI に問い合わせます。通常の取得や起動時には問い合わせません。更新に失敗しても従来のモデルと Effort を選べます。
+
 ## GET `/api/name-status`
 
 完全な identity 名を exact check します。
@@ -1087,6 +1091,10 @@ annotate '{"name":"WindyFermi","wait":null}'    # 閉じる
 
 ## POST `/api/spawn`
 
+速さを変更したときだけ `speed` を送ります。`fast` はその1体に `service_tier=priority`、`standard` は保存済みの Fast より優先する `service_tier=default` を渡します。保存設定は変更しません。省略時は起動引数を追加せず、指定時だけプレビュー、起動成功、非同期の受付と完了に指定値を返します。
+
+別の provider は `speed_unsupported_provider`、空文字列・`null` を含む不正な値は `invalid_speed`、モデルが対応しない場合は `speed_not_declared` で拒否します。`speed_catalog_stale`（期限切れ）または `speed_catalog_unavailable`（確認不能）の場合は一覧を更新して選び直してください。非同期の受付後に期限が切れた場合も、起動結果の `failure.code` を確認できます。
+
 WSL の instance モードでは、`dir` が `AGENTSTACK_SPAWN_ROOTS` 内の実在ディレクトリであることを確認してから起動します。既定は Linux の `$HOME` です。Windows 側で起動する場合は、`/mnt/c/...` のようなマウント済みパスを明示してください。
 
 通常起動の Browser を外すには、既定の `base` のまま `tools.browser_off: true`（CLI の `--tools no-browser`）を指定します。ハーネスの標準の道具は使えます。`GET /api/spawn-names` の `supports_browser_off: true` で対応を確認できます。
@@ -1164,6 +1172,7 @@ request:
 | `model` | DeepSeek / Local / OpenCode Go 必須 | 正式 ID。DeepSeek / Local は選択した provider と harness の有効な catalog entry と一致必須。Claude / Codex は既存の省略時の既定を維持 |
 | `url_index`, `url_key` | 動的Local必須 | 選択model行の両値をそのまま送る。indexは0以上の整数、keyは設定URLと束縛。URL変更・並べ替えは拒否し、再取得・再選択が必要。固定model・他providerには指定不可 |
 | `effort` | Antigravity のみ必須 | Antigravity は選択したモデルの `model_efforts` にある値（`low`、`medium`、`high` など）を明示する。Claude / Codex は `model_efforts` / `model_effort_defaults`、DeepSeek / Local は選択した model × harness の能力に従う。値が確かめられないときは推測しない。省略できる provider では省略時に CLI や harness の既定を使う |
+| `speed` | no | 新規起動するモデルの `model_speeds` から選ぶ。現在は Codex の `standard` または `fast` |
 | `role` | no | 最大40文字 |
 | `group` | no | 最大24文字 |
 | `worktree` | no | isolated worktree |

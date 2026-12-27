@@ -91,7 +91,7 @@ _read_instance_scope = _SCOPE_API["read_scope"]
 # `server.py` is both an executable script and an importable dashboard module
 # in the tests.  Support both import roots without coupling callers to cwd.
 try:
-    from dashboard import decode_rate
+    from dashboard import codex_speeds, decode_rate
     from dashboard import model_controller
     from dashboard.network_similarity import similarity
     from dashboard import chrome_readiness, codex_models, conversation_usage, find_all, mail_signals, provider_stalls, human_wait, harness_runtime, harness_helpers, harness_context, harness_activity, exit_after_turn, dsh_history, hermes_gateways, hermes_history, mobile_stickers, model_loading, spawn_failure, terminal_state, turn_outcome, turn_stalls
@@ -105,6 +105,7 @@ except ModuleNotFoundError:  # direct `python dashboard/server.py`
     from network_similarity import similarity
     import chrome_readiness
     import codex_models
+    import codex_speeds
     import mail_signals
     import provider_stalls
     import turn_stalls
@@ -15591,6 +15592,7 @@ class SpawnLaunchSpec:
     # selects the canonical grace for this kind of launcher.
     termination_grace: float | None = None
     model_note: str = ""
+    speed: str = ""
 
     def __post_init__(self) -> None:
         grace = self.termination_grace
@@ -15826,6 +15828,8 @@ def _spawn_fields(payload: dict) -> set[str]:
     }
     if isinstance(payload.get("switch"), _Switch):  # Only do_switch can make one; a request from outside cannot.
         allowed.add("switch")
+    else:
+        allowed.add("speed")
     if str(payload.get("provider") or "").strip().lower() == "gemini":
         allowed.add("resources")
     return allowed
@@ -15872,12 +15876,18 @@ def _spawn_correction(payload: dict, result: dict) -> dict:
     return {}
 
 
+def _speed_error(code: str) -> dict:
+    return {"ok": False, "error_code": code, "error": spawn_failure.TEXTS[code][1]}
+
+
 def _spawn_request(payload: dict) -> tuple[dict | None, dict | None]:
     """Validate the provider-independent NEW AGENT fields of a payload."""
     allowed = _spawn_fields(payload)
     unknown = sorted(set(payload) - allowed)
     if unknown:
         return None, {"ok": False, "error": f"unknown spawn fields: {', '.join(unknown)}"}
+    if "speed" in payload and str(payload.get("provider") or "").strip().lower() != "codex":
+        return None, _speed_error("speed_unsupported_provider")
     if "dry_run" in payload and not isinstance(payload["dry_run"], bool):
         return None, {"ok": False, "error": "dry_run must be boolean"}
     if "standalone" in payload and not isinstance(payload["standalone"], bool):
@@ -16529,10 +16539,16 @@ def do_spawn(payload: dict, *, model_only: bool = False) -> dict:
             effort = codex_models.resolve_effort(model, effort, catalog)
         except ValueError as exc:
             return {"ok": False, "error": str(exc)}
+        speed_args = ()
+        if "speed" in payload:
+            error = codex_speeds.validate(launcher, catalog, model, payload["speed"])
+            if error:
+                return _speed_error(error)
+            speed_args = ("--speed", payload["speed"])
         spec = SpawnLaunchSpec(
             provider="codex", program="codex-cli", model=model,
             script=SPAWN_SCRIPT, effort=effort, model_note=model_note,
-            provider_args=("--codex",) + tools_args,
+            speed=payload.get("speed", ""), provider_args=("--codex",) + speed_args + tools_args,
             launcher_env=(("AGENTSTACK_CODEX_BIN", launcher.binary),) if launcher.binary else (),
             effort_arg=bool(effort),
         )
@@ -16739,6 +16755,8 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
     model_str = spec.model
     effort = spec.effort
     launch_notices = {"model_note": spec.model_note} if spec.model_note else {}
+    if spec.speed:
+        launch_notices["speed"] = spec.speed
     if spec.worktree_required and not request["worktree"]:
         launch_notices["worktree_notice"] = (
             "Delegated Antigravity agents use a worktree to store their managed .agents settings."
@@ -20793,7 +20811,10 @@ class Handler(BaseHTTPRequestHandler):
             self._send(status, json.dumps(payload).encode(), "application/json; charset=utf-8")
         elif path == "/api/spawn-names":
             try:
-                models_only = parse_qs(urlparse(self.path).query).get("view") == ["models"]
+                query = parse_qs(urlparse(self.path).query)
+                models_only = query.get("view") == ["models"]
+                if models_only and query.get("refresh") == ["1"]:
+                    codex_speeds.refresh()
                 catalog = spawn_names_payload(models_only=True) if models_only else spawn_names_payload()
                 self._send(200, json.dumps(catalog).encode(), "application/json; charset=utf-8")
             except ValueError as e:

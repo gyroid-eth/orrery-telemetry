@@ -29,6 +29,11 @@ TEXTS = {
     "model_unavailable": ("settings", "The model or harness is not available. Choose another one."),
     "effort_not_declared": ("settings", "This model does not list that effort. Clear Effort or choose another level."),
     "invalid_effort": ("settings", "This harness cannot use that effort. Clear Effort or choose another level."),
+    "invalid_speed": ("settings", "Choose a speed listed for this model."),
+    "speed_unsupported_provider": ("settings", "This provider does not support selecting a speed."),
+    "speed_not_declared": ("settings", "This model does not list that speed. Refresh and select again or omit the speed."),
+    "speed_catalog_stale": ("settings", "The speed choices expired. Refresh and select the model and speed again."),
+    "speed_catalog_unavailable": ("settings", "Speed choices are unavailable. Refresh the model list and select again."),
     "server_url_changed": ("settings", "The connection changed. Refresh and select the model again."),
     "url_selection_required": ("settings", "The connection is missing. Refresh and select the model again."),
     "credential_item_missing": ("settings", "The keyring has no item for this connection. "
@@ -156,6 +161,11 @@ _RESULT_ERROR_CODES = {
     "url_selection_required": "url_selection_required",
     "effort_not_declared": "effort_not_declared",
     "invalid_effort": "invalid_effort",
+    "invalid_speed": "invalid_speed",
+    "speed_unsupported_provider": "speed_unsupported_provider",
+    "speed_not_declared": "speed_not_declared",
+    "speed_catalog_stale": "speed_catalog_stale",
+    "speed_catalog_unavailable": "speed_catalog_unavailable",
 }
 
 

@@ -196,6 +196,7 @@ class ModelCatalog:
     default_model: str = FALLBACK_MODEL
     note: str = ""
     aliases: dict[str, str] | None = None
+    snapshot: CacheSnapshot | None = None
 
 
 @dataclass(frozen=True)
@@ -207,6 +208,8 @@ class CacheSnapshot:
     client_version: tuple[int, int, int] | None
     scope: tuple
     stale_choices: tuple[str, ...]
+    # None means the cache lacks tier metadata. An empty map rules out Fast.
+    speed_defaults: dict[str, str] | None
 
 
 _CATALOG_LOCK = threading.Lock()
@@ -352,6 +355,29 @@ def _cache_open_path(path: Path) -> Path | None:
     return None
 
 
+def read_metadata(path: Path) -> bytes:
+    """Bound local metadata reads without blocking on FIFOs or following the final link."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    with os.fdopen(os.open(path, flags), "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_BYTES:
+            raise ValueError("invalid metadata file")
+        raw = stream.read(MAX_BYTES + 1)
+    if len(raw) > MAX_BYTES:
+        raise ValueError("oversized metadata")
+    return raw
+
+
+def speed_default(tiers: object, default: object) -> str | None:
+    """None means no advertised Fast choice. An empty string is an unknown default."""
+    if not isinstance(tiers, list) or not any(
+            isinstance(tier, dict) and tier.get("id") == "priority" for tier in tiers):
+        return None
+    if default == "priority":
+        return "fast"
+    return "standard" if default in (None, "default") else ""
+
+
 def _read_cache(path: Path, now: float,
                 hidden_out: set[str] | None = None,
                 snapshot_out: list[CacheSnapshot] | None = None) -> dict[str, EffortPolicy]:
@@ -363,16 +389,7 @@ def _read_cache(path: Path, now: float,
         open_path = _cache_open_path(path)
         if open_path is None:
             return {}
-        # Never block on a FIFO and never follow the final path component.
-        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-        with os.fdopen(os.open(open_path, flags), "rb") as stream:
-            info = os.fstat(stream.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_BYTES:
-                return {}
-            raw = stream.read(MAX_BYTES + 1)
-        if len(raw) > MAX_BYTES:
-            return {}
-        data = json.loads(raw)
+        data = json.loads(read_metadata(open_path))
         if not isinstance(data, dict) or not isinstance(data.get("fetched_at"), str):
             return {}
         # Chrono emits up to nanoseconds; Python 3.9 accepts only 3/6 digits.
@@ -398,6 +415,8 @@ def _read_cache(path: Path, now: float,
         if not isinstance(rows, list) or not rows or len(rows) > MAX_MODELS:
             return {}
         policies: dict[str, EffortPolicy] = {}
+        speeds: dict[str, str] = {}
+        has_tiers = False
         order: list[tuple[bool, int, int, str]] = []
         hidden: set[str] = set()
         available: set[str] = set()
@@ -432,6 +451,14 @@ def _read_cache(path: Path, now: float,
                 else (default if default in supported else ""))
             if model in policies and policies[model] != policy:
                 return {}  # Conflicting duplicate metadata is not a trustworthy snapshot.
+            if fresh and snapshot_out is not None:
+                tiers = row.get("service_tiers")
+                has_tiers |= isinstance(tiers, list)
+                speed = speed_default(tiers, row.get("default_service_tier"))
+                if model in policies:
+                    speeds.pop(model, None)
+                elif speed is not None:
+                    speeds[model] = speed
             policies[model] = policy
             priority = row.get("priority")
             ranked = type(priority) is int
@@ -447,8 +474,11 @@ def _read_cache(path: Path, now: float,
                        and re.fullmatch(r"[0-9]{1,9}(?:\.[0-9]{1,9}){2}", raw_version) else None)
             # Compare opaque cache identities without retaining their contents.
             identity = hashlib.sha256(json.dumps(data.get("identity"), sort_keys=True).encode()).digest()
+            for model in hidden:
+                speeds.pop(model, None)
             snapshot_out.append(CacheSnapshot(frozenset(available), data["fetched_at"], fresh,
-                                              timestamp, version, (path, open_path, identity), stale_choices))
+                                              timestamp, version, (path, open_path, identity), stale_choices,
+                                              speeds if has_tiers else None))
         if not fresh:
             return {}
         if hidden_out is not None:
@@ -546,7 +576,7 @@ def resolve_catalog(now: float | None = None, *, launcher: LauncherPolicy | None
     overflow = () if allowed is not None else tuple(
         model for model in BUNDLED_OVERFLOW if model in models and model != default)
     return ModelCatalog(models, source, policies, error=config_error, overflow=overflow, default_model=default,
-                        note=note, aliases=aliases)
+                        note=note, aliases=aliases, snapshot=snapshot)
 
 
 def candidate_models() -> tuple[str, ...]:
@@ -608,6 +638,10 @@ def resolve_effort(model: str, raw: str = "", catalog: ModelCatalog | None = Non
 
 
 def provider_catalog() -> dict:
+    if __package__:
+        from . import codex_speeds
+    else:
+        import codex_speeds
     launcher = resolve_launcher()
     catalog = resolve_catalog(launcher=launcher)
     cli_available = bool(catalog.models and launcher.binary)
@@ -631,6 +665,7 @@ def provider_catalog() -> dict:
         "efforts": efforts, "effort_default": configured_effort or DEFAULT_EFFORT,
         "model_efforts": {model: list(catalog.efforts[model].supported) if model in catalog.efforts else [] for model in catalog.models},
         "model_effort_defaults": {model: configured_effort or (catalog.efforts[model].default if model in catalog.efforts else "") for model in catalog.models},
+        **codex_speeds.picker_fields(launcher, catalog),
     }
 
 
