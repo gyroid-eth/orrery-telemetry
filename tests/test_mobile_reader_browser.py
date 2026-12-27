@@ -41,13 +41,34 @@ def test_open_reader_collects_refresh_before_expiry_once(phone):
 
     # A slow refresh gets one extra read, never a two-second retry loop.
     data["refreshing"] = True
-    for expected in (2000, 13000, 13000):
+    for expected in (2000, 11000, 13000):
         js("window.nextPoll()")
         assert js("window.pollDelay") == expected
     source.update(status="unavailable", age_seconds=None, observed_at=None)
     js("window.nextPoll()")
     assert js("window.pollDelay") == 13000
     assert js("OrreryMobileAgent.forName('SampleAgent').stale")
+
+
+def test_open_reader_four_second_refresh_does_not_extend_the_poll_cycle(phone):
+    _, js, wait, state = phone
+    capture_reader_poll(js, wait)
+    # The relay refreshes for four seconds. Each snapshot takes one second
+    # to reach the reader, so the early read still gets the previous sample.
+    data = state["snapshot"]
+    data["refreshing"] = True
+    observed, started, now = 100, None, 114
+    for expected in (2, 11) * 3:
+        if started is not None and now >= started + 4:
+            observed, started = started, None
+        if started is None:
+            started = now
+        data["sources"]["agents"].update(age_seconds=now-observed, observed_at=observed)
+        js("window.nextPoll()")
+        delay = js("window.pollDelay") / 1000
+        now += delay + 1
+        assert now - observed <= 30
+        assert delay == expected
 
 
 def test_open_reader_does_not_offer_stop_after_graph_expires(phone):
