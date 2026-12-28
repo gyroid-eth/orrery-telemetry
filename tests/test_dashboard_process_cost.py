@@ -8,6 +8,33 @@ import sys
 import pytest
 
 
+def test_linux_roster_tree_refreshes_and_falls_back(monkeypatch, tmp_path):
+    from dashboard import server
+    from io import BytesIO
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(os, "listdir", lambda path: ["self", "12", "15", "19"])
+    records = {"12": b"12 (a ) shell) S 1 0", "15": b"15 (Codex) R 12 0"}
+
+    def read(path, mode):
+        value = records.get(path.split("/")[2], FileNotFoundError())
+        if isinstance(value, OSError):
+            raise value
+        return BytesIO(value)
+
+    monkeypatch.setattr(server, "open", read, raising=False)
+    fallback = "12 1 shell\n"
+    monkeypatch.setattr(server.subprocess, "run", lambda *a, **kw: SimpleNamespace(returncode=0, stdout=fallback))
+    assert server._read_process_tree() == server._parse_process_tree(fallback)
+    with server._fresh_roster_observation_scope():
+        assert server._read_process_tree() == server._parse_process_tree("12 1 a ) shell\n15 12 Codex")
+        records["15"] = b"15 (replacement) S 1 0"
+        assert server._read_process_tree() == server._parse_process_tree("12 1 a ) shell\n15 1 replacement")
+        for error in (PermissionError(), b"broken", b"15 (tab\tname) S 12 0"):
+            records["15"] = error
+            assert server._read_process_tree() == server._parse_process_tree(fallback)
+
+
 @pytest.mark.parametrize("platform", ["linux", "darwin"])
 def test_pane_birth_checks(monkeypatch, platform):
     api = runpy.run_path(str(Path(__file__).parents[1] / "bin/lib/legacy_consumer.py"))

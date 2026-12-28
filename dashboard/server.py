@@ -1103,7 +1103,39 @@ def _parse_process_tree(
     return (names, children) if names else None
 
 
+def _linux_roster_tree():
+    """Read only the three ps fields used by the roster, once per observation."""
+    names, children = {}, {}
+    try:
+        for entry in os.listdir("/proc"):
+            if not entry.isdecimal():
+                continue
+            try:
+                with open(f"/proc/{entry}/stat", "rb") as stream:
+                    raw = stream.read()
+            except FileNotFoundError:
+                continue  # exited after listdir
+            # comm may contain spaces and closing parentheses. Let ps handle
+            # names that need escaping, and never publish a partial tree on error.
+            prefix, tail = raw.rsplit(b") ", 1)
+            pid, comm = prefix.split(b" (", 1)
+            name = comm.decode()
+            if pid != entry.encode() or not name.rstrip() or not name.isprintable():
+                return None
+            pid = int(pid)
+            ppid = int(tail.split(None, 2)[1])
+            names[pid] = os.path.basename(name.rstrip()).lower()
+            children.setdefault(ppid, []).append(pid)
+    except (OSError, ValueError, IndexError):
+        return None
+    return (names, children) if names else None
+
+
 def _read_process_tree():
+    if sys.platform == "linux" and _fresh_roster_observation():
+        tree = _linux_roster_tree()
+        if tree is not None:
+            return tree
     if sys.platform != "win32":
         try:
             result = subprocess.run(
