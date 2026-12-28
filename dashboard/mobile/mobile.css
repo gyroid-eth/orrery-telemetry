@@ -1400,7 +1400,11 @@ html[data-demo="on"] .reader-bar::after{
 .conversation-bubble:has(>.conversation-reply-copy):has(+.conversation-sticker-reply,+[hidden]+.conversation-sticker-reply,+[hidden]+[hidden]+.conversation-sticker-reply){margin-bottom:10px}
 .conversation-bubble:has(>.conversation-reply-copy):not(:has(~:not([hidden]))){margin-bottom:14px}
 .conversation-reply-copy{position:absolute;left:0;bottom:-14px;color:var(--ink-dim);user-select:none;-webkit-user-select:none}
-.mobile .conversation-reply-copy .conversation-code-copy{min-height:24px}
+/* Keep the control outside the words, the voice badge and the next sticker's touch area. */
+.conversation-list .conversation-bubble.user:has(>.conversation-message-copy){position:relative;margin-bottom:24px}
+.conversation-message-copy{position:absolute;right:0;top:100%;color:var(--ink-dim);user-select:none;-webkit-user-select:none}
+.conversation-voice>.conversation-message-copy,.conversation-bubble:has(>.conversation-voice)>.conversation-message-copy{right:42px}
+.mobile :is(.conversation-reply-copy,.conversation-message-copy) .conversation-code-copy{min-height:24px}
 .mobile .conversation-code pre{margin:0;padding:8px 10px;overflow:auto;white-space:pre;font:11px/1.7 var(--mono);color:var(--ink);background:none;border:0;overflow-wrap:normal}.conversation-code code{background:none}
 .mobile .conversation-code pre.conversation-output-collapsed{max-height:168px}
 .reader-fullscreen .conversation-table{display:block;margin:8px 0;font:11px/1.6 var(--mono)}.conversation-table-scroll{overflow:auto}.conversation-table table{width:100%;border-collapse:collapse}.conversation-table th,.conversation-table td{padding:6px 8px}

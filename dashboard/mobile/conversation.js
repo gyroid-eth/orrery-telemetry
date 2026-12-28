@@ -13,7 +13,7 @@ function noteIcon(d){
  svg.setAttribute('stroke-linejoin','round');svg.setAttribute('stroke-linecap','round');
  path.setAttribute('d',d);svg.append(path);return svg;
 }
-function sentNotes(source,raw=source,expanded=null,identity=null,layout=change=>change()){
+function sentNotes(source,raw=source,expanded=null,identity=null,layout=change=>change(),onParts=null){
  if(typeof source!=='string'||!/^(?:Document notes[:\r\n]|Overall(?: attachments)?: "|(?:\r?\n)?Note 1: File: ")/.test(source)||source.length>65536)return null;
  const multiline=/^(?:Document notes\r?\n|\r?\n|Overall: "(?:[^"\\]|\\.)*"\r?\n|Note 1: File: "(?:[^"\\]|\\.)*"\r?\n)/.test(source);
  let s=source.replace(/\r\n/g,'\n').trimStart();
@@ -77,6 +77,8 @@ function sentNotes(source,raw=source,expanded=null,identity=null,layout=change=>
   }
   if(!(pins&&rows.length)&&!reply.trim()&&!overall.length&&!rows.some(r=>r.comment.trim()||r.files.length))return null;
  }catch{return null;}
+ // Include the comments in the collapsed part as well. Original still owns the wire text.
+ onParts?.([...rows.map(row=>row.comment),reply]);
  const box=document.createElement('div');box.className='sent-notes';
  function add(parent,type,value,css=''){
   const el=document.createElement(type);el.textContent=value;el.style.cssText=css;parent.append(el);return el;
@@ -415,6 +417,8 @@ async function request(token,slot){
   if(!v||typeof v!=='object')throw Error('unavailable');
   if(v.ok===true&&v.agent!==from.key)return {ok:false,error:'invalid_agent'};
   if(v.ok===true&&(!Array.isArray(v.events)||v.events.length>40))throw Error('unavailable');
+  // Search can open another agent's record, so each page answers for its own messages.
+  if(v.ok===true)for(const e of v.events)e.oneSend=['claude','codex','dsh','hermes'].includes(v.provider);
   return v;
  }catch(e){
   // A request replaced by a newer one of the same kind is not a failure;
@@ -1056,13 +1060,115 @@ function localCommand(e){
  return {command,output,compact};
 }
 const compactRecord=e=>e?.kind==='tool'&&e.step_boundary===true&&e.text==='Context compacted';
-// The recorded text of one reply, with the code Copy's face and words.
-function replyCopy(text){
- const holder=make('div','conversation-reply-copy'),button=make('button','conversation-code-copy','Copy');let timer=0;
- button.type='button';button.setAttribute('aria-label','Copy reply');
+// A desktop recipient notice and identical typed text leave the same record.
+const recipientNotice=/^Also (?:sent|addressed) to [^\r\n]+\. You can contact each other via ORRERY Mail\.(?:\r?\n\r?\n|$)/;
+// How a send with a quote, notes, a sticker answer or a generated packet starts.
+const composedStart=/^(?:Reference:|Document notes[:\r\n]|Overall(?: attachments)?: "|Note \d+: File:|\[Sticker\]|Read the attached document review notes and follow each instruction in order:)/u;
+// Antigravity records everything that waited in its queue as one text, a newline
+// apart. When a line starts like a send of its own, nothing marks where the words
+// before it end. Rows of an earlier conversation do not name their provider.
+function joinedSends(e,parts){
+ return (!e.oneSend||e.id.startsWith('past.'))&&parts.some(part=>
+  part.split('\n').some(line=>composedStart.test(line+'\n')||recipientNotice.test(line)));
+}
+// A numbered comment can itself contain a blank line and "Message:".
+// Only a later quote or "Message:" at a field boundary makes that split ambiguous.
+function laterField(reply){
+ const blocks=reply.split('\n\n');
+ return blocks.some((block,i)=>{
+  if(!i)return false;
+  if(/^Message:(?:\n|$)/.test(block))return true;
+  const next=blocks[i+1];
+  return /^Reference: [^\n]+\nRecorded message: /.test(block)&&
+   (!next||/^Comment on quote \d+:(?:\n|$)/.test(next))&&replyReference(block+'\n\nx');
+ });
+}
+function desktopComments(reply,paths){
+ const parts=[],typed=reply;
+ for(let n=1;reply;n++){
+  if(reply.startsWith('Comment on quote ')){
+   const label='Comment on quote '+n+':\n';
+   if(!reply.startsWith(label))return null;
+   reply=reply.slice(label.length);
+   const end=reply.search(/\n\n(?=Reference: [^\n]+\nRecorded message: \S+\n> |Message:(?:\n|$))/);
+   const lines=(end<0?reply:reply.slice(0,end)).split('\n');
+   reply=end<0?'':reply.slice(end+2);
+   // The supplied labels must match paths removed by the attachment reader.
+   if(lines.at(-1).startsWith('Attachments: ')){
+    const list=lines.pop().slice('Attachments: '.length);
+    let files;
+    try{files=JSON.parse('['+list+']');}catch{return null;}
+    if(!files.length||!files.every(file=>typeof file==='string'&&paths.some(path=>file===path||file.endsWith(' ('+path+')')))||
+       window.OrreryDocumentQuote?.attachmentListField?.(files)!==list)return null;
+   }
+   if(lines.some(line=>line.startsWith('Attachments:')))return null;
+   parts.push(lines.join('\n'));
+   if(!reply)break;
+  }
+  if(reply==='Message:'||reply.startsWith('Message:\n')){
+   const message=reply.slice('Message:\n'.length);
+   if(recipientNotice.test(message)||parts.length&&laterField(reply))return null;
+   return [...parts,message];
+  }
+  const next=/^(Reference: [^\n]+\nRecorded message: \S+\n(?:> [^\n]*\n)+)\n/.exec(reply+'\n\n');
+  // Without a comment or "Message:", the quote was pasted into a single reply.
+  if(!next||!replyReference(next[1]+'\nx'))return parts.length?null:[typed];
+  reply=reply.slice(next[0].length);
+ }
+ return parts;
+}
+function myMessage(e,reference,sticker,presentation,notes){
+ if(e.truncated!==false||e.mail?.length||e.queued_notice||e.queue_fallback||e.variant==='update')return '';
+ const shown=e.input_display_text??e.text;
+ if(typeof shown!=='string'||!shown.trim())return '';
+ // The phone receives no count or positions for native image placeholders.
+ if(/^\s*\[Image #\d+\]|\[(?:image )?attachment\]\s*$/u.test(shown))return '';
+ let paths=[];
+ if(e.input_display_text!==undefined){
+  if(!e.files?.length||!e.text.startsWith(shown))return '';
+  const tail=e.text.slice(shown.length);
+  if(tail){
+   if(/^(?:\n\n@?\.\/\.orrery-input-(?:images|files)\/)/.test(tail)){
+    paths=tail.trim().split('\n').map(path=>path.replace(/^@/,''));
+    if(!paths.every(path=>/^\.\/\.orrery-input-(?:images|files)\/[a-f0-9]{32}(?:\.[a-z0-9]{1,32})?$/.test(path)))return '';
+   }else if(!/^(?: \[(?:image|file): '(?:[^'\n]|'\\'')+'\])+\s*$/.test(tail))return '';
+  }
+ }
+ if(notes&&/(?:^|\s)(?:@?\.\/\.orrery-input-(?:files|images)\/|\[(?:image|file): ')/u.test(shown))return '';
+ let parts=notes;
+ if(sticker)parts=[sticker.answer];
+ else if(reference){
+  const desktop=/^Reference: [^\n]+\r?\nRecorded message: /.test(shown);
+  if(recipientNotice.test(presentation.body))return '';
+  parts=desktop&&/^(?:Comment on quote |Reference: [^\n]+\nRecorded message: )/.test(reference.reply)
+   ?desktopComments(presentation.body,paths):[presentation.body];
+ }else if(!notes){
+  // Document quotes can also carry Around, which is absent from the display card.
+  const passage=window.OrreryDocumentQuote?.parseQuote?.(shown);
+  if(passage)parts=[stripVoiceTag(passage.reply,true).body];
+  else{
+   const start=shown.trimStart();
+   if(composedStart.test(start))return '';
+   if(/^(?:You are \S+\. The parent agent is \S+\. The child name |あなたは \S+（親: \S+）。この起動は --embed-task mode)/u.test(start))return '';
+   parts=[presentation.body];
+  }
+  if(recipientNotice.test(parts[0]))return '';
+ }
+ // A partly resolved caption must not leak a path or offer an incomplete copy.
+ // A file sent from another computer is recorded with its full path.
+ if(!parts||parts.some(part=>/\/\.orrery-input-(?:files|images)\/|(?:^|\s)\[(?:image|file): '|ORRERY Mail notification: message | \[Voice [a-f0-9]{8} · |<(?:task-notification|system-reminder)>/u.test(part))||joinedSends(e,parts))return '';
+ return parts.filter(part=>part.trim()).join('\n\n');
+}
+function messageCopy(text,owner=null){
+ const holder=make('div',owner?'conversation-message-copy':'conversation-reply-copy'),button=make('button','conversation-code-copy','Copy');let timer=0;
+ button.type='button';button.setAttribute('aria-label',owner?'Copy my message':'Copy reply');
  button.onclick=async()=>{
+  if(owner&&(!recordConfirmed||eventRows.get(owner.dataset.id)!==owner))return;
   clearTimeout(timer);
-  try{await navigator.clipboard.writeText(text);button.textContent='Copied';}
+  try{
+   const masked=owner?.hasAttribute('data-demo-copy-masked')&&window.OrreryDemo?.on;
+   await navigator.clipboard.writeText(masked?window.OrreryDemo.mask(text):text);button.textContent='Copied';
+  }
   catch(_){button.textContent='Copy unavailable';}
   timer=setTimeout(()=>{button.textContent='Copy';},1800);
  };
@@ -1088,7 +1194,11 @@ function row(e){
    ?stripVoiceTag(reference?reference.reply:visibleText,Boolean(reference))
    :{body:reference?reference.reply:visibleText,voice:false};
   if(e.role==='assistant')r.append(speaker(e));
-  const text=sticker?null:(human&&!e.truncated&&!reference&&sentNotes(e.shown?presentation.body.replace(/^(?:\[Image #\d+\]\s*)+/,'').replace(/\n\[image attachment\]$/,''):presentation.body,e.text,expandedNotes,[source().prefix,source().key,e.id,e.ts]))||body(presentation.body,e.role==='assistant',e.markdown_images,human);
+  let notes;
+  const text=sticker?null:(human&&!e.truncated&&!reference&&sentNotes(
+   e.shown?presentation.body.replace(/^(?:\[Image #\d+\]\s*)+/,'').replace(/\n\[image attachment\]$/,''):presentation.body,
+   e.text,expandedNotes,[source().prefix,source().key,e.id,e.ts],undefined,parts=>{notes=parts;}
+  ))||body(presentation.body,e.role==='assistant',e.markdown_images,human);
   let wash=r;
   if(sticker)paintSticker(r,sticker);
   else if(reference){
@@ -1097,9 +1207,14 @@ function row(e){
    r.append(referenceCard(reference),wash);
   }else r.append(text);
   if(presentation.voice)markVoice(r,wash,e.ts);
+  const words=human&&myMessage(e,reference,sticker,presentation,notes);
+  if(words){
+   const copy=messageCopy(words,r);r.append(copy);
+   window.OrreryReaderReplyMotion?.enhanceCopies?.(copy);
+  }
  }
  // A progress update is no reply, and copying a shortened one would look complete.
- if(e.role==='assistant'&&e.variant!=='update'&&!e.truncated)r.append(replyCopy(e.text));
+ if(e.role==='assistant'&&e.variant!=='update'&&!e.truncated)r.append(messageCopy(e.text));
  if(command||e.role==='assistant')window.OrreryReaderReplyMotion?.enhanceCopies?.(r);
 
  if(Array.isArray(e.mail))e.mail.forEach(m=>r.append(mailCard(m,e.ts,e.markdown_images)));
