@@ -255,6 +255,8 @@ class AgentStackProxy:
         topic: str | None = None,
         since_id: int | None = None,
         before_id: int | None = None,
+        unread_only: bool = False,
+        unacked_only: bool = False,
     ) -> list[dict[str, Any]]:
         binding, owner_token = self._resolve(session_id, agent_id)
         if not _is_integer(limit) or not 1 <= limit <= 100:
@@ -276,6 +278,8 @@ class AgentStackProxy:
             topic=topic,
             since_id=since_id,
             before_id=before_id,
+            unread_only=_boolean(unread_only, "unread_only"),
+            unacked_only=_boolean(unacked_only, "unacked_only"),
         )
         # Clear only per-message signals for messages actually returned to a
         # Codex App binding; tmux/direct children keep Mail's 10s grace window.
@@ -1391,7 +1395,9 @@ TOOL_DEFINITIONS = [
         "description": (
             "Fetch this bound agent's inbox without exposing credentials. "
             "For descending ID order, start with before_id=9007199254740991, "
-            "then pass the smallest ID received. Both ID bounds are exclusive."
+            "then pass the smallest ID received. Both ID bounds are exclusive. "
+            "unread_only selects unread mail. unacked_only selects pending ACK requests. "
+            "Both together require both conditions. read_ts and ack_ts are yours or null."
         ),
         "inputSchema": _schema(
             {
@@ -1401,6 +1407,8 @@ TOOL_DEFINITIONS = [
                 "since_ts": {"type": ["string", "null"]},
                 "since_id": {"type": ["integer", "null"], "minimum": 0, "maximum": INBOX_CURSOR_MAX},
                 "before_id": {"type": ["integer", "null"], "minimum": 0, "maximum": INBOX_CURSOR_MAX},
+                "unread_only": {"type": "boolean"},
+                "unacked_only": {"type": "boolean"},
                 "topic": {"type": ["string", "null"]},
             },
             [],

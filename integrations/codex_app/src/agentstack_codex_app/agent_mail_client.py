@@ -278,6 +278,8 @@ class AgentMailClient:
         topic: str | None = None,
         since_id: int | None = None,
         before_id: int | None = None,
+        unread_only: bool = False,
+        unacked_only: bool = False,
     ) -> list[dict[str, Any]]:
         if not valid_inbox_cursor(since_id):
             raise AgentMailError(INBOX_CURSOR_ERROR)
@@ -295,6 +297,11 @@ class AgentMailClient:
         _put_optional(arguments, "topic", topic)
         _put_optional(arguments, "since_id", since_id)
         _put_optional(arguments, "before_id", before_id)
+        # Older Mail servers reject unknown arguments, even when set to false.
+        if unread_only:
+            arguments["unread_only"] = unread_only
+        if unacked_only:
+            arguments["unacked_only"] = unacked_only
         value = self._call_tool("fetch_inbox", arguments)
         if isinstance(value, dict) and set(value) == {"result"}:
             value = value["result"]

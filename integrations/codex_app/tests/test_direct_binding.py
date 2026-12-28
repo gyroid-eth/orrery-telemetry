@@ -484,6 +484,25 @@ def test_bound_inbox_paging_sends_only_requested_bounds(tmp_path):
     assert len(transport.calls) == 3
 
 
+def test_bound_inbox_filters_are_optional_and_require_booleans(tmp_path):
+    proxy, transport = _proxy(tmp_path)
+    schema = next(tool["inputSchema"] for tool in proxy.tool_definitions() if tool["name"] == "fetch_inbox")
+    flags = {"unread_only", "unacked_only"}
+    for flag in flags:
+        assert schema["properties"][flag] == {"type": "boolean"}
+        assert flag not in schema["required"]
+        for invalid in (1, "false", None):
+            with pytest.raises(ProxyError, match=flag):
+                _dispatch(proxy, "fetch_inbox", {flag: invalid})
+    assert transport.calls == []
+    for options in ({}, {"unread_only": False, "unacked_only": False}):
+        _dispatch(proxy, "fetch_inbox", options)
+        assert flags.isdisjoint(transport.calls[-1][1])
+    requested = {"before_id": 9, "unread_only": True, "unacked_only": True}
+    _dispatch(proxy, "fetch_inbox", requested)
+    assert requested.items() <= transport.calls[-1][1].items()
+
+
 def test_raw_fetch_inbox_never_forwards_a_model_supplied_token(tmp_path):
     proxy, transport = _proxy(tmp_path)
     result = _call(proxy, "fetch_inbox", {

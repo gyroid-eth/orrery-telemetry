@@ -206,6 +206,12 @@ command の異なる live な PID、owned PID file のない健全な endpoint�
 - `before_id` を渡すと、その ID より小さい message だけを、ID の大きい順に返します。
   すべてをたどるときは、最初に `9007199254740991` を渡し、次からは受け取った中で
   いちばん小さい ID を渡します。空の結果が返れば終わりです。`since_id` と併用できます。
+- `unread_only` を `true` にすると、自分がまだ既読にしていない message だけを返します。
+  `unacked_only` を `true` にすると、確認応答（ack）を求められていて、
+  自分がまだ返していない message だけを返します。既読のものも含みます。
+  両方を `true` にすると、両方の条件に当てはまるものだけを返します。
+- `fetch_inbox` の各行には、自分が既読にした時刻（`read_ts`）と ack を返した時刻（`ack_ts`）が
+  UTC で付きます。まだのときは `null` です。取得しても、既読や ack は付きません。
 - `fetch_inbox` は、返した message の通知だけを消します。`agentstack-await-reply` で
   待っている間の確認では、どの通知も消しません。
 - 既定では message を DB から消しません。Mail の process に
