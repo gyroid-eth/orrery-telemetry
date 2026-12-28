@@ -35,6 +35,7 @@ export function mount({view,head,close,state,edit,session,data,ref,target,scene,
   signal.addEventListener('abort',()=>pencil?.remove(),{once:true});
   let resume=scene,remaining=24*1024*1024,queue=Promise.resolve();
   function image(name,port){
+   if(!target)return missing(); // A sticker grants only its HTML, never a second path.
    if(typeof name!=='string'||!name||name.length>400||requested.has(name)||requested.size>=80)return;
    requested.add(name);
    queue=queue.then(async()=>{
@@ -97,14 +98,15 @@ export function mount({view,head,close,state,edit,session,data,ref,target,scene,
   },signal,edit,()=>view.parentElement?.querySelector('.doc-comment-popover:not([hidden]),.doc-comment-sheet'));
  }
  const demo=new MutationObserver(show);
- host.addEventListener('load',async()=>{
+ // Reattaching a sticker recreates the iframe's browsing context.
+ host.onload=async()=>{
   if(!live())return;
   if(host.contentDocument?.body?.id!=='html-host'){state.textContent='Could not load HTML preview.';return;}
   if(edit)await import('/view/visual/conversation_ink.js').catch(()=>{});
   if(!live())return;
   demo.observe(document.documentElement,{attributes:true,attributeFilter:['data-demo']});
   show();
- },{once:true});
+ };
  view.replaceChildren(host);
- return ()=>{demo.disconnect();life?.abort();};
+ return ()=>{host.onload=null;demo.disconnect();life?.abort();};
 }

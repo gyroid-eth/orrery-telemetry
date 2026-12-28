@@ -1,6 +1,8 @@
 """Real phone page: read a sticker's file above its reply field."""
 import json
 import os
+import time
+from pathlib import Path
 
 import pytest
 
@@ -11,9 +13,9 @@ LONG = 'release_plan_with_one_very_long_name_that_has_no_spaces_at_all_' + 'æ—¥æ
 NOTE = '# Release plan\n\n' + '\n\n'.join(f'Paragraph {i} of the sample plan.' for i in range(40))
 
 
-def open_deck(js, wait, label, preview, file=None):
+def open_deck(js, wait, label, preview, file=None, detail='Three steps.'):
     row = dict(key='a'*32, revision=2, created=1797900000, name='SampleAgent', color='gold',
-               question='Can I start the build with this plan?', detail='Three steps.',
+               question='Can I start the build with this plan?', detail=detail,
                origin_instance='f'*32, file=file or dict(label=label, ref='b'*32))
     page = dict(origin_instance='f'*32, revision=2, count=1, items=[row], before=None, writable=True)
     js("""(()=>{
@@ -22,7 +24,7 @@ def open_deck(js, wait, label, preview, file=None):
       window.fetch=async(url,...rest)=>{
         if(url==='/view/stickers/reply'){window.sent.push(JSON.parse(rest[0].body));return answer({status:200});}
         if(String(url).startsWith('/view/stickers'))return answer(%s);
-        if(String(url).includes('preview?name=SampleAgent&ref=%s')){window.reads++;return answer(%s);}
+        if(String(url).includes('preview?name=SampleAgent&ref=%s')){window.reads++;const data=%s;if(data)return answer(data);}
         return request(url,...rest);
       };
       document.documentElement.dataset.demoSync='ready';
@@ -30,6 +32,37 @@ def open_deck(js, wait, label, preview, file=None):
     })()""" % (json.dumps(page), 'b'*32, json.dumps(preview), 'f'*32))
     js("document.querySelector('[title=\"Open stickers\"]').click()")
     wait("!!document.querySelector('.sticker-field')&&document.querySelector('.sticker-deck').getAnimations().every(a=>a.playState!=='running')")
+
+
+def tap_file(client, js, selector='.sticker-file-toggle'):
+    x,y = js("(()=>{const r=document.querySelector("+json.dumps(selector)+").getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]})()")
+    client.call('Input.dispatchTouchEvent',type='touchStart',touchPoints=[dict(x=x,y=y,id=1)])
+    client.call('Input.dispatchTouchEvent',type='touchEnd',touchPoints=[])
+
+
+def test_html_file_returns_to_choices_and_reply(phone):
+    client, js, wait, state = phone
+    if not os.environ.get('VISUAL_BRIDGE'):
+        pytest.skip('paired desktop scripts required')
+    client.call('Emulation.setTouchEmulationEnabled', enabled=True)
+    state['visual_assets']={'/view/conversation/html.js':(Path(os.environ['VISUAL_BRIDGE'])/'conversation_html.js').read_bytes()}
+    state['file_preview']=dict(ok=True,kind='html',text='<h1>Plan</h1>')
+    open_deck(js, wait, 'plan.html', None, detail='Pick any: Build | Test')
+    time.sleep(.5)  # The deck ignores choices during its first 450 ms.
+    tap_file(client, js, '.sticker-choice')
+    wait("!!document.querySelector('.sticker-choice.is-chosen')")
+    js("(()=>{const i=document.querySelector('.sticker-field input');i.value='Keep';i.oninput()})()")
+    tap_file(client, js)
+    ready = """document.querySelector('.sticker-file iframe')?.contentDocument?.querySelector('iframe')
+        ?.contentDocument?.querySelector('iframe[sandbox="allow-scripts"]')?.srcdoc.includes('<h1>Plan</h1>')"""
+    wait(ready)
+    # Redrawing the deck detaches and reattaches the document frame.
+    js("document.querySelector('[aria-label=Next]').click()")
+    wait(ready)
+    wait("!document.querySelector('.sticker-loose')&&document.querySelector('.sticker-card').getAnimations().every(a=>a.playState!=='running')")
+    tap_file(client, js)
+    wait("!document.querySelector('.sticker-file')")
+    assert js("document.querySelector('.sticker-field input').value==='Keep'&&!!document.querySelector('.sticker-choice.is-chosen')")
 
 
 def read(js, wait, ready):

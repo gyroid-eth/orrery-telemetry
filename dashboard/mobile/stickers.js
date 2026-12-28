@@ -503,6 +503,20 @@ async function load(r,view,signal){
   value=await response.json();
  }catch{value={};}
  if(signal.aborted)return;
+ const unavailable=()=>view.replaceChildren(make('p','sticker-notice','Open this file in the conversation view.'));
+ if(value.ok&&value.kind==='html'&&typeof value.text==='string'){
+  try{
+   const viewer=await import('/html_view.js');
+   if(signal.aborted)return;
+   const state=make('span','sticker-notice'),body=make('div','');
+   body.style.height='100%';view.replaceChildren(state,body);
+   const stop=viewer.mount({view:body,state,data:value,live:()=>!signal.aborted&&view.isConnected});
+   signal.addEventListener('abort',stop,{once:true});
+  }catch{unavailable();}
+  return;
+ }
+ if(/\.(?:html?|docx|pptx|xlsx|stl|obj)$/i.test(label)&&
+    (value.kind==='text'||!value.ok&&(!value.error||['preview_type_denied','preview_not_text','preview_text_too_large','preview_unavailable'].includes(value.error))))return unavailable();
  const png=value.ok&&tools.pngSource(value);
  if(png){
   const image=make('img','conversation-preview-image');image.alt=label;image.src=png;view.replaceChildren(image);

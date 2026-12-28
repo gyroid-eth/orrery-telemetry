@@ -174,6 +174,30 @@ def phone(tmp_path, monkeypatch):
             yield NS(path=path, actor=actor, cockpit=cockpit, demo=demo, item=item, preview=preview, root=tmp_path)
 
 
+def test_html_sticker_is_bounded_and_expires(phone):
+    path = phone.root/'page.html'
+    path.write_text('<p>Ready</p>' + ' ' * 6_700_000)
+    add(phone.path, phone.actor, path)
+    row = phone.item()
+    assert phone.preview(row, 'Other')[0] == 410
+    status, value = phone.preview(row)
+    assert status == 200 and value['kind'] == 'html'
+    assert value['text'] == path.read_text()
+    ref = row['file']['ref']
+    with pytest.raises(mobile_history.HistoryUnavailable):
+        phone.cockpit.html_document('Example', ref, '6162')
+    path.unlink()
+    other = phone.root/'other.html'
+    other.write_text(BODY)
+    path.symlink_to(other)
+    assert phone.preview(row)[1]['error'] == 'preview_path_denied'
+    path.unlink()
+    path.write_bytes(b'x' * (mobile_history.MAX_HTML_BYTES + 1))
+    assert phone.preview(row)[1]['error'] == 'preview_too_large'
+    by_desktop('dismiss')(phone.path)
+    assert phone.preview(row)[0] == 410
+
+
 def test_phone_reads_only_an_open_stickers_file(phone):
     note = phone.root/'plan.md'
     note.write_text(BODY)
