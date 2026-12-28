@@ -305,7 +305,7 @@ def test_expand_and_return(phone, back):
     assert js("reads") == 1
 
 
-@pytest.mark.parametrize('ext', ['png','pdf','docx','pptx','xlsx','html','md','txt','webm','stl','after_reply','pending_photo','draft_text'])
+@pytest.mark.parametrize('ext', ['png','pdf','docx','pptx','xlsx','html','md','txt','webm','stl','after_reply','pending_photo','draft_text','draft_back'])
 def test_sticker_reader_formats(phone, ext):
     """Each viewer opens in the pane. Exercise its comment session with a supplied selection."""
     from test_mobile_pdf_viewer_browser import make_text_pdf
@@ -326,7 +326,8 @@ def test_sticker_reader_formats(phone, ext):
     state['visual_assets']['/conversation_doc_comments.js']=comments.read_bytes().replace(
         b'return {penUnavailable,', b'return window.selectionSession={penUnavailable,')
     after_reply = ext == 'after_reply'
-    pending_photo, draft_text = ext == 'pending_photo', ext == 'draft_text'
+    pending_photo, draft_text = ext == 'pending_photo', ext in ('draft_text','draft_back')
+    back = ext == 'draft_back'
     if after_reply or pending_photo or draft_text:
         ext = 'md'
     label='chart.'+ext
@@ -413,14 +414,14 @@ def test_sticker_reader_formats(phone, ext):
             wait("!!frame()?.resumeUpload&&!!q('.upload-row progress')")
             js("history.back()")
             time.sleep(.4)
-            assert js("!!q('.upload-row progress')")
+            assert js("!!q('.upload-row progress')&&/upload/i.test(q('.upload-row').innerText)")
             js("frame().resumeUpload()")
             wait("!!q('.upload-retry')")
             js("q('.doc-comment-close-x').click()")
             assert js("!!q('.doc-comment-popover:not([hidden]) .upload-retry')")
             js("q('.conversation-preview-close').click()")
             time.sleep(.4)
-            assert js("!!q('.upload-retry')")
+            assert js("q('.upload-retry')?.getBoundingClientRect().height>0&&q('.upload-note').getBoundingClientRect().height>0&&!!q('.upload-note').innerText")
             js("q('.upload-row .reader-image-remove').click();q('.conversation-preview-close').click()")
             wait("!document.querySelector('.sticker-preview')")
             return
@@ -457,8 +458,13 @@ def test_sticker_reader_formats(phone, ext):
         js("q('.doc-comment-badge').click();q('.doc-comment-sheet-actions .is-primary').click()")
         wait("!!q('.pin-line')")
         if draft_text:
-            js("q('#terminal-text').value='Keep me';q('#terminal-text').oninput();history.back()")
-            time.sleep(.4)
+            js("q('#terminal-text').value='Keep me';q('#terminal-text').oninput();q('.pin-number').click()")
+            wait("!!q('.conversation-preview-markdown')")
+            js("history.back()" if back else "q('.conversation-preview-close').click()")
+            wait("!!q('#terminal-text')&&!q('.conversation-preview-close')", 3)
+            leave = "history.back()" if back else "q('.terminal-close').click()"
+            js(leave)
+            wait("q('.reader-toast.on')?.innerText.includes('draft')")
             assert js("q('#terminal-text')?.value") == 'Keep me'
             wait("!!q('#terminal-image-add:enabled')")
             js('''(()=>{
@@ -471,8 +477,9 @@ def test_sticker_reader_formats(phone, ext):
             js("q('.terminal-close').click()")
             time.sleep(.4)
             assert js("!!q('.reader-image-thumb')")
-            js("q('.reader-image-remove').click();history.back()")
-            wait("!document.querySelector('.sticker-preview')")
+            js("q('.reader-image-remove').click()")
+            js(leave)
+            wait("!document.querySelector('.sticker-preview')&&!!document.querySelector('.sticker-deck[open] .sticker-expand')")
             return
         js("q('#terminal-review').click()")
         wait("!!q('.reader-receipt.accepted')")

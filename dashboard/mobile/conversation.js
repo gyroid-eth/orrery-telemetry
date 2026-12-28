@@ -1541,7 +1541,7 @@ function closePreview(restoreFocus=false){
 }
 function dismissPreview(){
  if(!panel)return false;
- if(window.OrreryMobilePane?.sticker&&window.OrreryMobileTerminal?.attachmentBusy())return true;
+ if(window.OrreryMobilePane?.sticker&&window.OrreryMobileTerminal?.attachmentBusy()){window.OrreryMobilePane.close();return true;}
  if(docCommentSession?.dismissLayer?.())return true;
  const pdf=panel.querySelector('.conversation-pdf-viewer');
  if(pdf){pdf.close();return true;}

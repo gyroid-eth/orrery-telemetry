@@ -4756,6 +4756,16 @@ window.OrreryMobileTerminal={bindView,restoringPeer:()=>!document.hidden&&restor
  computerState:()=>['preparing','sending'].includes(phase)||modelSwitch?.pending?.()?'sending':
   voice?.active()||window.OrreryReading?.state?'voice':hasDraft()||attachmentController||pendingAttachmentSelection||phase==='unknown'?'draft':'clear',
  finishTaskDictation:()=>{if(commentDictation?.taskOpen)voice.finishDictation();},
+ keepStickerDraft(){
+  const state=this.computerState();
+  if(this.canLeave()&&state!=='draft'&&state!=='sending')return false;
+  if(!pendingAttachmentSelection?.comment&&q('.conversation-preview-close'))conversation().closePreview(false);
+  else if(!pendingAttachmentSelection?.batch.explain()){
+   settingsWarning(state==='sending'?'Sending…':state==='draft'?'Send or clear your draft before closing.':'Please wait before closing.');
+   readerToast._hide=setTimeout(()=>readerToast.classList.remove('on'),3500);
+  }
+  return true;
+ },
  attachmentBusy:()=>!!(attachmentController||pendingAttachmentSelection),
  finishCommentDictation(){
   if(!commentDictation||commentDictation.taskOpen)return false;

@@ -597,7 +597,7 @@ function expandFile(r,view){
  let closing=false;
  const close=async()=>{
   const terminal=frame.contentWindow?.OrreryMobileTerminal;
-  if(closing||terminal&&(!terminal.canLeave()||['draft','sending'].includes(terminal.computerState())))return;
+  if(closing||terminal?.keepStickerDraft())return;
   closing=true;
   await move(true)?.finished;
   sheet.close();
