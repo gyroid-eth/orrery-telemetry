@@ -1263,6 +1263,7 @@ html[data-demo="on"] .reader-bar::after{
  box-shadow:0 12px 30px #0004;max-height:65dvh;overflow:auto}
 .mobile .reader-tools .reader-icon{display:flex;justify-content:flex-start;gap:12px;padding:0 14px;width:100%;border-radius:10px;color:var(--ink);font:14px var(--reader-sans)}
 .reader-tools .reader-icon:disabled{opacity:.45}
+.reader-tools #penWheelSound{width:20px;height:20px;margin:0;accent-color:var(--amber)}
 @media(prefers-reduced-motion:no-preference){
  .reader-tools:popover-open{transform-origin:top right;animation:reader-tools-in .15s ease-out}
  @keyframes reader-tools-in{from{opacity:0;transform:scale(.94)}}

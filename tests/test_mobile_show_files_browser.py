@@ -34,6 +34,35 @@ def shown(state):
         dict(id='after',kind='text',role='assistant',text='画像をタップすると拡大します。',ts='2026-01-01T08:46:00Z')]
 
 
+@pytest.mark.parametrize('phone', [(820, 1180)], indirect=True)
+@pytest.mark.parametrize('changed', [False, True])
+def test_expired_image_outside_latest_page(phone, changed):
+    client, js, wait, state = phone
+    shown(state)
+    old = state['events'][1]
+    old.update(id='312:0:0', step=dict(id='1'*32, phase='call', tool=old['text']))
+    state['provider'] = 'claude'
+    js('OrreryMobileTerminal.open("SampleAgent")')
+    wait("document.querySelector('.conversation-thumbnail-image')?.naturalWidth===320", 8)
+    new = dict(old, files=[dict(old['files'][0], ref='d'*32), old['files'][1]])
+    if changed:
+        new['step'] = dict(old['step'], id='2'*32)
+    state.update(events=[dict(state['events'][-1], id=str(i)) for i in range(40)],
+                 older='a'*32, conversation_pages={'a'*32: dict(events=[new], older=None)},
+                 previews={'b'*32: dict(ok=False, error='preview_expired'), 'd'*32: state['file_preview']})
+    x, y = js("""(()=>{const r=document.querySelector('.conversation-thumbnail').getBoundingClientRect();
+                return [r.x+r.width/2,r.y+r.height/2]})()""")
+    client.call('Emulation.setTouchEmulationEnabled', enabled=True)
+    client.call('Input.dispatchTouchEvent', type='touchStart', touchPoints=[dict(x=x, y=y, id=1)])
+    client.call('Input.dispatchTouchEvent', type='touchEnd', touchPoints=[])
+    if changed:
+        wait("document.querySelector('.conversation-preview-status')?.textContent.includes('expired')")
+    else:
+        wait("document.querySelector('.conversation-preview-image')?.naturalWidth===640")
+    assert any('page='+'a'*32 in url for url in state['get_calls'])
+    assert any('ref='+'d'*32 in url for url in state['get_calls']) is not changed
+
+
 @pytest.mark.parametrize('theme',['dark','light'])
 def test_shown_image_is_outside_folded_tools_and_opens_existing_preview(phone,theme):
     client,js,wait,state=phone

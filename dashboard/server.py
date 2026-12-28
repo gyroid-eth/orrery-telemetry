@@ -3185,6 +3185,7 @@ def _transcript_active_at(program: str, binding: dict, now: float) -> int:
 _HISTORY_BINDING_PATH = re.compile(r"/api/agents/[^/]*/history-binding")
 HISTORY_BINDING_FIELDS = (
     "name", "program", "category", "running", "created",
+    "mail_instance_id", "mail_agent_id",
     "history_binding", "transcript_path", "history_binding_reason",
     "history_binding_reason_code", "history_session_id", "history_receipt_ts", "history_workspace",
 )
@@ -3218,6 +3219,11 @@ def _history_binding_row(name: str) -> dict | None:
     else:
         binding = _history_binding_fields(found, now=now, session_state=session)
     found.update(binding)
+    # Preview grants must identify the same owner on the roster fallback.
+    if _INSTANCE_SCOPE is not None:
+        found["mail_instance_id"] = _INSTANCE_SCOPE.mail_instance_id
+    else:
+        found.pop("mail_agent_id", None)  # Unscoped roster rows have no Mail identity.
     past = past_conversations(name)
     return {**{key: found.get(key) for key in HISTORY_BINDING_FIELDS}, **({"past_conversations": past} if past else {})}
 

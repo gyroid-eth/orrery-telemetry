@@ -10,9 +10,41 @@ from pathlib import Path
 from PIL import Image
 import pytest
 
-from mobile_reader_browser import cdp_reader, serve_reader
+from mobile_reader_browser import cdp_reader, serve_reader, phone
 from test_mobile_pdf_viewer_browser import make_text_pdf
 from test_mobile_show_files_browser import shown
+
+
+def test_wheel_sound_setting_and_reading(phone):
+    _, js, wait, _ = phone
+    wait("document.querySelector('.reader-more')?.offsetWidth")
+    js("document.querySelector('.reader-more').click()")
+    wait("document.querySelector('#penWheelSound')?.offsetWidth")
+    assert not js("document.querySelector('#penWheelSound').checked")
+    js("document.querySelector('#penWheelSound').click()")
+    assert js("localStorage.getItem('orrery.pen.sound')==='1'")
+    js("""document.querySelector('#reader-tools').hidePopover();
+        getSelection().selectAllChildren(document.querySelector('[data-id=question] .conversation-text'))""")
+    wait("!!document.querySelector('.read-selection')")
+    js("""window.OrreryPdfSpeech={
+        SPEEDS:[1],textViewer:b=>b,
+        makePlayer:()=>({newRun(){},listen(fn){this.update=fn},stop(){},
+            complete(){this.ended=true;this.update()},state(){return {ended:this.ended}}}),
+        read:()=>new Promise(resolve=>window.finishReading=status=>resolve({status}))
+    };document.querySelector('.read-selection').click()""")
+    wait("!!window.OrreryReading")
+    assert js("readerAudioBusy()")
+    js("finishReading('done')")
+    wait("document.querySelector('.read-bar')?.textContent.includes('Reading finished.')")
+    assert not js("readerAudioBusy()")
+    js("document.querySelector('.read-bar > button').click()")
+    wait("!!window.OrreryReading")
+    assert js("readerAudioBusy()")
+    js("finishReading('failed')")
+    wait("document.querySelector('.read-bar')?.textContent.includes('Reading stopped.')")
+    assert not js("readerAudioBusy()")
+    js("""document.querySelector('[title="Stop reading"]').click()""")
+    assert not js("readerAudioBusy()")
 
 
 def settled(wait):
@@ -36,26 +68,26 @@ def take(js, wait, tap, tool=None):
 
 
 def dials_take_a_finger(client, js, wait, tap):
-    """The arc and the bead of width and opacity sit next to the tools of the wheel."""
+    """The arc and the bead of each dial sit next to the tools of the wheel."""
     settled(wait)
     tap('[data-ink=bead]')
     settled(wait)
     middle = "(()=>{const r=document.querySelector('.ink-wheel').getBoundingClientRect();return [r.x,r.y]})()"
     held = "document.querySelector('.pw-tool[aria-pressed=true]').dataset.ink"
     home, tool = js(middle), js(held)
-    for dial, side in (('width', -1), ('opacity', 1)):
+    for dial, centre, top in (('width', -60, 30), ('opacity', 60, 100), ('smoothing', 180, 100)):
         def touch(*angles):
             for i, a in enumerate(angles):  # as wide as a finger, so Chrome looks for a button around it
                 client.call('Input.dispatchTouchEvent', type='touchMove' if i else 'touchStart', touchPoints=[dict(
-                    x=home[0]+57*math.sin(math.radians(side*a)), y=home[1]-57*math.cos(math.radians(side*a)), radiusX=14, radiusY=14)])
+                    x=home[0]+57*math.sin(math.radians(centre+a)), y=home[1]-57*math.cos(math.radians(centre+a)), radiusX=14, radiusY=14)])
             client.call('Input.dispatchTouchEvent', type='touchEnd', touchPoints=[])
             settled(wait)
             return js(f"+document.querySelector('[data-ink={dial}]').getAttribute('aria-valuenow')")
-        few, some, many = touch(120), touch(90), touch(60)
-        assert few < some < many
-        assert abs(touch(*range(60, 121, 5)) - few) <= (1 if dial == 'width' else 5)
+        few, some, many = touch(-40), touch(0), touch(40)
+        assert few < some < many, dial
+        assert abs(touch(*range(40, -41, -5)) - few) <= (1 if dial == 'width' else 5), dial
+        assert touch(*range(-40, 61, 5)) == top, dial
         assert js(held) == tool and js(middle) == home
-    assert touch(38) == 100
 
 
 @pytest.mark.parametrize('kind,width', [('image',374), ('pdf',820), ('refresh',820), ('slides',390), ('legacy',820), ('html',390), ('md',390)])

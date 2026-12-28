@@ -641,6 +641,8 @@ def test_folded_pins_leave_stop_and_plain_send_available(phone):
     wait("!!document.querySelector('.reader-receipt.accepted')")
     assert 'Separate message' in state['draft'] and state['draft'].count('[image:')==1
     assert 'Note 1:' not in state['draft']
+    # The sent bubble flies up across the folded note for a few frames.
+    wait("!document.querySelector('.conversation-pending')?.getAnimations({subtree:true}).length")
     js("document.querySelector('.pin-head').scrollIntoView({block:'center'})")
     tap('.pin-head [aria-expanded=false]')
     wait("document.querySelector('#terminal-review')?.dataset.pins==='1'")

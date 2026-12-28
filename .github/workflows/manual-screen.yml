@@ -5,6 +5,9 @@ on:
       only:
         description: 'Groups to replay, such as "telemetry:6 cockpit:8". Empty replays every group.'
         default: ''
+      cockpit:
+        description: 'Cockpit branch, tag or full commit SHA to test.'
+        default: master
 
 permissions:
   contents: read
@@ -29,7 +32,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: gyroid-eth/orrery
-          ref: master
+          ref: ${{ inputs.cockpit }}
           path: cockpit
           persist-credentials: false
       - uses: actions/setup-python@v5
