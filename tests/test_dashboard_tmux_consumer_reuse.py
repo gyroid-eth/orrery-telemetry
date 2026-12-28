@@ -620,15 +620,14 @@ def test_an_inherited_tmux_names_its_own_socket(endpoint, monkeypatch):
 def test_empty_process_snapshot_retries_single_capture(endpoint, monkeypatch, empty):
     sessions = server.tmux_state()
     consumer = endpoint["built"][-1]
-    module = consumer.tmux["module_api"]("process_observation")
-    observe = module["process_snapshot"]
+    observe = consumer._pane_births
     calls = []
 
-    def snapshot(**kwargs):
+    def snapshot(pids, **kwargs):
         calls.append(1)
-        return None if len(calls) == empty else observe(**kwargs)
+        return None if len(calls) == empty else observe(pids, **kwargs)
 
-    monkeypatch.setitem(module, "process_snapshot", snapshot)
+    monkeypatch.setattr(consumer, "_pane_births", snapshot)
     assert consumer.dashboard_observations(sessions, {"Alpha": ("-J",)}, {}) == ({}, {})
     assert len(calls) == empty
 
