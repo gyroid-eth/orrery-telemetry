@@ -1558,6 +1558,22 @@ class Handler(BaseHTTPRequestHandler):
             self._peer_relay_post();return
         if self.path=='/view/conversation/document' and self.server.mobile_config.history_enabled:
             self._document_post();return
+        if self.path=='/view/conversation/ink' and self.server.mobile_config.history_enabled:
+            self.close_connection=True
+            if not self._admitted(write=True) or not self.server.mobile_can_send():
+                self._send(403, {'ok':False})
+                return
+            try:
+                payload=self._request_json(550000, 5)
+                name=payload['name']
+                if not isinstance(name,str) or not NAME.fullmatch(name) or not self.server.ensure_known_name(name):
+                    raise ValueError
+                result=self.server.mobile_history.ink(name,payload)
+            except (ValueError, TypeError, LookupError, OSError, mobile_history.HistoryUnavailable):
+                self._send(400, {'ok':False})
+                return
+            self._send(200,result)
+            return
         if self.path=='/view/conversation/image-region' and self.server.mobile_config.history_enabled:
             self._image_region_post();return
         if self.path in ('/view/conversation/path','/view/conversation/path?click=1') and self.server.mobile_config.history_enabled:

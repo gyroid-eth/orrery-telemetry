@@ -482,6 +482,11 @@
         },
       };
       ink=root.OrreryInk.mount({host,paper:options.paper,scroller:options.paper?.body||getScrollHost(),signal:inkLife.signal,draft,zoom:options.zoom,
+        share:()=>{
+          if(!options.share)return
+          const {name,...target}=options.share
+          return {name,target:{...target,version:options.version},current:options.current}
+        },
         onMode:options.onMode?enabled=>{
           ink.clear();pages.clear();
           options.onMode(enabled,(node,height)=>inkPage(node,1,height));
