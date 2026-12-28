@@ -1715,6 +1715,52 @@ def test_watcher_stops_without_touching_the_pane_when_the_mail_was_read(monkeypa
     assert result == 'accepted' and calls == [] and waits == []
 
 
+@pytest.mark.parametrize('editor', ['claude', 'hermes', 'dsh', 'agy', 'codex'])
+@pytest.mark.parametrize('extra', ['', 'x{}', '{}x'])
+def test_unread_retry_waits_for_the_first_paste(monkeypatch, tmp_path, editor, extra):
+    api = runpy.run_path(str(ROOT / 'bin/lib/pane_submission.py'))
+    adapter = runpy.run_path(str(ROOT / 'bin/lib/runtime_tmux_consumer.py'))
+    monkeypatch.setenv('AGENTSTACK_RUNTIME_DIR', str(tmp_path))
+    path = tmp_path / '41.signal'
+    path.write_text('{}')
+    identity = adapter['_signal_identity'](path)
+    submit = api['submit']
+    scope = submit.__globals__
+    ticks = itertools.count()
+    monkeypatch.setitem(scope, 'time', SimpleNamespace(monotonic=lambda: next(ticks)*.05, sleep=lambda _: None))
+    monkeypatch.setitem(scope, 'try_lock', lambda _: os.open(tmp_path/'lock', os.O_RDWR | os.O_CREAT, 0o600))
+    draft = ''
+    text = 'ORRERY Mail notification: message #41 from Sender [normal]: Test'
+    effects, waits = [], []
+
+    def command(*args, input=None):
+        nonlocal draft
+        if args[0] in ('paste-buffer', 'send-keys'):
+            effects.append(args[0])
+        if args[0] == 'send-keys':
+            assert args[-1] == 'C-m'
+            draft = ''
+        return subprocess.CompletedProcess(args, 0, '', '')
+
+    def attempt(retry=False):
+        handoff = adapter['_NotificationHandoff'](path, identity, 'Fixture:41')
+        return submit(command, handoff.current, '%1', text, on_wait=waits.append,
+                      claim_handoff=handoff.claim, enter_handoff=handoff,
+                      retry_pending=retry, message_read=lambda: 'unread')
+
+    monkeypatch.setitem(scope, 'capture', lambda *a, **kw: api['Frame'](
+        FIXTURE_SOCKET, 100, '%1', 200, draft, False, editor=editor, bracketed=True))
+    assert attempt() == 'unknown' and waits == ['draft_not_confirmed']
+    assert attempt(True) == 'unknown'
+    assert effects == ['paste-buffer'] and waits[-1] == 'prior_delivery_unconfirmed'
+    draft = extra.format(text) if extra else text
+    if extra:
+        assert attempt(True) == 'refused' and waits[-1] == 'editor_not_empty'
+        assert effects == ['paste-buffer'] and draft == extra.format(text)
+    else:
+        assert attempt(True) == 'accepted' and effects == ['paste-buffer', 'send-keys']
+
+
 @pytest.mark.parametrize('read', ['unread', None])
 def test_watcher_repastes_an_unread_empty_editor_but_not_an_unknown_one(monkeypatch, tmp_path, read):
     submission = runpy.run_path(str(ROOT / 'bin/lib/pane_submission.py'))
@@ -1730,6 +1776,7 @@ def test_watcher_repastes_an_unread_empty_editor_but_not_an_unknown_one(monkeypa
 
     class Handoff:
         def __init__(self):
+            self.previous_paste = True
             self.rearmed = False
             self.claims = []
 
@@ -1767,7 +1814,7 @@ def test_watcher_repastes_an_unread_empty_editor_but_not_an_unknown_one(monkeypa
         return subprocess.CompletedProcess(args, 0, '', '')
 
     result = submit(command, lambda: True, '%1', NOTICE_FOR_RECEIPT,
-                    retry_pending=True, message_read=lambda: read,
+                    retry_pending=False, message_read=lambda: read,
                     claim_handoff=handoff.claim, enter_handoff=handoff,
                     on_wait=waits.append)
     if read == 'unread':

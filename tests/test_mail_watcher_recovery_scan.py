@@ -620,6 +620,107 @@ deliver_worker "$1/777.signal" ProbeAgent 777 Sender "fixture" normal 0 "" 0 lea
     assert row["last_result"] == "success" and row["source"] == "watcher-terminal"
 
 
+@pytest.mark.parametrize('case', ['lost', 'late', 'typed', 'typing', 'unknown', 'codex', 'entered'])
+def test_lost_paste_across_watcher_scans(tmp_path, case):
+    """Drop the first paste. Keep real worker retries, receipt and state transitions."""
+    source = WATCHER.read_text()
+    script = ''.join(_function(source, name) for name in
+                     ('state_should_attempt', 'state_mark_result', 'deliver_worker')) + r'''
+set -euo pipefail
+STATE_DIR=$1 STATE_FILE=$1/notify-state.json TMPDIR=$1 PERSISTENT_DELIVER=$1/absent
+TMUX_TIMEOUT=5 RETRY_COOLDOWN=30
+run_to() { shift; "$@"; }
+release_delivery_lease() { :; }
+sleep() { :; }
+log() { echo "$*"; }
+tmux() {
+    case "$1" in
+        list-sessions) echo ProbeAgent ;;
+        capture-pane) echo 'Claude Code' ;;
+        display-message) printf '300|$1|ProbeAgent|1700000000|%%1|400\n' ;;
+        show-environment) : ;;
+        submit-input) python3 - "$cycle" "$3" "${!#}" <<'PY'
+import itertools, os, runpy, subprocess, sys
+from pathlib import Path
+from types import SimpleNamespace
+cycle, file, flag = sys.argv[1:]
+path, case = Path(os.environ['AGENTSTACK_RUNTIME_DIR']), os.environ['SCENARIO']
+lib = Path(os.environ['LIB'])
+adapter = runpy.run_path(str(lib/'runtime_tmux_consumer.py'))
+api = runpy.run_path(str(lib/'pane_submission.py'))
+signal = path/'777.signal'
+h = adapter['_NotificationHandoff'](signal, adapter['_signal_identity'](signal), 'ProbeAgent:777')
+text = Path(file).read_text()
+draft = '' if cycle == '1' else {'late': text, 'typed': 'x'}.get(case, '')
+if (path/'double').exists():
+    draft = text*2
+ticks = itertools.count()
+submit = api['submit']
+submit.__globals__.update(time=SimpleNamespace(monotonic=lambda: next(ticks)*.05, sleep=lambda _: None),
+    try_lock=lambda _: os.open(path/'lock', os.O_RDWR|os.O_CREAT, 0o600),
+    capture=lambda *a, **kw: api['Frame'](path/'sock', 300, '%1', 400, draft, False,
+        editor='codex' if case=='codex' else 'claude', bracketed=True))
+def cmd(*args, input=None):
+    global draft
+    if args[0]=='load-buffer' and case=='typing' and cycle!='1':
+        draft = 'x'
+    if args[0]=='paste-buffer':
+        first = not (path/'pasted').exists()
+        (path/'pasted').touch()
+        if not first or case=='entered':
+            if case=='late' and cycle=='1':
+                (path/'double').touch()
+                draft = text*2
+            else:
+                draft = text
+    if args[0]=='send-keys' and case!='entered':
+        draft = ''
+    return subprocess.CompletedProcess(args, 0, '', '')
+result = submit(cmd, h.current, '%1', text, claim_handoff=h.claim, enter_handoff=h,
+    message_read=lambda: None if case=='unknown' and cycle!='1' else 'unread',
+    retry_pending=flag=='--retry-pending', on_wait=lambda reason: print(reason, file=sys.stderr),
+    on_trace=lambda *args: print('submission', *args, sep=':', file=sys.stderr))
+sys.exit({'accepted':0, 'unknown':4, 'refused':3}[result])
+PY
+    ;;
+    esac
+}
+for cycle in 1 2 3; do
+    echo "scan $cycle"
+    if state_should_attempt ProbeAgent 777 "$1/777.signal"; then
+        deliver_worker "$1/777.signal" ProbeAgent 777 Sender fixture normal 0 "" 0 lease "12:34:56:78"
+    fi
+    # Advance the cooldown without delaying the suite.
+    python3 - "$STATE_FILE" <<'PY'
+import json, sys
+from pathlib import Path
+p = Path(sys.argv[1])
+data = json.loads(p.read_text())
+row = data['ProbeAgent:777']
+for field in ('last_attempt_epoch', 'editor_handoff_epoch'):
+    if field in row:
+        row[field] -= 30
+p.write_text(json.dumps(data))
+PY
+done
+'''
+    (tmp_path/'777.signal').write_text('{}')
+    log = subprocess.run(['/bin/bash', '-c', script, 'fixture', str(tmp_path)], check=True,
+                         env=dict(os.environ, AGENTSTACK_RUNTIME_DIR=str(tmp_path),
+                                  LIB=str(ROOT/'bin/lib'), SCENARIO=case),
+                         capture_output=True, text=True, timeout=15).stdout
+    scans = log.split('scan ')[1:]
+    counts = [s.count('stage=paste result=written') for s in scans]
+    assert counts == [1, int(case=='lost'), 0]
+    assert [s.count('stage=submit result=C-m:sent') for s in scans] == [
+        int(case=='entered'), int(case in ('lost', 'late')), 0]
+    row = json.loads((tmp_path/'notify-state.json').read_text())['ProbeAgent:777']
+    if case == 'typing':
+        assert row['wait_reason'] == 'editor_changed'  # rearmed, then stopped before paste
+    else:
+        assert ('editor_handoff_epoch' in row) == (case not in ('lost', 'late'))
+
+
 # --- real filesystem events ---------------------------------------------------
 
 def _inotify_watches(pid: int) -> set[int]:

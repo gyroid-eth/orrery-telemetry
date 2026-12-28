@@ -186,6 +186,8 @@ class _NotificationHandoff:
 
     def enter_attempted(self):
         with self._entry() as (_, entry):
+            # Reuse this locked read on the first probe of a new watcher cycle.
+            self.previous_paste = bool(entry.get('editor_handoff_epoch'))
             return bool(entry.get('editor_submit_attempted'))
 
     @classmethod

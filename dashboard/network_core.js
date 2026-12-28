@@ -351,7 +351,7 @@ function mergePeerSnapshot(nodes,edges,spawn,peerSnap){
         locality:agent.locality||null,
         running:!!agent.running,present:!!agent.running,retired:false,display_only:false,
         state:agent.running?'run':'gone',
-        act_state:agent.act_state||'',
+        act_state:agent.act_state||'',act_disp:agent.act_disp||agent.act_state||'',
         ctx_used:(typeof agent.ctx_used==='number'?agent.ctx_used:null),
         ctx_window:agent.ctx_window||'',
         work_disp:agent.work_disp||'',last_disp:agent.last_disp||'',
@@ -1288,7 +1288,7 @@ function isAgentLive(agent){
 
 function isAgentWorking(agent){
   if(!isAgentLive(agent))return false;
-  const act=agent.act_state??agent.actState??'';
+  const act=agent.act_disp??agent.act_state??agent.actState??'';
   return act==='work'||agent.working===true||(agent.state==='run'&&act==='work');
 }
 

@@ -220,7 +220,7 @@ window.OrreryMobileAgent={forName(name){
  const localStale=!snapshot||snapshot.sources.agents.status!=='available'||snapshot.sources.agents.age_seconds===null||
   snapshot.sources.agents.age_seconds+(performance.now()-receivedAt)/1000>30;
  const remoteStale=!network?.peerSnap||entry.machine?.state==='offline'||a.directory_stale===true||a.presence_observed===false;
- return {state:a.act_state,running:a.running,harness:a.harness,workDisplay:typeof a.work_disp==='string'?a.work_disp:'',
+ return {state:a.act_state,displayState:a.act_disp,running:a.running,harness:a.harness,workDisplay:typeof a.work_disp==='string'?a.work_disp:'',
   readerPhase:a.reader_phase,readerPhaseElapsed:a.reader_phase_elapsed,
   stale:entry.isRemote?remoteStale:localStale};
 }};
@@ -943,16 +943,16 @@ function renderGraphCounts(data,observed,fresh){
  const counts=core?.summarizeAgentCounts
   ?core.summarizeAgentCounts(observed?data.agents:[],network?.peerSnap||null)
   :(()=>{
-   const running=observed?data.agents.filter(a=>a.running):[];
-   const working=running.filter(a=>a.act_state==='work');
-   const waiting=running.filter(a=>a.act_state!=='work');
+   const running=observed?data.agents.filter(a=>a.running):[], works=a=>(a.act_disp??a.act_state)==='work';
+   const working=running.filter(works);
+   const waiting=running.filter(a=>!works(a));
    return {
     multiMachine:false,
     totalWorking:working.length,
     totalWaiting:waiting.length,
     groups:[{machineId:'local',machineName:'local',slug:'local',glyph:'',emoji:null,color:'#f2b65a',tone_token:'local',isLocal:true,
      working:working.length,waiting:waiting.length,
-     agents:running.map(a=>({...a,displayName:a.name,isRemote:false,working:a.act_state==='work',waiting:a.act_state!=='work'}))}],
+     agents:running.map(a=>({...a,displayName:a.name,isRemote:false,working:works(a),waiting:!works(a)}))}],
    };
   })();
  const allLive=counts.groups.flatMap(mg=>mg.agents);

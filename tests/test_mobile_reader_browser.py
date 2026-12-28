@@ -1378,6 +1378,22 @@ def test_reply_needed_is_a_small_visible_red_row(phone):
     assert js("getComputedStyle(document.querySelector('.reply-needed')).color===getComputedStyle(document.querySelector('.reply-needed'),'::before').color")
 
 
+def test_reader_display_activity_keeps_raw_state(phone):
+    _, js, wait, state = phone
+    agent = state['snapshot']['agents'][0]
+    agent.update(act_state='wait', act_disp='work', work_disp='12s')
+    js("document.dispatchEvent(new Event('visibilitychange'))")
+    wait("OrreryMobileAgent.forName('SampleAgent')?.state==='wait'")
+    assert js("document.querySelector('.reader-state').title") == 'Working'
+    assert js("document.querySelector('.reader-state').dataset.state") == 'work'
+    assert not js("document.querySelector('#terminal-stop:not([hidden])')")
+    assert js("document.querySelector('.conversation-activity')?.textContent") == 'Working · 12s'
+    del agent['act_disp']
+    js("document.dispatchEvent(new Event('visibilitychange'))")
+    wait("document.querySelector('.reader-state').title==='Waiting'")
+    assert not js("document.querySelector('.conversation-activity')")
+
+
 def test_working_shows_only_an_upstream_duration(phone):
     _, js, wait, state = phone
     assert js("document.querySelector('.conversation-activity').textContent==='Working'")

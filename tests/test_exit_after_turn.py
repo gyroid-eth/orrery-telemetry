@@ -23,7 +23,7 @@ sys.path[:0] = [str(ROOT / "dashboard"), str(ROOT / "tests")]
 
 import exit_after_turn  # noqa: E402
 from _exit_terminal import ExitPane, ExitTerminal  # noqa: E402
-from test_dashboard_exit_wrapper import _load_server  # noqa: E402
+from test_dashboard_exit_wrapper import CODEX_LIMIT_MENUS, ESCAPE, _load_server  # noqa: E402
 
 KEY, OTHER = "a" * 32, "b" * 32
 NAME = "FixtureWorker"
@@ -466,6 +466,23 @@ def test_second_exit_leaves_its_draft_for_the_existing_watcher(monkeypatch, serv
     terminal.events = {2: terminal.settle}
     terminal.finish()
     assert terminal.mutations == [TYPED, ENTER] and not terminal.open
+
+
+@pytest.mark.parametrize("limit", [True, False])
+def test_a_turn_that_ends_at_a_codex_menu_closes_only_a_limit_menu(monkeypatch, server, limit):
+    """Wherever the cursor is, Exit leaves any other menu to the person and goes on when it is closed."""
+    menu = CODEX_LIMIT_MENUS[0] if limit else "  Choose a fixture\n\n› 1. First\n  2. Second\n\n  enter select · esc back\n"
+    terminal = Interrupted(monkeypatch, server, "codex-cli", working=True, cause=None)
+    assert server.do_exit_after_turn(NAME)["booked"] is True
+
+    def show(*screen):
+        terminal.settle()
+        terminal.screen = screen or None
+
+    terminal.events = {2: lambda: show(menu, menu.count("\n") - 1, 17), 20: lambda: show(menu, 0, 0), 40: show}
+    terminal.finish()
+    assert terminal.mutations == [*([ESCAPE] if limit else []), TYPED, ENTER] and not terminal.open
+    assert (terminal.looks < 40) is limit
 
 
 def test_a_restarted_dashboard_knows_the_exit_it_typed(monkeypatch, server):

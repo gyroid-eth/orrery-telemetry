@@ -93,7 +93,7 @@ serif は「名前を持つもの」に使います。agent の名前は人の�
 ### header とレイアウト
 
 - header は sticky、最小 58px、padding 9px 22px、要素間 22px。crew の pill、MAIL、LEFT は pill（角丸 999px、hairline、地は `--panel` 62%）
-- crew の状態は各 agent の `act_state` の集計です。`12 WORKING · 15 WAITING` の pill（数字は 13px の serif、WORKING の数字だけ amber）が「turn 進行中」と「prompt で待っていて仕事を渡せる」の数。人を待っている agent（承認待ち `ask`、選択肢を聞いている `question`）がいるときだけ、その左に alert 色の `2 NEED YOU` chip が現れます（alert 14% の地に 55% の枠、7px の点が 1 秒で明滅。reduce では止まる）。0 のときは沈めるのではなく chip ごと無くします。process が止まって shell に戻った agent はどの数にも入りません
+- crew の状態は各 agent の `act_disp` の集計です。`12 WORKING · 15 WAITING` の pill（数字は 13px の serif、WORKING の数字だけ amber）が「turn 進行中」と「prompt で待っていて仕事を渡せる」の数。人を待っている agent（承認待ち `ask`、選択肢を聞いている `question`）がいるときだけ、その左に alert 色の `2 NEED YOU` chip が現れます（alert 14% の地に 55% の枠、7px の点が 1 秒で明滅。reduce では止まる）。0 のときは沈めるのではなく chip ごと無くします。process が止まって shell に戻った agent はどの数にも入りません
 - LEFT の pill は provider ごとの残量を「logo → 数字%」で並べます。logo は 16px の provider asset、数字は 12px の mono。数字の色は残量の 3 段（§4: 50% 超は `--ln-local`、50% 以下は amber、20% 以下は alert）で、provider が返した通常枠のうち残りが最も少ない window の値です。どの provider を出すかは settings drawer の USAGE で切り替えられ（この browser だけ）、隠した provider は pill にも popover にも出ません。クリックで popover（§8）が開き、provider ごとに 20px の logo と名前、window ごとの dial（64px、輪の太さ 7、中央に 18px の serif の数字、下に window 名と reset 時刻）、名前付きの追加枠は `additional limit · 名前` の小見出しの下に分け、すべて 100% なら 1 行に畳みます。取得できていない provider は `WAITING FOR UPDATE` と理由を文字で出し、古い値は `stale` と観測時刻を添えて dial を ink-dim に沈めます。5h / 7d の枠は仮定せず、provider が返した window だけを描きます
 - cockpit に埋め込まれたとき（`body.embed`）は header が 44px になり、wordmark、統計、MAIL、LEFT を隠す。cockpit 側が持つ情報を二重に出さない
 

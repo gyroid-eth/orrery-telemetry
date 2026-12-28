@@ -70,6 +70,8 @@ def test_verified_stuck_draft_uses_live_pane_and_retries_definite_failure(
                         alerts.append(row['parent']) or next(results))
     monkeypatch.setattr(server, '_notify_stuck_mail_operator', lambda name:
                         alerts.append('desktop') or desktop_status)
+    monkeypatch.setattr(server, '_sticker_rpc', lambda *a, **kw:
+                        ('app_offline', False) if parent else ('shown', True))
     monkeypatch.setattr(server.time, 'time', lambda: now)
     entry['owned_draft']['since'] += 1
     save()
@@ -796,13 +798,15 @@ def test_a_later_notification_joins_the_reported_stall(tmp_path, monkeypatch, pa
     assert len(alerts) == 1
 
 
-def test_parentless_stall_shows_one_sticker_retries_it_and_closes_it(tmp_path, monkeypatch, caplog):
-    """WSL has no notify-send, and a top-level agent has no parent to receive Mail."""
+@pytest.mark.parametrize('desktop', ['desktop_unavailable', 'desktop', 'desktop_unknown'])
+def test_parentless_stall_shows_one_sticker_retries_it_and_closes_it(tmp_path, monkeypatch, caplog, desktop):
+    """Even a successful desktop notification can disappear while the operator sleeps."""
     now, state_path, mails = _stalled_fixture(
         tmp_path, monkeypatch, {'FixtureChild:7': (7, 90, 'editor_not_empty')})
     monkeypatch.setattr(server, '_stall_parent', lambda *_: '')
     monkeypatch.setattr(server, '_project_key', lambda: 'fixture')
-    monkeypatch.setattr(server, '_notify_stuck_mail_operator', lambda name: 'desktop_unavailable')
+    notifications = []
+    monkeypatch.setattr(server, '_notify_stuck_mail_operator', lambda name: notifications.append(name) or desktop)
     calls, answers = [], ['sender_unavailable', 'app_offline', 'shown']
     closing = iter(['unconfirmed', 'closed'])
 
@@ -826,10 +830,12 @@ def test_parentless_stall_shows_one_sticker_retries_it_and_closes_it(tmp_path, m
         scan(at)
         assert len(calls) == count, at - now
     assert len({request for request, _ in calls}) == 1 and not mails
+    if desktop != 'desktop_unavailable':
+        assert notifications == ['FixtureChild']
     fields = calls[0][1]
     assert 'FixtureChild' in fields['question'] and len(fields['question']) <= 120
     assert '入力欄' in fields['detail'] and len(fields['detail']) <= 240
-    assert 'FixtureChild: parent_unverified/desktop_unavailable/shown' in caplog.text
+    assert f'FixtureChild: parent_unverified/{desktop}/shown' in caplog.text
 
     # Delivered again: close it, repeating a close whose result was lost.
     scan(now + 910, last_result='success', last_success_epoch=now + 910)
@@ -1034,6 +1040,7 @@ def test_recognized_human_wait_never_suppresses_draft_or_new_generation(tmp_path
 
 def test_parentless_recognized_confirmation_defers_no_input_but_quota_and_unknown_do_not(tmp_path, monkeypatch):
     from dashboard import human_wait
+    monkeypatch.setattr(server, '_sticker_rpc', lambda *a, **kw: ('shown', True))
 
     monkeypatch.setattr(server, '_human_wait_screen_state', {})
     now, state_path, _alerts = _stalled_fixture(
