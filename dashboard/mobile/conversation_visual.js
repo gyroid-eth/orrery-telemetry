@@ -84,7 +84,10 @@
   const still=video||mesh;
   const layer=document.createElement('div'),marks=document.createElement('div'),wrap=document.createElement('div');
   wrap.style.cssText='position:relative;width:fit-content;margin:auto;max-width:100%';
-  if(video)image.style.cssText='display:block;max-width:100%;max-height:55vh';
+  if(video){
+   wrap.style.width=video.displayWidth||'fit-content';
+   image.style.cssText='display:block;width:100%;max-height:55vh';
+  }
   if(video){image.before(wrap);wrap.append(image,marks,layer);wrap.hidden=true;}
   marks.className='doc-comment-marks';layer.className='doc-region-layer';
   let active=false,api,ticket=0;
@@ -112,13 +115,14 @@
    list.forEach(n=>{
     const index=batch.indexOf(n);
     if(video?.showRange&&n.videoRange)entries.push({index,note:{imageRegionProof:n.id},item:{range:n.videoRange}});
-    if(n.visual&&(video?!n.visual.mesh:!n.ink&&n.visual.version===mesh.version))entries.push({index,note:{imageRegionProof:n.id},item:{frame:projected(n.visual)}});
+    if(n.visual&&(video?!n.visual.mesh:!n.ink&&n.visual.version===mesh.version))entries.push({index,note:{imageRegionProof:n.id},item:{frame:projected(n.visual),ink:n.ink}});
    });
    (video||mesh).pins(entries,id=>api.jump(id));
   }
-  function toggle(next=!active){
+  function toggle(next=!active,draw=false){
    ++ticket;active=next;wrap.hidden=!active;layer.classList.toggle('is-active',active);
    onToggle(active);api?.showInk(active);api?.paintMarks();
+   if(draw)api?.drawInk();
   }
   async function jump(n){
    const id=++ticket;

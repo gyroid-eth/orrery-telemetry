@@ -1152,6 +1152,7 @@ html[data-color-theme=light] .mobile .conversation-tabs button[aria-selected=tru
 .mobile .conversation-preview-status{flex:none;margin:0;font:10px/1.6 var(--mono);color:var(--ink-dim)}
 .mobile .conversation-preview-status:empty{display:none}
 .conversation-preview-body{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain}
+.conversation-preview-body:has(>video.conversation-markdown-video){container-type:size;--video-height:max(32px,100cqh - 102px)}
 .conversation-preview-body.is-pdf-preview{display:flex;flex-direction:column;overflow:hidden}
 .conversation-preview-body.can-quote{padding-inline-end:52px}
 .mobile .document-quote-button{position:fixed;z-index:9;background:var(--panel);color:var(--amber)}

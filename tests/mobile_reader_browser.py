@@ -108,7 +108,14 @@ def serve_reader(session=None, root=None):
         def send(self, data, mime='application/json', status=200):
             if not isinstance(data, bytes):
                 data = json.dumps(data,ensure_ascii=False).encode()
-            self.send_response(status)
+            # Like the relay, serve byte ranges so the player can seek past zero.
+            part = mime == 'video/webm' and re.fullmatch(r'bytes=(\d+)-(\d*)', self.headers.get('Range', ''))
+            self.send_response(206 if part else status)
+            if part:
+                start, end = int(part[1]), min(int(part[2] or len(data)), len(data)-1)
+                self.send_header('Accept-Ranges', 'bytes')
+                self.send_header('Content-Range', f'bytes {start}-{end}/{len(data)}')
+                data = data[start:end+1]
             self.send_header('Content-Type', mime)
             path = urlsplit(self.path).path
             self.send_header('Content-Security-Policy', {'/': SHELL_CSP, '/reader-pane': PANE_CSP, '/view/conversation/html-host': HTML_HOST_CSP}.get(path, CSP))
