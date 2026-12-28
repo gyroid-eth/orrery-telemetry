@@ -11628,6 +11628,8 @@ _RT_TTL = 4.5
 _RT_STICKY_KEYS = ("pane_model", "ctx_window")
 _rt_cache: dict[str, tuple[float, str, dict]] = {}
 _rt_lock = threading.Lock()
+# Only the last successful parse per pane generation, never the pane text.
+_rt_parsed = {}
 # Kept separately so provider-specific evidence does not change runtime parsing.
 _provider_captures: dict[str, tuple[str, float, dict]] = {}
 _human_wait_captures: dict[str, tuple[str, float, dict]] = {}
@@ -12473,6 +12475,7 @@ def _prune_runtime_cache(sessions: dict[str, dict]) -> None:
             if generations.get(name) != generation:
                 _rt_cache.pop(name, None)
                 _provider_captures.pop(name, None)
+                _rt_parsed.pop(name, None)
         for name, (_, (_, generation), _) in list(_NATIVE_CONTEXT_CACHE.items()):
             if generations.get(name) != generation:
                 _NATIVE_CONTEXT_CACHE.pop(name, None)
@@ -12655,28 +12658,39 @@ def _agent_runtime(
             hit = None
         if hit and not _fresh_roster_observation() and (now - hit[0]) < _RT_TTL:
             return hit[2]
+        saved = _rt_parsed.get(session) if hit else None
     out = {"ctx_used": None, "act_state": None, "ctx_window": None,
            "work_secs": None, "work_disp": None, "last_disp": None,
            "pane_model": None}
     observed = {}
+    provider = {"state": "unknown"}
+    parsed = None
     if _valid(session):
         try:
             if screen is _READ_RUNTIME_PANE:
                 screen = _runtime_screen(session)
             if screen is not None:
-                current = _runtime_activity(screen, unknown=None)
-                out = _parse_runtime(screen, current_activity=current)
-                observed = {program: human_wait.observe(screen, program, current[0])
-                            for program in ("codex", "claude", "agy")}
-                with _rt_lock:
-                    _provider_captures[session] = (generation, now, provider_stalls.observe(screen))
-            else:
-                with _rt_lock:
-                    _provider_captures[session] = (generation, now, {"state": "unknown"})
+                # Still capture on every due poll. Only the text-derived fields
+                # can be reused; timestamps and sticky attributes are live.
+                key = (generation, hashlib.sha256(screen.encode("utf-8", "surrogatepass")).digest())
+                if saved and saved[0] == key:
+                    parsed = saved
+                    out, observed, provider = saved[1].copy(), saved[2], saved[3]
+                else:
+                    current = _runtime_activity(screen, unknown=None)
+                    out = _parse_runtime(screen, current_activity=current)
+                    observed = {program: human_wait.observe(screen, program, current[0])
+                                for program in ("codex", "claude", "agy")}
+                    provider = provider_stalls.observe(screen)
+                    parsed = (key, out.copy(), observed, provider)
         except Exception:
-            with _rt_lock:
-                _provider_captures[session] = (generation, now, {"state": "unknown"})
+            provider = {"state": "unknown"}
     with _rt_lock:
+        if parsed is None:
+            _rt_parsed.pop(session, None)
+        else:
+            _rt_parsed[session] = parsed
+        _provider_captures[session] = (generation, now, provider)
         previous = _rt_cache.get(session)
         if previous and previous[1] == generation:
             for key in _RT_STICKY_KEYS:
