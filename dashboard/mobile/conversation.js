@@ -1134,7 +1134,6 @@ function myMessage(e,reference,sticker,presentation,notes){
    }else if(!/^(?: \[(?:image|file): '(?:[^'\n]|'\\'')+'\])+\s*$/.test(tail))return '';
   }
  }
- if(notes&&/(?:^|\s)(?:@?\.\/\.orrery-input-(?:files|images)\/|\[(?:image|file): ')/u.test(shown))return '';
  let parts=notes;
  if(sticker)parts=[sticker.answer];
  else if(reference){
