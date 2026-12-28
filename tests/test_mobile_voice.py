@@ -428,7 +428,7 @@ def test_converse_while_working(case):
 @pytest.mark.parametrize('case,harness', [
     *((case, 'codex') for case in ['text', 'image', 'both', 'words', 'removed', 'choosing', 'nearby', 'failed', 'uploading',
                                    'meanwhile', 'queued', 'refused', 'unknown', 'hidden', 'question']),
-    *((case, harness) for case in ['both', 'words'] for harness in ['claude', 'antigravity', 'dsh', 'hermes'])])
+    *((case, harness) for case in ['both', 'words', 'failed'] for harness in ['claude', 'antigravity', 'dsh', 'hermes'])])
 def test_converse_goes_on_after_a_message_sent_by_hand(case, harness):
     if not shutil.which('node') or subprocess.call(['node', '-e', 'process.exit(typeof WebSocket==="function"?0:1)']):
         pytest.skip('Node with WebSocket required')

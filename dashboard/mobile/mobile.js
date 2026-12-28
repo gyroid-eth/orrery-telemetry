@@ -1856,7 +1856,9 @@ const referenceTarget=()=>target?JSON.stringify([name,target.epoch,target.choice
 // Missing history and preview outages block submission, not capture.
 const voiceReady=()=>previewOK&&!failures&&!!target&&target.choice===choice?.choice&&!answeringInTerminal()&&!!conversation()?.voiceRecord();
 // Speech waits while a message sent by hand is on its way, or a photo is still being saved.
-const voiceIdle=()=>voiceReady()&&!attachmentController&&!pendingAttachmentSelection&&
+// Once only failed rows remain, sendVoice keeps speech in the draft via inputHeld.
+const voiceIdle=()=>voiceReady()&&!attachmentController&&
+ (!pendingAttachmentSelection||pendingAttachmentSelection.batch.jobs.every(job=>job.error))&&
  (['editing','accepted','refused'].includes(phase)||phase==='unknown'&&!!(receipt?.voiceSend||receipt?.converse));
 let voiceProvider,providerNow,providerMoves=0,sendPlace='',heldUntil=0;
 function voiceTarget(){
