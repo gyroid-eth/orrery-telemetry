@@ -1998,6 +1998,11 @@ async function sendVoice(value,current,wire,steer,followUp,ready){
  return {retry:true};
 }
 window.readerVoiceBusy=()=>!!voice?.active();
+window.readerAudioBusy=()=>{
+ const owner=window.OrreryMobilePane?.parent||window;
+ return owner.readerVoiceBusy?.()||owner.readerPlayback&&!owner.OrreryReading?.state?.paused||
+  [...owner.document.querySelectorAll('.workspace-reader-frame')].some(f=>f.contentWindow?.readerVoiceBusy?.());
+};
 const voice=window.OrreryReaderVoice?.create({target:voiceTarget,
  commenting:()=>!!commentDictation,
  speaker:()=>({name:baseName||name,remote:!!relayPrefix||!!remoteMachine}),ready:()=>commentDictation?.taskOpen?.()??voiceIdle(),
@@ -4205,7 +4210,7 @@ function readerBar(){
  if(!pane){const add=window.OrreryMobileWorkspace?.readerEntry(name,selector);if(add)tools.append(add);}
  if(!tools.showPopover){
   for(const tool of Array.from(tools.children))bar.insertBefore(tool,bar.lastElementChild);
- }else if(tools.childElementCount){
+ }else if(tools.childElementCount||tab==='conversation'){
   const more=action('•••','reader-icon reader-more',null);
   more.title='More actions';more.setAttribute('aria-label',more.title);
   tools.id='reader-tools';tools.setAttribute('popover','auto');
@@ -4215,7 +4220,17 @@ function readerBar(){
    tool.append(make('span','',label));
    if(!tool.title)tool.title=label;
   }
-  tools.ontoggle=()=>window.OrreryMobileBack?.sync();
+  const sound=make('input');
+  if(tab==='conversation'){
+   const label=make('label','reader-icon');
+   sound.type='checkbox';sound.id='penWheelSound';
+   sound.onchange=()=>{try{localStorage.setItem('orrery.pen.sound',sound.checked?'1':'0');}catch{sound.checked=false;}};
+   label.append(sound,make('span','','Pen wheel sound'));tools.append(label);
+  }
+  tools.ontoggle=()=>{
+   try{sound.checked=localStorage.getItem('orrery.pen.sound')==='1';}catch{}
+   window.OrreryMobileBack?.sync();
+  };
   tools.addEventListener('click',e=>{if(e.target.closest('button')&&tools.matches(':popover-open'))tools.hidePopover();},true);
   bar.insertBefore(more,bar.lastElementChild);bar.append(tools);
  }

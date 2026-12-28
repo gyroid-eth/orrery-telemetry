@@ -10,9 +10,26 @@ from pathlib import Path
 from PIL import Image
 import pytest
 
-from mobile_reader_browser import cdp_reader, serve_reader
+from mobile_reader_browser import cdp_reader, serve_reader, phone
 from test_mobile_pdf_viewer_browser import make_text_pdf
 from test_mobile_show_files_browser import shown
+
+
+def test_wheel_sound_setting_and_reading(phone):
+    _, js, wait, _ = phone
+    wait("document.querySelector('.reader-more')?.offsetWidth")
+    js("document.querySelector('.reader-more').click()")
+    wait("document.querySelector('#penWheelSound')?.offsetWidth")
+    assert not js("document.querySelector('#penWheelSound').checked")
+    js("document.querySelector('#penWheelSound').click()")
+    assert js("localStorage.getItem('orrery.pen.sound')==='1'")
+    js("""document.querySelector('#reader-tools').hidePopover();
+        getSelection().selectAllChildren(document.querySelector('[data-id=question] .conversation-text'))""")
+    wait("!!document.querySelector('.read-selection')")
+    js("document.querySelector('.read-selection').click()")
+    assert js("readerAudioBusy()")
+    js("""document.querySelector('[title="Stop reading"]').click()""")
+    assert not js("readerAudioBusy()")
 
 
 def settled(wait):
