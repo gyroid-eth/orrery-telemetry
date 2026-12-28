@@ -16,6 +16,12 @@ export PYTHONPATH="$REPO_ROOT/integrations/chatgpt_mcp/src:$REPO_ROOT/integratio
 
 Create the virtual environment under the repository, for example at `.venv`, and install the `packages/agentstack_mail` dependencies (for example: `python3 -m venv "$REPO_ROOT/.venv"` and `"$REPO_ROOT/.venv/bin/pip" install -e "$REPO_ROOT/packages/agentstack_mail"`).
 
+## Register ChatGPT separately
+
+Add `--program orrery-chatgpt` to `dot_binding init` in Step 2. ChatGPT gets its own roster label and badge and uses the same server, tools, notifications and send permissions as dot. Each connection has one name. Sharing a connection makes both clients appear as one agent. For a separate agent, register another identity and start another instance with its own state directory and port. Omitting `scope_policy` leaves recipients unrestricted. Start with one recipient on `local`.
+
+Roster lookup, inbox reads and sending were verified in an ordinary ChatGPT conversation on a shared connection. Separate connections and automatic MCP Events notifications remain unverified in live use.
+
 ## Security and `scope_policy`
 
 `scope_policy` in `dot-binding.json` has `allowed_recipients` and `allowed_machines`. It applies to **both sending and automatic notifications**.

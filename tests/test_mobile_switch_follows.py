@@ -64,7 +64,7 @@ def test_the_reader_goes_on_in_the_new_pane_with_the_draft(phone, page, new, ide
     assert js("field().value") == 'One more thing' and js(READY)
     assert js("[...asked]") == []
     js("press()")
-    wait("!!document.querySelector('.terminal-confirm')")
+    wait("!!document.querySelector('.reader-receipt.accepted')")
     assert [body['choice'] for _, body in sent(state, 'prepare')] == [new['choice']]
 
 
@@ -156,7 +156,7 @@ def test_a_page_opened_or_shown_again_in_the_middle_goes_on_too(phone, page):  #
     js("show(true)")
     wait(READY, 6)
     js("type('Go on');press()")
-    wait("!!document.querySelector('.terminal-confirm')")
+    wait("!!document.querySelector('.reader-receipt.accepted')")
     assert js("[...asked]") == [] and sent(state, 'prepare')[-1][1]['choice'] == NEW['choice']
 
 

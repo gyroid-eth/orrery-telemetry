@@ -46,8 +46,13 @@ const total=()=>Array.from(sources.values()).reduce((n,s)=>n+s.count+s.rows.filt
 const stale=()=>Array.from(sources.values()).some(s=>s.stale&&s.count);
 const title=()=>String(total())+(stale()?' · Stale':'');
 function mount(){
- const host=reader.open?reader:document.body;
- if(pill.parentNode!==host)host.append(pill);
+ const head=reader.open&&!pill.hidden&&reader.querySelector('.conversation-preview-head');
+ const host=head||(reader.open?reader:document.body);
+ if(pill.parentNode!==host){
+  if(head)head.insertBefore(pill,head.querySelector('.conversation-preview-close'));
+  else host.append(pill);
+  place();
+ }
  if(!reader.open&&previous){previous='';badge();}
  watch();
 }
@@ -91,6 +96,10 @@ function watchDrop(left,top,width,height){
  for(const el of draftCard.querySelectorAll('button,textarea'))overlap.observe(el);
 }
 function place(){
+ // The preview toolbar reserves its own space. Leave the saved drop untouched.
+ if(pill.parentElement?.classList.contains('conversation-preview-head')){
+  overlap?.disconnect();overlap=null;pill.style.visibility='';return;
+ }
  if(!pill.offsetWidth){overlap?.disconnect();overlap=null;return;}
  const area=room(),s=pill.style;
  // In ordinary conversation an intentional drop on the composer wins.
@@ -141,6 +150,7 @@ function watch(){
  }else place();
 }
 pill.addEventListener('pointerdown',event=>{
+ if(pill.parentElement?.classList.contains('conversation-preview-head')){dragged=false;return;}
  if(!event.isPrimary||event.button)return;  // A second finger does not end the drag.
  dragged=false;drag=null;
  const box=pill.getBoundingClientRect();
@@ -217,7 +227,7 @@ document.addEventListener('visibilitychange',retryStale);
 function badge(){
  if(deck.open&&!document.hidden&&!retryTimer&&Array.from(sources.values()).some(s=>s.stale))
   retryTimer=setTimeout(()=>{retryTimer=null;retryStale();},3000);
- mount();pill.hidden=deck.open||(!total()&&!previous);
+ pill.hidden=deck.open||(!total()&&!previous);mount();
  const back=button('back','Previous Reader',()=>{const name=previous;previous='';visit(name);});
  const launch=button('note','Open stickers',()=>open());
  if(fresh)launch.append(make('span','sticker-summary',fresh.question));
@@ -768,7 +778,7 @@ function fromPush(){
  if(location.hash==='#stickers'){history.replaceState(history.state,'',location.pathname);open();}
 }
 window.addEventListener('hashchange',fromPush);
-window.OrreryStickers={observe,peers,avoidComment,avoidDraft};
+window.OrreryStickers={observe,peers,avoidComment,avoidDraft,mount};
 window.OrreryStickers.pending=()=>sending.size>0||[...drafts.values()].some(v=>v?.trim())||[...picked.values()].some(s=>s?.size)||[...parcels.values()].some(p=>p?.items?.length||p?.busy)||operations.size>0;
 fromPush();
 })();

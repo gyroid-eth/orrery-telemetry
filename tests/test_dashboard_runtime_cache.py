@@ -41,6 +41,33 @@ def test_term_loses_pane_after_session_check(monkeypatch):
         server.term_capture("FixtureWorker", 60)
 
 
+def test_fresh_runtime_recaptures_but_only_reparses_changes(monkeypatch):
+    for attr in ("_rt_cache", "_provider_captures", "_human_wait_captures", "_rt_parsed"):
+        monkeypatch.setattr(server, attr, {})
+    captures = iter(["ctx: 11% used"] * 2 + ["ctx: 22% used"] * 2 + [None])
+    parsed = []
+    parse = server._parse_runtime
+
+    def record(text, **kwargs):
+        parsed.append(text)
+        return parse(text, **kwargs)
+
+    monkeypatch.setattr(server, "_runtime_screen", lambda _: next(captures))
+    monkeypatch.setattr(server, "_parse_runtime", record)
+    with server._fresh_roster_observation_scope():
+        def read(created=1):
+            return server._agent_runtime("ExampleAgent", created, "$1")["ctx_used"]
+
+        assert read() == read() == 11
+        assert len(parsed) == 1
+        assert read() == read(2) == 22
+        assert len(parsed) == 3
+        assert read(2) is None
+        assert server._provider_captures["ExampleAgent"][2]["state"] == "unknown"
+        assert not server._human_wait_captures["ExampleAgent"][2]
+    server._prune_runtime_cache({})
+
+
 def test_runtime_keeps_attributes_but_not_live_state_across_failed_scrape(
     monkeypatch,
 ):

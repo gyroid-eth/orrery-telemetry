@@ -211,7 +211,11 @@ def silent_webm(js):
         const ctx=c.getContext('2d'),stream=c.captureStream(30);
         const recorder=new MediaRecorder(stream,{mimeType:'video/webm'});
         const data=new Promise(resolve=>recorder.ondataavailable=e=>resolve(e.data));
+        // Prime the encoder before counting the eight animation frames.
+        const started=new Promise(resolve=>recorder.onstart=resolve);
         recorder.start();
+        ctx.fillRect(0,0,32,32);
+        await started;
         for(let i=0;i<8;i++){
           ctx.fillRect(i*4,0,4,32);await new Promise(requestAnimationFrame);
         }
@@ -519,11 +523,11 @@ def test_late_comment_badge_keeps_read_button_under_finger(monkeypatch):
     monkeypatch.setattr(Path, 'read_bytes', delayed)
     with document('md',(412,850),False) as (client,js,wait):
         js("OrreryPdfSpeech.markdownBlocks=()=>[{text:'Test'}]")
-        assert js("!document.querySelector('.doc-comment-badge')")
+        assert js("document.querySelector('.doc-comment-badge').disabled")
         x,y = js("""(()=>{const r=document.querySelector('.read-document').getBoundingClientRect();
           return [r.x+r.width/2,r.y+r.height/2]})()""")
         ready.set()
-        wait("!!document.querySelector('.doc-comment-badge')")
+        wait("!document.querySelector('.doc-comment-badge').disabled")
         for kind in ('mousePressed','mouseReleased'):
             client.call('Input.dispatchMouseEvent',type=kind,x=x,y=y,button='left',clickCount=1)
         assert js("!!document.querySelector('.read-bar')")

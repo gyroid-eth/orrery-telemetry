@@ -39,9 +39,12 @@
   }
  }
  function thumbnail(button,note){
-  read(note.visual.id).then(frame=>{
+  read(note.visual.id).then(async frame=>{
    if(!frame||!button.isConnected)return;
-   const img=new Image();img.alt='';img.src=frame.thumbnail;button.prepend(img);
+   const img=new Image();img.alt='';button.prepend(img);
+   if(!note.ink){img.src=frame.thumbnail;return;}
+   await import('/view/visual/conversation_ink.js');
+   await root.OrreryInk.thumbnail(img,note.ink,frame.thumbnail);
   }).catch(()=>{});
  }
  const verified=new WeakMap();
@@ -64,6 +67,7 @@
   try{
    await load(note.visual.mesh?'mesh':'video_region');
    const frame=await read(note.visual.id);
+   if(note.ink&&(!frame||frame.id!==note.ink.version))throw Error('Snapshot changed.');
    if(note.visual.mesh){
     const scope={request:()=>verifyModel(note,signal)};
     return await root.OrreryMesh.prepare({...note,scope,frame},signal);
@@ -77,49 +81,96 @@
  }
  function picker({body,image,video,mesh,onToggle,isCurrent}){
   const {session,state}=contexts.get(body);
+  const still=video||mesh;
   const layer=document.createElement('div'),marks=document.createElement('div'),wrap=document.createElement('div');
   wrap.style.cssText='position:relative;width:fit-content;margin:auto;max-width:100%';
   if(video)image.style.cssText='display:block;max-width:100%;max-height:55vh';
   if(video){image.before(wrap);wrap.append(image,marks,layer);wrap.hidden=true;}
   marks.className='doc-comment-marks';layer.className='doc-region-layer';
   let active=false,api,ticket=0;
+  // Keep the rim vertices in IndexedDB, outside the synchronous draft.
+  const projection=new Map();
+  let repaint;
+  function remember(id,{start,distance,bore,section,span}){
+   projection.set(id,{start,distance,bore,section,span});
+  }
+  function projected(visual){
+   if(!visual.measured)return visual;
+   const id=visual.id;
+   if(!projection.has(id)){
+    projection.set(id,null);
+    read(id).then(frame=>{
+     if(!frame||!isCurrent())return;
+     remember(id,frame);repaint?.();
+    }).catch(()=>{});
+   }
+   return {...visual,...projection.get(id)};
+  }
   function redraw(list,batch){
+   repaint=()=>redraw(list,batch);
    const entries=[];
    list.forEach(n=>{
     const index=batch.indexOf(n);
-    if(n.visual&&(video?!n.visual.mesh:n.visual.version===mesh.version))entries.push({index,note:{imageRegionProof:n.id},item:{frame:n.visual}});
+    if(video?.showRange&&n.videoRange)entries.push({index,note:{imageRegionProof:n.id},item:{range:n.videoRange}});
+    if(n.visual&&(video?!n.visual.mesh:!n.ink&&n.visual.version===mesh.version))entries.push({index,note:{imageRegionProof:n.id},item:{frame:projected(n.visual)}});
    });
    (video||mesh).pins(entries,id=>api.jump(id));
   }
   function toggle(next=!active){
    ++ticket;active=next;wrap.hidden=!active;layer.classList.toggle('is-active',active);
-   onToggle(active);api?.paintMarks();
+   onToggle(active);api?.showInk(active);api?.paintMarks();
   }
   async function jump(n){
    const id=++ticket;
+   if(n.videoRange&&video?.showRange){toggle(false);video.showRange(n.videoRange);return;}
    const saved=await read(n.visual?.id).catch(()=>null);
    if(!isCurrent()||id!==ticket)return;
    if(!saved){state.textContent='Frame unavailable. Draft kept.';return;}
    if(mesh&&n.visual.version!==mesh.version){state.textContent='Model changed. Reopen it.';return;}
-   (video||mesh).show(saved);toggle(true);
+   api?.showInk(false);
+   still.show(saved);toggle(true);
+   if(n.ink)api?.drawInk();
   }
   session({getDocEl:()=>wrap,getMarksHost:()=>marks,onChange:redraw,onJump:jump,
-   visible:n=>active&&video?.matches(n.visual)}).then(s=>{api=s;if(s)s.paintMarks();});
+   visible:n=>active&&video?.matches(n.visual)}).then(s=>{
+    if(!s||!isCurrent())return;
+    api=s;s.paintMarks();
+    if(mesh&&!mesh.inkMode)return;
+    s.enableInk({active,current:isCurrent,scene:()=>still.frame()?.id,zoom:()=>{},
+     onMode(enabled,bind){
+      if(mesh)mesh.inkMode(enabled,bind);
+      else if(enabled){
+       const f=video.frame();
+       bind(wrap,760*(f.height||image.naturalHeight)/(f.width||image.naturalWidth));
+      }
+     },
+     capture:()=>capture([0,0,10000,10000]),
+    }).catch(()=>{if(isCurrent())s.penUnavailable();});
+   });
   if(video)root.OrreryMobileDocComments.bindRegionDraw(layer,{isActive:()=>active&&!!api,onCommit:select});
-  function select(box,rect){
-    if(!api)return;
-    const frame=(video||mesh).frame(),id=crypto.randomUUID();
+  function capture(box){
+    const frame=still.frame(),id=crypto.randomUUID();
     const {pos,area,width,height,camera}=frame;
     const visual=mesh?{id,mesh:true,version:mesh.version,pos,area,width,height,camera}:
-     {id,seconds:frame.seconds,origWidth:image.naturalWidth,origHeight:image.naturalHeight};
+     {id,seconds:frame.seconds,...(frame.range?{range:frame.range}:{}),origWidth:width||image.naturalWidth,origHeight:height||image.naturalHeight};
+    if(mesh&&(frame.start||frame.bore||frame.section)){
+     visual.measured=true;remember(id,frame);
+    }
     pending.set(id,frame);
     store(s=>s.put(frame,id)).then(()=>pending.delete(id),()=>{
      if(isCurrent())state.textContent='Frame kept in this tab only.';
     });
-    api.openForArea({box,rect,visual,...(video||mesh).describe(box)});
+    return {box,visual,...still.describe(box)};
+  }
+  function select(box,rect){
+    api?.openForArea({rect,...capture(box)});
   }
   const canResume=()=>!root.OrreryMobileTerminal.attachmentBusy()&&(!api||api.canResume());
-  return {toggle,select,canResume,dismiss(){api?.dismissLayer();return true;},isActive:()=>active,dispose(){++ticket;wrap.remove();},releaseVoice(){}};
+  function selectRange(videoRange,description,rect){
+   api?.openForSelection({...description,videoRange,rect});
+  }
+  return {toggle,select,selectRange,canResume,exitInk(){api?.showInk(false);api?.showInk(active);},
+   dismiss(){api?.dismissLayer();return true;},isActive:()=>active,dispose(){++ticket;wrap.remove();},releaseVoice(){}};
  }
  function mount({viewer,box,head,close,view,state,x,v,label,agent,current,recipient,region,pngBytes,editable,loadDocComments,previewButton,openDocCommentSession}){
   const path=v.document_path||x.path||v.label||label;

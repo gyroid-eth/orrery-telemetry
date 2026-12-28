@@ -43,11 +43,9 @@ def test_unknown_image_send_keeps_receipt_and_does_not_retry(phone):
     js("OrreryMobileTerminal.close();OrreryMobileTerminal.open('SampleAgent')")
     wait("document.querySelector('#terminal-image-add')?.hidden===false")
     attach(js);wait("document.querySelector('.reader-image-thumb')!==null")
-    js("window.realFetch=fetch;window.fetch=async(...a)=>{const r=await realFetch(...a);if(String(a[0]).endsWith('/commit'))throw Error('lost receipt');return r};document.querySelector('#terminal-review').click()")
-    wait("document.querySelector('.reader-review')!==null")
-    js("const s=[...document.querySelectorAll('button')].find(b=>b.textContent==='Send once');s.click();s.click()")
+    js("window.realFetch=fetch;window.fetch=async(...a)=>{const r=await realFetch(...a);if(String(a[0]).endsWith('/commit'))throw Error('lost receipt');return r};const send=document.querySelector('#terminal-review');send.click();send.click()")
     wait("document.querySelector('.reader-receipt.unknown')!==null")
-    assert js("document.querySelector('#terminal-image-add').disabled&&document.querySelector('#terminal-text').disabled")
+    assert js("document.querySelector('#terminal-image-add').disabled&&document.querySelector('#terminal-text').readOnly")
     state['targets']=[dict(choice='fixture-choice',name='SampleAgent',pane_label='Window 0 · pane 0',revision='changed-revision')]
     wait("document.querySelector('.terminal-message').textContent.includes('Check receipt before writing again')",8)
     js("[...document.querySelectorAll('button')].find(b=>b.textContent==='Check receipt').click()")

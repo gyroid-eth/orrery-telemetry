@@ -2814,19 +2814,33 @@ copy_core_tree() {
   local relative_root="$3"
   local entry
   local name
-  plan "copy $src -> $dst (Gemini runtime handled by its own transaction)"
+  local -a files=()
+  if [[ "$relative_root" != */* ]]; then
+    plan "copy $src -> $dst (Gemini runtime handled by its own transaction)"
+  elif [[ -L "$dst" ]]; then
+    die "Cannot copy directory $src over symbolic link $dst"
+  fi
   if [[ "$DRY_RUN" == true ]]; then
     return 0
   fi
+  [[ -r "$src" && -x "$src" ]] || die "Cannot read directory $src"
   mkdir -p "$dst"
   for entry in "$src"/* "$src"/.[!.]* "$src"/..?*; do
     [[ -e "$entry" || -L "$entry" ]] || continue
     name="${entry##*/}"
-    if is_gemini_runtime_file "$relative_root/$name"; then
+    # Python renames temporary bytecode files while another process imports.
+    if [[ "$name" == __pycache__ ]] || is_gemini_runtime_file "$relative_root/$name"; then
       continue
     fi
-    cp -R "$entry" "$dst/"
+    if [[ -d "$entry" && ! -L "$entry" ]]; then
+      copy_core_tree "$entry" "$dst/$name" "$relative_root/$name"
+    else
+      files+=("$entry")
+    fi
   done
+  if (( ${#files[@]} )); then
+    cp -R "${files[@]}" "$dst/"
+  fi
 }
 
 # The child MCP proxy that spawn_child.sh points each child at. It lives under

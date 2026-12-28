@@ -370,7 +370,8 @@ def test_list_bridge_identity_before_limit(tmp_path):
     ("project", None, True), ("project", 8, False), ("project", 0, False),
     ("instance", None, False), ("instance", 7, True),
 ])
-def test_list_local_identity(tmp_path, scope, agent_id, expected):
+@pytest.mark.parametrize("kind", ["dot", "chatgpt"])
+def test_list_local_identity(tmp_path, scope, agent_id, expected, kind):
     provider, runtime, dashboard = _provider(tmp_path)
     try:
         if scope == "instance":
@@ -378,8 +379,9 @@ def test_list_local_identity(tmp_path, scope, agent_id, expected):
             runtime.version = {"mail_instance_id": INSTANCE}
             dashboard.roster.update(scope_mode=scope, mail_instance_id=INSTANCE)
         row = dashboard.roster["agents"][0]
-        row.update(name="DotCommander", mail_agent_id=agent_id, provider="dot")
+        row.update(name="DotCommander", mail_agent_id=agent_id, provider=kind)
         result = provider.invoke("orrery_list_agents", {"machine": "local"})
+        assert result["agents"][0]["entity_kind"] == "bridge"
         assert result["agents"][0]["is_self"] is expected
         if scope == "instance":
             row["mail_instance_id"] = "different"

@@ -310,8 +310,7 @@ def test_approval_and_receipt_cannot_be_pressed_over_another_record(talk, phone,
         tap(client, js, '#terminal-text')
         client.call('Input.insertText', text='Check this')
         tap(client, js, '#terminal-review')
-        wait("!!document.querySelector('.terminal-confirm')")
-        tap(client, js, '.terminal-confirm')
+        assert not js("!!document.querySelector('.terminal-confirm')")
         selector = '.reader-receipt.unknown button'
     wait(f"!!document.querySelector('{selector}')?.offsetHeight")
     point = js(f"document.querySelector('{selector}').getBoundingClientRect().toJSON()")

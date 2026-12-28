@@ -418,8 +418,19 @@ def test_roster_reuses_companion_file_verdict_until_it_changes(tmp_path, monkeyp
         return read(target)
 
     monkeypatch.setattr(server, "_read_card_mapping", counted)
+    stats = []
+    version = server.file_version
+
+    def track(target):
+        stats.append(Path(target))
+        return version(target)
+
+    monkeypatch.setattr(server, "file_version", track)
     assert list(server._unregistered_legacy_children(project, set())) == []
+    assert stats == [path, path]  # initial observation and post-read check
+    stats.clear()
     assert list(server._unregistered_legacy_children(project, set())) == []
+    assert stats == [path]
     assert calls == [path]
 
     previous = path.stat()

@@ -62,6 +62,29 @@ def test_preview_still_requires_other_to_be_last(monkeypatch):
     assert preview_question(monkeypatch, question) == question
 
 
+def test_multiple_selection_survives_failed_prepare_for_same_question(phone):
+    _, js, wait, state = phone
+    state['question'] = dict(claude_question(dict(id=1, label='A', checked=False),
+                                             dict(id=2, label='B', checked=False)), multiple=True)
+    wait("!!document.querySelector('.reader-question-submit')")
+    js("""document.querySelector('.reader-question-choice').click();
+        const real=fetch;window.fetch=async(...args)=>{
+          if(String(args[0]).endsWith('/prepare'))return new Response('',{status:409});
+          return real(...args)};
+        document.querySelector('.reader-question-submit').click()""")
+    wait("document.querySelector('.terminal-message')?.textContent.includes('Nothing sent') && !!document.querySelector('.reader-question-submit')")
+    assert js("document.querySelector('.reader-question-choice').getAttribute('aria-pressed')") == 'true'
+    assert not any(op=='commit' for op,_ in state['calls'])
+    state['question'] = dict(state['question'], token='b'*32, body='Next question')
+    wait("document.querySelector('.reader-question-prompt')?.textContent==='Next question'", timeout=8)
+    assert js("document.querySelector('.reader-question-submit').disabled")
+    js("document.querySelector('.reader-question-choice').click()")
+    assert not js("document.querySelector('.reader-question-submit').disabled")
+    js("OrreryMobileTerminal.close();OrreryMobileTerminal.open('SampleAgent')")
+    wait("!!document.querySelector('.reader-question-submit')")
+    assert js("document.querySelector('.reader-question-submit').disabled")
+
+
 def test_choice_preserves_unsent_message(phone):
     client, js, wait, state = phone
     wait("document.querySelector('#terminal-text')?.disabled===false")
@@ -71,10 +94,9 @@ def test_choice_preserves_unsent_message(phone):
     js("document.activeElement.blur()")
     wait("!!document.querySelector('.reader-question-choice')", timeout=10)
     js("document.querySelector('.reader-question-choice').click()")
-    wait("!!document.querySelector('.terminal-confirm')")
+    wait("!!document.querySelector('.reader-receipt.accepted')")
     assert state['draft'] == 'Option A'
     state['question'] = None
-    js("document.querySelector('.terminal-confirm').click()")
     wait("!!document.querySelector('.reader-receipt.accepted')")
     assert js("document.querySelector('#terminal-text').value") == 'For later'
 
@@ -104,18 +126,15 @@ def test_terminal_choice_is_disabled_and_a_normal_choice_can_be_sent(phone):
     assert [body['key'] for op, body in state['calls'] if op == 'keys'] == ['down']
 
     js("""document.querySelector('.reader-question-choice[data-choice="2"]').click()""")
-    wait("document.querySelector('.reader-review .terminal-exact')?.textContent==='Option B'")
+    wait("!!document.querySelector('.reader-receipt.accepted')")
     prepared, = [body for op, body in state['calls'] if op == 'prepare']
     assert prepared['question'] == dict(token=question['token'], choice=2)
     assert prepared['text'] == 'Option B'
-    assert not any(op == 'commit' for op, _ in state['calls'])
-    js("document.querySelector('.terminal-confirm').click()")
-    wait("document.querySelector('.reader-receipt.accepted')?.textContent.includes('Answer sent')")
     assert sum(op == 'commit' for op, _ in state['calls']) == 1
 
 
 @pytest.mark.parametrize('history', [True, False], ids=['reader', 'terminal-only'])
-def test_terminal_input_choice_does_not_enable_text_review(phone, history):
+def test_terminal_input_choice_does_not_enable_text_send(phone, history):
     client, js, wait, state = phone
     state['question'] = claude_question(dict(id=1, label='Type something.', input=True))
     if not history:
@@ -160,10 +179,7 @@ def test_a_claude_answer_with_line_breaks_can_be_written_and_sent(phone, multipl
         (Path(folder) / f'typed-{multiple}.png').write_bytes(base64.b64decode(shot['data']))
     wait("!document.querySelector('#terminal-review').disabled")
     js("document.querySelector('#terminal-review').click()")
-    wait("document.querySelector('.terminal-confirm')?.disabled===false")
-    assert not any(op == 'commit' for op, _ in state['calls'])
-    js("document.querySelector('.terminal-confirm').click()")
-    wait("document.querySelector('.reader-receipt.accepted')?.textContent.includes('Answer sent')")
+    wait("!!document.querySelector('.reader-receipt.accepted')")
     prepared, = [body for op, body in state['calls'] if op == 'prepare']
     assert prepared['text'] == 'first line\n2 行目'
     assert prepared['question'] == dict(token=question['token'], choice=[1, 2] if multiple else 2)

@@ -189,20 +189,24 @@ def test_reload_restores_the_same_fresh_identity_from_the_current_roster(phone):
     assert js("document.querySelector('#terminal-text').value")==''
 
 
-def test_background_renews_choice_and_expires_confirmation_without_sending(phone):
+def test_background_renews_choice_and_cancels_preparation_without_sending(phone):
     _,js,wait,state=phone
-    js("document.querySelector('#terminal-text').value='Keep this draft';document.querySelector('#terminal-text').dispatchEvent(new Event('input'))")
+    js("document.querySelector('#terminal-text').value='/Keep this draft';document.querySelector('#terminal-text').dispatchEvent(new Event('input'))")
     wait("document.querySelector('#terminal-review').disabled===false")
-    js("document.querySelector('#terminal-review').click()")
-    wait("document.querySelector('.reader-review')!==null")
+    js("""const sendFetch=window.fetch;
+    window.fetch=async(...a)=>{const r=await sendFetch(...a);
+      if(a[0].endsWith('/prepare')){window.fetch=sendFetch;await new Promise(ok=>window.releasePrepare=ok);}
+      return r};document.querySelector('#terminal-review').click()""")
+    wait('!!window.releasePrepare')
     js("window.pwaHidden=true;Object.defineProperty(document,'hidden',{configurable:true,get:()=>pwaHidden});document.dispatchEvent(new Event('visibilitychange'))")
     state['targets']=[dict(choice='renewed-choice',name='SampleAgent',pane_label='Window 0 · pane 0',revision='fixture-revision')]
+    js('releasePrepare()')
     js("window.realNow=Date.now;Date.now=()=>realNow()+31000;pwaHidden=false;document.dispatchEvent(new Event('visibilitychange'))")
-    wait("document.querySelector('#terminal-text')?.value==='Keep this draft'&&document.querySelector('#terminal-review').disabled===false")
+    wait("document.querySelector('#terminal-text')?.value==='/Keep this draft'&&document.querySelector('#terminal-review').disabled===false")
     assert js("document.querySelector('.reader-review')===null")
     assert not any(op=='commit' for op,_ in state['calls'])
     js("document.querySelector('#terminal-review').click()")
-    wait("document.querySelector('.reader-review')!==null")
+    wait("!!document.querySelector('.reader-receipt.accepted')")
     assert [payload for op,payload in state['calls'] if op=='prepare'][-1]['choice']=='renewed-choice'
 
 
@@ -222,14 +226,15 @@ def test_background_during_commit_preserves_unknown_receipt_and_never_retries(ph
     document.querySelector('#terminal-text').value='Send once';document.querySelector('#terminal-text').dispatchEvent(new Event('input'))""")
     wait("document.querySelector('#terminal-review').disabled===false")
     js("document.querySelector('#terminal-review').click()")
-    wait("document.querySelector('.reader-review')!==null")
-    js("[...document.querySelectorAll('button')].find(b=>b.textContent==='Send once').click()")
+    assert not js("!!document.querySelector('.reader-review')")
     wait("window.commitHeld===true")
     js("window.pwaHidden=true;Object.defineProperty(document,'hidden',{configurable:true,get:()=>pwaHidden});document.dispatchEvent(new Event('visibilitychange'))")
     wait("document.querySelector('.reader-receipt.unknown')!==null")
     js("pwaHidden=false;document.dispatchEvent(new Event('visibilitychange'))")
     wait("document.querySelector('.reader-receipt.unknown')!==null")
-    assert js("document.querySelector('#terminal-text').disabled")
+    # The original can be selected for copying, but neither edited nor sent again.
+    assert js("document.querySelector('#terminal-text[readonly]:enabled').value==='Send once'")
+    assert js("document.querySelector('#terminal-review').disabled")
     assert js("document.querySelector('.reader-input-target')===null")
     js("[...document.querySelectorAll('button')].find(b=>b.textContent==='Check receipt').click()")
     wait("document.querySelector('.terminal-message').textContent.includes('Receipt unavailable')")

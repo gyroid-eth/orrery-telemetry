@@ -28,7 +28,7 @@ from .model import (
 READ_NOTE = UNTRUSTED_NOTE
 SCHEMA_MACHINE = {"type": "string", "pattern": "^" + MACHINE_LABEL.pattern + "$"}
 _INTEGER = {"type": "integer"}
-_BRIDGE_PROVIDERS = frozenset({"dot", "muse"})
+_BRIDGE_PROVIDERS = frozenset(program.removeprefix("orrery-") for program in PROGRAMS)
 _PEER_SNAPSHOT_READ_TIMEOUT = 2.5
 
 

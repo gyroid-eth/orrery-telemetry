@@ -83,18 +83,21 @@ Upgrade Mail first and omit sync from the descriptor until support is known. Leg
 
 ## Comment on a file or listen to it
 
-Open a file from a conversation. To send comments, first enable input for that conversation on the phone.
+Open a file from its card in a conversation, or tap its path in a message. Paths work in conversations on the computer your phone connects to. To send comments, first enable input for that conversation on the phone.
 
 1. Select text in Markdown or a PDF, or use the pencil to box a PDF figure or still image.
 2. Enter a comment and tap **Add** or **Save**. To reply with just the quote, tap **Reply with quote** before typing if the button is available.
-3. Tap a number to edit or the count to list comments. Choose **Return to draft** (**Move to composer for review** for an unknown recipient). Check the recipient and comments, then send together. Drafts remain until accepted.
+3. Tap a number to edit or the count to list comments. Choose **Return to draft**, check the recipient and count, then tap the up arrow to send the batch. Drafts remain until accepted.
+
+One tap sends attachments, quoted replies, commands, dictated text and terminal input. Tapping an answer or approval choice sends it immediately. For multiple selections, tap **Send choices** when ready. If the recipient or request changes, sending stops. Check the terminal if delivery is uncertain. When a message may already have arrived, **Send again** confirms a repeat attempt.
 
 If the connection drops, you can still review the parts already loaded in the open preview. Send after reconnecting. Yellow marks show changed text in PDFs, Word and PowerPoint, changed passages in Markdown and changed cells in Excel.
 
 Word (.docx) and PowerPoint (.pptx) open as PDFs with LibreOffice on the computer holding the file. In Excel (.xlsx), select cells to inspect formulas, then tap the pencil. Add comments across sheets and return to a cell from the list. Only recalculating missing results needs LibreOffice, which works on a copy.
 
-- **Video**. Pause and box an area with the pencil to include the time and a crop. Tap the number to return to that frame or press play beside the pencil to resume.
-- **3D** (STL or OBJ, up to 4 MiB). Rotate with one finger and zoom or pan with two. Mark the surface with the pencil to send the position and viewing angle.
+- **Pen**. Tap the small round button that appears after the pencil. You can draw on PDFs, Word, PowerPoint, still images, HTML, Markdown, 3D models and a paused video. Choose tools and colors from the wheel. The left arc sets the width and the right arc sets the opacity. The tool for drawing around a target adds a number and a comment box. Two fingers still scroll and zoom while you draw. See [how to use the pen](https://github.com/gyroid-eth/orrery/blob/master/docs/en/read-a-file.md#mark-up-a-file-with-the-pen).
+- **Video**. Pause and box an area with the pencil to include the time and a crop. Tap the number to return to that frame or press play beside the pencil to resume. To select a time range, drag along the bar below the video or tap the current time once for the start and once for the end. Use **‹** and **›** to adjust by 0.1 s, then **+** to comment on the range.
+- **3D** (STL or OBJ, up to 4 MiB). Rotate with one finger and zoom or pan with two. Mark the surface with the pencil to send the position and viewing angle. You can also measure the distance between two points, hole diameters and sections, then comment on the value. See [how to measure a 3D model](https://github.com/gyroid-eth/orrery/blob/master/docs/en/read-a-file.md#measure-a-3d-model).
 - **HTML** (up to 8 MiB). On the slide, tap the pencil, then text or blank space. To quote a passage, press and hold a word, adjust the handles and tap the pencil beside the selection. **Select area** records one box as drawn and restores normal controls. Edit text on desktop. For comments, update cockpit and Telemetry on both computers. Older versions offer **Open in browser** locally or source text on a remote computer.
 
 Configure speech on the computer the phone connects to. Select text in a conversation or document and tap the speaker. PDFs and Markdown also support full playback and resuming on the same device. Choose a voice and speed in the playback bar. Where the device and browser allow it, playback continues with the screen off. Lock screen controls can pause, move between sentences or skip ten seconds in either direction. The document title and voice information may appear there.

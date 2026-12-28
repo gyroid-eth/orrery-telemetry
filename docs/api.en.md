@@ -768,7 +768,7 @@ The response has the form `{"ok":true,"deliveries":{"8452":{"WindyFermi":{"state
 | `no_session` | No tmux session had the recipient's name. It is not sent again |
 | `unconfirmed` | It was attempted, but nothing has confirmed yet that it appeared |
 
-- A recipient that is not listed means that nothing is known. **It does not mean undelivered.** A record goes about 7 days after the last attempt. Recipients that use no terminal (`orrery-daemon`, `codex-app`, `orrery-dot` and `orrery-muse`), recipients of an unknown kind, recipients in another project or on another computer, a Mail that was read before its notice appeared, a terminal that ended after Enter was pressed but before the notice was confirmed, and a success recorded by a watcher older than this endpoint are not listed either.
+- A recipient that is not listed means that nothing is known. **It does not mean undelivered.** A record goes about 7 days after the last attempt. Recipients that use no terminal (`orrery-daemon`, `codex-app`, `orrery-dot`, `orrery-muse` and `orrery-chatgpt`), recipients of an unknown kind, recipients in another project or on another computer, a Mail that was read before its notice appeared, a terminal that ended after Enter was pressed but before the notice was confirmed, and a success recorded by a watcher older than this endpoint are not listed either.
 - `shown` does not mean the Mail was read or the work started. Read (`read_ts`) and ACK (`ack_ts`) are separate values; none is inferred from another, and this endpoint changes neither.
 - It reads this computer's record only. It is not available through the peer relay (`/api/peer-relay/`) or to phones.
 

@@ -16,6 +16,12 @@ export PYTHONPATH="$REPO_ROOT/integrations/chatgpt_mcp/src:$REPO_ROOT/integratio
 
 仮想環境はリポジトリの `.venv` などに作り、`packages/agentstack_mail` の依存を入れる（例: `python3 -m venv "$REPO_ROOT/.venv"` と `"$REPO_ROOT/.venv/bin/pip" install -e "$REPO_ROOT/packages/agentstack_mail"`）。
 
+## ChatGPT を別の名前で登録する
+
+Step 2 の `dot_binding init` に `--program orrery-chatgpt` を追加する。名簿の種類と印が変わり、サーバー、ツール、通知、送信許可は dot と共通だ。1 接続につき名前は 1 つなので、接続を共有すると同じ 1 体に見える。別の 1 体にするには、登録、状態ディレクトリ、ポートを分けてもう 1 つ起動する。`scope_policy` を省くと宛先の制限がない。最初は `local` の 1 体だけを指定する。
+
+通常の ChatGPT 会話から共有接続で名簿の取得、受信箱の読み取り、送信を確認した。別接続での運用と MCP Events による自動通知は実機で未確認。
+
 ## セキュリティと `scope_policy`
 
 `dot-binding.json` の `scope_policy` は `allowed_recipients` と `allowed_machines` を持つ。これは**送信と自動通知の両方**に効く。

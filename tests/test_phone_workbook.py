@@ -130,11 +130,9 @@ def test_sheet_comments(phone):
     assert js("[...document.querySelectorAll('.doc-comment-meta')].every(e=>e.textContent.includes('Previous version'))")
     touch('.doc-comment-sheet-actions .is-primary')
     touch('#terminal-review')
-    wait("!!document.querySelector('.terminal-confirm')")
+    wait("!!document.querySelector('.reader-receipt.accepted')")
     wire = state['draft']
     assert wire.count('Around: "Address from a previous version. Locate the cells by the quoted contents."') == 2
     assert all(s in wire for s in ('/fiction/Orders.xlsx','Orders!B2','Increase quantity',
                                     'Sales!Final!B2:C2','36 · =B2*2 (72)','Check the total'))
-    touch('.terminal-confirm')
-    wait("!document.querySelector('.terminal-confirm')")
     assert sum(op=='commit' for op,_ in state['calls']) == 1

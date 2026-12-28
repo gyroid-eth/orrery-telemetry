@@ -1,4 +1,4 @@
-"""Multiple phone selections still produce one explicitly confirmed input."""
+"""Multiple phone selections produce one input."""
 import base64
 import io
 import json
@@ -90,13 +90,13 @@ def test_joined_image_receipts(phone, queued):
             select(js, 1)
             wait("!!document.querySelector('.reader-image-thumb')")
         tap('#terminal-review')
-        tap('.reader-review .terminal-confirm')
+        assert js("!document.querySelector('.reader-review')")
         wait(f"document.querySelectorAll('.conversation-pending[data-state=accepted]').length==={i}")
     second = caption + " [image: '/workspace/.orrery-input-images/" + 'a'*32 + ".png']"
     assert state['draft'] == second
     if not queued:
         assert js("Array.from(document.querySelectorAll('.conversation-pending .conversation-time'), el=>el.textContent)") == [
-            'Sent to terminal · not yet in the record'] * 2
+            'Sent to terminal', 'Sent to terminal']
     stamp = js('new Date().toISOString()')
     state['events'].extend([
         dict(id='joined', role='user', kind='text', text=first+'\n'+second, ts=stamp),
@@ -135,18 +135,8 @@ def test_multiple_selection_add_remove_and_one_confirmed_send(phone, theme):
     paths = [state['image_paths'][i] for i in (0, 2, 3)]
     expected = 'Compare these '+ ' '.join("[image: '"+path+"']" for path in paths)
     assert js("document.querySelector('.reader-input-count').textContent") == str(len(expected.encode()))+' / 4096 bytes'
-    js("document.querySelector('#terminal-review').click()")
-    wait("document.querySelector('.reader-review')!==null")
-    assert js("document.querySelector('.terminal-exact').textContent") == expected
-    assert js("document.querySelectorAll('.reader-image-thumb').length") == 3
-    capture(client, theme, 'review')
-    js("[...document.querySelectorAll('button')].find(button=>button.textContent==='Edit').click()")
-    assert js("document.querySelector('#terminal-text').value") == 'Compare these'
-    assert js("document.querySelectorAll('.reader-image-thumb').length") == 3
-    js("document.querySelector('#terminal-review').click()")
-    wait("document.querySelector('.reader-review')!==null")
     js("window.sentDraftUrls=attachmentURLs.slice()")
-    js("[...document.querySelectorAll('button')].find(button=>button.textContent==='Send once').click()")
+    js("document.querySelector('#terminal-review').click()")
     wait("document.querySelector('.reader-receipt.accepted')!==null")
     assert state['draft'] == expected
     assert sum(op == 'commit' for op, _ in state['calls']) == 1
@@ -181,8 +171,6 @@ def test_attachment_only_reference_keeps_thread_until_the_record(phone, theme):
         return String(args[0]).endsWith('/commit')?new Promise(resolve=>{releaseCommit=()=>resolve(result)}):result;
       }""")
     js("document.querySelector('#terminal-review').click()")
-    wait("!!document.querySelector('.reader-review')")
-    js("[...document.querySelectorAll('button')].find(button=>button.textContent==='Send once').click()")
     wait("Boolean(releaseCommit&&document.querySelector('.conversation-pending .conversation-thumbnail-image')?.naturalWidth===240)")
     js("window.sendingRow=document.querySelector('.conversation-pending')")
     assert js("sendingRow.dataset.state") == 'sending'
@@ -236,7 +224,7 @@ def test_failure_in_second_image_stops_batch_and_retains_first(phone):
     assert js("document.querySelector('#terminal-text').value") == 'Compare these'
     assert not any(op in {'prepare', 'commit'} for op, _ in state['calls'])
     js("document.querySelector('#terminal-review').click()")
-    wait("document.querySelector('.reader-review')!==null")
+    wait("!!document.querySelector('.reader-receipt.accepted')")
     assert state['draft'] == "Compare these [image: '"+state['image_paths'][0]+"']"
 
 

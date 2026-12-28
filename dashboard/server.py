@@ -240,7 +240,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 INDEX_HTML = os.path.join(HERE, "index.html")
 THEME_ASSETS = {
     **{"/"+name:(os.path.join(HERE,name),"text/javascript; charset=utf-8" if name.endswith(".js") else "text/css; charset=utf-8") for name in ("mail_flow.js","mail_flow.css","local_model_makers.js","network_node.js","network_core.js","network_graph.css")},
-    **{"/assets/"+name: (os.path.join(HERE,"assets",name), "image/svg+xml") for name in ("anthropic.svg","openai.svg","google.svg","dot.svg","muse.svg","orbit.svg","orbit-light.svg",*LOCAL_MAKER_ASSETS)},
+    **{"/assets/"+name: (os.path.join(HERE,"assets",name), "image/svg+xml") for name in ("anthropic.svg","openai.svg","google.svg","dot.svg","muse.svg","chatgpt.svg","orbit.svg","orbit-light.svg",*LOCAL_MAKER_ASSETS)},
     "/theme_core.js": (os.path.join(HERE, "theme_core.js"), "text/javascript; charset=utf-8"),
     "/theme_controller.js": (
         os.path.join(HERE, "theme_controller.js"),
@@ -1103,7 +1103,39 @@ def _parse_process_tree(
     return (names, children) if names else None
 
 
+def _linux_roster_tree():
+    """Read only the three ps fields used by the roster, once per observation."""
+    names, children = {}, {}
+    try:
+        for entry in os.listdir("/proc"):
+            if not entry.isdecimal():
+                continue
+            try:
+                with open(f"/proc/{entry}/stat", "rb") as stream:
+                    raw = stream.read()
+            except FileNotFoundError:
+                continue  # exited after listdir
+            # comm may contain spaces and closing parentheses. Let ps handle
+            # names that need escaping, and never publish a partial tree on error.
+            prefix, tail = raw.rsplit(b") ", 1)
+            pid, comm = prefix.split(b" (", 1)
+            name = comm.decode()
+            if pid != entry.encode() or not name.rstrip() or not name.isprintable():
+                return None
+            pid = int(pid)
+            ppid = int(tail.split(None, 2)[1])
+            names[pid] = os.path.basename(name.strip()).lower()
+            children.setdefault(ppid, []).append(pid)
+    except (OSError, ValueError, IndexError):
+        return None
+    return (names, children) if names else None
+
+
 def _read_process_tree():
+    if sys.platform == "linux" and _fresh_roster_observation():
+        tree = _linux_roster_tree()
+        if tree is not None:
+            return tree
     if sys.platform != "win32":
         try:
             result = subprocess.run(
@@ -1291,8 +1323,15 @@ def _action_process_births(pids, *, require_running=False, display=False):
     else:
         args = ["-p", ",".join(map(str, sorted(pids))), "-o", columns]
     try:
-        out = subprocess.run(["ps", *args],
-                             env={**os.environ, "LC_ALL": "C"}, capture_output=True, text=True, timeout=3)
+        options = dict(env={**os.environ, "LC_ALL": "C"}, capture_output=True, text=True, timeout=3)
+        if display and sys.platform == "linux" and not require_running:
+            # procps -p still scans the whole process table. Keep the same
+            # lstart formatting used for action validation, even on older ps.
+            out = subprocess.run(["ps", "--quick-pid", *args[1:]], **options)
+            if out.returncode and out.stderr:
+                out = subprocess.run(["ps", *args], **options)
+        else:
+            out = subprocess.run(["ps", *args], **options)
     except (OSError, subprocess.SubprocessError):
         return {}
     births = {}
@@ -2403,7 +2442,7 @@ def _owned_private_dot_json(path: pathlib.Path, *, limit: int = 1_048_576) -> di
     return value
 
 
-_EVENT_SINK_PROVIDERS = {"orrery-dot": "dot", "orrery-muse": "muse"}
+_EVENT_SINK_PROVIDERS = {"orrery-dot": "dot", "orrery-muse": "muse", "orrery-chatgpt": "chatgpt"}
 
 
 def _dot_bridge_manifests(exclude_paths: set[str] | None = None) -> list[tuple[str, pathlib.Path, dict]]:
@@ -3258,22 +3297,37 @@ def _unregistered_legacy_children(project_key: str, excluded: set[str], *, cutof
         return _is_legacy_child_state(state, name, project_key) if state is not None else None
 
     try:
-        for path in directory.glob("*.json") if only is None else [directory / f"{only}.json"] if _valid(only) else ():
-            name = path.stem
-            if (not _valid(name) or name in excluded
+        if only is None:
+            entries = os.listdir(directory)
+        else:
+            entries = [f"{only}.json"] if _valid(only) else ()
+        for entry in entries:
+            if not os.path.normcase(entry).endswith(".json"):
+                continue
+            name = Path(entry).stem if entry.startswith(".") else entry[:-5]
+            if (name in excluded or not _valid(name)
                     or (registrations is not None and (project_key, name) in registrations.by_project)):
                 continue
 
+            # Reuse the cutoff stat for this lookup only. A cache miss still
+            # rechecks the file after reading, including same-mtime replacements.
+            path = os.path.join(directory, entry)
+            info = file_version(path)
+            first = True
+
             def version():
+                nonlocal first
+                if first:
+                    first = False
+                    return info
                 return file_version(path)
 
-            info = version()
             if info is None:
                 continue
             stamp = info[3] / 1_000_000_000
             if cutoff is not None and stamp <= cutoff:
                 continue
-            if _LEGACY_CHILD_DISPLAY.get((path, project_key), version, lambda: check(path, name)):
+            if _LEGACY_CHILD_DISPLAY.get((path, project_key), version, lambda: check(Path(path), name)):
                 yield name, int(stamp)
     except OSError:
         return
@@ -8072,7 +8126,7 @@ def _codex_child_launch_flags(extra_dirs: list[str] | None = None, *,
 
 _CODEX_PROGRAMS = {"codex", "codex-cli"}
 # Agents that run in a tmux session. A daemon, an app or an event sink (orrery-daemon,
-# codex-app, orrery-dot, orrery-muse) reads its Mail without one.
+# codex-app, orrery-dot, orrery-muse, orrery-chatgpt) reads its Mail without one.
 _TERMINAL_PROGRAMS = _CODEX_PROGRAMS | {"claude", "claude-code", "antigravity", *harness_runtime.HARNESSES}
 _CODEX_CHILD_STATE_MAX_BYTES = 65536
 
@@ -11574,6 +11628,8 @@ _RT_TTL = 4.5
 _RT_STICKY_KEYS = ("pane_model", "ctx_window")
 _rt_cache: dict[str, tuple[float, str, dict]] = {}
 _rt_lock = threading.Lock()
+# Only the last successful parse per pane generation, never the pane text.
+_rt_parsed = {}
 # Kept separately so provider-specific evidence does not change runtime parsing.
 _provider_captures: dict[str, tuple[str, float, dict]] = {}
 _human_wait_captures: dict[str, tuple[str, float, dict]] = {}
@@ -12419,6 +12475,7 @@ def _prune_runtime_cache(sessions: dict[str, dict]) -> None:
             if generations.get(name) != generation:
                 _rt_cache.pop(name, None)
                 _provider_captures.pop(name, None)
+                _rt_parsed.pop(name, None)
         for name, (_, (_, generation), _) in list(_NATIVE_CONTEXT_CACHE.items()):
             if generations.get(name) != generation:
                 _NATIVE_CONTEXT_CACHE.pop(name, None)
@@ -12601,28 +12658,39 @@ def _agent_runtime(
             hit = None
         if hit and not _fresh_roster_observation() and (now - hit[0]) < _RT_TTL:
             return hit[2]
+        saved = _rt_parsed.get(session) if hit else None
     out = {"ctx_used": None, "act_state": None, "ctx_window": None,
            "work_secs": None, "work_disp": None, "last_disp": None,
            "pane_model": None}
     observed = {}
+    provider = {"state": "unknown"}
+    parsed = None
     if _valid(session):
         try:
             if screen is _READ_RUNTIME_PANE:
                 screen = _runtime_screen(session)
             if screen is not None:
-                current = _runtime_activity(screen, unknown=None)
-                out = _parse_runtime(screen, current_activity=current)
-                observed = {program: human_wait.observe(screen, program, current[0])
-                            for program in ("codex", "claude", "agy")}
-                with _rt_lock:
-                    _provider_captures[session] = (generation, now, provider_stalls.observe(screen))
-            else:
-                with _rt_lock:
-                    _provider_captures[session] = (generation, now, {"state": "unknown"})
+                # Still capture on every due poll. Only the text-derived fields
+                # can be reused; timestamps and sticky attributes are live.
+                key = (generation, hashlib.sha256(screen.encode("utf-8", "surrogatepass")).digest())
+                if saved and saved[0] == key:
+                    parsed = saved
+                    out, observed, provider = saved[1].copy(), saved[2], saved[3]
+                else:
+                    current = _runtime_activity(screen, unknown=None)
+                    out = _parse_runtime(screen, current_activity=current)
+                    observed = {program: human_wait.observe(screen, program, current[0])
+                                for program in ("codex", "claude", "agy")}
+                    provider = provider_stalls.observe(screen)
+                    parsed = (key, out.copy(), observed, provider)
         except Exception:
-            with _rt_lock:
-                _provider_captures[session] = (generation, now, {"state": "unknown"})
+            provider = {"state": "unknown"}
     with _rt_lock:
+        if parsed is None:
+            _rt_parsed.pop(session, None)
+        else:
+            _rt_parsed[session] = parsed
+        _provider_captures[session] = (generation, now, provider)
         previous = _rt_cache.get(session)
         if previous and previous[1] == generation:
             for key in _RT_STICKY_KEYS:

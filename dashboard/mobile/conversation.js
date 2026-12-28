@@ -53,7 +53,8 @@ function sentNotes(source,raw=source,expanded=null,identity=null,layout=change=>
    if(rows.length>=256||!take('Note '+(rows.length+1)+':'))return null;
    if(pins&&(!take(' File: ')||!(path=field())))return null;
    if(!take(pins||multiline?sep:' '))return null;
-   if(take('Heading: ')&&(!field()||!take(sep)))return null;
+   const heading=take('Heading: ')?field():null;
+   if(heading!==null&&(!heading||!take(sep)))return null;
    if(!take('Quote: '))return null;
    const quote=field();
    if(!quote.trim())return null;
@@ -62,7 +63,7 @@ function sentNotes(source,raw=source,expanded=null,identity=null,layout=change=>
    const comment=take(sep+'Instruction: ')?field():'';
    const files=[];
    if(take(sep+'Attachments: ')){do{files.push(field());}while(take(', '));}
-   rows.push({path,quote,comment,files});
+   rows.push({path,quote,comment,files,ink:sentInk({heading,quote,comment})});
   }while(s.startsWith((multiline?'\n\n':sep)+'Note ')&&take(multiline?'\n\n':sep));
   if(!pins&&take((multiline?'\n\n':sep)+'Reply: ')){
    if(!s.trim())return null;
@@ -78,7 +79,7 @@ function sentNotes(source,raw=source,expanded=null,identity=null,layout=change=>
   if(!(pins&&rows.length)&&!reply.trim()&&!overall.length&&!rows.some(r=>r.comment.trim()||r.files.length))return null;
  }catch{return null;}
  // Include the comments in the collapsed part as well. Original still owns the wire text.
- onParts?.([...rows.map(row=>row.comment),reply]);
+ onParts?.([...rows.map(row=>row.ink?.words??row.comment),reply]);
  const box=document.createElement('div');box.className='sent-notes';
  function add(parent,type,value,css=''){
   const el=document.createElement(type);el.textContent=value;el.style.cssText=css;parent.append(el);return el;
@@ -121,8 +122,23 @@ function sentNotes(source,raw=source,expanded=null,identity=null,layout=change=>
     'opacity:.75;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden');
   }
   else add(body,'small',r.quote,'opacity:.75;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden');
+  // Keep the section coordinates visible alongside its recorded image.
+  if(/^(?:(?:Section plane |Slice )[XYZ] = |Orthographic view from )/.test(r.quote)&&r.quote.includes(' Frame: '))card.dataset.crop='';
   if(r.comment)add(body,'div',r.comment);
   for(const f of r.files)add(body,'small',attachmentName(f),'display:block');
+  // Leave the original card intact until the image count agrees with the notes.
+  const ink=r.ink;
+  if(ink){
+   card.dataset.crop='';
+   card.showInk=()=>{
+    card.style.cssText+=';display:grid;grid-template-columns:24px minmax(0,1fr);align-items:center;gap:8px';
+    if(ink.time)card.insertBefore(add(card,'small',ink.time,'opacity:.75'),body);
+    body.style.gridColumn='1/-1';
+    body.textContent=ink.words;body.hidden=!ink.words;
+    card.showInk=null;
+   };
+   card.inkRatio=ink.ratio;
+  }
  }
  if(reply)add(box,'div',reply,'margin-top:12px;padding-top:8px;border-top:1px solid color-mix(in srgb,currentColor 20%,transparent);white-space:pre-wrap;overflow-wrap:anywhere');
  for(const file of overall)add(box,'small',attachmentName(file),'display:block');
@@ -146,6 +162,30 @@ function sentNotes(source,raw=source,expanded=null,identity=null,layout=change=>
  box.placeCrops=tiles=>{if(!overall.length&&!rows.some(r=>r.files.length))placeCrops(box,tiles);};
  return box;
 }
+// Match the complete generated line AND the annotated page or full-frame receipt.
+// The receipt is never used to fetch an image.
+function sentInk({heading,quote,comment}){
+ const intro='Read the handwritten marks and numbered comments. List the edits by number before revising. Highlights may be for emphasis only. Ask about unclear marks.';
+ if(!heading||comment!==intro&&!comment.startsWith(intro+'\n'))return;
+ const page=heading.startsWith('Ink · '),sep=page?' · ':' Frame: ',at=quote.lastIndexOf(sep);
+ if(at<0||!page&&!quote.endsWith('.'))return;
+ const receipt=quote.slice(at+sep.length,page?undefined:-1);
+ if(!/^(?:@?(?:\.|\/[^\n]*)\/\.orrery-input-images\/)?[a-f0-9]{32}\.png$/.test(receipt))return;
+ const text=quote.slice(0,at),words=comment.slice(intro.length+1);
+ if(page){
+  if(/^Ink · \d+$/.test(heading)&&text==='Annotated page '+heading.slice(6)||
+     heading==='Ink · HTML'&&/^HTML(?: slide \d+)? · step \d+ · \d+×\d+ · scroll -?\d+,-?\d+$/.test(text)||
+     heading==='Ink · Markdown'&&/^Markdown · .+ · width \d+ · scroll \d+$/s.test(text))return {words,ratio:'4/3'};
+ }else{
+  const frame=/^Video frame at (\d+\.\d+) s, top-left x0,y0,x1,y1=0,0,(\d+),(\d+) px of \2x\3\.(?: Video range .+)?$/.exec(text);
+  if(frame&&heading.startsWith('Video · ')){
+   const t=Math.floor(Number(frame[1]));
+   return {words,time:Math.floor(t/60)+':'+String(t%60).padStart(2,'0'),ratio:frame[2]+'/'+frame[3]};
+  }
+  if(/^(?:Slice [XYZ] = .+ · )?3D view(?: · [+-][XYZ])?$/.test(heading)&&
+     /^(?:Slice [XYZ] = .+ )?(?:Orthographic|Solid) view from \(/.test(text))return {words,ratio:'4/3'};
+ }
+}
 // Carry already decoded local previews across the receipt transition.
 // No transcript path is ever used as a URL.
 function carryCrops(pending,record){
@@ -160,7 +200,7 @@ function carryCrops(pending,record){
   if(!images[i].naturalWidth)return;
   const tile=card.querySelector('.sent-crop');
   if(tile)holdCrop(tile,images[i]);
-  else card.insertBefore(images[i].parentElement,card.lastChild);
+  else{card.showInk?.();card.insertBefore(images[i].parentElement,card.lastChild);}
  });
 }
 function holdCrop(tile,old){
@@ -179,6 +219,10 @@ function placeCrops(box,tiles){
   previous?.remove();
   tile.classList.add('sent-crop');
   tile.style.cssText='display:block;flex:none;width:54px;height:54px;padding:0;overflow:hidden;border-radius:8px';
+  if(card.inkRatio){
+   card.showInk?.();
+   tile.style.cssText+=';grid-column:1/-1;width:100%;height:auto;aspect-ratio:'+card.inkRatio+';max-height:230px';
+  }
   const img=tile.querySelector('img');
   if(img)img.style.cssText='width:100%;height:100%;object-fit:contain';
   if(previous?.querySelector('img')?.naturalWidth)holdCrop(tile,previous.querySelector('img'));
@@ -553,7 +597,8 @@ function body(text,assistant=false,images,user=false){
     if(!link||!box.contains(link))return;
     event.preventDefault();event.stopPropagation();
     const path=link.dataset.localPath;
-    openPreview({path,label:path.split('/').pop()});
+    const id=link.closest('[data-id]')?.dataset.id;
+    openPreview({path,label:path.split('/').pop(),event:id,format:!source().prefix&&/\.html$/i.test(path)?'html':undefined});
    });
   }
  }
@@ -1368,7 +1413,7 @@ function openDocCommentSession({agent,path,source,storagePath=path,host,head,get
     agent,source:source&&{label:source.label,path:source.path,ref:source.ref,note:source.note,format:source.format},incarnation:window.OrreryMobileTerminal?.currentIncarnation?.()||'',path,storagePath,
     host,head,getScrollHost,getDocEl,getMarksHost,getPageMarksHost,getPageDocEl,
     terminal:window.OrreryMobileTerminal,onQuote,onJump,onChange,visible,meshVersion,
-    onSend:(notes,meta)=>window.OrreryMobileTerminal?.sendDocNotes?.(notes,{agent,path,storageKey:meta?.storageKey,isCurrent,imageRegionTarget,pngBytes:pngBytesFn,onError:meta?.onError||onError}),
+    onSend:(notes,meta)=>window.OrreryMobileTerminal?.sendDocNotes?.(notes,{agent,path,storageKey:meta?.storageKey,unchanged:meta?.unchanged,isCurrent,imageRegionTarget,pngBytes:pngBytesFn,onError:meta?.onError||onError}),
    });
   }
   if(pinJump){docCommentSession.jump(pinJump);pinJump=null;}
@@ -1431,14 +1476,20 @@ function refreshPins(reveal=false){
    },
    thumbnail:async(button,note)=>{
     const source=note.source;
-    if(!source)return;
+    if(!source&&!note.ink?.shot)return;
     try{
-     let value=source.ref?await fetch(relayPrefix+'/view/conversation/preview?name='+encodeURIComponent(baseName)+'&ref='+encodeURIComponent(source.ref)+'&thumbnail=1',
+     let value=note.ink?.shot?null:source.ref?await fetch(relayPrefix+'/view/conversation/preview?name='+encodeURIComponent(baseName)+'&ref='+encodeURIComponent(source.ref)+'&thumbnail=1',
       {credentials:'same-origin',cache:'no-store',referrerPolicy:'no-referrer'}).then(r=>r.json()):
       source.path?await pathRequest({path:source.path}):null;
-     if(source.ref&&value?.error==='preview_expired'&&button.isConnected)value=await pathRequest({path:note.path});
-     if(!pngSource(value)||!button.isConnected)return;
-     const img=make('img');img.alt='';paintImage(img,value);button.prepend(img);
+     if(source?.ref&&value?.error==='preview_expired'&&button.isConnected)value=await pathRequest({path:note.path});
+     if(!note.ink?.shot&&!pngSource(value))return;
+     const img=make('img');img.alt='';
+     if(note.ink){
+      await import('/view/visual/conversation_ink.js');
+      await window.OrreryInk.thumbnail(img,note.ink,value&&pngSource(value));
+     }else paintImage(img,value);
+     if(!button.isConnected)return;
+     button.prepend(img);
      const card=button.closest('.pin-card'),mini=card?.querySelector('.pin-mini');
      if(mini&&card.querySelector('.pin-preview')===button){
       const thumb=make('span','pin-mini-image');thumb.append(img.cloneNode(),make('b','','1'));mini.prepend(thumb);
@@ -1482,7 +1533,7 @@ function closePreview(restoreFocus=false){
  docCommentSession?.destroy?.();docCommentSession=null;
  if(previewPdfAbort){previewPdfAbort.abort();previewPdfAbort=null;}
  previewRequest=null;previewRetry=false;
- if(panel){stopPreviewMedia(panel);panel.replaceChildren();panel.remove();window.OrreryMobileBack?.sync();}
+ if(panel){stopPreviewMedia(panel);panel.replaceChildren();panel.remove();window.OrreryStickers?.mount?.();window.OrreryMobileBack?.sync();}
  panel=null;
  if(edited&&root?.isConnected)refreshPins(true);
  if(restoreFocus&&previewFocus?.isConnected)previewFocus.focus?.({preventScroll:true});previewFocus=null;
@@ -1552,7 +1603,7 @@ async function pathRequest(body,signal){
  if(signal?.aborted)stop();else signal?.addEventListener('abort',stop,{once:true});
  const timer=setTimeout(stop,WAIT);
  try{
-  const response=await fetch(source().prefix+'/view/conversation/path',{
+  const response=await fetch(source().prefix+'/view/conversation/path'+(body.event?'?click=1':''),{
    method:'POST',credentials:'same-origin',cache:'no-store',referrerPolicy:'no-referrer',signal:abort.signal,
    headers:{'Content-Type':'application/json'},body:JSON.stringify({name:source().key,...body}),
   });
@@ -1582,13 +1633,13 @@ function loadPdfViewer(){
  }
  return pdfModulePromise;
 }
-function mountPdfInto(container,{url,page,resume,signal,onRegion,onTextSelect,onQuote,bindRegionDraw,onPageRendered,onReady,cache}){
+function mountPdfInto(container,{url,page,resume,signal,onRegion,onTextSelect,onQuote,bindRegionDraw,onPageRendered,onReady,onFrame,cache}){
  const loading=make('p','conversation-preview-status','Loading PDF…');loading.setAttribute('role','status');
  container.replaceChildren(loading);
  loadPdfViewer().then(mod=>{
   if(signal?.aborted||!container.isConnected)return;
   loading.remove();
-  const handle=mod.mountPdfViewer(container,{url,page,resume,signal,onRegion,onTextSelect,onQuote,bindRegionDraw,onPageRendered,cache,fetch});
+  const handle=mod.mountPdfViewer(container,{url,page,resume,signal,onRegion,onTextSelect,onQuote,bindRegionDraw,onPageRendered,onFrame,cache,fetch});
   const host=container.closest('.conversation-preview,.conversation-pdf-viewer');
   const head=host?.querySelector('.conversation-preview-head,.pdf-viewer-head');
   if(head&&window.OrreryMobileTerminal?.inputAvailable?.()){
@@ -1634,11 +1685,13 @@ function openPdfViewer({url,label,page,host,signal}){
  close.focus?.({preventScroll:true});
  mountPdfInto(bodyHost,{url,page,signal:viewerAbort.signal});
 }
-function nativeDocumentMedia(value,label,page,{prefix=source().prefix,targetName=source().key,signal,host}={}){
+function nativeDocumentMedia(value,label,page,{prefix=source().prefix,targetName=source().key,signal,host,firstFrame=false}={}){
  if(!REF.test(value.media_ref??''))return null;
  const url=prefix+'/view/conversation/document-media?name='+encodeURIComponent(targetName)+'&ref='+value.media_ref;
  if(value.kind==='video'&&/^video\/(?:mp4|quicktime|webm)$/.test(value.mime)){
-  const video=window.OrreryConversationDocument.mediaElement('video',label);video.src=url;
+  const video=window.OrreryConversationDocument.mediaElement('video',label);
+  // Ask WebKit for a paused frame only when opening the video, never for inline embeds.
+  video.src=url+(firstFrame?'#t=0.001':'');
   return video;
  }
  if(value.kind!=='pdf'||value.mime!=='application/pdf')return null;
@@ -1763,7 +1816,7 @@ function markdownPreview(text,head,close,view,{source:origin,reference,follow,sa
    doc.append(marksHost);
    const signal=documentQuoting.signal;
    const ensureMdSession=()=>openDocCommentSession({
-    agent,source:origin,path:documentPath,host:panel,head,getScrollHost:()=>view,getDocEl:()=>doc,getMarksHost:()=>marksHost,
+    agent,source:origin,path:documentPath,host:panel,head,pngBytesFn:pngBytes,getScrollHost:()=>view,getDocEl:()=>doc,getMarksHost:()=>marksHost,
     onQuote:chosen=>window.OrreryMobileTerminal?.reference?.({...chosen,agent,kind:'document',isCurrent:current,onError:reason=>{status.textContent=reason;}},()=>closePreview()),
     isCurrent:current,onError:reason=>{status.textContent=reason;},
    }).then(s=>{
@@ -1771,7 +1824,23 @@ function markdownPreview(text,head,close,view,{source:origin,reference,follow,sa
     signal.addEventListener('abort',()=>{docCommentSession?.destroy?.();docCommentSession=null;marksHost.remove();},{once:true});
     return s;
    });
-   void ensureMdSession();
+   // Reserve both positions before the first paint, even on a cold script load.
+   const badge=previewButton('doc-comment-badge','comments','Open staged comments');
+   badge.disabled=true;
+   head.insertBefore(badge,head.querySelector('strong').nextSibling);
+   const edit=previewButton('conversation-preview-frame','pencil','Add notes');
+   edit.setAttribute('aria-pressed','false');edit.disabled=true;
+   head.insertBefore(edit,close);
+   signal.addEventListener('abort',()=>{edit.remove();badge.remove();},{once:true});
+   void ensureMdSession().then(async s=>{
+    if(!s||!s.enablePaper)return;
+    edit.onclick=()=>{
+     const on=edit.getAttribute('aria-pressed')!=='true';
+     edit.setAttribute('aria-pressed',String(on));edit.classList.toggle('is-active',on);s.showInk(on);
+    };
+    await s.enablePaper(view,()=>window.OrreryInk.markdown(doc,view),t=>{status.textContent=t;},current,edit)
+     .catch(()=>{edit.disabled=false;s.penUnavailable(edit);});
+   }).catch(()=>edit.remove());
    documentView.quoteSelection({doc,view,host:panel,path:documentPath,signal,canReply:canQuote,
     onComment:(chosen,clearSelection)=>{
      ensureMdSession().then(s=>{
@@ -1983,6 +2052,7 @@ async function openPreview(x,options={},renewed=null){
  const office=/\.(docx|pptx)$/i.test(x.path||x.label);
  const state=make('p','conversation-preview-status',office?'Preparing PDF with LibreOffice…':'Loading preview…');state.setAttribute('role','status');
  const view=make('div','conversation-preview-body');box.append(head,state,view);root.append(box);window.OrreryMobileBack?.sync();
+ window.OrreryStickers?.mount?.();
  close.focus?.({preventScroll:true});
  const c=new AbortController();controllers.preview=c;let late=false;const t=setTimeout(()=>{late=true;c.abort();},office?100000:WAIT);
  let v=null,card;
@@ -2047,7 +2117,7 @@ async function openPreview(x,options={},renewed=null){
    }
    if(x.path&&!html&&!/\.(?:pdf|docx|pptx|xlsx|mp4|mov|webm|stl|obj)$/i.test(x.path))v=await pathRequest({path:x.path},c.signal);
    else if(x.path){
-    // Only a recorded card grants media access. A basename alone is ambiguous.
+    // Prefer a recorded card with the same full path.
     const tried=new Set(),label=Array.from(x.path.split('/').pop()).slice(0,160).join('');
     if(expiredRef)tried.add(expiredRef);
     for(const file of events.flatMap(e=>e.files||[]).reverse()){
@@ -2056,6 +2126,19 @@ async function openPreview(x,options={},renewed=null){
      const data=await lookup(file.ref);
      if(!data.ok){v=data;continue;}
      if(data.document_path===x.path){v=data;x=file;break;}
+    }
+    if(x.path&&x.event&&!target.prefix&&!c.signal.aborted&&panel===box){
+     let issued;
+     try{
+      issued=await pathRequest({path:x.path,event:x.event},c.signal);
+     }catch(error){
+      if(error.message==='denied'||c.signal.aborted)throw error;
+      // Older relays and cockpits can only open recorded cards.
+     }
+     if(REF.test(issued?.ref)){
+      x={ref:issued.ref,label,kind:'file',format:x.format};
+      v=await lookup(x.ref);
+     }
     }
     if(!v)throw Error('preview_card_missing');
    }
@@ -2091,7 +2174,7 @@ async function openPreview(x,options={},renewed=null){
    const viewer=await import('/html_view.js');
    if(!live())return;
    const edit=!record&&window.OrreryMobileTerminal?.inputAvailable?.()?previewButton('conversation-preview-frame','pencil','Add notes'):null;
-   const session=edit&&openDocCommentSession({agent:held,source:x,path:v.document_path,host:box,head,getScrollHost:()=>view,
+   const session=edit&&openDocCommentSession({agent:held,source:x,path:v.document_path,host:box,head,pngBytesFn:pngBytes,getScrollHost:()=>view,
     isCurrent:()=>root===owner&&name===held&&recordConfirmed&&recordVersion===version,onError:reason=>{state.textContent=reason;}});
    box.stopFollowing=viewer.mount({view,head,close,state,edit,session,data:v,ref:x.ref,target:source(),scene:options.scene,live,fetch});
   }catch{state.textContent='Could not load HTML preview.';}
@@ -2176,6 +2259,7 @@ async function openPreview(x,options={},renewed=null){
     frameBtn.setAttribute('aria-pressed',String(imgFraming));
     frameBtn.classList.toggle('is-active',imgFraming);
     regionLayer.classList.toggle('is-active',imgFraming);
+    docCommentSession?.showInk?.(imgFraming);
     state.textContent=imgFraming?'Drag one finger across the image to frame a region.':'';
    };
    const ensureSession=()=>openDocCommentSession({
@@ -2186,6 +2270,14 @@ async function openPreview(x,options={},renewed=null){
     if(!s||!panel||panel!==box)return null;
     if(!regionBound&&window.OrreryMobileDocComments){
      regionBound=true;
+     if(imgSha&&regionBody){
+      let scale=1;
+      s.inkPage(stageWrap,1,760*origH/origW);
+      s.enableInk({version:imgSha,current:currentImg,active:imgFraming,zoom(ratio){
+       scale=Math.min(5,Math.max(1,scale*ratio));
+       stageWrap.style.maxWidth='none';stageWrap.style.width=scale*100+'%';img.style.width='100%';
+      }}).catch(()=>s.penUnavailable(frameBtn));
+     }
      window.OrreryMobileDocComments.bindRegionDraw(regionLayer,{
       isActive:()=>imgFraming,
       onCommit:(box,rect)=>{
@@ -2263,6 +2355,7 @@ async function openPreview(x,options={},renewed=null){
    const currentPdf=()=>root===heldRoot&&recordConfirmed&&recordVersion===heldVersion&&name===heldAgent;
    const ensureSession=()=>openDocCommentSession({
     agent:heldAgent,source:x,path:pdfPath,storagePath:pdfStorage,host:panel,head,
+    imageRegionTarget:{prefix:source().prefix,body:{name:source().key}},pngBytesFn:pngBytes,
     getScrollHost:()=>view.querySelector('.pdf-viewer-scroll')||view,
     getDocEl:()=>view.querySelector('.pdf-viewer-pages'),
     getPageMarksHost:n=>view.querySelector('.pdf-page[data-page="'+n+'"] .doc-comment-marks'),
@@ -2276,7 +2369,20 @@ async function openPreview(x,options={},renewed=null){
     mountPdfInto(view,{
      url,page,resume,signal:previewPdfAbort.signal,cache,
      bindRegionDraw:window.OrreryMobileDocComments?.bindRegionDraw,
-     onPageRendered:()=>docCommentSession?.paintMarks?.(),
+     onFrame:active=>s?.showInk(active),
+     onPageRendered:number=>{
+      s?.paintMarks();
+      const node=view.querySelector('.pdf-page[data-page="'+number+'"]'),paper=node?.querySelector(':scope > canvas');
+      const version=pdfHandle?.version();
+      if(!version||!paper?.width||!s)return;
+      s.inkPage(node,number,760*paper.height/paper.width);
+      if(!view.dataset.inkReady){
+       view.dataset.inkReady='1';
+       s.enableInk({version,media:v.media_ref,current:currentPdf,zoom:pdfHandle.zoomBy,
+        active:view.querySelector('.pdf-viewer-frame')?.getAttribute('aria-pressed')==='true'})
+        .catch(()=>s.penUnavailable(view.querySelector('.pdf-viewer-frame')));
+      }
+     },
      onReady:h=>{pdfHandle=h;docCommentSession?.paintMarks?.();},
      onRegion:info=>{s?.openForArea({box:info.box,heading:info.heading,text:info.text,page:info.page,rect:info.rect});},
      onTextSelect:info=>{s?.openForRange({range:info.range,heading:info.heading,text:info.text,page:info.page});},
@@ -2288,7 +2394,7 @@ async function openPreview(x,options={},renewed=null){
   state.textContent='';
   box.visual=window.OrreryMobileVisual.mount(visualOptions());
  }else if(v?.ok===true&&['pdf','video'].includes(v.kind)){
-  const native=cache?.video||nativeDocumentMedia(v,label,heading?.startsWith('page=')?heading.slice(5):undefined);
+  const native=cache?.video||nativeDocumentMedia(v,label,heading?.startsWith('page=')?heading.slice(5):undefined,{firstFrame:true});
   if(cache&&native?.tagName==='VIDEO')cache.video=native;
   if(native){
    state.textContent='';view.append(native);
@@ -2462,7 +2568,8 @@ function renderPending(){
   const {row,label,dismiss}=entry;
   kept.add(row);
   const status=p.queueResult||(p.queueHint?'Queued · check in Terminal':p.queueProved?'Queued':
-    p.accepted?'Sent to terminal · not yet in the record':'Sending…');
+    p.accepted?(p.direct?'Sent to terminal':'Sent to terminal · not yet in the record'):'Sending…');
+  label.classList.toggle('pending-sent',p.direct&&status==='Sent to terminal');
   if(label.textContent!==status)label.textContent=status;
   row.dataset.state=p.accepted?'accepted':'sending';dismiss.hidden=!p.accepted;
   if(row.parentElement!==list)list.insertBefore(row,list.querySelector(':scope > .conversation-activity'));
@@ -2930,7 +3037,7 @@ function element(){return root;}
 function beginPending(text,origin,display,accepted=false,at=Date.now()){
  if(!root||typeof text!=='string'||!text.trim())return null;
  leaveOlder();
- const item={text,displayText:display?.text??text,attachments:(display?.attachments||[]).slice(0,8),
+ const item={text,direct:!!display?.direct,displayText:display?.text??text,attachments:(display?.attachments||[]).slice(0,8),
   choice:display?.choice,order:++pendingOrder,at,before:new Set(seen),tailId:latestPage.at(-1)?.id,owner:root,accepted,awaitingBaseline:!recordConfirmed};
  pending.push(item);renderPending();following=true;restore();
  if(origin)replyMotion()?.flyPrompt(pendingRows.get(item)?.row,origin);

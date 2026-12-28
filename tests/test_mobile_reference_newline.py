@@ -13,18 +13,16 @@ def test_reference_reply_strips_trailing_newlines_before_one_send(phone):
     assert js("!document.querySelector('#terminal-review').disabled")
     assert js("document.querySelector('#terminal-input-error').hidden")
     capture(client,'combined-reference-newline-ready')
-    js("document.querySelector('#terminal-review').click()")
-    wait("document.querySelector('.terminal-exact')!==null")
-    payload=js("document.querySelector('.terminal-exact').textContent")
+    js("const send=document.querySelector('#terminal-review');send.click();send.click()")
+    wait("document.querySelector('.reader-receipt.accepted')!==null")
+    payload=state['draft']
     assert payload.startswith('Reference: SampleAgent · assistant · ')
     assert 'Recorded message: reference' in payload
     assert payload.endswith(' | Reply: '+COMMAND)
     assert '\n' not in payload and '\r' not in payload
-    capture(client,'combined-reference-newline-review')
+    capture(client,'combined-reference-newline-sent')
     assert [body['text'] for op,body in state['calls'] if op=='prepare']==[payload]
-    js("const send=[...document.querySelectorAll('button')].find(b=>b.textContent==='Send once');send.click();send.click()")
-    wait("document.querySelector('.reader-receipt.accepted')!==null")
-    assert state['draft']==payload
+    assert js("!document.querySelector('.terminal-exact')")
     assert sum(op=='commit' for op,_ in state['calls'])==1
 
 
@@ -35,18 +33,16 @@ def test_reference_reply_keeps_internal_line_breaks_in_one_payload(phone):
     assert js("!document.querySelector('#terminal-review').disabled")
     assert js("document.querySelector('#terminal-input-error').hidden")
     capture(client,'combined-reference-multiline-ready')
-    js("document.querySelector('#terminal-review').click()")
-    wait("document.querySelector('.terminal-exact')!==null")
-    payload=js("document.querySelector('.terminal-exact').textContent")
+    js("const send=document.querySelector('#terminal-review');send.click();send.click()")
+    wait("document.querySelector('.reader-receipt.accepted')!==null")
+    payload=state['draft']
     assert payload.startswith('Reference: SampleAgent · assistant · ')
     assert 'Recorded message: reference' in payload
     assert payload.endswith(' | Reply: first command\nsecond command\nthird command')
     assert '\r' not in payload
-    capture(client,'combined-reference-multiline-review')
+    capture(client,'combined-reference-multiline-sent')
     assert [body['text'] for op,body in state['calls'] if op=='prepare']==[payload]
-    js("const send=[...document.querySelectorAll('button')].find(b=>b.textContent==='Send once');send.click();send.click()")
-    wait("document.querySelector('.reader-receipt.accepted')!==null")
-    assert state['draft']==payload
+    assert js("!document.querySelector('.terminal-exact')")
     assert sum(op=='commit' for op,_ in state['calls'])==1
 
 
@@ -69,5 +65,5 @@ def test_removing_reference_retains_the_raw_reply_and_normalized_payload(phone):
     assert js("document.querySelector('#terminal-text').value")==COMMAND+'\n'
     assert js("document.querySelectorAll('.terminal-input-error').length")==1
     js("document.querySelector('#terminal-review').click()")
-    wait("document.querySelector('.terminal-exact')!==null")
-    assert js("document.querySelector('.terminal-exact').textContent")==COMMAND
+    wait("document.querySelector('.reader-receipt.accepted')!==null")
+    assert state['draft']==COMMAND

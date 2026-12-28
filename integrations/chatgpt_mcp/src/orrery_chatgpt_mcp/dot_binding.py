@@ -30,6 +30,7 @@ CREATED_RECEIPT_KIND = "orrery-dot-created-v1"
 PROGRAM = "orrery-dot"
 PROGRAMS = {
     "orrery-dot": "Dedicated deterministic Mail identity for OpenAI dots",
+    "orrery-chatgpt": "Dedicated deterministic Mail identity for ChatGPT",
     "orrery-muse": "Dedicated deterministic Mail identity for Meta Muse",
 }
 MODEL = "deterministic"

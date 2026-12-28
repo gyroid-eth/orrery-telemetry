@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import shlex
 import subprocess
+import sys
 import time
 import uuid
 
@@ -85,6 +86,26 @@ class LegacyConsumer:
         }
         return self._dashboard_reads(commands, time.monotonic() + 5)
 
+    def _pane_births(self, pids, *, deadline):
+        # Compare fresh observations on both sides of the read. Linux stat
+        # field 22 is start time in ticks; the command can itself contain ')'.
+        if sys.platform == 'linux' and os.path.isdir('/proc/self'):
+            births = {}
+            for pid in pids:
+                if time.monotonic() >= deadline:
+                    return None
+                try:
+                    stat = Path(f'/proc/{pid}/stat').read_bytes()
+                    ticks = stat.rsplit(b')', 1)[1].split()[19]
+                    if ticks.isdigit():
+                        births[pid] = ticks
+                except (OSError, IndexError):
+                    continue
+            return births
+        snapshot = self.tmux['module_api']('process_observation')['process_snapshot']
+        rows = snapshot(deadline=deadline)
+        return {pid: rows[pid][2] for pid in pids if pid in rows} if rows else None
+
     def dashboard_observations(self, sessions, captures, variables):
         """Read one refresh's singleton legacy panes against shared snapshots."""
         if (any(options not in {('-J', '-S', '-45'), ('-J',), ('-J', '-e')} for options in captures.values())
@@ -112,8 +133,8 @@ class LegacyConsumer:
                 targets[name] = row
         if not targets:
             return {}, {}
-        snapshot = self.tmux['module_api']('process_observation')['process_snapshot']
-        births = snapshot(deadline=deadline)
+        pids = {row['pid'] for row in targets.values()}
+        births = self._pane_births(pids, deadline=deadline)
         if not births:
             return {}, {}
         commands = {name: ('capture-pane', '-p', '-t', row['pane_id'], *captures[name])
@@ -127,13 +148,13 @@ class LegacyConsumer:
                            parent_commands, deadline, parent_environment=True).items()}
 
         after = observe_panes()
-        current = snapshot(deadline=deadline)
-        if not current:
+        current = self._pane_births(pids, deadline=deadline)
+        if current is None:
             return {}, {}
         for name, row in targets.items():
             pid = row['pid']
             if (before[name] == after.get(name)
-                    and pid in current and pid in births and current[pid][2] == births[pid][2]):
+                    and pid in current and pid in births and current[pid] == births[pid]):
                 continue
             # Do not publish data from a pane that changed during the reads.
             if name in captures:

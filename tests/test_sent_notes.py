@@ -139,6 +139,31 @@ def test_sent_notes(case):
             wait("document.querySelectorAll('button.sent-crop img:not([hidden])').length===2")
 
 
+def test_recorded_ink_missing_image():
+    url = os.getenv('ORRERY_CDP_URL')
+    if not url:
+        pytest.skip('needs test browser')
+    intro = ('Read the handwritten marks and numbered comments. List the edits by number before revising. '
+             'Highlights may be for emphasis only. Ask about unclear marks.')
+    frame = 'Video frame at 12.000000 s, top-left x0,y0,x1,y1=0,0,640,360 px of 640x360.'
+    words = '#1 Keep the heading.\nDo not crop.'
+    similar = intro+' Keep this too.'
+    rows = [('Video · 0:12.000',frame,similar),
+            ('Slice Z = 2 · 3D view · +Z','Slice Z = 2, zoom 1, pan (0, 0). Solid view from (0, 0, 1), right (1, 0, 0).',intro+'\n'+words)]
+    files = [dict(kind='image',label=f'Frame {c}',ref=c*32) for c in 'ab']
+    wire = ' | '.join(f'Note {i}: File: "{name}" | Heading: "{h}" | Quote: "{q} Frame: {str(i)*32}.png." | Instruction: '+json.dumps(c)
+                      for i,((h,q,c),name) in enumerate(zip(rows,['clip.mp4','part.obj']),1))
+    event = dict(id='question',kind='text',role='user',text=wire,files=files,shown=True,ts='2026-01-01T08:47:00Z')
+    with serve_reader(dict(events=[event],file_preview=dict(ok=False),block_quota=True)) as (origin,state), \
+            contextmanager(cdp_reader)(url,origin,(390,844),state) as (_,js,wait,_):
+        wait("document.querySelectorAll('.sent-crop').length===2")
+        wait("document.querySelectorAll('.sent-crop .conversation-thumbnail-status')[1].textContent.includes('取得できません')")
+        assert js("document.querySelector('.sent-notes details div').textContent")==wire
+        assert js("document.querySelectorAll('[data-crop]')[1].lastChild.innerText")==words
+        assert js("document.querySelector('[data-crop]').innerText").endswith(similar)
+        assert js("[...document.querySelectorAll('.sent-crop')].map(b=>b.offsetWidth>150)")==[False,True]
+
+
 def test_wire_formats():
     url = os.getenv('ORRERY_CDP_URL')
     if not url:

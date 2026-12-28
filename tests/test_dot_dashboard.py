@@ -367,29 +367,31 @@ def test_dot_portrait_overlay_serves_http_and_mobile(dot_runtime, monkeypatch, t
         assert not worker.is_alive()
 
 
-def test_live_muse_is_promoted_in_roster_and_graph_as_muse(dot_runtime, monkeypatch):
+@pytest.mark.parametrize("kind", ["muse", "chatgpt"])
+def test_live_bridge_is_promoted_in_roster_and_graph(dot_runtime, monkeypatch, kind):
+    program = "orrery-" + kind
     runtime, database = dot_runtime
     with sqlite3.connect(database) as connection:
         connection.execute(
             """
             INSERT INTO agents VALUES (
-                2, 1, 'MuseBot', 'deterministic', 'orrery-muse', 'muse',
+                2, 1, 'MuseBot', 'deterministic', ?, ?,
                 datetime('now'), datetime('now'), NULL
             )
-            """
+            """, (program, kind)
         )
     manifest = _manifest_path(runtime, "MuseBot")
-    node = {"name": "MuseBot", "program": "orrery-muse", "model": "deterministic",
+    node = {"name": "MuseBot", "program": program, "model": "deterministic",
             "last_active": 1, "_mail_agent_id": 2, "retired": False}
     monkeypatch.setattr(server, "_raw_graph",
                         lambda **_kw: {"nodes": [node], "edges": [], "spawn": []})
     with _dot_process(runtime, manifest) as process:
-        _write_manifest(manifest, name="MuseBot", agent_id=2, pid=process.pid, program="orrery-muse")
+        _write_manifest(manifest, name="MuseBot", agent_id=2, pid=process.pid, program=program)
         deck = _deck_row("MuseBot")
         assert deck["category"] == "agent"
         assert deck["running"] is True
         assert deck["terminal"] is False
-        assert deck["provider"] == "muse"
+        assert deck["provider"] == kind
         assert deck["observation"]["state"] == "observed"
         assert deck["effort_unavailable"] == "unsupported"
         assert deck["resume_capability"] == "unsupported_provider"
@@ -402,28 +404,32 @@ def test_live_muse_is_promoted_in_roster_and_graph_as_muse(dot_runtime, monkeypa
         assert net["attached"] is False
         assert net["state"] == "run"
         assert net["terminal"] is False
-        assert net["provider"] == "muse"
+        assert net["provider"] == kind
         assert net["resume_capability"] == "unsupported_provider"
 
 
-def test_muse_assets_mobile_projection_and_network_node_render():
-    svg = (ROOT / "dashboard" / "assets" / "muse.svg").read_bytes()
+@pytest.mark.parametrize("kind,label", [("muse", "Meta Muse"), ("chatgpt", "ChatGPT")])
+def test_bridge_assets_mobile_projection_and_network_node_render(kind, label):
+    program = "orrery-" + kind
+    url = f"/assets/{kind}.svg"
+    svg = (ROOT / "dashboard" / "assets" / f"{kind}.svg").read_bytes()
     assert len(svg) < 500
     assert b'viewBox="0 0 16 16"' in svg
     assert b"#ece2cc" in svg
-    assert b'aria-label="Meta Muse"' in svg and b"<title>Meta Muse</title>" in svg
+    assert f'aria-label="{label}"'.encode() in svg and f"<title>{label}</title>".encode() in svg
     assert b"<text" not in svg
-    assert server.THEME_ASSETS["/assets/muse.svg"][0].endswith("dashboard/assets/muse.svg")
-    assert server.is_public_static("/assets/muse.svg") is True
+    assert server.THEME_ASSETS[url][0].endswith("dashboard" + url)
+    assert server.is_public_static(url) is True
     relay_assets = mobile_relay.static_assets(ROOT / "dashboard")
-    assert Path(relay_assets["/assets/muse.svg"][0]).read_bytes() == svg
+    assert Path(relay_assets[url][0]).read_bytes() == svg
 
-    for provider, program in (("muse", "orrery-muse"), ("", "orrery-muse")):
+    for provider, program in ((kind, program), ("", program)):
         projected = mobile_projection.project_agent({
             "name": "MuseBot", "provider": provider, "program": program,
             "model": "deterministic", "running": True, "state": "run",
         })
-        assert projected["provider"] == "muse"
+        assert projected["provider"] == kind
+        assert projected["mail_only"] is True
         assert projected["state"] == "run"
 
     node = shutil.which("node")
@@ -432,22 +438,22 @@ def test_muse_assets_mobile_projection_and_network_node_render():
     script = HARNESS + LOCAL_MAKERS_JS + (ROOT / "dashboard" / "network_node.js").read_text() + """
 const api=window.OrreryNetworkNode;
 const rows=[
-  {provider:'muse', model:'deterministic'},
-  {program:'orrery-muse', model:'deterministic'},
+  {provider:'%s', model:'deterministic'},
+  {program:'%s', model:'deterministic'},
 ];
 const result=rows.map(g=>({
   key:api.providerKeyFor(g),
   tree:snapshot(api.render('MuseBot',{...g,state:'run',running:true},{avatar:()=>null})),
 }));
 process.stdout.write(JSON.stringify(result));
-"""
+""" % (kind, program)
     rendered = subprocess.run([node, "-e", script], capture_output=True, text=True,
                               check=True, timeout=10)
     trees = json.loads(rendered.stdout)
     for row in trees:
-        assert row["key"] == "muse"
+        assert row["key"] == kind
         text = json.dumps(row["tree"])
-        assert "/assets/muse.svg?v=0" in text
-        assert '"data-provider": "muse"' in text
-        assert '"title": "Meta Muse"' in text
-        assert '"aria-label": "Meta Muse"' in text
+        assert url + "?v=0" in text
+        assert f'"data-provider": "{kind}"' in text
+        assert f'"title": "{label}"' in text
+        assert f'"aria-label": "{label}"' in text

@@ -1188,7 +1188,7 @@ def test_input_profiles_keep_identity_selectors_separate_and_targets_exact(api,s
 
 
 @pytest.mark.parametrize('case',['legacy','unknown'])
-def test_real_terminal_javascript_pins_mail_ref_through_review_and_once_send(case):
+def test_real_terminal_javascript_pins_mail_ref_through_prepare_and_commit(case):
     from pathlib import Path
     import subprocess
     import shutil
@@ -1237,8 +1237,7 @@ const selected=calls.find(c=>c.operation==='targets').payload;
  assert.equal('mail_instance_id' in selected,false);
  {
   const field=q('#terminal-text');field.value='literal selected input';field.oninput();assert.equal(q('#terminal-review').disabled,false);
-  await q('#terminal-review').onclick();await settle();assert.ok(button('Send once'));
-  await button('Send once').onclick();await settle();
+  await q('#terminal-review').onclick();await settle();assert.ok(!button('Send once'));
   assert.equal(calls.filter(c=>c.operation==='commit').length,1);
   if(kind==='unknown'){assert.ok(button('Check receipt'));await button('Check receipt').onclick();await settle();assert.equal(calls.filter(c=>c.operation==='commit').length,1);assert.equal(calls.filter(c=>c.operation==='status').length,1);}
  }

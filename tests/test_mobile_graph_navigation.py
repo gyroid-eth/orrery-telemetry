@@ -279,14 +279,16 @@ def test_expanded_graph_fits_both_orientations_and_back_closes_reader_first(phon
 
 @pytest.mark.parametrize('phone', [(360, 780)], indirect=True)
 @pytest.mark.parametrize('peer', [False, True], ids=['local', 'peer'])
-def test_mail_only_node_opens_filtered_mail(phone, peer):
+@pytest.mark.parametrize('chatgpt', [False, True])
+def test_mail_only_node_opens_filtered_mail(phone, peer, chatgpt):
     from dashboard.mobile_projection import project_agent
 
     client, js, wait, state = phone
     name = 'Muse@Beta' if peer else 'Agent0'
     if not peer:
         state['snapshot']['agents'][0] = project_agent(dict(
-            name='Agent0', program='orrery-dot', running=True, terminal=False, lifecycle='persistent'))
+            name='Agent0', program='orrery-chatgpt' if chatgpt else 'orrery-dot',
+            running=True, terminal=False, lifecycle='persistent'))
     event = dict(key='a'*32, source=name, target='Reader', kind='to', event_at=time.time())
     state['mail_page'] = state['snapshot']['timeline']['mail'] = [
         event, dict(event, key='b'*32, source='Muse' if peer else 'Other')]
@@ -296,7 +298,7 @@ def test_mail_only_node_opens_filtered_mail(phone, peer):
             dict(id='a', name='Alpha', slug='alpha', isLocal=True),
             dict(id='b', name='Beta', slug='beta', isLocal=False)],
             agents=[dict(name='Muse', qualified_name=name, machine_id='b', machine_slug='beta',
-                         isLocal=False, program='orrery-muse', running=True)], messages=[])
+                         isLocal=False, program='orrery-chatgpt' if chatgpt else 'orrery-muse', running=True)], messages=[])
         state['peer_snapshot'] = snap
         state['peer_relay'] = {'beta': {'mail': [dict(event, key='c'*32, source='Muse')]}}
         js('testNetwork.peerSnap='+json.dumps(snap)+';testNetwork.update(testNetwork.snapshot)')
