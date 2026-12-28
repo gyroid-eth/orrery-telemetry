@@ -127,7 +127,8 @@ def test_a_failed_upload_keeps_what_was_stored(phone):  # noqa: F811
     assert uploads(phone) == ['image', 'image']
 
 
-def test_a_sticker_from_another_computer_stores_there(phone):  # noqa: F811
+@pytest.mark.parametrize('disconnect', [False, True])
+def test_a_sticker_from_another_computer_stores_there(phone, disconnect):  # noqa: F811
     deck = start(phone, count=1)
     deck.js("""(()=>{
       const request=window.fetch,prefix='/view/peer-relay/lab',open=XMLHttpRequest.prototype.open;
@@ -148,7 +149,21 @@ def test_a_sticker_from_another_computer_stores_there(phone):  # noqa: F811
     deck.js("document.querySelector('[title=\"Open stickers\"]').click()")
     deck.wait("document.querySelector('.sticker-card h3')?.textContent==='Over there?'")
     deck.rest()
+    if disconnect:
+        from mobile_reader_browser import hold_image_response
+        hold_image_response(deck.js)
     choose(deck, 'photo', 'layout.png')
+    if disconnect:
+        deck.wait("!!window.releaseImage")
+        deck.js("OrreryStickers.peers([{name:'lab',online:false}]);releaseImage()")
+        deck.wait("!!document.querySelector('.upload-retry,.sticker-parcel .reader-image:not(.upload-row)')")
+        assert deck.js("!!document.querySelector('.upload-retry')")
+        deck.js("OrreryStickers.peers([{name:'lab',online:true,stats:{origin_instance:'e'.repeat(32),revision:4,count:1}}])")
+        deck.rest()
+        previews = "relayed.filter(path=>path==='/view/terminal/preview').length"
+        before = deck.js(previews)
+        deck.tap('.upload-retry')
+        deck.wait(f"{previews}>{before}")
     attached(deck, 1)
     deck.tap('[title="Send reply"]')
     deck.wait('window.sent.length===1')

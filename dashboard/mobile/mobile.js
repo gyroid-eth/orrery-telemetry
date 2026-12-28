@@ -4728,7 +4728,7 @@ window.OrreryMobileTerminal={bindView,restoringPeer:()=>!document.hidden&&restor
   if(!commentDictation||commentDictation.taskOpen)return false;
   voice.finishDictation();return true;
  },
- flushAttachmentSelection,stopVoice:()=>voice?.close(),canLeave:()=>!busy()&&phase!=='unknown'&&!attachmentController};entries();
+ flushAttachmentSelection,stopVoice:()=>voice?.close(),canLeave:()=>!busy()&&phase!=='unknown'&&!attachmentController&&!pendingAttachmentSelection};entries();
 const historyChecked=window.OrreryMobileConversation?window.OrreryMobileConversation.enabled():Promise.resolve(false);
 historyChecked.then(value=>{if(value!==true)return;history=true;const mode=document.querySelector('body>header>span');if(mode)mode.textContent=enabled?'History · Terminal':'History enabled';entries();});
 const terminalChecked=readCapability(new AbortController()).then(value=>{localCapability=value;if(!relayPrefix)capability=value;enabled=true;const mode=document.querySelector('body>header>span');if(mode)mode.textContent=history?'History · Terminal':'Terminal enabled';entries();}).catch(()=>{});

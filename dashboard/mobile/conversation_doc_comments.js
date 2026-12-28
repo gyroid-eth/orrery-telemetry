@@ -313,6 +313,7 @@
       close();callbacks.onSave?.(saved);
     };
     function open(next){
+      if(uploads?.explain())return;
       if(draft)close();
       draft={...next,attachments:Array.isArray(next.attachments)?[...next.attachments]:[]};
       headingEl.textContent=next.selectionTitle||humanHeading(next);input.value=next.comment||'';status.textContent='';
@@ -329,10 +330,10 @@
     root.visualViewport?.addEventListener('scroll',reposition);
     function canResume(){
       if(pop.hidden)return true;
-      if(finishDictation()||!draft.editingId)return false;
+      if(uploads?.explain()||finishDictation()||!draft.editingId)return false;
       close();return true;
     }
-    return {open,close,canResume,isOpen:()=>!pop.hidden,destroy:()=>{
+    return {open,close,canResume,holdUploads:()=>uploads?.explain(),isOpen:()=>!pop.hidden,destroy:()=>{
       close();
       root.visualViewport?.removeEventListener('resize',reposition);
       root.visualViewport?.removeEventListener('scroll',reposition);
@@ -647,7 +648,7 @@
     }
 
     function closeSheet(){if(!sheetEl)return;sheetEl.remove();sheetEl=null;syncBack();}
-    badge.onclick=()=>{popover.close();openSheet();};
+    badge.onclick=()=>{if(popover.holdUploads())return;popover.close();openSheet();};
 
     function openForRange({range,heading,text,page}){
       const scope=getPageDocEl&&page?getPageDocEl(page):getDocEl?.();

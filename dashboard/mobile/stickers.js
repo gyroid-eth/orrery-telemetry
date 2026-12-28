@@ -310,7 +310,10 @@ function observe(stats,name=''){
 }
 function disconnected(s){
  s.pending=null;s.verify=true; // Only a newer list can confirm the destination.
- for(const r of s.rows)parcels.get(r.uid)?.turn?.abort();
+ for(const r of s.rows){
+  const p=parcels.get(r.uid);
+  p?.turn?.abort();p?.busy?.pause();
+ }
 }
 async function confirmSource(s){
  if(s.verify||!s.writable)await read(s);
@@ -386,7 +389,8 @@ async function pack(r,chosen,source){
  const recipient={};
  const batch=p.busy=api.uploadBatch(chosen,async(file,controller)=>{
   await confirmSource(r.source);
-  if(controller.signal.aborted||parcels.get(r.uid)!==p||r.closed)throw Error('Recipient changed.');
+  const current=r.source.rows.find(row=>row.uid===r.uid);
+  if(controller.signal.aborted||parcels.get(r.uid)!==p||!current||current.closed||current.name!==r.name)throw Error('Recipient changed.');
   let item;
   await api.store(r.name,r.source.prefix,controller,[file],source,p.items.length,result=>{item=result;},recipient);
   if(!item||sources.get(r.source.name)!==r.source||parcels.get(r.uid)!==p)throw Error('Recipient changed.');

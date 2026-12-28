@@ -42,6 +42,21 @@ def test_unfinished_rows_hold_send_and_keep_the_draft(phone, action):
     assert not any(op in ('prepare','commit') for op, _ in state['calls'])
 
 
+def test_sender_reader_keeps_incomplete_selection(phone):
+    _, js, wait, state = phone
+    start(js, wait, state)
+    state.update(image_error='image_folder_full', image_error_at=2)
+    select(js, 2)
+    wait("!!document.querySelector('.upload-retry')")
+    deck = open_sticker(phone, count=1)
+    js("rows[0].key='2'.repeat(32);rows[0].name='OtherAgent';rows[0].revision=++revision;tell()")
+    wait("document.querySelector('.sticker-card').innerText.includes('OtherAgent')")
+    deck.tap('[title="Open sender Reader"]')
+    assert js("OrreryMobileTerminal.current()") == 'SampleAgent'
+    assert js("document.querySelector('#terminal-text').value") == 'Compare these'
+    assert js("!!document.querySelector('.reader-image-thumb') && !!document.querySelector('.upload-retry')")
+
+
 @pytest.fixture
 def sticker_target(monkeypatch, tmp_path):
     bridge_dir = os.environ.get('ORRERY_DEMO_BRIDGE_ROOT')
@@ -165,6 +180,8 @@ def test_comment_holds_pin_and_retries_without_reselecting(phone, action):
     js("""(()=>{const dt=new DataTransfer();dt.items.add(new File([new Uint8Array(DATA)],'Dune.png',{type:'image/png'}));
       picker.files=dt.files;picker.dispatchEvent(new Event('change'));})()""".replace('DATA',json.dumps(list(png()))))
     wait("!!document.querySelector('.upload-retry')")
+    js("document.querySelector('.doc-comment-badge').click()")
+    assert js("!!document.querySelector('.upload-retry') && !document.querySelector('.doc-comment-popover').hidden")
     js("document.querySelector('.doc-comment-act.is-primary').click()")
     assert js("!document.querySelector('.doc-comment-popover').hidden")
     assert not any(op=='commit' for op,_ in state['calls'])
