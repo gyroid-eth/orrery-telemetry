@@ -495,15 +495,42 @@ function stickerCreatedLabel(seconds) {
 /* The sticker's one file, read above the same reply field. The node outlives a redraw. */
 async function load(r,view,signal){
  const {label,ref}=r.file,tools=window.OrreryMobileConversation;
+ const read=async cancel=>{
+  const response=await fetch(r.source.prefix+'/view/conversation/preview?name='+encodeURIComponent(r.name)+'&ref='+ref,
+   {cache:'no-store',referrerPolicy:'no-referrer',signal:AbortSignal.any([cancel,AbortSignal.timeout(18000)])});
+  return response.json();
+ };
  let value;
  try{
   if(!ref)throw Error();
-  const response=await fetch(r.source.prefix+'/view/conversation/preview?name='+encodeURIComponent(r.name)+'&ref='+ref,
-   {cache:'no-store',referrerPolicy:'no-referrer',signal:AbortSignal.timeout(18000)});
-  value=await response.json();
+  const until=performance.now()+100000;
+  value=await read(signal);
+  while(value.error==='office_pending'&&!signal.aborted&&performance.now()<until){
+   view.textContent=tools.previewError(value.error);
+   await new Promise(resolve=>setTimeout(resolve,400));
+   value=await read(signal);
+  }
+  if(value.error==='office_pending')value.error='office_timeout';
  }catch{value={};}
  if(signal.aborted)return;
- const unavailable=()=>view.replaceChildren(make('p','sticker-notice','Open this file in the conversation view.'));
+ const unavailable=()=>view.replaceChildren(make('p','sticker-notice',tools.previewError('preview_unavailable')));
+ if(value.ok&&value.kind==='workbook'){
+  try{
+   const book=await import('/view/conversation/workbook.js');
+   if(signal.aborted)return;
+   view.replaceChildren();
+   const workbook=book.mount({body:view,data:value,read,live:()=>view.isConnected&&!document.hidden});
+   signal.addEventListener('abort',workbook.stop,{once:true});
+  }catch{unavailable();}
+  return;
+ }
+ if(value.ok&&value.kind==='mesh'){
+  const state=make('p','sticker-notice','Loading…');view.replaceChildren(state);
+  const mesh=window.OrreryMobileVisual.mount({view,state,box:view,x:r.file,v:value,label,agent:r.name,
+   current:()=>!signal.aborted,editable:false,pngBytes:tools.pngBytes});
+  signal.addEventListener('abort',mesh.dispose,{once:true});
+  return;
+ }
  if(value.ok&&value.kind==='html'&&typeof value.text==='string'){
   try{
    const viewer=await import('/html_view.js');
@@ -512,11 +539,12 @@ async function load(r,view,signal){
    body.style.height='100%';view.replaceChildren(state,body);
    const stop=viewer.mount({view:body,state,data:value,live:()=>!signal.aborted&&view.isConnected});
    signal.addEventListener('abort',stop,{once:true});
-  }catch{view.replaceChildren(make('p','sticker-notice',tools.previewError('preview_unavailable')));}
+  }catch{unavailable();}
   return;
  }
  if(/\.(?:html?|docx|pptx|xlsx|stl|obj)$/i.test(label)&&
-    (value.kind==='text'||['preview_type_denied','preview_not_text','preview_text_too_large'].includes(value.error)))return unavailable();
+    (value.kind==='text'||['preview_type_denied','preview_not_text','preview_text_too_large'].includes(value.error)))
+  return view.replaceChildren(make('p','sticker-notice','Open this file in the conversation view.'));
  const png=value.ok&&tools.pngSource(value);
  if(png){
   const image=make('img','conversation-preview-image');image.alt=label;image.src=png;view.replaceChildren(image);

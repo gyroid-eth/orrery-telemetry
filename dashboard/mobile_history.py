@@ -939,6 +939,24 @@ class HistoryClient:
                 raise HistoryUnavailable('preview_not_text') from None
             except OSError:
                 raise HistoryUnavailable('preview_unavailable') from None
+        if value.lower().endswith(('.docx', '.pptx', '.xlsx', '.obj', '.stl')):
+            # Cockpit forwards this exact read-only lookup to the dashboard.
+            body = encode(dict(action='file', key=key))
+            proof = self.sticker_proof('POST', '/api/mobile-stickers', body=body)
+            status, raw = self._get('/telemetry/conversation/path-image?mobile=1',
+                                    body=dict(sticker=key, proof=proof),
+                                    limit=MAX_PREVIEW_UPSTREAM, too_large='preview_too_large')
+            if status == 400 and isinstance(raw, dict) and raw.get('error') == 'invalid_query':
+                raise HistoryUnavailable('preview_type_denied')
+            self._require_preview(status, raw)
+            if raw.get('kind') not in ('pdf', 'workbook', 'mesh'):
+                raise HistoryUnavailable('preview_type_denied')
+            if self.sticker_file(key) != value:
+                raise LookupError('preview_expired')
+            # Only the PDF issues a second reference. Keep it tied to this sticker.
+            preview = self._project_file(name, raw, sticker_key=key if raw['kind']=='pdf' else None)
+            preview.pop('document_path', None)
+            return preview
         try:
             preview = self.path(name, value, sticker_key=key)
             # Note links and quotes need the path, which this view never sends.
