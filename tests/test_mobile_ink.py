@@ -20,7 +20,13 @@ def test_wheel_sound_setting_and_reading(phone):
     wait("document.querySelector('.reader-more')?.offsetWidth")
     js("document.querySelector('.reader-more').click()")
     wait("document.querySelector('#penWheelSound')?.offsetWidth")
-    assert not js("document.querySelector('#penWheelSound').checked")
+    assert js("[penWheelSound.checked,localStorage.getItem('orrery.pen.sound')]")==[True,None]
+    js("penWheelSound.click()")
+    assert js("localStorage.getItem('orrery.pen.sound')")=='0'
+    js("document.querySelector('#reader-tools').hidePopover()")
+    wait("!penWheelSound.offsetWidth")
+    js("document.querySelector('.reader-more').click()")
+    wait("penWheelSound.offsetWidth && !penWheelSound.checked")
     js("document.querySelector('#penWheelSound').click()")
     assert js("localStorage.getItem('orrery.pen.sound')==='1'")
     js("""document.querySelector('#reader-tools').hidePopover();

@@ -4240,7 +4240,7 @@ function readerBar(){
    label.append(sound,make('span','','Pen wheel sound'));tools.append(label);
   }
   tools.ontoggle=()=>{
-   try{sound.checked=localStorage.getItem('orrery.pen.sound')==='1';}catch{}
+   try{sound.checked=localStorage.getItem('orrery.pen.sound')!=='0';}catch{}
    window.OrreryMobileBack?.sync();
   };
   tools.addEventListener('click',e=>{if(e.target.closest('button')&&tools.matches(':popover-open'))tools.hidePopover();},true);
@@ -4252,6 +4252,11 @@ function readerBar(){
  window.OrreryMobileProfile?.paintRuntime?.(runtime);
  queueMicrotask(()=>{conversation()?.refreshActivity?.();refreshOutput();});
 }
+window.addEventListener('storage',e=>{
+ if(e.key&&e.key!=='orrery.pen.sound')return;
+ const sound=document.getElementById('penWheelSound');
+ if(sound)sound.checked=e.newValue!=='0';
+});
 function fitInput(field,animate=false){
  if(readerMotion){readerMotion.fit(field,animate);return;}
  field.style.height='44px';field.style.height=Math.min(120,Math.max(44,field.scrollHeight))+'px';
