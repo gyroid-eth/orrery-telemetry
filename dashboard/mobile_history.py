@@ -1383,5 +1383,5 @@ class HistoryClient:
                 timer.cancel()
             con.close()
             # A quiet pen subscription intentionally spends 11 s waiting.
-            if path != '/telemetry/conversation/ink?mobile=1':
+            if path != '/telemetry/conversation/ink?mobile=1' or body.get('action') != 'wait':
                 log_cockpit_read(path, started, reason)

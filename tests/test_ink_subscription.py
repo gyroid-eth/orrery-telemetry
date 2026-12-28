@@ -36,3 +36,18 @@ def test_document_grant_is_specific_to_agent():
     media = client._issue_ref('Vega', ('x'*32,'pdf'), kind='document-media')
     with pytest.raises(LookupError):
         client.ink('Atlas', dict(action='join',target=dict(version='b'*64,media=media)))
+
+
+def test_only_ink_wait_skips_read_diagnostics(monkeypatch):
+    import pytest
+    from dashboard import mobile_history
+    reads = []
+    monkeypatch.setattr(mobile_history, 'log_cockpit_read', lambda *args: reads.append(args[0]))
+    def unavailable(connection):
+        raise ConnectionRefusedError
+    monkeypatch.setattr(http.client.HTTPConnection, 'connect', unavailable)
+    client = HistoryClient(1)
+    for action, count in [('join', 1), ('wait', 1), ('push', 2)]:
+        with pytest.raises(mobile_history.HistoryUnavailable):
+            client._get('/telemetry/conversation/ink?mobile=1', body={'action':action})
+        assert len(reads) == count
