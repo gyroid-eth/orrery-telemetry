@@ -284,6 +284,8 @@ HARNESS_STATE=""
 HARNESS_HELPER="${AGENTSTACK_HARNESS_CHILD_HELPER:-$HOOKS_DIR/harness_child.py}"
 CLAUDE_MODEL=""
 CODEX_EFFORT=""
+CODEX_SPEED=""
+CODEX_SERVICE_TIER=""
 CLAUDE_CHILD_EFFORT=""
 CODEX_MCP_PROFILE="inherit"
 RESOURCES=""
@@ -387,6 +389,13 @@ while [[ "${1:-}" == --* ]]; do
             CODEX_EFFORT="$2"
             shift 2
             ;;
+        --speed)
+            case "${2:-}" in
+                fast|standard) CODEX_SPEED="$2" ;;
+                *) echo "[launch-failure] code=invalid_speed cli=Codex" >&2; exit 1 ;;
+            esac
+            shift 2
+            ;;
         --codex-mcp)
             if [[ $# -lt 2 || -z "${2:-}" ]]; then
                 echo "Error: --codex-mcp requires inherit or orrery-only" >&2
@@ -478,6 +487,11 @@ while [[ "${1:-}" == --* ]]; do
             ;;
     esac
 done
+
+if [[ -n "$CODEX_SPEED" && "$USE_CODEX" != true ]]; then
+    echo "[launch-failure] code=speed_unsupported_provider" >&2
+    exit 1
+fi
 
 if [[ -n "$DSH_APPROVAL_MODE" && "$HARNESS" != dsh ]]; then
     echo "Error: --dsh-approval-mode requires --harness dsh" >&2
@@ -1225,6 +1239,12 @@ validate_codex_effort() {
     "${AGENTSTACK_PYTHON:-python3}" "$CODEX_MODEL_HELPER" effort "$1" "${2:-}"
 }
 
+validate_codex_speed() {
+    [[ -n "$CODEX_SPEED" ]] || return 0
+    CODEX_SERVICE_TIER="$(AGENTSTACK_CODEX_BIN="$CODEX_BIN_RESOLVED" \
+        "${AGENTSTACK_PYTHON:-python3}" "$LAUNCHER_ROOT/dashboard/codex_speeds.py" "$CHILD_MODEL" "$CODEX_SPEED")"
+}
+
 # 子用に独立した git worktree を作って WORK_DIR を上書きするヘルパー。
 # 呼び出し前に CHILD_NAME と WORK_DIR が確定している必要がある。
 # 成功時: WORKTREE_DIR / WORKTREE_SOURCE をセットし、return 0
@@ -1507,7 +1527,7 @@ codex_child_environment_exports_quoted() {
         case "${setting%%=*}" in
             PROJECT_KEY|AGENTSTACK_PROJECT_KEY|AGENTSTACK_HOME|AGENTSTACK_HOOKS_DIR|AGENTSTACK_RUNTIME_DIR|\
             AGENTSTACK_MCP_URL|AGENTSTACK_MAIL_ENV|AGENTSTACK_MAIL_HTTP_BEARER_MODE|\
-            AGENTSTACK_PYTHON|AGENTSTACK_CHILD_RESUME_RETENTION_DAYS|AGENTSTACK_CODEX_BIN)
+            AGENTSTACK_PYTHON|AGENTSTACK_CHILD_RESUME_RETENTION_DAYS|AGENTSTACK_CODEX_BIN|AGENTSTACK_CODEX_SERVICE_TIER)
                 printf -v assignment 'export %s=%q; ' "${setting%%=*}" "${setting#*=}"
                 exports+="$assignment"
                 ;;
@@ -3839,6 +3859,7 @@ if [[ -n "$PRE_REGISTERED" ]]; then
         prime_codex_bin
         CHILD_MODEL="$(AGENTSTACK_CODEX_BIN="$CODEX_BIN_RESOLVED" normalize_codex_model "$CLAUDE_MODEL")"
         CODEX_EFFORT="$(validate_codex_effort "$CHILD_MODEL" "$CODEX_EFFORT")"
+        validate_codex_speed || exit 1
     else
         load_claude_aliases || exit 1
         CHILD_MODEL="$(normalize_claude_model "$CLAUDE_MODEL")"
@@ -4109,6 +4130,7 @@ PY
         CHILD_CODEX_BIN="$(resolve_codex_bin)"
         TMUX_ENV_ARGS+=(-e "AGENTSTACK_CODEX_BIN=$CHILD_CODEX_BIN")
         TMUX_ENV_ARGS+=(-e "AGENTSTACK_CODEX_MODEL=$CHILD_MODEL" -e "AGENTSTACK_CODEX_EFFORT=$CODEX_EFFORT")
+        TMUX_ENV_ARGS+=(-e "AGENTSTACK_CODEX_SERVICE_TIER=$CODEX_SERVICE_TIER")
         ensure_child_proxy_parent before codex || exit 1
         prepare_codex_ego "$CODEX_CHILD_PERMISSION_FLAGS" || exit 1
         warn_windows_screen_session
@@ -4199,6 +4221,8 @@ ${TASK}"
                 done
                 IFS="$_ifs"
                 [[ -n "$AGENTSTACK_CODEX_EFFORT" ]] && EXTRA_ARGS+=(-c "model_reasoning_effort=$AGENTSTACK_CODEX_EFFORT")
+                [[ -n "$AGENTSTACK_CODEX_SERVICE_TIER" ]] && EXTRA_ARGS+=(-c "service_tier=$AGENTSTACK_CODEX_SERVICE_TIER")
+                unset AGENTSTACK_CODEX_SERVICE_TIER
                 # The first task is one argv after `--` (never a subcommand or
                 # a flag), read from the 0600 file the launcher wrote.
                 # Codex never starts without its task: an unreadable or empty file ends
@@ -4700,6 +4724,7 @@ elif [[ "$USE_CODEX" == true ]]; then
     prime_codex_bin
     CHILD_MODEL="$(AGENTSTACK_CODEX_BIN="$CODEX_BIN_RESOLVED" normalize_codex_model "$CLAUDE_MODEL")"
     CODEX_EFFORT="$(validate_codex_effort "$CHILD_MODEL" "$CODEX_EFFORT")"
+    validate_codex_speed || exit 1
 else
     CHILD_PROGRAM="claude-code"
     # Claude 子は model catalog の current generation へ正規化する。
@@ -5061,6 +5086,7 @@ elif [[ "$USE_CODEX" == true ]]; then
         exit 1
     fi
     TMUX_ENV_ARGS+=(-e "AGENTSTACK_CODEX_MODEL=$CHILD_MODEL" -e "AGENTSTACK_CODEX_EFFORT=$CODEX_EFFORT")
+    TMUX_ENV_ARGS+=(-e "AGENTSTACK_CODEX_SERVICE_TIER=$CODEX_SERVICE_TIER")
     TMUX_ENV_ARGS+=(-e "AGENTSTACK_CODEX_ADD_DIRS_RESOLVED=$(codex_child_add_dirs "$CHILD_CODEX_HOME")")
     TMUX_ENV_ARGS+=(
         -e "AGENTSTACK_CODEX_LAUNCH_BINDING=$CHILD_LAUNCH_BINDING"
@@ -5110,6 +5136,8 @@ elif [[ "$USE_CODEX" == true ]]; then
             done
             IFS="$_ifs"
             [[ -n "$AGENTSTACK_CODEX_EFFORT" ]] && EXTRA_ARGS+=(-c "model_reasoning_effort=$AGENTSTACK_CODEX_EFFORT")
+            [[ -n "$AGENTSTACK_CODEX_SERVICE_TIER" ]] && EXTRA_ARGS+=(-c "service_tier=$AGENTSTACK_CODEX_SERVICE_TIER")
+            unset AGENTSTACK_CODEX_SERVICE_TIER
             # See the pre-registered path: the first task is one argv after `--`.
             # Codex never starts without its task: an unreadable or empty file ends
             # the session here, which the launcher reports as a failed start.

@@ -277,6 +277,8 @@ def test_spawn_names_advertises_codex_provider(monkeypatch, isolated_codex_catal
         "model_note": "",
         "model_efforts": {"gpt-test-a": [], "gpt-test-b": []},
         "model_effort_defaults": {"gpt-test-a": "", "gpt-test-b": ""},
+        "model_speeds": {"gpt-test-a": [], "gpt-test-b": []},
+        "model_speed_defaults": {"gpt-test-a": "", "gpt-test-b": ""},
         "efforts": ["low", "medium", "high", "xhigh", "max", "ultra"], "effort_default": "xhigh",
     }
 
