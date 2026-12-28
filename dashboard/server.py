@@ -12088,10 +12088,12 @@ def _notify_stuck_mail(name, *, subject, body, now):
 
 
 def _deliver_stuck_notice(name, row, now):
-    status = _send_stuck_mail_notice(name, subject=row["subject"], body=row["body"], request=row["request"])
+    status = _send_stuck_mail_notice(name, subject=row["subject"], body=row["body"], request=row["request"],
+                                     previous=row.get("status", ""))
     if status != row.get("status"):
         logging.warning("Stuck Mail notification for %s: %s", name, status)
-    mail, _, sticker = status.partition("/desktop_unavailable/")
+    mail, _, detail = status.partition("/")
+    sticker = detail.partition("/")[2]
     # A repeated sticker request is safe. Mail is repeated only if it was refused.
     retry = sticker and sticker != "shown" and mail in ("failed", "parent_unverified")
     with _stuck_notices() as rows:
@@ -12138,8 +12140,8 @@ def _review_stuck_notices(signals, state, now, drafts=None):
             rows.pop(name, None)
 
 
-def _send_stuck_mail_notice(name, *, subject, body, request):
-    """Tell the parent, else the desktop, else a sticker."""
+def _send_stuck_mail_notice(name, *, subject, body, request, previous=""):
+    """Keep a sticker for a parentless agent even if a desktop alert was sent."""
     session = tmux_state().get(name)
     if not _valid(name) or not session or session.get("mail_disabled") == "1":
         return "no_session"
@@ -12151,9 +12153,11 @@ def _send_stuck_mail_notice(name, *, subject, body, request):
         row = dict(name=name, parent=parent, generation=generation, **registration)
         status = _child_observation_mail(row, subject, body, human=True)
     if status != "sent":
-        status = f"{status}/{_notify_stuck_mail_operator(name)}"
-        if status.endswith("/desktop_unavailable"):
-            # WSL has no desktop notifier. Without this, nobody would be told.
+        desktop = previous.partition("/")[2].partition("/")[0]
+        if desktop not in ("desktop", "desktop_unknown"):
+            desktop = _notify_stuck_mail_operator(name)
+        status = f"{status}/{desktop}"
+        if not parent or desktop == "desktop_unavailable":
             sticker, _stored = _sticker_rpc(_project_key(), name, request, 10,
                                             question=subject[:120], detail=body[:240], color="coral")
             status = f"{status}/{sticker}"
