@@ -15,6 +15,8 @@ export ORRERY_TELEMETRY_DIR="$telemetry" ORRERY_TELEMETRY_ROOT="$telemetry"
 export ORRERY_TELEMETRY_NETWORK_CORE="$telemetry/dashboard/network_core.js"
 export ORRERY_GRAPH_EFFECTS_BRIDGE_ROOT="$cockpit/bridge" ORRERY_DEMO_BRIDGE_ROOT="$cockpit/bridge"
 export VISUAL_BRIDGE="$cockpit/bridge" READ_PLAYER="$cockpit/bridge/conversation_pdf_speech.js"
+# Both requirement sets are installed in this interpreter.
+COCKPIT_PYTHON="$(command -v python)"; export COCKPIT_PYTHON
 export ORRERY_TEST_WEBKIT=1 AGENTSTACK_THEME_BROWSER=1 ORRERY_TEST_CDP_TIMEOUT=60
 export ORRERY_SHOT_DIR="$work/shots" ORRERY_PEER_SHOTS="$work/shots"
 export ORRERY_HEAD_SHOTS="$work/shots" ORRERY_LIGHTBOX_SHOTS="$work/shots"

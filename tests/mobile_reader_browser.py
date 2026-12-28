@@ -126,6 +126,9 @@ def serve_reader(session=None, root=None):
         def do_GET(self):
             path = self.path.split('?')[0]
             state['get_calls'].append(self.path)
+            if 'sticker_transport' in state and path.endswith(('/view/stickers','/view/conversation/preview')):
+                status, data = state['sticker_transport'](self.path)
+                return self.send(data, status=status)
             if state.get('reader_peer'):
                 path = path.removeprefix('/view/peer-relay/'+state['reader_peer'])
             if path.endswith('/model-inventory') and 'inventory' in state:
@@ -266,6 +269,9 @@ def serve_reader(session=None, root=None):
 
         def do_POST(self):
             payload = json.loads(self.rfile.read(int(self.headers.get('Content-Length', '0'))))
+            if 'sticker_transport' in state and self.path.endswith(('/view/stickers/reply','/view/conversation/image-region')):
+                status, data = state['sticker_transport'](self.path, payload)
+                return self.send(data, status=status)
             if self.path.endswith('/model-control') and 'inventory' in state:
                 state.setdefault('controls', []).append((self.path, payload))
                 return self.send(state.get('control', {'ticket': 'b'*32}), status=state.get('control_status', 202))

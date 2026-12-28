@@ -878,7 +878,19 @@ class HistoryClient:
         if isinstance(cockpit_ref, tuple):
             if html:
                 raise HistoryUnavailable('preview_type_denied')
-            return self._sticker_file(name, cockpit_ref[1])
+            if cockpit_ref[0] == 'expand':
+                return self._sticker_grant(name, cockpit_ref)
+            if cockpit_ref[0] == 'full':
+                grant = self._sticker_grant(name, cockpit_ref)
+                path = grant['document_path']
+                preview = self._sticker_file(name, cockpit_ref[1], path)
+                return dict(preview, document_path=path)
+            key = cockpit_ref[1]
+            value = self.sticker_file(key)
+            preview = self._sticker_file(name, key, value)
+            if getattr(self, 'sticker_sender', None) and _document_path(value):
+                preview['expand'] = self._issue_ref(name, ('expand', key, value))
+            return preview
         route = '/telemetry/conversation/preview?'
         query = {'ref': cockpit_ref, 'mobile': '1'}
         if thumbnail:
@@ -907,12 +919,23 @@ class HistoryClient:
         return thumbnail_preview(preview, resize=legacy) if thumbnail else preview
 
     def sticker_ref(self, name, key):
-        """Name one pending sticker's file. The path never leaves this computer."""
+        """Name one pending sticker's file without revealing its path in the deck."""
         return self._issue_ref(name, ('sticker', key))
 
-    def _sticker_file(self, name, key):
-        """Ask the ledger on every read: an answered or closed sticker opens nothing."""
-        value = self.sticker_file(key)
+    def _sticker_grant(self, name, ticket):
+        _, key, path = ticket
+        try:
+            row = self.sticker_sender(key)
+        except (OSError, ValueError, http.client.HTTPException):
+            raise HistoryUnavailable('preview_unavailable') from None
+        if row.get('status') != 200 or row.get('name') != name or row.get('file') != path:
+            raise LookupError('preview_expired')
+        return dict(ok=True, document_path=path, ref=self._issue_ref(name, ('full', row.get('reopen', key), path)),
+                    mail_agent_id=row['mail_agent_id'],
+                    mail_instance_id=row['mail_instance_id'])
+
+    def _sticker_file(self, name, key, value):
+        """Read only the pending attachment or the exact file previously expanded."""
         if not value:
             raise LookupError('preview_expired')
         if not os.path.isfile(value):
@@ -1079,9 +1102,13 @@ class HistoryClient:
             raise HistoryUnavailable('invalid_reference')
         if 'ref' in upstream:
             resolved = self._resolve_ref(name, upstream['ref'], 'preview')
-            if not isinstance(resolved, str) or not COCKPIT_REF.fullmatch(resolved):
+            if isinstance(resolved, tuple) and resolved[0] == 'full':
+                upstream['path'] = self._sticker_grant(name, resolved)['document_path']
+                del upstream['ref']
+            elif not isinstance(resolved, str) or not COCKPIT_REF.fullmatch(resolved):
                 raise HistoryUnavailable('invalid_reference')
-            upstream['ref'] = resolved
+            else:
+                upstream['ref'] = resolved
         if 'document' in upstream:
             upstream['document'] = self._resolve_ref(name, upstream['document'], 'document')
         if 'path' in upstream:

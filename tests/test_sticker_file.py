@@ -156,6 +156,7 @@ def phone(tmp_path, monkeypatch):
         upstream = authenticated(dashboard)
         phone_server.mobile_stickers = upstream.stickers
         cockpit.sticker_proof = upstream.sticker_bridge.header
+        cockpit.sticker_sender = lambda key: upstream.stickers('expand', key=key)
         cockpit.sticker_file = lambda key: phone_server.mobile_stickers('file', key=key).get('file')
         with serving(phone_server) as port:
             def get(url, **headers):
@@ -261,6 +262,81 @@ def test_phone_reads_only_an_open_stickers_file(phone):
     by_desktop('reply')(phone.path)
     assert phone.preview(row) == (410, dict(ok=False, error='preview_expired'))
     assert len(phone.cockpit.asked) == asked
+
+
+def test_expand_binds_agent_and_exact_file(phone):
+    note = phone.root/'plan.md'
+    note.write_text(BODY)
+    add(phone.path, phone.actor, note)
+    ticket = phone.preview(phone.item())[1]['expand']
+    grant = phone.cockpit.preview('Example', ticket)
+    assert grant['document_path'] == str(note)
+    assert grant['mail_agent_id'] == 1 and grant['mail_instance_id'] == 'fixture'
+    with pytest.raises(LookupError):
+        phone.cockpit.preview('Other', ticket)
+    with sqlite3.connect(phone.path) as db:
+        db.execute("UPDATE sticker_requests SET file=?", (str(phone.root/'other.md'),))
+    with pytest.raises(LookupError):
+        phone.cockpit.preview('Example', ticket)
+    by_desktop('reply')(phone.path)
+    with pytest.raises(LookupError):
+        phone.cockpit.preview('Example', ticket)
+
+
+def test_expanded_crop_uses_the_ledger_file_and_rechecks_sender(phone):
+    image = phone.root/'sample.png'
+    image.write_bytes(b'image')
+    add(phone.path, phone.actor, image)
+    client = phone.cockpit
+    row = phone.item()
+    ticket = phone.preview(row)[1]['expand']
+    grant = client.preview('Example', ticket)
+    version = 'c'*64
+    request = dict(ref=grant['ref'], image_version=version)
+    client.image_region('Example', request)
+    assert client.asked[-1][1] == dict(name='Example', path=str(image), image_version=version)
+    with pytest.raises(mobile_history.HistoryUnavailable):
+        client.image_region('Example', dict(request, ref=row['file']['ref']))
+    calls = len(client.asked)
+    by_desktop('reply')(phone.path)
+    with sqlite3.connect(phone.path) as db:
+        db.execute('UPDATE agents SET credential_generation=2')
+    with pytest.raises(LookupError):
+        client.image_region('Example', request)
+    with pytest.raises(LookupError):
+        client.preview('Example', grant['ref'])
+    assert len(client.asked) == calls
+
+
+@pytest.mark.parametrize('finish',['reply','dismiss'])
+def test_only_expanded_file_survives_close_for_an_hour(phone, monkeypatch, finish):
+    now = [100]
+    monkeypatch.setattr(notes, '_clock', lambda: now[0], raising=False)
+    file = phone.root/'plan.md'
+    file.write_text(BODY)
+    add(phone.path, phone.actor, file)
+    row = phone.item()
+    ticket = phone.preview(row)[1]['expand']
+    client = phone.cockpit
+    full = client.preview('Example', ticket)['ref']
+    other = phone.root/'private.md'
+    other.write_text('Private')
+    add(phone.path, phone.actor, other, 'two')
+    unopened = phone.item()
+    by_desktop(finish)(phone.path)
+    with sqlite3.connect(phone.path) as db:
+        db.execute("UPDATE sticker_requests SET state='dismissed' WHERE request_id='two'")
+    assert phone.preview(row)[0] == phone.preview(unopened)[0] == 410
+    with pytest.raises(LookupError):
+        client.preview('Example', ticket)
+    alias = client._resolve_ref('Example', full, 'preview')[1]
+    assert authenticated(phone.dashboard).stickers('file', key=alias)['file'] is None
+    for elapsed in (901, 3599):
+        now[0] = 100 + elapsed
+        assert client.preview('Example', full)['document_path'] == str(file)
+    now[0] += 1
+    with pytest.raises(LookupError):
+        client.preview('Example', full)
 
 
 def test_only_a_vault_note_names_its_place(phone):

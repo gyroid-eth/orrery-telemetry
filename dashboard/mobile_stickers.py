@@ -8,12 +8,15 @@ from pathlib import Path
 import secrets
 import stat
 import time
+import threading
 import re
 import sqlite3
 import uuid
 
 PATH = '/api/mobile-stickers'
 MAX_BYTES = 16384
+_clock = time.monotonic
+_reads_lock = threading.Lock()
 _KEY = re.compile('[0-9a-f]{32}')
 # The id human_wait.py gives the sticker it sends while an agent waits at its terminal.
 _HUMAN_WAIT = re.compile('hw-[0-9a-f]{16}')
@@ -32,7 +35,7 @@ def validate(action, value):
         if set(value) - {'before'} or type(value.get('before', 0)) is not int or not 0 <= value.get('before', 0) < 2**63:
             raise ValueError
         return
-    if action in ('pending', 'file') and set(value) == {'key'} and isinstance(value['key'], str) and _KEY.fullmatch(value['key']):
+    if action in ('pending', 'file', 'expand') and set(value) == {'key'} and isinstance(value['key'], str) and _KEY.fullmatch(value['key']):
         return
     fields = {'key', 'revision', 'operation_id', 'origin_instance'}
     if action == 'reply':
@@ -275,12 +278,33 @@ def internal(handler, path, read_db, deliver):
         return reply(400)
     try:
         with read_db() as db:
-            if action in ('pending', 'file'):
-                row = db.execute('SELECT ' + _file(db) + _CURRENT + " AND s.state='pending' AND s.handle=?",
-                                 (body['key'],)).fetchone()
+            if action in ('pending', 'file', 'expand'):
+                # Only a signed expansion creates a one-hour read for this relay.
+                bridge, key = headers['X-Orrery-Stickers'].split('.')[0], body['key']
+                with _reads_lock:
+                    reads = vars(handler.server).setdefault('_sticker_reads', {})
+                    while reads and next(iter(reads.values()))[0] <= _clock():
+                        del reads[next(iter(reads))]
+                    saved = reads.get((bridge, key)) if action != 'pending' else None
+                row = db.execute('SELECT a.name,a.id,m.instance_id,s.generation,s.state,' + _file(db) +
+                                 _CURRENT + ' AND s.handle=?', (saved[1] if saved else key,)).fetchone()
+                if action == 'pending':
+                    return reply(200, pending=bool(row and row[4] == 'pending'))
+                path = row[5] if row and row[4] == 'pending' else None
+                if saved:
+                    path = saved[3] if row and row[:4] == saved[2] and (
+                        row[4] in ('replied', 'dismissed') or path == saved[3]) else None
                 if action == 'file':
-                    return reply(200, file=row[0] if row else None)
-                return reply(200, pending=bool(row))
+                    return reply(200, file=path)
+                if not path:
+                    return reply(409)
+                token = key if saved else secrets.token_hex(16)
+                if not saved:
+                    with _reads_lock:
+                        reads[bridge, token] = (_clock()+3600, key, row[:4], path)
+                        if len(reads) > 512:
+                            del reads[next(iter(reads))]
+                return reply(200, name=row[0], mail_agent_id=row[1], mail_instance_id=row[2], file=path, reopen=token)
             if action in ('list', 'summary'):
                 db.row_factory = sqlite3.Row
                 return reply(200, **page(db, summary=action == 'summary', **body))

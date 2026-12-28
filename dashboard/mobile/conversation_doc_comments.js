@@ -305,7 +305,7 @@
       if(wasOpen){root.OrreryStickers?.avoidComment?.(null);syncBack();}
     };
     decorate(closeX,'close','Close');
-    closeX.onclick=close;
+    closeX.onclick=()=>{if(!root.OrreryMobilePane?.sticker||!uploads?.explain())close();};
     quoteBtn.onclick=()=>{if(!draft||uploads?.explain()||finishDictation())return;const chosen={...draft};close();callbacks.onQuote?.(chosen);};
     saveBtn.onclick=()=>{
       if(!draft||uploads?.explain()||finishDictation(true))return;

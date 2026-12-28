@@ -2066,6 +2066,9 @@ async function cropRegion({prefix,body,documentPath},note,signal,current){
 }
 async function sendDocNotes(notes,{agent,path,storageKey,unchanged,isCurrent,imageRegionTarget,pngBytes,onError,pins}){
  if(!Array.isArray(notes)||(!notes.length&&!pins))return false;
+ if(pane?.sticker&&pinKey()!==pane.sticker){
+  onError?.('Sender unavailable. Draft kept.');return false;
+ }
  if(!pins&&replyReference){onError?.('Remove the existing reference in your draft first.');return false;}
  if(pins&&(preview?.question||preview?.approval||modelSwitch?.holds())){
   onError('Finish the current prompt or model switch first.');return false;
@@ -2111,7 +2114,15 @@ async function sendDocNotes(notes,{agent,path,storageKey,unchanged,isCurrent,ima
     }else if(!region?.body){onError?.('Reopen the annotated file.');return false;}
     else if(note.ink.media){
      const viewer=await import('/pdf_viewer.js');
-     const url=(region.prefix||'')+'/view/conversation/document-media?name='+encodeURIComponent(region.body.name)+'&ref='+encodeURIComponent(note.ink.media);
+     const base=(region.prefix||'')+'/view/conversation/',query='?name='+encodeURIComponent(region.body.name)+'&ref=';
+     const ref=note.source?.expand&&note.source.ref;
+     if(ref&&pdfCache.ref!==ref){
+      const response=await fetch(base+'preview'+query+encodeURIComponent(ref),{cache:'no-store',signal:controller.signal});
+      const file=await response.json();
+      if(!file.ok||file.kind!=='pdf'||file.document_path!==note.path||!file.media_ref)throw Error('preview_expired');
+      pdfCache.ref=ref;pdfCache.media=file.media_ref;
+     }
+     const url=base+'document-media'+query+encodeURIComponent(ref?pdfCache.media:note.ink.media);
      const page=await viewer.inkPage(url,note.ink,controller.signal,pdfCache);
      if(!page){onError?.('PDF changed. Check the notes before sending.');return false;}
      cropped=await window.OrreryInk.compose(note.ink,page);
@@ -4229,7 +4240,7 @@ function readerBar(){
    label.append(sound,make('span','','Pen wheel sound'));tools.append(label);
   }
   tools.ontoggle=()=>{
-   try{sound.checked=localStorage.getItem('orrery.pen.sound')==='1';}catch{}
+   try{sound.checked=localStorage.getItem('orrery.pen.sound')!=='0';}catch{}
    window.OrreryMobileBack?.sync();
   };
   tools.addEventListener('click',e=>{if(e.target.closest('button')&&tools.matches(':popover-open'))tools.hidePopover();},true);
@@ -4241,6 +4252,11 @@ function readerBar(){
  window.OrreryMobileProfile?.paintRuntime?.(runtime);
  queueMicrotask(()=>{conversation()?.refreshActivity?.();refreshOutput();});
 }
+window.addEventListener('storage',e=>{
+ if(e.key&&e.key!=='orrery.pen.sound')return;
+ const sound=document.getElementById('penWheelSound');
+ if(sound)sound.checked=e.newValue!=='0';
+});
 function fitInput(field,animate=false){
  if(readerMotion){readerMotion.fit(field,animate);return;}
  field.style.height='44px';field.style.height=Math.min(120,Math.max(44,field.scrollHeight))+'px';
@@ -4578,6 +4594,10 @@ function render({restoreFocus=true}={}){
  if(!kept)sheet.append(scroll);
  if(reading){
   const view=active||conversation()?.mount(name,{baseName,relayPrefix,machine:remoteMachine});if(view){if(!kept)scroll.append(view);queueMicrotask(()=>{conversation()?.restore();if(focus?.isConnected&&hadFocus)focus.focus({preventScroll:true});});}
+  if(pane?.sticker&&pane.ready){
+   const ready=pane.ready;pane.ready=null;
+   queueMicrotask(()=>ready(conversation(),baseName,relayPrefix));
+  }
   const warning=make('p','terminal-message',message);warning.setAttribute('role','status');sheet.append(warning);
   if(phase==='history-only')return;
  }
@@ -4741,6 +4761,16 @@ window.OrreryMobileTerminal={bindView,restoringPeer:()=>!document.hidden&&restor
  computerState:()=>['preparing','sending'].includes(phase)||modelSwitch?.pending?.()?'sending':
   voice?.active()||window.OrreryReading?.state?'voice':hasDraft()||attachmentController||pendingAttachmentSelection||phase==='unknown'?'draft':'clear',
  finishTaskDictation:()=>{if(commentDictation?.taskOpen)voice.finishDictation();},
+ keepStickerDraft(){
+  const state=this.computerState();
+  if(this.canLeave()&&state!=='draft'&&state!=='sending')return false;
+  if(!pendingAttachmentSelection?.comment&&q('.conversation-preview-close'))conversation().closePreview(false);
+  else if(!pendingAttachmentSelection?.batch.explain()){
+   settingsWarning(state==='sending'?'Sending…':state==='draft'?'Send or clear your draft before closing.':'Please wait before closing.');
+   readerToast._hide=setTimeout(()=>readerToast.classList.remove('on'),3500);
+  }
+  return true;
+ },
  attachmentBusy:()=>!!(attachmentController||pendingAttachmentSelection),
  finishCommentDictation(){
   if(!commentDictation||commentDictation.taskOpen)return false;

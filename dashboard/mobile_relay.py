@@ -2380,6 +2380,7 @@ def make_server(config:Config, *, store=None, mail_store=None, input_client=None
                            mobile_history.HistoryClient(config.cockpit_port) if config.history_enabled else None)
     if server.mobile_history and server.mobile_stickers:
         server.mobile_history.sticker_file=lambda key:server.mobile_stickers('file',key=key).get('file')
+        server.mobile_history.sticker_sender=lambda key:server.mobile_stickers('expand',key=key)
         server.mobile_history.sticker_proof=upstream.sticker_bridge.header
     push_root=Path(os.environ.get('AGENTSTACK_HOME') or Path.home()/'.agentstack')/'runtime/mobile-push'
     server.mobile_push=push_service if push_service is not None else mobile_push.PushService(
