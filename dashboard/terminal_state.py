@@ -980,6 +980,30 @@ def claude_limit_menu(text):
             and any(re.fullmatch(r"(?:❯ )?1\. Stop and wait for limit to reset", row) for row in rows))
 
 
+# Codex opens these by itself. Its rows wrap at the width of the terminal.
+_CODEX_LIMIT_HEADING_RE = re.compile(
+    r"(?:Usage limit reached Request a limit increase from your owner to continue using codex\. Request increase\?"
+    r"|You've reached your workspace credit limit Your workspace is out of credits\. "
+    r"Ask your workspace owner to add more\. Notify owner\?"
+    r"|Approaching rate limits Switch to \S+ for lower credit usage\?)$")
+
+
+def codex_menu(text):
+    """The rows above the keys of a numbered menu that Codex has open now, else []."""
+    rows = [row.rstrip() for row in text.splitlines() if row.strip()]
+    # Codex marks the chosen row like its input row. A copy in a message or a
+    # draft is indented, or has the input row below it.
+    chosen = next((row for row in reversed(rows) if row.startswith("›")), "")
+    keys = rows.pop().strip() if rows else ""
+    return rows if re.match(r"› [1-9]\d*\. \S", chosen) and re.fullmatch(r"(?:.+ · )?esc \w+", keys) else []
+
+
+def codex_limit_menu(text):
+    """Whether Codex has one of its own limit menus open."""
+    rows = codex_menu(text)
+    return bool(_approval_options(rows, "› ") and _CODEX_LIMIT_HEADING_RE.search(" ".join(" ".join(rows).split())))
+
+
 def agy_quota_limit(text):
     """Detect Antigravity CLI's active quota-limit selection screen.
 

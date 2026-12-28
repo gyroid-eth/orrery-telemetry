@@ -479,6 +479,8 @@ def exit_input_diagnostic(view, plain, modal_activity, *, state=None):
         return EXIT_APPROVAL_WAITING
     if view.slash_view:
         return EXIT_VIEW_OPEN
+    if module_api('terminal_state')['codex_menu']('\n'.join(plain)):
+        return EXIT_VIEW_OPEN  # Its chosen row looks like a draft.
     # A nonempty parsed composer is sufficient even if the command picker is
     # visible below it. Never expose the draft itself in an API error.
     if (view.editor and view.draft and not view.waiting and not view.scrolled
@@ -503,7 +505,8 @@ def terminal_exit_state(command, pane, activity):
     if state in ('ask', 'question') or module_api('terminal_state')['current_modal_activity'](
             [submission['OSC8'].sub('', line) for line in plain]):
         return 'waiting'
-    if view is None or not view.editor:
+    # A limit menu of Codex looks like a draft. Exit itself knows how to leave it.
+    if view is None or not view.editor or module_api('terminal_state')['codex_limit_menu']('\n'.join(plain)):
         return 'unknown'
     working = _exit_running(view, state)
     if view.empty:

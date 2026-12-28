@@ -238,6 +238,9 @@ UNKNOWN_REASON = ("Cannot confirm an empty agent input (reason unknown). Check t
     (("Select Model and Effort\n› 1. fixture\nenter select · esc back\n", 1, 1),
      VIEW_OPEN),
     (("Unknown screen\n", 0, 0), UNKNOWN_REASON),
+    # Codex marks the choice of a numbered menu like its input row.
+    (("  Choose a fixture\n\n  1. First\n› 2. Second\n\n  enter default · s session · esc back\n", 5, 38), VIEW_OPEN),
+    (("› 1. first\n  2. second\n\n? for shortcuts\n", 1, 11), DRAFT_PRESENT),
 ])
 def test_exit_explains_captured_refusal_without_sending_keys(monkeypatch, screen, expected):
     server = _load_server()
@@ -482,3 +485,72 @@ def test_a_draft_beside_a_limit_screen_does_not_stop_exit(monkeypatch, tmp_path,
     else:
         assert terminal.mutations[0] == ("send-keys", "-t", "%41", "Escape")
         assert terminal.mutations[1] == ("paste", "/exit") and not killed
+
+
+# Codex 0.179 opens these by itself. Words and layout are from its own snapshot tests.
+CODEX_LIMIT_MENUS = ["""  Usage limit reached
+  Request a limit increase from your owner to continue using codex. Request
+  increase?
+
+
+  1. Yes (y)
+› 2. No (default) (n)
+
+  enter select · esc back
+""", """  You've reached your workspace credit limit
+  Your workspace is out of credits. Ask your workspace owner to add more. Notify
+  owner?
+
+
+  1. Yes (y)
+› 2. No (default) (n)
+
+  enter select · esc back
+""", """  Approaching rate limits
+  Switch to gpt-6-luna for lower credit usage?
+
+
+› 1. Switch to gpt-6-luna                   Fast and affordable model for easier
+                                            tasks.
+  2. Keep current model
+  3. Keep current model (never show again)  Hide future rate limit reminders
+                                            about switching models
+
+  enter select · esc back
+"""]
+CODEX_DRAFT = "› keep this draft\n? for shortcuts\n"
+ESCAPE = ("send-keys", "-t", "%41", "Escape")
+
+
+def _codex_exit(monkeypatch, screen, row, **options):
+    server = _load_server()
+    monkeypatch.setattr(server, "_agent_program", lambda _: "codex-cli")
+    monkeypatch.setattr(server.time, "sleep", lambda _seconds: None)
+    return _run_exit(monkeypatch, server, "bash", _WSL_TREE, "agent", screen=(screen, row, 17), **options)
+
+
+@pytest.mark.parametrize("menu", CODEX_LIMIT_MENUS, ids=["usage", "credits", "near-limit"])
+def test_exit_closes_the_limit_menu_that_codex_opened(monkeypatch, menu):
+    result, sent = _codex_exit(monkeypatch, menu, menu.count("\n") - 1)
+    assert result["ok"], result
+    assert sent == [ESCAPE, ("paste", "/exit"), ("send-keys", "-t", "%41", "C-m")]
+
+
+@pytest.mark.parametrize(("left", "row", "expected"), [
+    (CODEX_DRAFT, 0, DRAFT_PRESENT),        # It was behind the menu.
+    (CODEX_LIMIT_MENUS[0], 8, VIEW_OPEN),   # The menu did not close.
+], ids=["draft", "menu"])
+def test_exit_presses_escape_once_and_keeps_what_the_limit_menu_left(monkeypatch, left, row, expected):
+    result, sent = _codex_exit(monkeypatch, CODEX_LIMIT_MENUS[0], 8, after_interrupt=(left, row, 17))
+    assert result == {"ok": False, "error": expected} and sent == [ESCAPE]
+
+
+@pytest.mark.parametrize("menu", CODEX_LIMIT_MENUS, ids=["usage", "credits", "near-limit"])
+def test_exit_ignores_the_words_of_a_limit_menu_elsewhere(monkeypatch, menu):
+    quoted = "".join("  " + row for row in menu.splitlines(True))
+    draft = "› " + "\n  ".join(row.strip() for row in menu.splitlines()) + "\n"  # It holds the words.
+    for screen, row in ((menu + "\n" + CODEX_DRAFT, menu.count("\n") + 1),
+                        ("• It said:\n\n" + quoted + "\n" + CODEX_DRAFT, menu.count("\n") + 3),
+                        (draft, menu.count("\n") - 1)):
+        result, sent = _codex_exit(monkeypatch, screen, row)
+        assert result == {"ok": False, "error": DRAFT_PRESENT} and sent == []
