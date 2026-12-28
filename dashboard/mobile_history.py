@@ -1382,4 +1382,6 @@ class HistoryClient:
             if timer is not None:
                 timer.cancel()
             con.close()
-            log_cockpit_read(path, started, reason)
+            # A quiet pen subscription intentionally spends 11 s waiting.
+            if path != '/telemetry/conversation/ink?mobile=1':
+                log_cockpit_read(path, started, reason)

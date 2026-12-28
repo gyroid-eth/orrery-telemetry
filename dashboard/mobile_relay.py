@@ -1004,6 +1004,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 operation=self.path.removeprefix('/view/terminal/')
                 limit=(MAX_CHILD_HANDOFF_BYTES if self.path=='/view/spawn'
+                       else 550000 if self.path=='/view/conversation/ink'
                        else 256*1024 if self.path=='/voice/pdf/split'
                        else 3200 if self.path in {'/voice/pdf/say','/voice/pdf/voices'}
                        else 64*1024 if self.path in ('/view/conversation/path','/view/conversation/path?click=1')
