@@ -1,4 +1,4 @@
-// Source: gyroid-eth/orrery bridge/conversation_markdown.js @ dccfd3ee (Apache License 2.0 with the Commons Clause License Condition v1.0).
+// Source: gyroid-eth/orrery bridge/conversation_markdown.js @ 5dd166ab (Apache License 2.0 with the Commons Clause License Condition v1.0).
 /* Small Markdown projection. HTML stays text. Document attachments go
    through the Reader's local preview service. */
 (function(root){
@@ -125,10 +125,10 @@
     let depth=0;
     for(let i=start;i<text.length&&i<limit;i++){
       const ch=text[i];
-      if(ch==='（')depth++;
-      else if(ch==='）'){if(!depth)break;depth--;}
+      if(ch==='\uff08')depth++;
+      else if(ch==='\uff09'){if(!depth)break;depth--;}
       else if(ch==='.'&&!depth&&/[a-z0-9]/i.test(text[i+1]||''))return i;
-      else if(ch!=='、'&&ch!==' '&&(URL_END.test(ch)||'/~:[]()'.includes(ch)))break;
+      else if(ch!=='\u3001'&&ch!==' '&&(URL_END.test(ch)||'/~:[]()'.includes(ch)))break;
     }
     return start;
   }
@@ -141,7 +141,7 @@
       const ch=text[end];
       // A version like v1.2 in prose can look like an extension.
       if(originalEnd!==null&&(ch==='/'||ch==='['||text.startsWith('~/',end))){end=originalEnd;break;}
-      if(ch==='（'||ch==='、'){
+      if(ch==='\uff08'||ch==='\u3001'){
         const tail=filenameTail(text,end,begin+SPAN-1);
         if(tail===end)break;
         originalEnd??=end;

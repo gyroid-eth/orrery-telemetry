@@ -1,7 +1,7 @@
 # Bundled Markdown renderer
 
 `conversation_markdown.js` is from `gyroid-eth/orrery`,
-`bridge/conversation_markdown.js` at commit `dccfd3ee`, under the
+`bridge/conversation_markdown.js` at commit `5dd166ab`, under the
 Apache License 2.0 with the "Commons Clause" License Condition v1.0 (Copyright © 2026 gyroid).
 The first line records provenance; every byte after that line is unchanged.
 Mobile styling and integration belong in `mobile.css` and `conversation.js`.
