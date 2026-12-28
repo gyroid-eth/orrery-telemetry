@@ -287,7 +287,6 @@ def test_browser_document(html_reader):
     document.get_by_text('Overview').wait_for()
     page.locator('.conversation-preview-close').click()
     page.locator('#terminal-review').click()
-    page.locator('.terminal-confirm').click()
     page.locator('.reader-receipt.accepted').wait_for()
     assert sum(op=='commit' for op,_ in state['calls'])==1
     for part in ('/papers/paper.html','Slide 2','Overview','Point ','Review this slide'):
@@ -468,6 +467,10 @@ def test_browser_document_box(html_reader):
 
     def area(target,comment):
         pencil.click()
+        # The fixture deliberately serves no optional pen script.
+        if target=='#delta':
+            page.locator('.conversation-preview .reader-toast').wait_for()
+            assert page.locator('.conversation-preview-status').inner_text()==''
         select_area(tool)
         r=doc.locator(target).bounding_box()
         for event,x,y in [('Start',3,3),('Move',120,60),('Move',240,100),('End',0,0)]:
@@ -495,7 +498,6 @@ def test_browser_document_box(html_reader):
     page.locator('.doc-comment-badge').click()
     page.get_by_role('button',name='Return to draft').click()
     page.locator('#terminal-review').click()
-    page.locator('.terminal-confirm').click()
     page.locator('.reader-receipt.accepted').wait_for()
     assert sum(op=='commit' for op,_ in state['calls'])==1
     for part in ['Slide 1','River flow','Spring','svg#delta','Slide 2','canvas#gust','Wind map','Point ',
@@ -568,7 +570,6 @@ def test_browser_document_box_target(html_reader,case):
     page.get_by_role('button',name='Add',exact=True).click()
     page.locator('.conversation-preview-close').click()
     page.locator('#terminal-review').click()
-    page.locator('.terminal-confirm').click()
     page.locator('.reader-receipt.accepted').wait_for()
     if case=='outside':
         assert 'svg#extra' in state['draft'] and 'Slide 1' not in state['draft'] and 'Orchid' not in state['draft']
@@ -608,7 +609,6 @@ def test_browser_document_demo_quote(html_reader,gesture):
     page.locator('.doc-comment-act.is-primary').tap()
     page.locator('.conversation-preview-close').tap()
     page.locator('#terminal-review').tap()
-    page.locator('.terminal-confirm').tap()
     page.locator('.reader-receipt.accepted').wait_for()
     quote='Orchid report and Orchid results' if gesture=='range' else 'Orchid report'
     assert quote in state['draft'] and 'results here' not in state['draft']

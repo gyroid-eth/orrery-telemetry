@@ -808,13 +808,23 @@ class HistoryClient:
             result.append({'shown': shown, 'path': path})
         return {'ok': True, 'paths': result}
 
-    def path(self, name, value, *, sticker_key=None):
+    def path(self, name, value, *, sticker_key=None, event=None):
         """Preview one literal local path through cockpit's clicked-path policy."""
         if (not isinstance(name, str) or not NAME.fullmatch(name)
                 or not isinstance(value, str) or not 0 < len(value) <= 2000
                 or not value.startswith(('/', '~/')) or re.search(r'[\x00-\x1f\x7f]', value)):
             raise HistoryUnavailable('preview_path_denied')
         route = '/telemetry/conversation/path-image'
+        if event is not None:
+            if not isinstance(event, str) or not 1 <= len(event) <= 160 or not event.isascii():
+                raise HistoryUnavailable('invalid_query')
+            status, raw = self._get(route + '?mobile=1', body={'name': name, 'path': value, 'event': event},
+                                    limit=4096, too_large='preview_too_large')
+            self._require_preview(status, raw)
+            token = raw.get('ref')
+            if not isinstance(token, str) or not COCKPIT_REF.fullmatch(token):
+                raise HistoryUnavailable('preview_type_denied')
+            return {'ok': True, 'ref': self._issue_ref(name, token)}
         limits = dict(limit=MAX_PREVIEW_UPSTREAM, too_large='preview_too_large')
         status, raw = self._get(route + '?mobile=1', body={'name': name, 'path': value}, **limits)
         # Only retry an unsupported query. Desktop grants cannot be used on mobile.

@@ -23,7 +23,7 @@ export function mount({view,head,close,state,edit,session,data,ref,target,scene,
    noting=!noting;
    edit.setAttribute('aria-pressed',String(noting));
    edit.classList.toggle('is-active',noting);
-   pencil.remove();notes();
+   pencil.remove();notes();session.then(s=>s?.showInk(noting));
   };
   head.insertBefore(edit,close);
  }
@@ -58,7 +58,11 @@ export function mount({view,head,close,state,edit,session,data,ref,target,scene,
     if(edit){
      const ready=await session;
      if(signal.aborted)return;
-     if(ready)edit.disabled=false;
+     if(ready){
+      edit.disabled=false;
+      ready.enablePaper(view,()=>window.OrreryHtml.capture(transport),t=>{state.textContent=t;},live,edit)
+       .catch(()=>ready.penUnavailable(edit));
+     }
      else state.textContent='Comments unavailable right now.';
     }
    }
@@ -93,9 +97,11 @@ export function mount({view,head,close,state,edit,session,data,ref,target,scene,
   },signal,edit,()=>view.parentElement?.querySelector('.doc-comment-popover:not([hidden]),.doc-comment-sheet'));
  }
  const demo=new MutationObserver(show);
- host.addEventListener('load',()=>{
+ host.addEventListener('load',async()=>{
   if(!live())return;
   if(host.contentDocument?.body?.id!=='html-host'){state.textContent='Could not load HTML preview.';return;}
+  if(edit)await import('/view/visual/conversation_ink.js').catch(()=>{});
+  if(!live())return;
   demo.observe(document.documentElement,{attributes:true,attributeFilter:['data-demo']});
   show();
  },{once:true});

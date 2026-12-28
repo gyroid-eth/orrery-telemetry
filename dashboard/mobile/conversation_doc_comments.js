@@ -113,6 +113,10 @@
       if(activeId!==null)try{layer.releasePointerCapture?.(activeId);}catch(_){}
       activeId=null;start=null;draftEl?.remove();draftEl=null;
     };
+    // Keep a fast box drag from consuming the next tap in Chrome.
+    layer.addEventListener('touchstart',ev=>{
+      if(ev.target===layer&&isActive()&&ev.cancelable)ev.preventDefault();
+    },{passive:false});
     layer.addEventListener('pointerdown',ev=>{
       if(!isActive()||ev.target!==layer||activeId!==null)return;
       if(ev.button!==undefined&&ev.button!==0&&ev.pointerType==='mouse')return;
@@ -335,8 +339,9 @@
     warningEl.setAttribute('role','alert');host.append(warningEl);
     let batch=readDraft(storageKey);
     let notes=durable(storageKey)?batch.notes.filter(n=>n.storagePath===storagePath):batch.notes;
-    let sheetEl=null;
+    let sheetEl=null,edits=0;
     const store=()=>{
+      edits++;
       if(durable(storageKey)&&terminal.pinKey()!==storageKey){warningEl.textContent='Recipient changed. Draft not saved.';return false;}
       if(batch.pending){warningEl.textContent="Check the previous send before editing.";return false;}
       if(durable(storageKey)){
@@ -378,24 +383,124 @@
       store();
       sheetEl?.querySelectorAll('.doc-comment-meta').forEach((el,i)=>{el.textContent=humanHeading(notes[i]);});
     }
-    const badge=btn('doc-comment-badge','');
+    const badge=head?.querySelector('.doc-comment-badge:disabled')||btn('doc-comment-badge','');
+    badge.disabled=false;
     const syncBadge=()=>{
       onChange?.(notes,durable(storageKey)?batch.notes:notes);
       decorate(badge,'comments',notes.length+' staged comments. Open list.');
       if(notes.length)badge.append(make('span','',String(notes.length)));
     };
     syncBadge();
-    // A late badge should shrink the flexible title, not move the buttons under a finger.
-    if(head)head.insertBefore(badge,head.querySelector('strong')?.nextSibling??null);
+    if(head&&!badge.parentNode)head.insertBefore(badge,head.querySelector('strong')?.nextSibling??null);
 
     const totalAttachments=draft=>{
-      const staged=(durable(storageKey)?batch.notes:notes).reduce((s,n)=>s+(n.attachments?.length||0)+((n.imageVersion||n.visual)&&n.kind==='area'?1:0),0);
+      const staged=(durable(storageKey)?batch.notes:notes).reduce((s,n)=>s+(n.attachments?.length||0)+(n.ink|| (n.imageVersion||n.visual)&&n.kind==='area'?1:0),0);
       const draftExtra=draft?draft.attachments.filter(a=>!(notes.find(n=>n.id===draft.editingId)?.attachments||[]).includes(a)).length+((!draft.editingId&&(draft.imageVersion||draft.visual)&&draft.kind==='area')?1:0):0;
       const extra=terminal?.composerAttachmentCount?.()||0;
       return extra+staged+draftExtra;
     };
     const persist=()=>{store();syncBadge();paintMarks();terminal?.invalidateDocNotes?.(storageKey);};
 
+    // One note per written page. The ordinary storage path and review queue own its lifetime.
+    const inkLife=new AbortController();
+    let ink,inkOptions,restoreShot,drawOnLoad=false;
+    // A status row changes the viewport and clears HTML area markers.
+    function penUnavailable(button=host.querySelector('.conversation-preview-add-video-note,.conversation-preview-add-mesh-note')){
+      if(!button||inkLife.signal.aborted)return;
+      const message='Pen unavailable.';
+      button.title=[button.title,message].filter(Boolean).join(' · ');
+      function explain(){
+        const toast=make('div','reader-toast on',message);
+        toast.setAttribute('role','status');
+        toast.style.pointerEvents='none';
+        host.append(toast);
+        setTimeout(()=>toast.remove(),2200);
+      }
+      if(button.getAttribute('aria-pressed')==='true')explain();
+      else button.addEventListener('click',explain,{once:true,signal:inkLife.signal});
+    }
+    async function enablePaper(view,grab,feedback,current,button){
+      await import('/view/visual/conversation_ink.js');
+      if(inkLife.signal.aborted||ink)return;
+      const paper=root.OrreryInk.paper(host,view,grab,feedback);
+      const surface=make('div','ink-still');
+      paper.image.replaceWith(surface);surface.append(paper.image);
+      inkLife.signal.addEventListener('abort',paper.dispose,{once:true});
+      await enableInk({paper,current,version:'still',zoom:paper.zoom,button});
+      button.disabled=false;
+      if(restoreShot)jump(restoreShot);
+    }
+    const pages=new Map();
+    async function enableInk(options){
+      inkOptions=options;
+      await import('/view/visual/conversation_ink.js');
+      if(inkLife.signal.aborted||ink)return;
+      // The grant expires independently of the file. Renew every matching page, even off screen.
+      if(options.media&&options.current()&&!batch.pending){
+        let renewed=false;
+        for(const n of notes){
+          if(n.agent!==agent||n.ink?.version!==options.version||!n.ink.media||n.ink.media===options.media)continue;
+          n.ink.media=options.media;renewed=true;
+        }
+        if(renewed){store();terminal?.invalidateDocNotes?.(storageKey);}
+      }
+      const version=()=>options.scene?options.scene():options.version;
+      const draft={
+        find:page=>notes.find(n=>n.ink?.page===page&&n.ink.version===version()),
+        write(page,items,files,restored){
+          let note=draft.find(page);
+          const changed=!note||!items.length;
+          if(!items.length){
+            if(!note)return true;
+            notes.splice(notes.indexOf(note),1);
+          }else{
+            if(!note){
+              note={id:'dn-'+crypto.randomUUID(),agent,path,storagePath,source,kind:'ink',page,
+                heading:'Ink · '+(options.paper?.shot.kind||page),text:options.paper?.shot.label||'Annotated page '+page,comment:restored||'',attachments:[],
+                ...(options.capture?options.capture():!options.media&&!options.paper?{imageVersion:options.version,box:[0,0,10000,10000]}:{})};
+              if(options.scene)delete note.page;
+              notes.push(note);
+            }
+            const shot=note.ink?.shot||options.paper?.shot;
+            note.ink={version:version(),media:options.media,page,items,...(shot?{shot}:{})};
+            if(files)note.attachments=files;
+          }
+          store();
+          if(changed)syncBadge();
+          terminal?.invalidateDocNotes?.(storageKey);
+          ink.sync();
+          return true;
+        },
+      };
+      ink=root.OrreryInk.mount({host,paper:options.paper,scroller:options.paper?.body||getScrollHost(),signal:inkLife.signal,draft,zoom:options.zoom,
+        onMode:options.onMode?enabled=>{
+          ink.clear();pages.clear();
+          options.onMode(enabled,(node,height)=>inkPage(node,1,height));
+        }:undefined,
+        ready:()=>!batch.pending&&options.current()&&popover.canResume(),
+        edit(page,box,comment,attachments,inkEdit){
+          const note=draft.find(page);
+          const getRect=()=>{
+            const r=(options.paper?.image||pages.get(page).node).getBoundingClientRect();
+            return new DOMRect(r.left+box[0]*r.width/10000,r.top+box[1]*r.height/10000,1,1);
+          };
+          popover.open({editingId:note.id,selectionTitle:note.heading,comment,attachments,inkEdit,getRect});
+        },
+      });
+      for(const [page,p] of pages)ink.bind(p.node,page,p.height);
+      ink.show(!!options.active);
+      if(drawOnLoad&&options.active)ink.mode(true);
+    }
+    function drawInk(){if(ink)ink.mode(true);else drawOnLoad=true;}
+    function inkPage(node,page,height){
+      if(!node||pages.get(page)?.node===node)return;
+      pages.set(page,{node,height});ink?.bind(node,page,height);
+    }
+    function showInk(active){
+      if(!active)drawOnLoad=false;
+      if(inkOptions)inkOptions.active=active;
+      ink?.show(active);
+    }
     const popover=mountPopover(host,{
       getScrollHost,
       isInCall:()=>terminal?.isInCall?.()===true,
@@ -407,6 +512,7 @@
       canQuickQuote:next=>!next.editingId&&typeof onQuote==='function',
       onQuote:chosen=>onQuote?.(chosen),
       onSave(saved){
+        if(saved.inkEdit){saved.inkEdit(saved.comment,saved.attachments);return saved.editingId;}
         if(saved.editingId){
           const t=notes.find(n=>n.id===saved.editingId);
           if(t){t.comment=saved.comment;t.attachments=saved.attachments;store();terminal?.invalidateDocNotes?.(storageKey);return t.id;}
@@ -415,7 +521,7 @@
             id:'dn-'+Date.now()+'-'+Math.random().toString(36).slice(2,7),
             agent,path,storagePath,source,kind:saved.kind||'text',heading:saved.heading||'',text:saved.text,
             comment:saved.comment,page:saved.page,box:saved.box,offsets:saved.offsets||null,cellVersion:saved.cellVersion,around:cellContext(saved.cellVersion),
-            visual:saved.visual,imageVersion:saved.imageVersion||undefined,htmlScene:saved.htmlScene,attachments:saved.attachments,
+            visual:saved.visual,videoRange:saved.videoRange,imageVersion:saved.imageVersion||undefined,htmlScene:saved.htmlScene,attachments:saved.attachments,
           });
         }
         persist();return notes.at(-1)?.id;
@@ -457,6 +563,7 @@
       const usedPinY=new Map();
       notes.forEach((n,idx)=>{
         if(durable(storageKey))idx=batch.notes.indexOf(n);
+        if(n.ink)return;
         if(visible&&!visible(n))return;
         const layer=getPageMarksHost&&n.page?getPageMarksHost(n.page):getMarksHost?.();
         if(!layer)return;
@@ -504,7 +611,7 @@
         top.append(make('span','doc-comment-num',String(idx+1)),make('span','doc-comment-meta',humanHeading(n)));
         if(onJump)top.append(btn('doc-comment-mini','forward','Jump to comment',()=>{closeSheet();onJump(n);}));
         top.append(btn('doc-comment-mini','trash','Remove note '+(idx+1),()=>{
-          const [gone]=notes.splice(notes.indexOf(n),1);for(const att of gone?.attachments||[])revokeUrl(att);persist();openSheet();
+          const [gone]=notes.splice(notes.indexOf(n),1);for(const att of gone?.attachments||[])revokeUrl(att);persist();ink?.sync();openSheet();
         }));
         card.append(top,make('blockquote','doc-comment-quote',humanQuote(n)));
         if(n.attachments?.length){
@@ -518,11 +625,12 @@
         card.append(ed);list.append(card);
       });
       const actions=make('div','doc-comment-sheet-actions');
-      const rev=btn('doc-comment-act is-primary',notes.length?'forward':'check',durable(storageKey)?'Return to draft':notes.length?'Move to composer for review ('+notes.length+')':'Done',async()=>{
+      const rev=btn('doc-comment-act is-primary',notes.length?'forward':'check',durable(storageKey)||notes.length?'Return to draft':'Done',async()=>{
         if(durable(storageKey)){closeSheet();root.OrreryMobileConversation.closePreview();return;}
         if(!notes.length){closeSheet();return;}
         rev.disabled=true;sheetStatus.textContent='';
-        const ok=await onSend?.([...notes],{agent,path,storageKey,onError:reason=>{sheetStatus.textContent=reason||'Could not prepare notes.';}});
+        const version=edits;
+        const ok=await onSend?.([...notes],{agent,path,storageKey,unchanged:()=>rev.isConnected&&edits===version,onError:reason=>{sheetStatus.textContent=reason||'Could not prepare notes.';}});
         if(ok)closeSheet();else rev.disabled=false;
       });
       actions.append(rev);sh.append(headRow,list,sheetStatus,actions);bd.append(sh);
@@ -541,12 +649,18 @@
       popover.open({kind:'area',box,heading,text,page,rect,imageVersion,visual,getRect:()=>rect});
     }
     function dismissLayer(){if(sheetEl){closeSheet();return true;}if(popover.isOpen()){popover.close();return true;}return false;}
-    function destroy(){popover.destroy();closeSheet();badge.remove();warningEl.remove();for(const n of notes)for(const att of n.attachments||[])revokeUrl(att);syncBack();}
+    function destroy(){inkLife.abort();popover.destroy();closeSheet();badge.remove();warningEl.remove();for(const n of notes)for(const att of n.attachments||[])revokeUrl(att);syncBack();}
     paintMarks();
     function jump(id){
       const note=notes.find(n=>n.id===id);
       if(!note)return;
       onJump?.(note);
+      if(note.ink?.shot){
+        if(!ink){restoreShot=id;return;}
+        if(inkOptions.button.getAttribute('aria-pressed')!=='true')inkOptions.button.click();
+        ink.openShot(note.ink.shot);return;
+      }
+      if(note.ink)return;
       const tag=Array.from(host.querySelectorAll('[data-pin]')).find(el=>el.dataset.pin===id);
       tag?.scrollIntoView({block:'center'});
       popover.open({...note,editingId:id,rect:tag?.getBoundingClientRect()});
@@ -560,10 +674,10 @@
       if(local.length&&store())writeDraft(legacy,{notes:[]});
       syncBadge();paintMarks();
     }
-    const openForSelection=({heading,text,rect,htmlScene,cellVersion})=>{
-      if(!popover.isOpen()&&!sheetEl)popover.open({kind:'text',heading,text,htmlScene,cellVersion,selectionTitle:text,rect,getRect:()=>rect});
+    const openForSelection=({heading,text,rect,htmlScene,cellVersion,videoRange})=>{
+      if(!popover.isOpen()&&!sheetEl)popover.open({kind:'text',heading,text,htmlScene,cellVersion,videoRange,selectionTitle:videoRange?heading:text,rect,getRect:()=>rect});
     };
-    return {identify,canResume:popover.canResume,openForRange,openForArea,openForHtml:openForSelection,openForSelection,checkCells,paintMarks,relocate,dismissLayer,destroy,jump,
+    return {penUnavailable,enablePaper,enableInk,inkPage,showInk,drawInk,identify,canResume:popover.canResume,openForRange,openForArea,openForHtml:openForSelection,openForSelection,checkCells,paintMarks,relocate,dismissLayer,destroy,jump,
       hasDraft:()=>popover.isOpen()||!!sheetEl||notes.length>0};
   }
 
@@ -634,28 +748,32 @@
       const number=index+1;
       let group=groups.get(note.storagePath);
       const jump=()=>{if(current())open(note);};
-      if(!group){
+      const t=note.visual?.seconds;
+      const hint=Number.isFinite(t)?Math.floor(t/60)+':'+String(Math.floor(t%60)).padStart(2,'0'):note.ink?.media?'Page '+note.page:'';
+      if(!group||note.visual||note.videoRange||note.ink||group.ink){
         const row=make('div','pin-group'),items=make('div','pin-items');
-        const preview=btn('pin-preview',null,'Open '+note.path,jump);
+        const preview=btn('pin-preview',null,note.ink?hint||'Open '+note.path:note.visual?note.heading:'Open '+note.path,jump);
         const label=btn('pin-file',null,'Open '+note.path,jump);
         label.textContent=note.path.split('/').pop();
-        body.append(label);
+        if(!group)body.append(label);
         if(note.visual){
+          if(note.ink&&note.visual.mesh)preview.classList.add('mesh-mini');
           row.append(preview);root.OrreryMobileVisual.thumbnail(preview,note);
-        }else if(note.imageVersion){
+        }else if(note.imageVersion||note.ink?.shot){
           row.append(preview);thumbnail(preview,note);
         }else row.classList.add('text-only');
         row.append(items);body.append(row);
-        group={items,preview};groups.set(note.storagePath,group);
+        group={items,preview,ink:!!note.ink};groups.set(note.storagePath,group);
       }
-      if(note.imageVersion&&note.box){
+      if(!note.ink&&note.imageVersion&&note.box){
         const [x,y,x1,y1]=note.box,box=make('span','pin-box');
         Object.assign(box.style,{left:x/100+'%',top:y/100+'%',width:(x1-x)/100+'%',height:(y1-y)/100+'%'});
         box.append(make('span','',number));group.preview.append(box);
       }
       const row=make('div','pin-line'),badge=btn('pin-number',null,'Open note '+number,jump);
       badge.append(make('span','doc-comment-num',number));
-      const field=make('textarea','pin-text');field.rows=1;field.placeholder=humanHeading(note);
+      const field=make('textarea','pin-text');field.rows=1;
+      field.placeholder=note.ink?[hint,...note.ink.items.filter(a=>a.point&&a.note.trim()).map((a,i)=>'#'+(i+1)+' '+a.note)].filter(Boolean).join(' · '):humanHeading(note);
       field.setAttribute('aria-label','Note '+number);field.value=note.comment||'';
       field.oninput=()=>{note.comment=field.value;grow(field);save();};
       const remove=btn('pin-remove','trash','Remove note '+number,()=>{
@@ -678,7 +796,7 @@
       if(!notes.length)card.remove();
       return {summary,attachments};
     };
-    card.reviewPins=async()=>{
+    card.sendPins=async()=>{
       if(!current())return report('Draft changed. Reopen the conversation.');
       report('Preparing…');
       try{await send(batch,report);}finally{if(error.textContent==='Preparing…')report('');}

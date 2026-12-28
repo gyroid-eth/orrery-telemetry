@@ -173,6 +173,41 @@ export async function fetchPdfBytes(url, signal, onProgress, fetch) {
   return combined;
 }
 
+// Drafts keep vectors only. Verify the granted bytes before rasterizing the annotated page.
+export async function inkPage(url, ink, signal, cache) {
+  if (cache.url !== url || cache.version !== ink.version) {
+    await cache.task?.destroy();
+    cache.task = null;
+    const bytes = await fetchPdfBytes(url, signal, null, window.fetch.bind(window));
+    const digest = await crypto.subtle.digest('SHA-256', bytes);
+    if ([...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, '0')).join('') !== ink.version)
+      return null;
+    const lib = await loadPdfJs();
+    cache.task = lib.getDocument(pdfOptions(bytes));
+    cache.url = url;
+    cache.version = ink.version;
+  }
+  const doc = await cache.task.promise;
+  const page = await doc.getPage(ink.page);
+  const base = page.getViewport({ scale: 1 });
+  const viewport = page.getViewport({ scale: 1600 / Math.max(base.width, base.height) });
+  const canvas = make('canvas');
+  canvas.width = Math.round(viewport.width);
+  canvas.height = Math.round(viewport.height);
+  signal.throwIfAborted();
+  await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
+  return canvas;
+}
+
+function pdfOptions(data) {
+  return {
+    data, cMapUrl: '/vendor/pdfjs/cmaps/', cMapPacked: true,
+    standardFontDataUrl: '/vendor/pdfjs/standard_fonts/', wasmUrl: '/vendor/pdfjs/wasm/',
+    useWasm: false, useSystemFonts: true, enableXfa: false,
+    disableWorkerRendering: true, stopAtErrors: false,
+  };
+}
+
 export function mountPdfViewer(container, options = {}) {
   const fetch = options.fetch || window.fetch.bind(window);
   const { url, page: initialPageRaw, signal: externalSignal, onRegion, onTextSelect, onQuote, bindRegionDraw, onPageRendered } = options;
@@ -781,6 +816,7 @@ export function mountPdfViewer(container, options = {}) {
 
   const setFraming = next => {
     framing = Boolean(next);
+    options.onFrame?.(framing);
     root.classList.toggle('is-framing', framing);
     scroller.classList.toggle('is-framing', framing);
     for (const entry of entries) entry.regionLayer?.classList.toggle('is-active', framing);
@@ -913,16 +949,7 @@ export function mountPdfViewer(container, options = {}) {
       if (options.cache) options.cache.worker ??= new pdfjsLib.PDFWorker();
       loadingTask = pdfjsLib.getDocument({
         worker: options.cache?.worker,
-        data: bytes,
-        cMapUrl: '/vendor/pdfjs/cmaps/',
-        cMapPacked: true,
-        standardFontDataUrl: '/vendor/pdfjs/standard_fonts/',
-        wasmUrl: '/vendor/pdfjs/wasm/',
-        useWasm: false,
-        useSystemFonts: true,
-        enableXfa: false,
-        disableWorkerRendering: true,
-        stopAtErrors: false,
+        ...pdfOptions(bytes),
       });
 
       loadingTask.onPassword = () => {
@@ -1145,5 +1172,6 @@ export function mountPdfViewer(container, options = {}) {
       },
     };
   }
-  return { destroy, jumpToPage, speechViewer, snapshot };
+  return { destroy, jumpToPage, speechViewer, snapshot, version: () => pdfSha256,
+    zoomBy: ratio => setZoom(zoom * ratio) };
 }

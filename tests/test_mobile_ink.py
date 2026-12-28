@@ -1,0 +1,228 @@
+"""Freehand and loop annotations use the normal phone pin review and delivery."""
+import base64
+import io
+import json
+import math
+import os
+import time
+from pathlib import Path
+
+from PIL import Image
+import pytest
+
+from mobile_reader_browser import cdp_reader, serve_reader
+from test_mobile_pdf_viewer_browser import make_text_pdf
+from test_mobile_show_files_browser import shown
+
+
+def settled(wait):
+    wait("""(()=>{const w=document.querySelector('.conversation-ink:not([hidden]) .ink-wheel');
+        return !!w && w.closest('.conversation-ink').clientWidth>200
+            && !w.classList.contains('pw-glide') && !w.getAnimations({subtree:true}).length})()""")
+
+
+def take(js, wait, tap, tool=None):
+    """Open the pen wheel, pick a tool and fold the wheel out of the way."""
+    settled(wait)
+    if js("document.querySelector('.ink-wheel').classList.contains('pw-shut')"):
+        tap('[data-ink=bead]')
+        settled(wait)
+    held = "document.querySelector('.ink-wheel .pw-tool[aria-pressed=true]').dataset.ink"
+    if tool and js(held) != tool:
+        tap(f'[data-ink={tool}]')
+        settled(wait)
+    tap(f'[data-ink={js(held)}]')
+    settled(wait)
+
+
+def dials_take_a_finger(client, js, wait, tap):
+    """The arc and the bead of width and opacity sit next to the tools of the wheel."""
+    settled(wait)
+    tap('[data-ink=bead]')
+    settled(wait)
+    middle = "(()=>{const r=document.querySelector('.ink-wheel').getBoundingClientRect();return [r.x,r.y]})()"
+    held = "document.querySelector('.pw-tool[aria-pressed=true]').dataset.ink"
+    home, tool = js(middle), js(held)
+    for dial, side in (('width', -1), ('opacity', 1)):
+        def touch(*angles):
+            for i, a in enumerate(angles):  # as wide as a finger, so Chrome looks for a button around it
+                client.call('Input.dispatchTouchEvent', type='touchMove' if i else 'touchStart', touchPoints=[dict(
+                    x=home[0]+57*math.sin(math.radians(side*a)), y=home[1]-57*math.cos(math.radians(side*a)), radiusX=14, radiusY=14)])
+            client.call('Input.dispatchTouchEvent', type='touchEnd', touchPoints=[])
+            settled(wait)
+            return js(f"+document.querySelector('[data-ink={dial}]').getAttribute('aria-valuenow')")
+        few, some, many = touch(120), touch(90), touch(60)
+        assert few < some < many
+        assert abs(touch(*range(60, 121, 5)) - few) <= (1 if dial == 'width' else 5)
+        assert js(held) == tool and js(middle) == home
+    assert touch(38) == 100
+
+
+@pytest.mark.parametrize('kind,width', [('image',374), ('pdf',820), ('refresh',820), ('slides',390), ('legacy',820), ('html',390), ('md',390)])
+def test_annotated_page(kind, width):
+    cdp = os.getenv('ORRERY_CDP_URL')
+    if not cdp or not os.getenv('VISUAL_BRIDGE'):
+        pytest.skip('ORRERY_CDP_URL and VISUAL_BRIDGE required')
+    with serve_reader() as (origin, state):
+        shown(state)
+        state['visual_assets']={'/view/visual/conversation_ink.js':(Path(os.environ['VISUAL_BRIDGE'])/'conversation_ink.js').read_bytes()}
+        state['events'][-1]['id'] = 'question'
+        identity = dict(mail_instance_id='12345678-1234-1234-1234-123456789abc', mail_agent_id=42)
+        state.update(block_quota=True, images=True, files=True, live_identity=identity,
+                     crop=dict(ok=True, kind='image-crop', data=state['file_preview']['data']))
+        state['file_preview'].update(image_version='a'*64, document_path='/work/chart.png')
+        document = kind in ('html','md')
+        if document:
+            label = 'sample.' + kind
+            state['visual_assets']['/view/conversation/html.js'] = (Path(os.environ['VISUAL_BRIDGE'])/'conversation_html.js').read_bytes()
+            state['events'][1]['files'] = [dict(label=label,kind='file',ref='b'*32,format=kind)]
+            state['file_preview'] = dict(ok=True,kind='html' if kind=='html' else 'text',label=label,
+                document_path='/work/'+label,text='<section><h1>Map</h1><p>Scale</p></section>' if kind=='html' else '# Map\n\nScale')
+        elif kind != 'image':
+            label='slides.pptx' if kind=='slides' else 'paper.pdf'
+            state['pdf_bytes']=make_text_pdf(2)
+            state['events'][1]['files']=[dict(label=label,kind='file',ref='b'*32)]
+            state['file_preview']=dict(ok=True,kind='pdf',mime='application/pdf',media_ref='a'*32,
+                                       label=label,document_path='/work/'+label)
+        for client, js, wait, _ in cdp_reader(cdp, origin, (width, 844), state):
+            client.call('Emulation.setTouchEmulationEnabled', enabled=True)
+            client.call('Emulation.setUserAgentOverride',userAgent='Mozilla/5.0 (iPad) AppleWebKit/605.1.15')
+            js("OrreryMobileTerminal.close();OrreryMobileTerminal.open('SampleAgent',"+json.dumps(identity)+")")
+            wait("document.querySelector('#terminal-image-add')?.disabled===false")
+
+            def rect(selector):
+                q='document.querySelector('+json.dumps(selector)+')'
+                wait("!!"+q+"?.offsetWidth",12)
+                js("new Promise(r=>setTimeout(r,120))")
+                return js(q+".getBoundingClientRect().toJSON()")
+
+            def gesture(points, interval=0):
+                end=time.time()
+                for i,(x,y) in enumerate(points):
+                    client.call('Input.dispatchTouchEvent',type='touchStart' if i==0 else 'touchMove',
+                                touchPoints=[dict(x=x,y=y)],
+                                timestamp=end-(len(points)-i)*interval if interval else time.time())
+                client.call('Input.dispatchTouchEvent',type='touchEnd',touchPoints=[],
+                            timestamp=end if interval else time.time())
+
+            def tap(selector):
+                r=rect(selector)
+                x,y=r['x']+r['width']/2,r['y']+r['height']/2
+                assert js(f"!!document.elementFromPoint({x},{y})?.closest({json.dumps(selector)})"),selector
+                gesture([(x,y)])
+
+            if kind == 'legacy':
+                js("OrreryMobileTerminal.pinKey=()=>''")
+                js("const f=document.querySelector('#terminal-text');f.value='Keep this';f.dispatchEvent(new Event('input'))")
+            tap('.conversation-thumbnail' if kind=='image' else '.conversation-chip')
+            tap('.conversation-preview-frame:not(:disabled)' if kind=='image' or document else '.pdf-viewer-frame:not(:disabled)')
+            if kind == 'image':
+                dials_take_a_finger(client, js, wait, tap)
+            take(js, wait, tap)
+            r=rect('.conversation-ink-layer.drawing')
+            x,y,w,h=r['x'],r['y'],r['width'],min(440,r['height'])
+            # A 60 ms flick must not swallow the next tap, even on a slow renderer.
+            gesture([(x+(.2+i*.072)*w,y+.38*h) for i in range(6)],interval=.010)
+            if document:
+                assert js("document.querySelector('.ink-still img').naturalWidth") > 0
+            if kind != 'legacy':
+                take(js, wait, tap, 'Loop')
+                gesture([(x+w*(.5+.13*math.cos(t/5)),y+h*(.65+.14*math.sin(t/5))) for t in range(33)])
+                wait("document.activeElement?.classList.contains('doc-comment-input')")
+                client.call('Input.insertText', text='Check dimensions')
+                wait("!!document.querySelector('.conversation-ink-layer button')")
+                if kind == 'pdf':
+                    js("document.querySelector('.doc-comment-close-x').click()")
+                    take(js, wait, tap, 'Loop')
+                    gesture([(x+.2*w,y+.2*h),(x+.6*w,y+.2*h)])
+                    js("document.querySelector('.conversation-ink-layer button').click()")
+                    wait("document.activeElement?.classList.contains('doc-comment-input')")
+                    js("document.activeElement.select()")
+                    client.call('Input.insertText', text='Check dimensions!')
+                    js("document.querySelector('.doc-comment-close-x').click()")
+                    settled(wait)
+                    tap('[data-ink=bead]')
+                    settled(wait)
+                    tap('[data-ink=Undo]')
+                    assert js("""JSON.parse(localStorage.getItem(OrreryMobileTerminal.pinKey()))
+                        .notes[0].ink.items.map(a=>a.note)""") == ['', 'Check dimensions!']
+                # Let the mobile tap suppression interval after the drag expire.
+                js("new Promise(resolve=>setTimeout(resolve,350))")
+            if kind == 'legacy':
+                js("new Promise(resolve=>setTimeout(resolve,350))")
+                js("document.querySelector('.doc-comment-badge').click()")
+                js("""const back=document.querySelector('.doc-comment-sheet .doc-comment-act.is-primary');
+                    back.click();
+                    const note=document.querySelector('.doc-comment-edit');
+                    note.value='Latest change';note.dispatchEvent(new Event('input'))""")
+                wait("!back.disabled && !!document.querySelector('.doc-comment-sheet .doc-comment-status')?.textContent")
+                assert not js("!!document.querySelector('.reader-reference-card')")
+                assert not any(op in ('prepare','commit') for op,_ in state['calls'])
+                js("document.querySelector('.doc-comment-sheet .doc-comment-act.is-primary').click()")
+                wait("!!document.querySelector('.reader-reference-card') && !document.querySelector('#terminal-review').disabled")
+                assert js("document.querySelector('#terminal-text').value") == 'Keep this'
+                assert not any(op in ('prepare','commit') for op,_ in state['calls'])
+                tap('#terminal-review')
+                wait("!!document.querySelector('.reader-receipt.accepted')")
+                assert sum(op=='commit' for op,_ in state['calls'])==1
+                assert 'Keep this' in state['draft'] and 'Latest change' in state['draft']
+                assert not js("document.body.innerText.includes('Reopen the annotated file.')")
+            else:
+                tap('.conversation-preview-close')
+            if kind in ('refresh', 'slides'):
+                # Another written page hasn't been touched since the media grant expired.
+                js("""(()=>{const key=OrreryMobileTerminal.pinKey(),batch=JSON.parse(localStorage.getItem(key))
+                    const second=structuredClone(batch.notes[0])
+                    second.id+='-2';second.page=second.ink.page=2;second.heading='Ink · 2'
+                    second.text='Annotated page 2';batch.notes.push(second)
+                    localStorage.setItem(key,JSON.stringify(batch))})()""")
+                state['file_preview']['media_ref']='c'*32
+                tap('.conversation-chip')
+                wait("!!document.querySelector('.conversation-ink-layer canvas')")
+                tap('.conversation-preview-close')
+                assert js("JSON.parse(localStorage.getItem(OrreryMobileTerminal.pinKey())).notes.map(n=>n.ink.media)") == ['c'*32]*2
+                js("""(()=>{const orig=window.fetch;window.pdfRequests=[]
+                    window.fetch=(input,...args)=>{
+                      if(String(input).includes('document-media'))pdfRequests.push(String(input))
+                      return orig(input,...args)}})()""")
+            if kind == 'legacy':
+                assert '.orrery-input-images/' in state['draft']
+                assert any(op=='commit' for op,_ in state['calls'])
+                return
+            expected = 2 if kind in ('refresh', 'slides') else 1
+            wait(f"document.querySelectorAll('.pin-line').length==={expected}")
+            if document:
+                saved="JSON.parse(localStorage.getItem(OrreryMobileTerminal.pinKey())).notes[0].ink.shot.png"
+                wait("document.querySelector('.pin-preview img')?.naturalWidth>0")
+                assert js("document.querySelector('.pin-text').placeholder")=='#1 Check dimensions'
+                original=js(saved)
+                js("document.querySelector('.pin-number').click()")
+                wait("!!document.querySelector('.ink-still .conversation-ink-layer button')")
+                js("""window.OrreryDemo={...window.OrreryDemo,on:true,project:text=>({text,ranges:[]})};
+                    document.documentElement.dataset.demo='on'""")
+                wait("document.querySelector('.ink-paper').hidden && !document.querySelector('.ink-still img').hasAttribute('src')")
+                tap('.conversation-preview-close')
+                js("document.querySelector('.pin-number').click()")
+                wait("!!document.querySelector('.conversation-ink:not([hidden])')")
+                assert js("document.querySelector('.ink-paper').hidden && !document.querySelector('.ink-still img').hasAttribute('src')")
+                assert js(saved)==original
+                tap('.conversation-preview-close')
+            if kind == 'pdf':
+                original = state['pdf_bytes']
+                state['pdf_bytes'] = make_text_pdf(1)
+                tap('#terminal-review')
+                wait("document.body.innerText.includes('PDF changed.')", 12)
+                assert not any(op == 'image' and p.get('image') for op,p in state['calls'])
+                state['pdf_bytes'] = original
+            tap('#terminal-review')
+            wait("!!document.querySelector('.reader-receipt.accepted')",12)
+            assert '#1 Check dimensions' in state['draft']
+            assert '.orrery-input-images/' in state['draft']
+            uploads=[p['image'] for op,p in state['calls'] if op=='image' and p.get('image')]
+            assert len(uploads)==expected
+            if expected==2:
+                assert js("pdfRequests.length===1 && pdfRequests[0].includes('ref='+'c'.repeat(32))")
+            img=Image.open(io.BytesIO(base64.b64decode(uploads[0]))).convert('RGB')
+            assert (212,45,67) in (img.get_flattened_data() if hasattr(img,"get_flattened_data") else img.getdata())
+            wait("!document.querySelector('.pin-card')")
+            assert len([op for op,_ in state['calls'] if op=='commit'])==1

@@ -421,6 +421,7 @@ def test_sticker_clears_comment_dictation_and_returns(size, moved):
             wait(f"{pill}.left < {start['left'] - 100}")
         saved = js("localStorage.getItem('orrery.mobile.sticker-spot')")
         assert bool(saved) == moved
+        before = js(f"[{pill}.left,{pill}.top]")
         touch('.conversation-chip')
         wait("!!document.querySelector('.conversation-preview-frame')")
         initial = js(f"{pill}.bottom")
@@ -447,7 +448,8 @@ def test_sticker_clears_comment_dictation_and_returns(size, moved):
                     b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
                 })""")
             js("keyboard(0)")
-            assert js(f"{pill}.left >= pop.getBoundingClientRect().right")
+            assert js(f"""(()=>{{const s={pill},p=pop.getBoundingClientRect();
+                return s.right<=p.left||p.right<=s.left||s.bottom<=p.top||p.bottom<=s.top}})()""")
             assert js(f"Math.abs({pill}.bottom-{initial}) < 1")
         else:
             wait(f"{pill}.width>0 && {pill}.bottom <= document.querySelector('.doc-comment-popover').getBoundingClientRect().top")
@@ -455,6 +457,9 @@ def test_sticker_clears_comment_dictation_and_returns(size, moved):
         wait("document.querySelector('.doc-comment-popover').hidden")
         wait(f"Math.abs({pill}.bottom-{initial}) < 1")
         assert js("localStorage.getItem('orrery.mobile.sticker-spot')") == saved
+        touch('.conversation-preview-close')
+        wait("!document.querySelector('.conversation-preview')&&!document.querySelector('.sticker-pill').getAnimations().length")
+        assert js(f"[{pill}.left,{pill}.top]")==pytest.approx(before,abs=1)
 
 
 def test_document_control_geometry():

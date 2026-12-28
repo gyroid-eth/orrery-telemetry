@@ -10,6 +10,25 @@ from test_mobile_preview import image, png
 from test_phone_read_aloud import silent_webm, tap
 
 
+@pytest.mark.parametrize('phone', [dict(block_quota=True)], indirect=True)
+def test_fullwidth_filename_in_reader(phone):
+    import base64
+    client, js, wait, state = phone
+    path = '/fixture/会の案内（12月）、最終版.md'
+    state.update(path_files=[path, '/new.md'], events=[dict(id='body', kind='text', role='assistant', ts='',
+                 text=f'資料は{path}、次に\n\n`{path}`。\n\n/旧.md、v1.2は/new.md\n\n/旧.md、v1.2は[新版](https://example.org/x)')],
+                 path_previews={path:dict(ok=True, kind='text', text='# December', label='案内.md',
+                                         document='d'*32, document_path=path)})
+    js("OrreryMobileTerminal.open('SampleAgent')")
+    wait("document.querySelector('.conversation-text') && !document.querySelector('[data-path-candidate]')")
+    if output:=os.getenv('LINK_SHOT'):
+        Path(output).write_bytes(base64.b64decode(client.call('Page.captureScreenshot',format='png')['data']))
+    assert js("Array.from(document.querySelectorAll('.conversation-text a'),a=>a.textContent)") == [path]*2+['/new.md','新版']
+    assert js("document.querySelector('.conversation-text a[href^=https]').href") == 'https://example.org/x'
+    tap(client, js, 'a[data-local-path]')
+    wait("document.querySelector('.conversation-preview h1')?.textContent==='December'")
+
+
 def test_body_media_requires_recorded_card():
     from test_mobile_history import run
     run(r"""
@@ -57,6 +76,7 @@ def test_preview_routes_allowed():
         for validate in (mobile_relay._validate_peer_relay_target, server._validate_peer_relay_target,
                          validate_relay_target):
             assert validate(method, path)
+            assert not validate('POST', '/view/conversation/path?click=1')
 
 
 @pytest.mark.parametrize('phone', [dict(block_quota=True)], indirect=True)
@@ -121,3 +141,29 @@ def test_body_path(phone, remote, ext):
         tap(client, js, 'a[data-local-path]')
         wait("document.querySelector('.conversation-preview-status')?.textContent.includes('file card')")
         assert not js("document.querySelector('.conversation-preview video, .conversation-preview .pdf-viewer-pages')")
+        if remote:
+            assert not any('?click=1' in p for p in state['post_paths'])
+            return
+        tap(client, js, '.conversation-preview-close')
+        state['clicked_ref'] = 'd'*32
+        state['previews']['d'*32] = preview
+        tap(client, js, 'a[data-local-path]')
+        wait(f"!!document.querySelector('.conversation-preview {selector}')")
+        assert state['clicks'] == [dict(name='SampleAgent', event='body', path=path)]
+
+
+@pytest.mark.parametrize('phone', [dict(block_quota=True)], indirect=True)
+def test_pdf_path_without_any_card(phone):
+    client, js, wait, state = phone
+    client.call('Network.setUserAgentOverride', userAgent=ANDROID_UA)
+    path = '/fixture/only.pdf'
+    state.update(path_files=[path], clicked_ref='d'*32, pdf_bytes=make_text_pdf(1),
+                 events=[dict(id='42', kind='text', role='assistant', ts='', text=path)],
+                 previews={'d'*32: dict(ok=True, label='only.pdf', document_path=path,
+                                        media_ref='e'*32, kind='pdf', mime='application/pdf')})
+    js("OrreryMobileTerminal.open('SampleAgent')")
+    wait("!!document.querySelector('a[data-local-path]')")
+    assert 'clicks' not in state
+    tap(client, js, 'a[data-local-path]')
+    wait("!!document.querySelector('.conversation-preview .pdf-text-span')")
+    assert state['clicks'] == [dict(name='SampleAgent', event='42', path=path)]

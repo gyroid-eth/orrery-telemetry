@@ -7,7 +7,6 @@
 .doc-region-layer{position:absolute;inset:0;pointer-events:none;z-index:4}
 .doc-region-layer.is-active{pointer-events:auto;touch-action:none;cursor:crosshair}
 .doc-comment-marks{position:absolute;inset:0;pointer-events:none;z-index:6}
-.conversation-preview-markdown:has(> .doc-comment-marks){padding-right:48px}
 .doc-comment-hl{position:absolute;background:color-mix(in srgb,var(--amber) 28%,transparent);border-radius:2px;pointer-events:none}
 .mobile .doc-comment-num{
   background:var(--amber);color:var(--bg);font:600 11px/22px var(--mono);text-align:center;min-width:22px;height:22px;padding:0 6px;
@@ -86,6 +85,7 @@ html[data-color-theme=light] .mobile .doc-comment-popover,html[data-color-theme=
 .pin-group{display:grid;grid-template-columns:minmax(0,36%) minmax(0,1fr);align-items:start;gap:10px;margin:6px 0 12px}
 .mobile .pin-card .pin-preview{width:100%;height:auto;position:relative;display:grid;place-items:center;overflow:hidden;min-height:44px;border:1px solid var(--hair);border-radius:9px;overflow-wrap:anywhere;font:12px/1.4 var(--mono)}
 .mobile .pin-preview img{width:100%;height:auto;display:block}
+.mobile .pin-preview.mesh-mini img{max-height:112px;object-fit:contain}
 .pin-box{position:absolute;border:1.5px solid #e69828;background:#f5ae4220}
 .pin-box span{position:absolute;top:-4px;left:50%;transform:translateX(-50%);color:white;text-shadow:0 1px 3px #000,0 0 3px #000;font:bold 11px/1.2 var(--mono)}
 .pin-line{align-items:flex-start}
@@ -115,3 +115,20 @@ html[data-color-theme=light] .mobile .doc-comment-popover,html[data-color-theme=
 
 .mobile .reader-input-send[data-pins]{position:relative}
 .reader-input-send[data-pins]::after{content:attr(data-pins);position:absolute;top:-5px;right:-4px;min-width:11px;padding:1px 3px;border-radius:10px;background:var(--panel);color:var(--amber);border:1px solid currentColor;font:600 11px/15px var(--reader-sans)}
+/* Page annotations */
+.ink-paper{position:absolute;z-index:5;display:flex;overflow:auto;background:#16191f;overscroll-behavior:contain}
+.ink-paper[hidden]{display:none!important}
+.ink-paper>.ink-still{position:relative;flex:none;margin:auto;border:0;padding:0;user-select:none;-webkit-user-select:none}
+.ink-paper>.ink-still>img{display:block;width:100%;height:100%;max-width:none;max-height:none;margin:0}
+
+
+.conversation-ink-layer,.conversation-ink-layer canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.conversation-ink-layer.drawing{pointer-events:auto;touch-action:none;cursor:crosshair}
+
+.conversation-ink-layer button{position:absolute;pointer-events:auto;transform:translate(-50%,-50%);width:32px;height:32px;border-radius:50%;background:#1d2027;border:2px solid #ffc565;color:#ffc565;cursor:pointer}
+
+.mobile .conversation-ink{top:52px;z-index:12}
+.mobile .conversation-ink-layer{z-index:5}
+.mobile .conversation-ink-layer.drawing{z-index:7}
+.mobile .conversation-ink-layer button{min-width:32px;min-height:32px;padding:0}
+.mobile .conversation-preview.inking>.conversation-preview-status{visibility:hidden}
