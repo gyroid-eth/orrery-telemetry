@@ -1776,6 +1776,7 @@ def test_watcher_repastes_an_unread_empty_editor_but_not_an_unknown_one(monkeypa
 
     class Handoff:
         def __init__(self):
+            self.previous_paste = True
             self.rearmed = False
             self.claims = []
 
@@ -1813,7 +1814,7 @@ def test_watcher_repastes_an_unread_empty_editor_but_not_an_unknown_one(monkeypa
         return subprocess.CompletedProcess(args, 0, '', '')
 
     result = submit(command, lambda: True, '%1', NOTICE_FOR_RECEIPT,
-                    retry_pending=True, message_read=lambda: read,
+                    retry_pending=False, message_read=lambda: read,
                     claim_handoff=handoff.claim, enter_handoff=handoff,
                     on_wait=waits.append)
     if read == 'unread':

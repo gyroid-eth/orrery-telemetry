@@ -1084,17 +1084,13 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
             return defer('unknown', 'prior_delivery_unconfirmed' if before.empty else 'enter_not_confirmed',
                          owned=before if same_draft(before) else None)
         if retry_pending and before.empty:
-            if before.editor == 'codex' or delivery != 'unread':
-                # A queued Codex paste can still be waiting for its first
-                # redraw. An unread message and an empty frame do not prove
-                # the bytes were discarded, so wait for the owned draft.
+            # Within one delivery lease the paste may still be waiting for redraw.
+            return defer('unknown', 'prior_delivery_unconfirmed')
+        if before.empty and before.editor != 'codex' and getattr(enter_handoff, 'previous_paste', False):
+            # Only a new watcher cycle can rearm an unread paste. The normal
+            # pre-paste capture still checks for new user input.
+            if delivery != 'unread' or not enter_handoff.rearm():
                 return defer('unknown', 'prior_delivery_unconfirmed')
-            # The Mail is still unread and no draft is visible: a fresh paste
-            # cannot deliver it twice. Clear the handoff's old failure marker
-            # so the claim below accepts this one new attempt.
-            if enter_handoff is not None and hasattr(enter_handoff, 'rearm'):
-                if not enter_handoff.rearm():
-                    return defer('unknown', 'prior_delivery_unconfirmed')
 
         fold_target = None
         if not resuming and sized_notice and not _claude_notice_fits(before, text):
