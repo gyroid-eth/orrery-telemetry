@@ -650,8 +650,12 @@ def _install_until(stack: Stack, source: str, marker: str, extra: dict[str, str]
         seen.append(line)
         if marker in line:
             return process, seen
-    process.kill()
-    raise AssertionError(f"{marker!r} never appeared:\n" + "".join(seen))
+    else:
+        process.kill()
+    out, err = process.communicate(timeout=60)
+    raise AssertionError(
+        f"{marker!r} never appeared (exit {process.returncode}):\n{''.join(seen)}{out}\nstderr:\n{err}"
+    )
 
 
 def _interrupt(process: subprocess.Popen, how: str) -> tuple[int, str, str]:

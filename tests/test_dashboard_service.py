@@ -285,6 +285,11 @@ def test_core_copy_distributes_the_standalone_authority_parser(tmp_path):
     module = ROOT / "dashboard/legacy_http_admission.py"
     shutil.copy2(module, staged)
     (staged / "provider_server.py").write_text("# Gemini entry point fixture")
+    for folder in (staged, staged / "providers"):
+        cache = folder / "__pycache__"
+        cache.mkdir(parents=True)
+        (cache / "module.cpython-312.pyc.123").write_bytes(b"temporary")
+    (staged / "providers/parser.py").write_text("pass")
     installed = tmp_path / "installed"
     result = subprocess.run(["/bin/bash", "-euc", 'DRY_RUN=false\nplan() { :; }\n' + block +
                              '\ncopy_core_tree "$1" "$2" dashboard\n', "fixture", str(staged), str(installed)],
@@ -293,6 +298,8 @@ def test_core_copy_distributes_the_standalone_authority_parser(tmp_path):
     assert result.returncode == 0, result.stderr
     assert (installed / module.name).read_bytes() == module.read_bytes()
     assert not (installed / "provider_server.py").exists()
+    assert (installed / "providers/parser.py").read_text() == "pass"
+    assert not list(installed.rglob("__pycache__"))
     result = subprocess.run([sys.executable, "-c", 'import runpy,sys; print(runpy.run_path(sys.argv[1])["configured_origins"](sys.argv[2]))',
                              str(installed / module.name), "https://dashboard.example"],
                             capture_output=True, text=True, check=True)
