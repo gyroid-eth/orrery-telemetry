@@ -251,6 +251,7 @@ def project_agent(row, *, retain_decode_at=False, codex_catalog=None):
              else 'run' if running is True else 'gone' if running is False else 'unknown')
     # A stopped runtime cannot retain an old working/approval projection.
     act = row.get('act_state') if running is True and row.get('act_state') in ACTS else ''
+    shown = row.get('act_disp') if running is True and row.get('act_disp') in ACTS else act
     if state == 'run' and running is not True:
         state = 'gone' if running is False else 'unknown'
     provider = str(row.get('provider') or '').lower()
@@ -269,7 +270,7 @@ def project_agent(row, *, retain_decode_at=False, codex_catalog=None):
         model = ''
     result = {'name': name(row.get('name')), 'provider': provider, 'model': model,
             'locality': locality, 'running': running, 'retired': retired,
-            'state': state, 'act_state': act,
+            'state': state, 'act_state': act, **({'act_disp': shown} if shown != act else {}),
             **({'usage_limit': True} if act == 'stalled' and row.get('stall_reason_code') == 'usage_limit' else {}),
             'ctx_used': number(row.get('ctx_used'), maximum=100) if running is True else None,
             # HTTP observation time does not prove a context sampling time.
