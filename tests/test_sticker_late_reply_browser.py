@@ -181,7 +181,7 @@ def test_peer_draft_survives_interruption(phone, outage):  # noqa: F811
           const input=document.querySelector('.sticker-parcel [aria-label="Choose a file"]'),data=new DataTransfer();
           data.items.add(new File(['abc'],'sample.md'));input.files=data.files;input.onchange();
         })()""")
-        wait("document.querySelector('.sticker-parcel .sticker-notice')?.textContent.includes('Retry')")
+        wait("!!document.querySelector('.sticker-parcel .upload-retry')")
         assert js("uploads===0")
         return
     js("""document.querySelector('.sticker-field [title^="Send "]').click()""")

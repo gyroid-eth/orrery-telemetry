@@ -11,7 +11,7 @@ from test_sticker_swipe_browser import CARD, Deck
 
 IMAGE = "[image: '/workspace/.orrery-input-images/" + 'a'*32 + ".png']"
 FILE = "[file: '/workspace/.orrery-input-files/" + 'b'*32 + ".md']"
-READY = CARD + ".querySelector('.sticker-parcel .sticker-notice')===null"
+READY = CARD + ".querySelector('.sticker-parcel .sticker-notice,.upload-row')===null"
 
 
 def start(phone, **options):  # noqa: F811
@@ -117,8 +117,11 @@ def test_a_failed_upload_keeps_what_was_stored(phone):  # noqa: F811
     phone[3].update(image_error='image_folder_full', image_error_at=2)
     deck = start(phone, count=1)
     choose(deck, 'photo', 'one.png', 'two.png')
-    deck.wait(CARD + ".querySelector('.sticker-parcel .sticker-notice')?.textContent.includes('already has 50 images')")
-    assert deck.js(CARD + ".querySelectorAll('.reader-image').length") == 1
+    deck.wait(CARD + ".querySelector('.upload-note')?.textContent.includes('already has 50 images')")
+    assert deck.js(CARD + ".querySelectorAll('.reader-image-thumb').length") == 1
+    deck.tap('[title="Send reply"]')
+    assert deck.js('window.sent.length') == 0
+    deck.tap('.upload-row .reader-image-remove')
     choose(deck, 'photo', *[f'{n}.png' for n in range(8)])
     deck.wait(CARD + ".querySelector('.sticker-parcel .sticker-notice')?.textContent.includes('up to 8')")
     assert uploads(phone) == ['image', 'image']
@@ -127,7 +130,11 @@ def test_a_failed_upload_keeps_what_was_stored(phone):  # noqa: F811
 def test_a_sticker_from_another_computer_stores_there(phone):  # noqa: F811
     deck = start(phone, count=1)
     deck.js("""(()=>{
-      const request=window.fetch,prefix='/view/peer-relay/lab';window.relayed=[];window.rows=[];window.revision++;window.tell();
+      const request=window.fetch,prefix='/view/peer-relay/lab',open=XMLHttpRequest.prototype.open;
+      XMLHttpRequest.prototype.open=function(method,url,...rest){
+        if(url.startsWith(prefix)){url=url.slice(prefix.length);window.relayed.push(url);}
+        return open.call(this,method,url,...rest);
+      };window.relayed=[];window.rows=[];window.revision++;window.tell();
       const row={key:'9'.repeat(32),revision:4,created:1797900000,name:'SampleAgent',question:'Over there?',detail:'',origin_instance:'e'.repeat(32)};
       window.fetch=async(url,...rest)=>{
         if(!String(url).startsWith(prefix))return request(url,...rest);
@@ -160,7 +167,7 @@ def test_demo_hides_words_in_file_names_and_nothing_stops_working(phone):  # noq
     choose(deck, 'file', 'Orchid-plan.md')
     attached(deck, 1)
     deck.js('new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)))')
-    assert '******-plan.md' in deck.js(CARD + '.innerText')
+    assert deck.js("getComputedStyle("+CARD+".querySelector('.reader-attachment-label')).visibility==='hidden'")
     assert 'Orchid' not in deck.js(CARD + '.outerHTML')
     deck.tap('[title="Send reply"]')
     deck.wait('window.sent.length===1')

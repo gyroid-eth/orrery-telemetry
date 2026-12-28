@@ -1912,3 +1912,21 @@ html[data-demo="on"] .sent-notes img{opacity:0!important}
 .conversation:has(>.conversation-record-bar:not([hidden]))>.conversation-list{padding-top:10px}
 .conversation:has(>.conversation-find-list:not([hidden]))>.conversation-record-bar{visibility:hidden}
 .reader-fullscreen:has(.conversation-record-bar:not([hidden])) :is(.reader-input-bar,.pin-card,.conversation-pending){display:none}
+
+/* The upload meter is scoped to one File, never to the message. */
+.upload-row{min-width:0;box-sizing:border-box;width:100%}
+.upload-body{min-width:0;flex:1}
+.upload-name,.upload-note{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.upload-name{font:13px/1.45 var(--mono);color:var(--ink)}
+.upload-queued :is(.upload-name,.reader-file-mark,.upload-preview){opacity:.65}
+.upload-preview{width:44px;height:44px;border-radius:10px;object-fit:cover}
+.upload-track{appearance:none;display:block;width:100%;height:4px;border:0;border-radius:3px;background:var(--hair);overflow:hidden;margin-top:5px}
+.upload-track::-webkit-progress-bar{background:transparent}
+.upload-track::-webkit-progress-value{background:var(--amber)}
+.upload-track::-moz-progress-bar{background:var(--amber)}
+.upload-note{white-space:normal;overflow-wrap:anywhere;font:11px/1.35 var(--mono);color:var(--ink-dim)}
+.upload-note[hidden],.upload-track[hidden]{display:none}
+.mobile .upload-row .upload-retry{min-width:44px;min-height:44px;border:0;padding:0 4px;background:none;color:var(--alert);font:600 14px var(--mono)}
+.upload-held{opacity:.55}
+.doc-comment-att-row:has(.upload-row){max-height:178px;overflow:auto}
+html[data-demo="on"] :is(.reader-image-thumb,.upload-preview,.reader-attachment-label,.upload-name,.doc-comment-att>span){visibility:hidden!important}

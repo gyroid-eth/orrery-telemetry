@@ -420,11 +420,11 @@ const input={click(){},files:[{name:'a.md',size:1}]},document={createElement:()=
  relayPrefix='',window={},ref=()=>null,sessionIdentity=()=>null,conversation=()=>null,identityVerified=()=>!readingOther,busy=()=>false,MAX_ATTACHMENTS=5,fileLimit=5,sheet={open:true},
  attachmentType=()=>({kind:'file'}),storeAttachment=async()=>':file:',render=()=>{},attachmentReasons={},
  voiceTarget=()=>name,answeringInTerminal=()=>false,voice={active:()=>false,startDictation(){}};
-const results=[];
+const results=[],imageTypes=[];
 let readingOther=false,message='';
 const draftText=()=>'',inputText=s=>s,validText=()=>true;
 eval(part('let commentDictation=', 'function dictate(')+part('function flushAttachmentSelection','function readAttachment')+
- part('async function uploadAttachments','function currentSteerTarget')+`
+ part('function uploadBatch','function currentSteerTarget')+`
 if(scenario==='other_record'){
  const pending=uploadAttachments(input.files,'file');
  readingOther=true;
@@ -433,9 +433,9 @@ if(scenario==='other_record'){
  const progress=[];
  pickCommentAttachment(a=>results.push(a.marker),assert.fail,5,s=>progress.push(s));
  document.hidden=true;previewOK=false;input.onchange();generation++;
- assert.deepEqual(progress,['Checking attachments…']);
+ assert.equal(progress[0].jobs[0].label,'a.md');
  document.hidden=false;previewOK=true;flushAttachmentSelection();
- assert.equal(progress[1],'Uploading file 1 of 1…');
+ assert.ok(progress[0].jobs[0].controller);
  setImmediate(()=>assert.deepEqual(results,[':file:']));
 }else{
  startCommentDictation(()=>true,r=>results.push(r),s=>results.push(s));
