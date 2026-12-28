@@ -252,14 +252,18 @@ def test_video_resume_during_attachments(phone):
       };
     })()""")
     tap(phone,'.doc-comment-popover [title^=Attach]')
-    wait("q('.doc-comment-popover .doc-comment-status').textContent.includes('Checking')")
-    resume='.conversation-preview-resume-video'
+    pending = "Array.from(document.querySelectorAll('.doc-comment-popover .upload-name'),e=>e.textContent)"
+    wait("document.hidden && " + pending + ".length===2")
+    resume='.conversation-video-play'
     tap(phone,resume)
     assert js("q('video').paused&&!q('.doc-comment-popover').hidden")
+    assert js(pending) == ['first.png','second.png']
     js("delete document.hidden;OrreryMobileTerminal.flushAttachmentSelection()")
     wait("!!window.finishSecond")
     tap(phone,resume)
     assert js("q('video').paused&&!q('.doc-comment-popover').hidden")
+    assert js("q('.doc-comment-popover .doc-comment-att').textContent") == 'first.png'
+    assert js(pending) == ['second.png']
     js("finishSecond()")
     wait("document.querySelectorAll('.doc-comment-popover .doc-comment-att').length===2")
     tap(phone,resume)
