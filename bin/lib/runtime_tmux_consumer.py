@@ -179,6 +179,10 @@ class _NotificationHandoff:
         with self._entry() as (state, entry):
             if not self._active(entry) or entry.get('editor_submit_attempted'):
                 return False
+            # The watcher records the attempt only after its short retries.
+            # Until then an empty frame can still precede our first paste.
+            if entry.get('editor_handoff_epoch', 0) > entry.get('last_attempt_epoch', 0):
+                return False
             entry.pop('editor_handoff_epoch', None)
             entry['editor_rearmed'] = True
             self._save(state)
