@@ -200,11 +200,31 @@ def test_annotated_page(kind, width):
                 wait("!!document.querySelector('.ink-still .conversation-ink-layer button')")
                 js("""window.OrreryDemo={...window.OrreryDemo,on:true,project:text=>({text,ranges:[]})};
                     document.documentElement.dataset.demo='on'""")
-                wait("document.querySelector('.ink-paper').hidden && !document.querySelector('.ink-still img').hasAttribute('src')")
+                masked="getComputedStyle(document.querySelector('.ink-still img')).opacity==='0'"
+                assert js("!document.querySelector('.ink-paper').hidden && "+masked)
+                for selector in ('.pin-preview img','.pin-mini img'):
+                    assert js(f"getComputedStyle(document.querySelector('{selector}')).opacity==='0'")
                 tap('.conversation-preview-close')
                 js("document.querySelector('.pin-number').click()")
                 wait("!!document.querySelector('.conversation-ink:not([hidden])')")
-                assert js("document.querySelector('.ink-paper').hidden && !document.querySelector('.ink-still img').hasAttribute('src')")
+                wait("!!document.querySelector('.ink-still .conversation-ink-layer button')")
+                still="document.querySelector('.ink-still').getBoundingClientRect()"
+                box=js(still+".toJSON()")
+                cx,cy=box['x']+box['width']/2,box['y']+box['height']/2
+                for event,dx in [('Start',[0]),('Start',[0,30]),('Move',[-20,50]),('End',[])]:
+                    client.call('Input.dispatchTouchEvent',type='touch'+event,
+                                touchPoints=[dict(x=cx+x,y=cy,id=i+1) for i,x in enumerate(dx)])
+                wait(f"{still}.width>{box['width']}")
+                assert js(masked)
+                js("document.querySelector('.ink-still .conversation-ink-layer button').click()")
+                wait("document.activeElement?.classList.contains('doc-comment-input')")
+                assert js("document.activeElement.value")=='Check dimensions'
+                js("document.activeElement.select()")
+                client.call('Input.insertText', text='Check dimensions again')
+                js("document.querySelector('.doc-comment-close-x').click()")
+                js("OrreryDemo.on=false;document.documentElement.dataset.demo='off'")
+                assert js("document.querySelector('.ink-still img').src.split(',')[1]") == original
+                assert not js(masked)
                 assert js(saved)==original
                 tap('.conversation-preview-close')
             if kind == 'pdf':
@@ -216,7 +236,7 @@ def test_annotated_page(kind, width):
                 state['pdf_bytes'] = original
             tap('#terminal-review')
             wait("!!document.querySelector('.reader-receipt.accepted')",12)
-            assert '#1 Check dimensions' in state['draft']
+            assert ('#1 Check dimensions again' if document else '#1 Check dimensions') in state['draft']
             assert '.orrery-input-images/' in state['draft']
             uploads=[p['image'] for op,p in state['calls'] if op=='image' and p.get('image')]
             assert len(uploads)==expected
