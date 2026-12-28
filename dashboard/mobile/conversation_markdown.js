@@ -1,4 +1,4 @@
-// Source: gyroid-eth/orrery bridge/conversation_markdown.js @ f76881fe (Apache License 2.0 with the Commons Clause License Condition v1.0).
+// Source: gyroid-eth/orrery bridge/conversation_markdown.js @ dccfd3ee (Apache License 2.0 with the Commons Clause License Condition v1.0).
 /* Small Markdown projection. HTML stays text. Document attachments go
    through the Reader's local preview service. */
 (function(root){

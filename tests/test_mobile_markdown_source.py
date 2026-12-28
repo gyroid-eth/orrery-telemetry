@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def bundled():
     header, source = (ROOT / 'dashboard/mobile/conversation_markdown.js').read_bytes().split(b'\n', 1)
-    assert header.startswith(b'// Source: gyroid-eth/orrery bridge/conversation_markdown.js @ f76881fe ')
+    assert header.startswith(b'// Source: gyroid-eth/orrery bridge/conversation_markdown.js @ dccfd3ee ')
     return source
 
 
