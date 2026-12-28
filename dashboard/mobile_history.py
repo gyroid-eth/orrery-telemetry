@@ -24,7 +24,6 @@ import json
 import math
 from datetime import datetime
 import os
-from pathlib import Path
 import re
 import secrets
 import socket
@@ -36,10 +35,8 @@ from urllib.parse import urlencode
 import zlib
 
 try:
-    from dashboard.decode_sidecar import open_directory
     from dashboard.mobile_diagnostics import log_cockpit_read
 except ModuleNotFoundError:
-    from decode_sidecar import open_directory
     from mobile_diagnostics import log_cockpit_read
 
 NAME = re.compile(r'[A-Za-z][A-Za-z0-9_-]{0,95}\Z')
@@ -925,16 +922,12 @@ class HistoryClient:
             if not _document_path(value) or os.path.islink(value):
                 raise HistoryUnavailable('preview_path_denied')
             try:
-                path = Path(value)
-                with open_directory(path.parent.resolve(strict=True)) as parent:
-                    fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
-                with os.fdopen(fd, 'rb') as stream:
-                    info = os.fstat(fd)
+                with open(value, 'rb', opener=lambda p, flags: os.open(p, flags | getattr(os, 'O_NOFOLLOW', 0))) as stream:
+                    info = os.fstat(stream.fileno())
+                    # Match cockpit's open_file: regular files with a single link.
                     if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
                         raise HistoryUnavailable('preview_type_denied')
                     data = stream.read(MAX_HTML_BYTES + 1)
-                    if not os.path.samestat(info, os.stat(value, follow_symlinks=False)):
-                        raise HistoryUnavailable('preview_changed')
                 if len(data) > MAX_HTML_BYTES:
                     raise HistoryUnavailable('preview_too_large')
                 if re.search(rb'[\x00-\x08\x0b\x0c\x0e-\x1f]', data):

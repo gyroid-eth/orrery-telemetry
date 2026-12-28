@@ -512,11 +512,11 @@ async function load(r,view,signal){
    body.style.height='100%';view.replaceChildren(state,body);
    const stop=viewer.mount({view:body,state,data:value,live:()=>!signal.aborted&&view.isConnected});
    signal.addEventListener('abort',stop,{once:true});
-  }catch{unavailable();}
+  }catch{view.replaceChildren(make('p','sticker-notice',tools.previewError('preview_unavailable')));}
   return;
  }
  if(/\.(?:html?|docx|pptx|xlsx|stl|obj)$/i.test(label)&&
-    (value.kind==='text'||!value.ok&&(!value.error||['preview_type_denied','preview_not_text','preview_text_too_large','preview_unavailable'].includes(value.error))))return unavailable();
+    (value.kind==='text'||['preview_type_denied','preview_not_text','preview_text_too_large'].includes(value.error)))return unavailable();
  const png=value.ok&&tools.pngSource(value);
  if(png){
   const image=make('img','conversation-preview-image');image.alt=label;image.src=png;view.replaceChildren(image);

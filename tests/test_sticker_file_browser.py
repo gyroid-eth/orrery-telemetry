@@ -65,6 +65,18 @@ def test_html_file_returns_to_choices_and_reply(phone):
     assert js("document.querySelector('.sticker-field input').value==='Keep'&&!!document.querySelector('.sticker-choice.is-chosen')")
 
 
+@pytest.mark.parametrize('error,guide', [('preview_unavailable', False), ('preview_too_large', False),
+                                         ('preview_type_denied', True), ('preview_text_too_large', True)])
+def test_sticker_preview_guidance(phone, error, guide):
+    client, js, wait, _ = phone
+    client.call('Emulation.setTouchEmulationEnabled', enabled=True)
+    open_deck(js, wait, 'part.stl', dict(ok=False, error=error))
+    tap_file(client, js)
+    wait("document.querySelector('.sticker-file .sticker-notice')?.textContent!=='Loading…'&&!!document.querySelector('.sticker-file')")
+    expected = 'Open this file in the conversation view.' if guide else js(f"OrreryMobileConversation.previewError('{error}')")
+    assert js("document.querySelector('.sticker-file').textContent") == expected
+
+
 def read(js, wait, ready):
     js("document.querySelector('.sticker-file-toggle').click()")
     wait(ready)
