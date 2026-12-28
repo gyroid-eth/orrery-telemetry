@@ -26,8 +26,23 @@ def test_wheel_sound_setting_and_reading(phone):
     js("""document.querySelector('#reader-tools').hidePopover();
         getSelection().selectAllChildren(document.querySelector('[data-id=question] .conversation-text'))""")
     wait("!!document.querySelector('.read-selection')")
-    js("document.querySelector('.read-selection').click()")
+    js("""window.OrreryPdfSpeech={
+        SPEEDS:[1],textViewer:b=>b,
+        makePlayer:()=>({newRun(){},listen(fn){this.update=fn},stop(){},
+            complete(){this.ended=true;this.update()},state(){return {ended:this.ended}}}),
+        read:()=>new Promise(resolve=>window.finishReading=status=>resolve({status}))
+    };document.querySelector('.read-selection').click()""")
+    wait("!!window.OrreryReading")
     assert js("readerAudioBusy()")
+    js("finishReading('done')")
+    wait("document.querySelector('.read-bar')?.textContent.includes('Reading finished.')")
+    assert not js("readerAudioBusy()")
+    js("document.querySelector('.read-bar > button').click()")
+    wait("!!window.OrreryReading")
+    assert js("readerAudioBusy()")
+    js("finishReading('failed')")
+    wait("document.querySelector('.read-bar')?.textContent.includes('Reading stopped.')")
+    assert not js("readerAudioBusy()")
     js("""document.querySelector('[title="Stop reading"]').click()""")
     assert not js("readerAudioBusy()")
 

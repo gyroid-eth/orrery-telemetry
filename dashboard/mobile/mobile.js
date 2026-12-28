@@ -2000,7 +2000,8 @@ async function sendVoice(value,current,wire,steer,followUp,ready){
 window.readerVoiceBusy=()=>!!voice?.active();
 window.readerAudioBusy=()=>{
  const owner=window.OrreryMobilePane?.parent||window;
- return owner.readerVoiceBusy?.()||owner.readerPlayback&&!owner.OrreryReading?.state?.paused||
+ // The playback bar stays open for replay even after the player is released.
+ return owner.readerVoiceBusy?.()||owner.OrreryReading&&!owner.OrreryReading.state?.paused||
   [...owner.document.querySelectorAll('.workspace-reader-frame')].some(f=>f.contentWindow?.readerVoiceBusy?.());
 };
 const voice=window.OrreryReaderVoice?.create({target:voiceTarget,
