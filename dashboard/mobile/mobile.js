@@ -220,7 +220,7 @@ window.OrreryMobileAgent={forName(name){
  const localStale=!snapshot||snapshot.sources.agents.status!=='available'||snapshot.sources.agents.age_seconds===null||
   snapshot.sources.agents.age_seconds+(performance.now()-receivedAt)/1000>30;
  const remoteStale=!network?.peerSnap||entry.machine?.state==='offline'||a.directory_stale===true||a.presence_observed===false;
- return {state:a.act_state,running:a.running,harness:a.harness,workDisplay:typeof a.work_disp==='string'?a.work_disp:'',
+ return {state:a.act_state,displayState:a.act_disp,running:a.running,harness:a.harness,workDisplay:typeof a.work_disp==='string'?a.work_disp:'',
   readerPhase:a.reader_phase,readerPhaseElapsed:a.reader_phase_elapsed,
   stale:entry.isRemote?remoteStale:localStale};
 }};

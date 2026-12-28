@@ -371,7 +371,7 @@ let stepView=null,provider='';
 function stepContext(a=window.OrreryMobileAgent?.forName(name)){
  const running=a?.running===true&&!a.stale;
  const compacting=running&&a.readerPhase==='compacting';
- return {running,act_state:a?.state,work_disp:a?.workDisplay,
+ return {running,act_state:a?.displayState??a?.state,work_disp:a?.workDisplay,
   reader_phase:compacting?'compacting':'',reader_phase_elapsed:compacting?a.readerPhaseElapsed:''};
 }
 function stepsVisible(){return !!root?.isConnected&&!document.hidden;}
@@ -2457,7 +2457,7 @@ const loadWatch=window.OrreryModelLoad?.watch({
 function activity(){
  if(list&&events.length&&stepView?.needsSync(stepContext()))regroupTools();
  if(!list)return;
- const a=window.OrreryMobileAgent?.forName(name),context=stepContext(a);
+ const a=window.OrreryMobileAgent?.forName(name),context=stepContext(a),shown=context.act_state;
  if(panel?.look){
   if(panel.working&&a&&a.state!=='work')panel.look();
   else panel.resumeCheck();
@@ -2476,10 +2476,10 @@ function activity(){
  }else if(compacting){
   const elapsed=context.reader_phase_elapsed;
   box.textContent='Compacting context…'+(elapsed?' · '+elapsed:'');
- }else if(context.running&&a.state==='work'&&!stepActivity)box.textContent='Working'+(a.workDisplay?' · '+a.workDisplay:'');
- else{if(context.running&&['ask','question'].includes(a.state)&&!stepActivity){box.className+=' reply-needed';box.textContent=a.state==='ask'?'Reply needed · approval':'Reply needed · question';}else if(a?.stale)box.textContent='Activity observation unavailable';}
+ }else if(context.running&&shown==='work'&&!stepActivity)box.textContent='Working'+(a.workDisplay?' · '+a.workDisplay:'');
+ else{if(context.running&&['ask','question'].includes(shown)&&!stepActivity){box.className+=' reply-needed';box.textContent=shown==='ask'?'Reply needed · approval':'Reply needed · question';}else if(a?.stale)box.textContent='Activity observation unavailable';}
  if(box.textContent)list.append(box);
- const dot=document.querySelector?.('.reader-state');if(dot&&root?.isConnected){dot.dataset.state=a?.stale?'unknown':a?.state||'unknown';dot.title=a?.stale?'Activity observation unavailable':a?.state==='work'?'Working':a?.state==='ask'?'Approval needed':a?.state==='question'?'Reply needed':'Waiting';dot.setAttribute('aria-label',dot.title);}
+ const dot=document.querySelector?.('.reader-state');if(dot&&root?.isConnected){dot.dataset.state=a?.stale?'unknown':shown||'unknown';dot.title=a?.stale?'Activity observation unavailable':shown==='work'?'Working':shown==='ask'?'Approval needed':shown==='question'?'Reply needed':'Waiting';dot.setAttribute('aria-label',dot.title);}
 }
 
 function releasePendingRow(item){
