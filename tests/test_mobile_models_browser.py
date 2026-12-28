@@ -277,6 +277,7 @@ def test_draft_survives_model_sheet(phone):
     state['snapshot']['model_inventory']=True
     refresh(js)
     wait("!document.querySelector('#model-open').hidden",12)
+    tap(client,js,'#terminal-sheet .reader-more')
     tap(client,js,'#terminal-sheet [aria-label="Add SampleAgent to the workspace"]')
     wait("document.querySelector('.workspace-picker').open")
     tap(client,js,'.workspace-picker .workspace-commit')
