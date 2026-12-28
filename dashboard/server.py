@@ -18003,10 +18003,12 @@ def _do_exit(session: str, *, sessions=None, verified_program=None, expected_sta
             session, reason, frame, harness=program))
     if error and error == tmux_api.get("EXIT_INPUT_UNCONFIRMED") and _pending_exit_gone(session):
         return {"ok": True, "session": session, "actions": [*actions, "exit-sent"]}
-    if menu and program in {"claude", "claude-code"} and error in tmux_api.get('EXIT_INPUT_REFUSALS', ()):
-        # Claude opens this menu by itself when a limit is reached. Escape only closes it and keeps a draft.
+    limit_menu = (terminal_state.claude_limit_menu if program in {"claude", "claude-code"}
+                  else terminal_state.codex_limit_menu if program in _CODEX_PROGRAMS else None)
+    if menu and limit_menu and error in tmux_api.get('EXIT_INPUT_REFUSALS', ()):
+        # Claude and Codex open such a menu by themselves at a usage limit. Escape only closes it and keeps a draft.
         screen = _tmux_run(['capture-pane', '-p', '-t', pane], timeout=3, capture_output=True, text=True)
-        if (terminal_state.claude_limit_menu(screen.stdout or "") and observed_target() == observed and same_launch()
+        if (limit_menu(screen.stdout or "") and observed_target() == observed and same_launch()
                 and not _tmux_run(['send-keys', '-t', pane, 'Escape'], timeout=3).returncode):
             time.sleep(1)
             return _do_exit(session, sessions=sessions, verified_program=verified_program, expected_start=expected_start,
