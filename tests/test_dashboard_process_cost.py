@@ -48,3 +48,22 @@ def test_pane_birth_checks(monkeypatch, platform):
         assert read() == ({"Alpha": None}, {})
     observations = iter([PermissionError()])
     assert read() == ({}, {})
+
+
+@pytest.mark.parametrize("supported", [True, False])
+def test_linux_display_births_use_quick_pid_with_portable_fallback(monkeypatch, supported):
+    from dashboard import server
+
+    calls = []
+
+    def ps(args, **kw):
+        calls.append(args[1])
+        assert args[2:] == ["12,23", "-o", "pid=,lstart="]
+        if not supported and args[1] == "--quick-pid":
+            return SimpleNamespace(returncode=1, stderr="unknown option", stdout="")
+        return SimpleNamespace(returncode=0, stderr="", stdout=" 12 Mon Dec 28 09:00:00 2026\n")
+
+    monkeypatch.setattr(server.sys, "platform", "linux")
+    monkeypatch.setattr(server.subprocess, "run", ps)
+    assert server._action_process_births({23, 12}, display=True) == {12: "Mon Dec 28 09:00:00 2026"}
+    assert calls == (["--quick-pid"] if supported else ["--quick-pid", "-p"])

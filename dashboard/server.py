@@ -1291,8 +1291,15 @@ def _action_process_births(pids, *, require_running=False, display=False):
     else:
         args = ["-p", ",".join(map(str, sorted(pids))), "-o", columns]
     try:
-        out = subprocess.run(["ps", *args],
-                             env={**os.environ, "LC_ALL": "C"}, capture_output=True, text=True, timeout=3)
+        options = dict(env={**os.environ, "LC_ALL": "C"}, capture_output=True, text=True, timeout=3)
+        if display and sys.platform == "linux" and not require_running:
+            # procps -p still scans the whole process table. Keep the same
+            # lstart formatting used for action validation, even on older ps.
+            out = subprocess.run(["ps", "--quick-pid", *args[1:]], **options)
+            if out.returncode and out.stderr:
+                out = subprocess.run(["ps", *args], **options)
+        else:
+            out = subprocess.run(["ps", *args], **options)
     except (OSError, subprocess.SubprocessError):
         return {}
     births = {}
