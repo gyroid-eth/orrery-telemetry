@@ -25,6 +25,19 @@ RULE = "─" * 60
 SPINNER = "⣷  Running command... 4s"
 
 
+@pytest.mark.parametrize("footer", [
+    "Press up to edit queued messages     auto · Gemini Helium · low",
+    "Press up to edit queued messages     plan · Another Model · high",
+    "Press up to edit queued messages     Gemini 3.1 Pro · low",
+    "accept-edits · Another Model · medium",
+])
+def test_agy_queue_footer_preserves_the_editor(footer):
+    lines = [SPINNER, "▸ earlier (alt+m to send immediately)", RULE, "> ", RULE, footer]
+    meta = "/tmp/test.sock\t100\t%1\t200\t3\t0\t2\t1\tagy"
+    view = submission["frame"](meta, lines, "%1")
+    assert view.editor == "agy" and view.empty
+
+
 def test_codex_astra_startup_stars_are_not_a_draft():
     hint = "\x1b[2m\x1b[38;2;218;218;218mAsk Codex to do anything\x1b[0m"
     dot = "\x1b[38;2;103;103;103m⠁"
