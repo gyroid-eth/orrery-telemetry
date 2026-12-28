@@ -1124,7 +1124,7 @@ def _linux_roster_tree():
                 return None
             pid = int(pid)
             ppid = int(tail.split(None, 2)[1])
-            names[pid] = os.path.basename(name.rstrip()).lower()
+            names[pid] = os.path.basename(name.strip()).lower()
             children.setdefault(ppid, []).append(pid)
     except (OSError, ValueError, IndexError):
         return None
