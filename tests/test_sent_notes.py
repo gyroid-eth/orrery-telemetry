@@ -183,6 +183,25 @@ def test_wire_formats():
         assert not js("document.querySelector('.sent-notes img')")
 
 
+def test_sends_joined_behind_notes_show_below_the_cards():
+    url = os.getenv('ORRERY_CDP_URL')
+    if not url:
+        pytest.skip('needs test browser')
+    note = ('Document notes: "Agent@pc" | File: "/sample/page.md" | Note 1: Heading: "Two items" | '
+            'Quote: "The first item" | Instruction: "Go on with both"')
+    tails = {'\nAnd the helper is\nnot that': 'And the helper is\nnot that',
+             ' | Reply: Thanks\nAnd the helper is': 'Thanks\nAnd the helper is',
+             " [file: '/w/proof.txt']": '1The first itemGo on with both'}
+    events = [dict(id='question' if i==0 else 'n'+str(i),kind='text',role='user',text=note+tail,
+                   ts='2026-01-01T08:46:00Z') for i,tail in enumerate(tails)]
+    with serve_reader(dict(events=events,block_quota=True)) as (origin,state), contextmanager(cdp_reader)(url,origin,(412,915),state) as (_,js,wait,_):
+        wait("document.querySelectorAll('.conversation-bubble.user').length===3")
+        assert js("""[...document.querySelectorAll('.conversation-bubble.user')].map(row=>{
+              const details=row.querySelector('.sent-notes details');
+              return details?[details.previousElementSibling.textContent,details.querySelector('div').textContent]:['raw',row.textContent];
+            })""")==[[below,note+tail] for tail,below in tails.items()]
+
+
 def test_format_pins_in_reader():
     url = os.getenv('ORRERY_CDP_URL')
     if not url:
