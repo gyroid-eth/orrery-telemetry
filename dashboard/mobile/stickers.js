@@ -310,7 +310,10 @@ function observe(stats,name=''){
 }
 function disconnected(s){
  s.pending=null;s.verify=true; // Only a newer list can confirm the destination.
- for(const r of s.rows)parcels.get(r.uid)?.turn?.abort();
+ for(const r of s.rows){
+  const p=parcels.get(r.uid);
+  p?.turn?.abort();p?.busy?.pause();
+ }
 }
 async function confirmSource(s){
  if(s.verify||!s.writable)await read(s);
@@ -364,21 +367,41 @@ function unpack(uid,only){
  const p=parcels.get(uid);if(!p)return;
  for(const item of p.items)if(item.url&&(!only||only===item))URL.revokeObjectURL(item.url);
  if(only){p.items=p.items.filter(item=>item!==only);return;}
- p.turn?.abort();parcels.delete(uid);
+ p.turn?.abort();p.busy?.cancel();parcels.delete(uid);
 }
 /* Without files this only asks whether the sender can take any. A choice made meanwhile goes ahead. */
+document.addEventListener('visibilitychange',()=>{
+ if(document.hidden)for(const p of parcels.values())p.busy?.pause();
+ else files.get(selected)?.view.resumeBook?.();
+});
 async function pack(r,chosen,source){
- const p=parcels.get(r.uid),turn=new AbortController();if(!p||p.busy)return;
- p.turn?.abort();p.turn=turn;p.busy=chosen?turn:null;p.open=!chosen;p.note=chosen?'Uploading…':'';p.paint();
- let note='';
- try{
-  if(chosen)await confirmSource(r.source);
-  await window.OrreryMobileTerminal.store(r.name,r.source.prefix,turn,chosen||[],source,p.items.length,item=>{p.items.push(item);p.paint();});
+ const p=parcels.get(r.uid);if(!p||p.busy)return;
+ p.turn?.abort();p.open=!chosen;p.note='';
+ const api=window.OrreryMobileTerminal;
+ if(!chosen){
+  const turn=p.turn=new AbortController();p.paint();
+  try{await api.store(r.name,r.source.prefix,turn,[]);}
+  catch(error){
+   if(!turn.signal.aborted){p.note=error.message;p.open=false;p.paint();}
+  }
+  return;
  }
- catch(error){note=error.message;}
- if(p.turn!==turn)return;
- if(note)p.open=false;
- p.note=note;p.busy=null;p.paint();
+ if(p.items.length+chosen.length>8){p.note='Attach up to 8 items per reply.';p.paint();return;}
+ const recipient={};
+ const batch=p.busy=api.uploadBatch(chosen,async(file,controller)=>{
+  await confirmSource(r.source);
+  const current=r.source.rows.find(row=>row.uid===r.uid);
+  if(controller.signal.aborted||parcels.get(r.uid)!==p||!current||current.closed||current.name!==r.name)throw Error('Recipient changed.');
+  let item;
+  await api.store(r.name,r.source.prefix,controller,[file],source,p.items.length,result=>{item=result;},recipient);
+  if(!item||sources.get(r.source.name)!==r.source||parcels.get(r.uid)!==p)throw Error('Recipient changed.');
+  return item;
+ },item=>p.items.push(item),()=>{
+  if(p.busy!==batch)return;
+  if(!batch.jobs.length)p.busy=null;
+  p.paint();
+ });
+ p.paint();batch.start();
 }
 function parcel(r,frozen,changed){
  if(!parcels.has(r.uid))parcels.set(r.uid,{items:[],open:false,busy:null,note:''});
@@ -387,15 +410,16 @@ function parcel(r,frozen,changed){
  p.paint=()=>{
   add.disabled=frozen||Boolean(p.busy)||p.items.length>=8;add.setAttribute('aria-expanded',String(p.open));
   box.replaceChildren();
-  if(p.items.length){
+  if(p.items.length||p.busy){
    const list=make('div','reader-images');list.setAttribute('aria-label','Attachments');box.append(list);
    for(const item of p.items){
     const line=make('div','reader-image'),mark=make(item.url?'img':'span',item.url?'reader-image-thumb':'reader-file-mark');
     if(item.url){mark.src=item.url;mark.alt='';}else mark.innerHTML='<svg class="mobile-icon" aria-hidden="true"><use href="#icon-file"/></svg>';
     const label=make('span','reader-attachment-label',item.label),drop=button('close','Remove '+item.label,()=>{unpack(r.uid,item);p.paint();});
-    label.title=item.label;drop.classList.add('reader-image-remove');drop.disabled=frozen||Boolean(p.busy);
+    label.title=item.label;drop.classList.add('reader-image-remove');drop.disabled=frozen;
     line.append(mark,label,drop);list.append(line);
    }
+   p.busy?.rows(list);
   }
   if(p.open&&!frozen){
    const from=make('div','reader-attachment-sources');from.setAttribute('role','group');from.setAttribute('aria-label','Choose an attachment source');
@@ -416,7 +440,7 @@ function parcel(r,frozen,changed){
 async function act(r,action,words){
  if(sending.has(r.uid)||sources.get(r.source.name)!==r.source)return;
  const text=wire(r.uid,words||undefined);
- if(parcels.get(r.uid)?.busy)return;
+ if(parcels.get(r.uid)?.busy?.explain())return;
  if(text.length>2000){results.set(r.uid,'Too long · Shorten the text');render();return;}
  if(action==='reply'&&!text.trim())return;
  const id=r.uid+action;
@@ -472,14 +496,62 @@ function stickerCreatedLabel(seconds) {
 /* The sticker's one file, read above the same reply field. The node outlives a redraw. */
 async function load(r,view,signal){
  const {label,ref}=r.file,tools=window.OrreryMobileConversation;
+ const read=async cancel=>{
+  const response=await fetch(r.source.prefix+'/view/conversation/preview?name='+encodeURIComponent(r.name)+'&ref='+ref,
+   {cache:'no-store',referrerPolicy:'no-referrer',signal:AbortSignal.any([cancel,AbortSignal.timeout(18000)])});
+  return response.json();
+ };
  let value;
  try{
   if(!ref)throw Error();
-  const response=await fetch(r.source.prefix+'/view/conversation/preview?name='+encodeURIComponent(r.name)+'&ref='+ref,
-   {cache:'no-store',referrerPolicy:'no-referrer',signal:AbortSignal.timeout(18000)});
-  value=await response.json();
+  const until=performance.now()+100000;
+  value=await read(signal);
+  while(value.error==='office_pending'&&!signal.aborted&&performance.now()<until){
+   view.textContent=tools.previewError(value.error);
+   await new Promise(resolve=>setTimeout(resolve,400));
+   value=await read(signal);
+  }
+  if(value.error==='office_pending')value.error='office_timeout';
  }catch{value={};}
  if(signal.aborted)return;
+ const unavailable=()=>view.replaceChildren(make('p','sticker-notice',tools.previewError('preview_unavailable')));
+ if(value.ok&&value.kind==='workbook'){
+  try{
+   const book=await import('/view/conversation/workbook.js');
+   if(signal.aborted)return;
+   view.replaceChildren();
+   const live=()=>view.isConnected&&!document.hidden;
+   const workbook=book.mount({body:view,data:value,live,read:async cancel=>{
+    const next=await read(cancel);
+    if(live()&&!next.pending)view.resumeBook=null;
+    return next;
+   }});
+   if(value.pending)view.resumeBook=workbook.look;
+   signal.addEventListener('abort',workbook.stop,{once:true});
+  }catch{unavailable();}
+  return;
+ }
+ if(value.ok&&value.kind==='mesh'){
+  const state=make('p','sticker-notice','Loading…');view.replaceChildren(state);
+  const mesh=window.OrreryMobileVisual.mount({view,state,box:view,x:r.file,v:value,label,agent:r.name,
+   current:()=>!signal.aborted,editable:false,pngBytes:tools.pngBytes});
+  signal.addEventListener('abort',mesh.dispose,{once:true});
+  return;
+ }
+ if(value.ok&&value.kind==='html'&&typeof value.text==='string'){
+  try{
+   const viewer=await import('/html_view.js');
+   if(signal.aborted)return;
+   const state=make('span','sticker-notice'),body=make('div','');
+   body.style.height='100%';view.replaceChildren(state,body);
+   const stop=viewer.mount({view:body,state,data:value,live:()=>!signal.aborted&&view.isConnected});
+   signal.addEventListener('abort',stop,{once:true});
+  }catch{unavailable();}
+  return;
+ }
+ if(/\.(?:html?|docx|pptx|xlsx|stl|obj)$/i.test(label)&&
+    (value.kind==='text'||['preview_type_denied','preview_not_text','preview_text_too_large'].includes(value.error)))
+  return view.replaceChildren(make('p','sticker-notice','Open this file in the conversation view.'));
  const png=value.ok&&tools.pngSource(value);
  if(png){
   const image=make('img','conversation-preview-image');image.alt=label;image.src=png;view.replaceChildren(image);
@@ -496,7 +568,7 @@ async function load(r,view,signal){
   else view.replaceChildren(make('p','sticker-notice','Preview unavailable right now.'));
  }else view.replaceChildren(make('p','sticker-notice',value.error==='preview_expired'?'No longer available. Reopen the stickers.':tools.previewError(value.error)));
 }
-const resume=uid=>{const view=files.get(uid)?.view;if(view?.isConnected)view.scrollTop=view.readTo||0;};
+const resume=uid=>{const view=files.get(uid)?.view;if(view?.isConnected){view.scrollTop=view.readTo||0;view.resumeBook?.();}};
 function closeFile(uid){
  const entry=files.get(uid);
  if(entry){
@@ -579,7 +651,8 @@ function card(r,compact){
  const answered=word=>sent?'':[pick.list.filter(x=>pick.many?on.has(x):x===word).join('\n'),input.value.trim()].filter(Boolean).join('\n\n');
  const count=make('b','sticker-picks'),also=make('p','sticker-also','Sends with your note');
  function sync(){
-  send.disabled=!unsent&&locked||composing||Boolean(p.busy)||!input.value.trim()&&!on.size&&!p.items.length;
+  send.disabled=!unsent&&locked||composing||!p.busy&&!input.value.trim()&&!on.size&&!p.items.length;
+  send.classList.toggle('upload-held',!!p.busy);
   ok.disabled=locked||composing||Boolean(input.value)||written(r.uid);
   if(!pick)return;
   for(const [word,el] of options){

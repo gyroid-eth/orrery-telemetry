@@ -153,7 +153,9 @@ def phone(tmp_path, monkeypatch):
     monkeypatch.setattr(phone_server, 'ensure_known_name', lambda name: name in ('Example', 'Other'))
     with serving(dashboard_http_fixture(server)) as dashboard:
         # The signed loopback bridge between the relay and the dashboard is real.
-        phone_server.mobile_stickers = authenticated(dashboard).stickers
+        upstream = authenticated(dashboard)
+        phone_server.mobile_stickers = upstream.stickers
+        cockpit.sticker_proof = upstream.sticker_bridge.header
         cockpit.sticker_file = lambda key: phone_server.mobile_stickers('file', key=key).get('file')
         with serving(phone_server) as port:
             def get(url, **headers):
@@ -171,7 +173,75 @@ def phone(tmp_path, monkeypatch):
 
             def preview(row, name='Example'):
                 return get(f"/view/conversation/preview?name={name}&ref={row['file']['ref']}")
-            yield NS(path=path, actor=actor, cockpit=cockpit, demo=demo, item=item, preview=preview, root=tmp_path)
+            yield NS(path=path, actor=actor, cockpit=cockpit, demo=demo, item=item, preview=preview,
+                     root=tmp_path, dashboard=dashboard)
+
+
+@pytest.mark.parametrize('finish', ['reply', 'dismiss'])
+def test_sticker_document_without_sender_session(phone, finish):
+    path = phone.root/'slides.pptx'
+    path.write_bytes(b'PK')
+    add(phone.path, phone.actor, path)
+    row = phone.item()
+    calls = []
+
+    def convert(route, *, body, **_):
+        assert route == '/telemetry/conversation/path-image?mobile=1'
+        assert set(body) == {'sticker', 'proof'}  # no session or path
+        client = http.client.HTTPConnection('localhost', phone.dashboard)
+        client.request('POST', notes.PATH, mobile_history.encode(dict(action='file', key=body['sticker'])),
+                       {'Host': f'127.0.0.1:{phone.dashboard}', 'Content-Type': 'application/json',
+                        'X-Orrery-Stickers': body['proof']})
+        reply = json.loads(client.getresponse().read())
+        client.close()
+        calls.append(reply.get('file'))
+        return 200, dict(ok=True, kind='pdf', mime='application/pdf', media='m'*32, label=path.name)
+
+    phone.cockpit._get = convert
+    status, data = phone.preview(row)
+    assert calls == [str(path)]
+    assert status == 200 and data['kind'] == 'pdf' and 'document_path' not in data
+    by_desktop(finish)(phone.path)
+    assert phone.preview(row)[0] == 410
+    with pytest.raises(LookupError):
+        phone.cockpit.document_stream('Example', data['media_ref'], 'GET', None)
+    assert len(calls) == 1
+
+
+def test_old_bridge_does_not_retry_a_sticker_as_a_path(phone):
+    path = phone.root/'part.stl'
+    path.write_bytes(b'solid')
+    add(phone.path, phone.actor, path)
+    def legacy(route, *, body, **_):
+        phone.cockpit.asked.append(body)
+        return 400, dict(error='invalid_query')
+    phone.cockpit._get = legacy
+    assert phone.preview(phone.item())[1]['error'] == 'preview_type_denied'
+    assert len(phone.cockpit.asked) == 1 and 'path' not in phone.cockpit.asked[0]
+
+
+def test_html_sticker_is_bounded_and_expires(phone):
+    path = phone.root/'page.html'
+    path.write_text('<p>Ready</p>' + ' ' * 6_700_000)
+    add(phone.path, phone.actor, path)
+    row = phone.item()
+    assert phone.preview(row, 'Other')[0] == 410
+    status, value = phone.preview(row)
+    assert status == 200 and value['kind'] == 'html'
+    assert value['text'] == path.read_text()
+    ref = row['file']['ref']
+    with pytest.raises(mobile_history.HistoryUnavailable):
+        phone.cockpit.html_document('Example', ref, '6162')
+    path.unlink()
+    other = phone.root/'other.html'
+    other.write_text(BODY)
+    path.symlink_to(other)
+    assert phone.preview(row)[1]['error'] == 'preview_path_denied'
+    path.unlink()
+    path.write_bytes(b'x' * (mobile_history.MAX_HTML_BYTES + 1))
+    assert phone.preview(row)[1]['error'] == 'preview_too_large'
+    by_desktop('dismiss')(phone.path)
+    assert phone.preview(row)[0] == 410
 
 
 def test_phone_reads_only_an_open_stickers_file(phone):

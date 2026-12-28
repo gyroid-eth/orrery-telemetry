@@ -544,7 +544,10 @@ const assert=require('assert'),fs=require('fs');
 class El{
  constructor(tag){
   this.tagName=tag.toUpperCase();this.children=[];this.attrs={};this.className='';
-  this.classList={add:(...c)=>{for(const x of c)if(!this.className.split(/\\s+/).includes(x))this.className=(this.className?this.className+' ':'')+x;}};
+  this.classList={
+   add:(...c)=>{for(const x of c)if(!this.className.split(/\\s+/).includes(x))this.className=(this.className?this.className+' ':'')+x;},
+   toggle:(x,on)=>{if(on)this.classList.add(x);else this.className=this.className.split(/\\s+/).filter(v=>v!==x).join(' ');}
+  };
   this.hidden=false;this.open=false;this.disabled=false;this.value='';this._text='';this.dataset={};this.parentNode=null;
   this.replaceCount=0;
  }

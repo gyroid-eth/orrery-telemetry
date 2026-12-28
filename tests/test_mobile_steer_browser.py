@@ -365,8 +365,64 @@ def test_mobile_steer_menu_cannot_follow_a_pane_switch(phone):
     assert not any(op in {'prepare', 'commit'} for op, _ in state['calls'])
 
 
-@pytest.mark.parametrize('working', [True, False], ids=['working', 'idle'])
-def test_reader_voice_composer(working):
+def check_call_upload(page, origin, state, in_call):
+    """Break the first HTTP body at the real relay, then retry in the same call."""
+    import http.client
+    import json
+    import socket
+    from contextlib import closing
+    from urllib.request import urlopen
+
+    from dashboard import mobile_relay as relay
+    from test_mobile_relay import Store, serving
+
+    class Terminal:
+        def call(self, operation, payload):
+            with urlopen(origin+'/view/terminal/'+operation, json.dumps(payload).encode(), timeout=3) as response:
+                return json.load(response)
+
+    config = relay.Config('owner@example.test', 'https://reader.example.ts.net',
+                          input_enabled=True, phone_policy_reviewed=True)
+    server = relay.make_server(config, store=Store(), input_client=Terminal(), test_port=0)
+    statuses = []
+
+    def forward(route):
+        path = route.request.url.removeprefix('https://reader.test')
+        data = route.request.post_data_buffer
+        cut = not statuses
+        headers = {'Host': 'reader.example.ts.net', 'Origin': config.public_origin,
+                   'Tailscale-User-Login': 'owner@example.test', 'Content-Type': 'application/json',
+                   'Content-Length': str(len(data))}
+        with closing(http.client.HTTPConnection('127.0.0.1', port, timeout=3)) as conn:
+            conn.request('POST', path, data[:len(data)//2] if cut else data, headers)
+            if cut:
+                conn.sock.shutdown(socket.SHUT_WR)
+            response = conn.getresponse()
+            statuses.append(response.status)
+            route.fulfill(status=response.status, content_type='application/json', body=response.read())
+
+    with serving(server) as port:
+        page.route('**/view/terminal/{image,prepare,commit}', forward)
+        page.locator('#terminal-text').fill('')
+        select_images(page.evaluate, 1)
+        page.locator('.upload-retry').wait_for()
+        assert statuses == [400] and page.evaluate(in_call) == 1
+        page.evaluate("window.callSocket.emit({generation:0,text:'Compare this'})")
+        wait_until(page, "document.querySelector('#terminal-text').value==='Compare this'")
+        assert page.locator('.upload-retry').is_visible()
+        assert not any(op == 'commit' for op, _ in state['calls'])
+        page.locator('.upload-retry').click()
+        page.locator('.reader-image-thumb').wait_for()
+        page.locator('#terminal-review').click()
+        page.locator('.reader-receipt.accepted').wait_for()
+        assert statuses == [400, 200, 200, 200]
+        assert state['draft'].startswith('Compare this [image:') and state['draft'].count('[image:') == 1
+        assert sum(op == 'commit' for op, _ in state['calls']) == 1
+        assert page.evaluate(in_call) == 1 and not page.evaluate('window.callEnded')
+
+
+@pytest.mark.parametrize('working,upload', [(True, False), (False, False), (False, True)], ids=['working', 'idle', 'upload'])
+def test_reader_voice_composer(working, upload):
     """Measure the real 390px layout over a simulated secure origin."""
     cdp = os.environ.get('ORRERY_CDP_URL')
     if not cdp:
@@ -396,10 +452,10 @@ def test_reader_voice_composer(working):
               };
               window.AudioWorkletNode=class{constructor(context){this.context=context} port={postMessage(){}};connect(){} disconnect(){}};
               window.WebSocket=class{
-                constructor(){setTimeout(()=>this.emit({ready:true}),0)}
+                constructor(){window.callSocket=this;setTimeout(()=>this.emit({ready:true}),0)}
                 emit(data){this.onmessage({data:JSON.stringify(data)})}
                 send(value){if(value==='tts:on')setTimeout(()=>this.emit({tts:'ready'}),0)}
-                close(){}
+                close(){window.callEnded=true}
               };
             """)
             page.goto('https://reader.test/')
@@ -455,6 +511,9 @@ def test_reader_voice_composer(working):
             assert not sources.is_visible()
             check(False, 'Call')
             check(True, 'Call')
+            if upload:
+                check_call_upload(page, origin, state, in_call)
+                return
             page.locator('.voice-dock').get_by_title('Dictation', exact=True).click()
             page.locator('.voice-mode', has_text='Dictation').wait_for()
             check(False, 'Dictation')

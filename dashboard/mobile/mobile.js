@@ -1856,7 +1856,9 @@ const referenceTarget=()=>target?JSON.stringify([name,target.epoch,target.choice
 // Missing history and preview outages block submission, not capture.
 const voiceReady=()=>previewOK&&!failures&&!!target&&target.choice===choice?.choice&&!answeringInTerminal()&&!!conversation()?.voiceRecord();
 // Speech waits while a message sent by hand is on its way, or a photo is still being saved.
-const voiceIdle=()=>voiceReady()&&!attachmentController&&!pendingAttachmentSelection&&
+// Once only failed rows remain, sendVoice keeps speech in the draft via inputHeld.
+const voiceIdle=()=>voiceReady()&&!attachmentController&&
+ (!pendingAttachmentSelection||pendingAttachmentSelection.batch.jobs.every(job=>job.error))&&
  (['editing','accepted','refused'].includes(phase)||phase==='unknown'&&!!(receipt?.voiceSend||receipt?.converse));
 let voiceProvider,providerNow,providerMoves=0,sendPlace='',heldUntil=0;
 function voiceTarget(){
@@ -1936,9 +1938,7 @@ function pickCommentAttachment(onAdded,onError,remaining=MAX_ATTACHMENTS,progres
   if(files.length>remaining){onError('Up to '+remaining+' more attachment(s) fit in this batch.');return;}
   if(!target||name!==held.name)return onError('Recipient changed.');
   if(pendingAttachmentSelection||attachmentController)return onError('Another upload is in progress.');
-  pendingAttachmentSelection={files,source:'file',held,comment:{onAdded,onError,progress}};
-  progress?.('Checking attachments…');
-  flushAttachmentSelection();
+  uploadAttachments(files,'file',{onAdded,onError,progress},held);
  };
  input.click();
 }
@@ -2163,7 +2163,7 @@ async function sendDocNotes(notes,{agent,path,storageKey,unchanged,isCurrent,ima
 function refreshReference(){
  if(replyReference&&phase==='review'&&!referenceCurrent(preparedReference)){cancelIntent();phase='editing';message='';render();return;}
  q('#terminal-input-error')?.refresh?.();
- const review=q('#terminal-review');if(review&&replyReference)review.disabled=!canSubmit()||!previewOK||!!attachmentController||!inputValid()||!!preview?.approval;
+ const review=q('#terminal-review');if(review&&replyReference)review.disabled=!pendingAttachmentSelection&&(!canSubmit()||!previewOK||!!attachmentController||!inputValid()||!!preview?.approval);
 }
 const MAX_ATTACHMENTS=10;
 const imageTypes=['image/jpeg','image/png','image/webp'], imageExtensions=['jpg','jpeg','png','webp'];
@@ -2319,14 +2319,42 @@ function restoreSavedView(){
  const view=restoreView;restoreView=null;open(view.agent,identity,view.tab);
 }
 const action=(label,cls,fn)=>{const b=make('button','terminal-button '+cls,label);b.type='button';b.onclick=fn;return b;};
+// Fetch has no upload progress events. Keep the response deadline separate
+// from inactivity on the wire, including when the server replies early.
+function postAttachment(url,body,signal,responseTimeout,progress){
+ return new Promise((resolve,reject)=>{
+  if(signal.aborted)return reject(signal.reason);
+  const xhr=new XMLHttpRequest();
+  xhr.open('POST',url);
+  xhr.setRequestHeader('Content-Type','application/json');
+  let timer,loaded=0;
+  const abort=()=>xhr.abort();
+  const arm=ms=>{clearTimeout(timer);timer=setTimeout(abort,ms);};
+  const cleanup=()=>{clearTimeout(timer);signal.removeEventListener('abort',abort);};
+  xhr.upload.onprogress=event=>{
+   if(event.loaded>loaded){loaded=event.loaded;arm(30000);progress?.(event.lengthComputable&&event.total?loaded/event.total:null);}
+  };
+  xhr.upload.onload=()=>{arm(responseTimeout);progress?.(1);};
+  xhr.onabort=xhr.onerror=xhr.ontimeout=()=>{cleanup();reject(Error('unavailable'));};
+  xhr.onload=()=>{
+   cleanup();
+   resolve({ok:xhr.status>=200&&xhr.status<300,status:xhr.status,text:()=>xhr.responseText});
+  };
+  signal.addEventListener('abort',abort);
+  arm(30000);
+  try{xhr.send(body);}catch(error){cleanup();reject(error);}
+ });
+}
 async function request(operation,payload,controller,timeout=8000,steer=false,relay=relayPrefix){
  const agent=name;
- const timer=setTimeout(()=>controller.abort(),timeout);
+ const upload=(operation==='image'||operation==='file')&&payload[operation]!=null;
+ const timer=upload?null:setTimeout(()=>controller.abort(),timeout);
  try{
   const body=operation?JSON.stringify(payload):undefined;
   if(operation==='session'&&new TextEncoder().encode(body).length>16384)
    throw Object.assign(Error('Request too large. Nothing was sent.'),{session:true});
-  const response=await fetch(relay+'/view/terminal'+(operation?'/'+operation:''),{method:operation?'POST':'GET',
+  const url=relay+'/view/terminal'+(operation?'/'+operation:'');
+  const response=upload?await postAttachment(url,body,controller.signal,timeout,controller.progress):await fetch(url,{method:operation?'POST':'GET',
    headers:{...(operation?{'Content-Type':'application/json'}:{}),...(steer?{[steerHeader]:'1'}:{})},body,
    credentials:'same-origin',cache:'no-store',referrerPolicy:'no-referrer',signal:controller.signal});
   const raw=await response.text();if(new TextEncoder().encode(raw).length>MAX_TERMINAL_RESPONSE)throw Error('unavailable');
@@ -2380,7 +2408,7 @@ function cancelIntent(){
  // Best effort cancellation never retries commit, and keeps no text or preview.
  request('cancel',{epoch:old.epoch,intent:old.intent},controller,2000,old.mode==='steer').catch(()=>{});
 }
-function stop(why='reader'){activePicker=null;stopCommentDictation();moved=null;clearTimeout(movedTimer);if(voice?.active())voice.close('Recipient changed',why);sendOptions?.close();keyOperation++;keyBusy='';clearTimeout(pollTimer);pollTimer=0;previewController?.abort();previewController=null;olderController?.abort();olderController=null;historyView=false;historyPossible=false;pagingSupported=true;historySnapshot=null;historyOffset=0;historyAtTop=true;historyClipped=false;historyText='';historyPreview=null;forceTail=false;operationController?.abort();operationController=null;attachmentController?.abort();attachmentController=null;attachmentProbeController?.abort();attachmentProbeController=null;attachmentAccess={image:false,file:false};attachmentProbe='';pendingAttachmentSelection?.comment?.onError('Recipient changed.');pendingAttachmentSelection=null;paused=false;checkingView=false;generation++;}
+function stop(why='reader'){activePicker=null;stopCommentDictation();moved=null;clearTimeout(movedTimer);if(voice?.active())voice.close('Recipient changed',why);sendOptions?.close();keyOperation++;keyBusy='';clearTimeout(pollTimer);pollTimer=0;previewController?.abort();previewController=null;olderController?.abort();olderController=null;historyView=false;historyPossible=false;pagingSupported=true;historySnapshot=null;historyOffset=0;historyAtTop=true;historyClipped=false;historyText='';historyPreview=null;forceTail=false;operationController?.abort();operationController=null;attachmentController?.abort();attachmentController=null;attachmentProbeController?.abort();attachmentProbeController=null;attachmentAccess={image:false,file:false};attachmentProbe='';pendingAttachmentSelection?.batch.cancel();pendingAttachmentSelection?.comment?.progress(null);pendingAttachmentSelection?.comment?.onError('Recipient changed.');pendingAttachmentSelection=null;paused=false;checkingView=false;generation++;}
 function clear(){
  questionSelection={token:null,choices:new Set()};
  effortTurn=permissionTurn=null;stopCommentDictation();if(!voice?.active())voice?.close();keyOperation++;keyBusy='';sessionControls?.close(true);window.OrreryMobilePush?.close();sendFeedback?.reset();replyReference=preparedReference=null;inputObserver?.disconnect();inputObserver=null;readerSwipe=null;composer=false;fastIdentityController?.abort();fastIdentityController=null;fastIdentityAttempted=null;pendingSavedIdentity=null;verifiedByLive=null;stop();cancelIntent();conversation()?.unmount();tab='terminal';name='';baseName='';relayPrefix='';remoteMachine=null;capability=localCapability;selector=null;choices=[];choice=null;target=null;dropDraft();output='';preview=null;previewOK=false;message='';phase='loading';failures=0;closeDetailAtRest=null;closeAnyOpenDetail();clearTimeout(readerToast._hide);readerToast.classList.remove('on');readerToast.textContent='';sheet.replaceChildren();}
@@ -2635,7 +2663,7 @@ function refreshOutput(){
  const latest=q('.terminal-latest');if(latest){latest.hidden=!historyView;latest.disabled=false;}
  const nav=q('.terminal-history-nav');if(nav)nav.hidden=older.hidden&&latest.hidden;
  const clipped=q('.terminal-clipped');if(clipped)clipped.hidden=!(historyView&&historyClipped);
- const review=q('#terminal-review');if(review)review.disabled=!canSubmit()||!previewOK||!!attachmentController||!inputValid()||!!preview?.approval;
+ const review=q('#terminal-review');if(review)review.disabled=!pendingAttachmentSelection&&(!canSubmit()||!previewOK||!!attachmentController||!inputValid()||!!preview?.approval);
  refreshQuestion();
  const confirm=q('.terminal-confirm');if(confirm)confirm.disabled=!previewOK;
  refreshReference();
@@ -3000,7 +3028,8 @@ async function probeAttachments(){
  }
 }
 function renderAttachments(panel){
- if(!attachments.length)return;
+ const batch=!pendingAttachmentSelection?.comment&&pendingAttachmentSelection?.batch;
+ if(!attachments.length&&!batch)return;
  const list=make('div','reader-images');list.setAttribute('aria-label','Attachments');
  const imageTotal=attachments.filter(item=>item.kind==='image').length;
  let imageIndex=0;
@@ -3020,6 +3049,7 @@ function renderAttachments(panel){
   remove.disabled=!!attachmentController;box.append(remove);
   list.append(box);
  }
+ if(batch)batch.rows(list);
  panel.append(list);
 }
 function attachmentType(file,source,access=attachmentAccess){
@@ -3031,13 +3061,23 @@ function attachmentType(file,source,access=attachmentAccess){
  return null;
 }
 function flushAttachmentSelection(){
- if(!pendingAttachmentSelection||conversation()?.reading?.()||!previewOK||checkingView||document.hidden||attachmentProbeController||busy()||phase==='review')return;
- const {files,source,held,comment}=pendingAttachmentSelection;
- pendingAttachmentSelection=null;
- if(sameAttachmentRecipient(held))
-  uploadAttachments(files,source,comment);
- else if(comment)comment.onError('Recipient changed. Choose the file again.');
- else{message='Recipient changed. Choose the file again.';render();}
+ const selection=pendingAttachmentSelection;
+ if(!selection||selection.started||conversation()?.reading?.()||!previewOK||checkingView||document.hidden||attachmentProbeController||busy()||phase==='review')return;
+ const {files,source,held,comment,batch}=selection;
+ function reject(reason){
+  batch.cancel();pendingAttachmentSelection=null;
+  if(comment){comment.progress(null);comment.onError(reason);}
+  else{message=reason;render();}
+ }
+ if(!identityVerified()||!sameAttachmentRecipient(held))return reject('Recipient changed. Choose the file again.');
+ for(const file of files){
+  const type=attachmentType(file,source);
+  if(!type)return reject('Choose a JPEG, PNG or WebP image.');
+  const limit=type.kind==='image'?10:fileLimit;
+  if(!file.size||file.size>limit*1024*1024)return reject(file.name+(file.size?' exceeds '+limit+' MiB.':' is empty.'));
+ }
+ selection.started=true;
+ return batch.start();
 }
 function readAttachment(file,signal){
  return new Promise((resolve,reject)=>{
@@ -3062,87 +3102,205 @@ const attachmentReasons={
 async function storeAttachment(file,type,where,controller,prefix=relayPrefix){
  const {kind}=type,data=await readAttachment(file,controller.signal);
  const at=where();  // A resize while reading renews the revision.
+ controller.progress?.(0);
  const result=await request(kind,{...at,...(file.name&&{label:file.name.slice(0,256)}),
-  [kind]:kind==='image'?data:{format:type.format,data}},controller,kind==='image'?30000:90000,false,prefix);
+  [kind]:kind==='image'?data:{format:type.format,data}},controller,kind==='image'?30000:90000,false,prefix).catch(error=>{
+   if(!(error.status>=400&&error.status<500))throw Error('Save unconfirmed. No input sent.');
+   throw Error(attachmentReasons[error.message]||'Could not save attachment. No input sent.');
+  });
  if(result.enabled!==true||result.target?.choice!==at.choice||result.target?.revision!==at.revision||
-  typeof result.path!=='string'||!result.path.startsWith('/'))throw Error('unavailable');
+  typeof result.path!=='string'||!result.path.startsWith('/'))throw Error('Save unconfirmed. No input sent.');
  return '['+kind+": '"+result.path.replaceAll("'","'\\''")+"']";
 }
-// For a reply written outside the Reader. Without files it only tells whether they could be stored.
-async function store(agent,prefix,controller,files,source,held,added){
- const stop=text=>{throw Object.assign(Error(text),{shown:true});};
+// A sticker has no open Reader to refresh its 30-second pane choice.
+async function store(agent,prefix,controller,files,source,held,added,recipient={}){
+ const ask=(operation,body,turn=controller)=>request(operation,body,turn,operation==='image'||operation==='file'?21000:10000,false,prefix);
+ const {epoch}=await ask('',null);
+ const {targets}=await ask('targets',{epoch,name:agent});
+ if(targets.length!==1)throw Error('Recipient changed.');
+ const {target:{choice,revision}}=await ask('preview',{epoch,choice:targets[0].choice});
+ const at={epoch,choice,revision},access={};
+ if(recipient.epoch&&(recipient.epoch!==epoch||recipient.revision!==revision))throw Error('Recipient changed.');
+ Object.assign(recipient,at);
+ await Promise.all(['image','file'].map(async k=>{access[k]=(await ask(k,{...at,[k]:null})).enabled===true;}));
+ if(!access.image&&!access.file)throw Error('Files cannot be attached to this agent now. Text still works.');
+ if(!files.length)return;
+ if(held+files.length>8)throw Error('Attach up to 8 items per reply.');
+ const file=files[0],type=attachmentType(file,source,access);
+ if(!type)throw Error('Choose a JPEG, PNG or WebP image.');
+ const limit=type.kind==='image'?10:fileLimit;
+ if(!file.size||file.size>limit*1024*1024)throw Error(file.size?'Limit '+limit+' MiB.':'Empty file.');
+ const check=new AbortController();
+ let timer,changed=false,finished=false;
+ async function verify(){
+  try{
+   const {target}=await ask('preview',{epoch,choice},check);
+   if(target.choice!==choice||target.revision!==revision)throw Error();
+   if(!check.signal.aborted)timer=setTimeout(verify,10000);
+  }catch{
+   if(finished)return;
+   changed=true;controller.abort();
+  }
+ }
+ timer=setTimeout(verify,10000);
  try{
-  const ask=(operation,body)=>request(operation,body,controller,operation==='image'||operation==='file'?21000:10000,false,prefix),{epoch}=await ask('',null);
-  const {targets}=await ask('targets',{epoch,name:agent});
-  if(targets.length!==1)throw Error('unavailable');
-  const {target:{choice,revision}}=await ask('preview',{epoch,choice:targets[0].choice}),at={epoch,choice,revision},access={};
-  await Promise.all(['image','file'].map(async k=>{access[k]=(await ask(k,{...at,[k]:null})).enabled===true;}));
-  if(!access.image&&!access.file)throw Error('unavailable');
-  if(held+files.length>8)stop('Attach up to 8 items per reply.');
-  const typed=files.map(file=>({file,type:attachmentType(file,source,access)}));
-  for(const {file,type} of typed){
-   if(!type)stop('Choose a JPEG, PNG or WebP image.');
-   const limit=type.kind==='image'?10:fileLimit;
-   if(!file.size||file.size>limit*1024*1024)stop(file.name+(file.size?' exceeds '+limit+' MiB.':' is empty.'));
-  }
-  for(const {file,type} of typed){
-   const marker=await storeAttachment(file,type,()=>at,controller,prefix);
-   added({marker,label:file.name,url:type.kind==='image'?URL.createObjectURL(file):null});
-  }
- }catch(error){
-  throw Error(attachmentReasons[error.message]||(error.shown?error.message:'Files cannot be attached to this agent now. Text still works.'));
+  const marker=await storeAttachment(file,type,()=>at,controller,prefix);
+  added({marker,kind:type.kind});
+ }finally{
+  finished=true;clearTimeout(timer);check.abort();
+  if(changed)throw Error('Recipient changed.');
  }
 }
-async function uploadAttachments(files,source,comment){
- const selected=Array.from(files||[]);
- const fail=reason=>{if(comment)comment.onError(reason);else{message=reason;render();}};
- if(!comment)attachmentLost=true;
- if(!identityVerified()||!selected.length||!target||!previewOK||attachmentController||!['editing','accepted','refused'].includes(phase)){
+// One selection owns the original Files until each is saved or removed.
+// Progress updates touch only the live row, never the composer or its caret.
+function uploadBatch(files,save,added,paint){
+ const jobs=files.map(file=>({file,label:file.name,progress:0,
+  url:imageTypes.includes(file.type)||!file.type&&/\.(png|jpe?g|webp)$/i.test(file.name)?URL.createObjectURL(file):null}));
+ let active=null,disposed=false;
+ function release(job){
+  clearTimeout(job.timeout);
+  if(job.url)URL.revokeObjectURL(job.url);
+  jobs.splice(jobs.indexOf(job),1);
+ }
+ function cancel(){
+  disposed=true;active?.controller.abort();
+  for(const job of jobs.slice())release(job);
+ }
+ function pause(){
+  if(!active)return;
+  active.controller.abort();
+  for(const job of jobs){
+   clearTimeout(job.timeout);
+   job.error||=job===active?'Save unconfirmed. No input sent.':'Interrupted';
+  }
+  paint();
+ }
+ function update(job){
+  if(!job.row)return;
+  const track=job.row.querySelector('progress');
+  if(track){
+   if(job.progress==null)track.hidden=true;
+   else{track.hidden=false;track.value=job.progress;}
+  }
+  const note=job.row.querySelector('.upload-note');
+  note.textContent=job.error||job.note||'';
+  note.hidden=!note.textContent;
+ }
+ function progress(job,value){
+  if(disposed||job.controller.signal.aborted||active!==job)return;
+  clearTimeout(job.timeout);
+  job.progress=value;
+  if(!(job.hintUntil>Date.now()))job.note=value==null?'Uploading':'';
+  job.timeout=setTimeout(()=>{
+   job.note=value===1?'Saving':'No progress';update(job);
+  },value===1?1000:5000);
+  update(job);
+ }
+ async function start(){
+  if(disposed||active)return;
+  const job=jobs.find(item=>!item.error);
+  if(!job)return;
+  active=job;job.row?.classList.remove('upload-queued');
+  const controller=job.controller=new AbortController();
+  controller.progress=value=>progress(job,value);
+  try{
+   const result=await save(job.file,controller);
+   if(!controller.signal.aborted){
+    added({...result,label:job.label,url:job.url});
+    job.url=null;release(job);
+   }
+  }catch(error){
+   if(!disposed&&jobs.includes(job)&&!job.error)job.error=attachmentReasons[error.message]||error.message||'Upload failed';
+  }finally{
+   clearTimeout(job.timeout);active=null;
+   if(!disposed){paint();start();}
+  }
+ }
+ function rows(list){
+  for(const job of jobs){
+   const row=job.row=make('div','reader-image upload-row');
+   row.classList.toggle('upload-queued',job!==active&&!job.error);
+   if(job.url){
+    const image=make('img','upload-preview');image.alt='';image.src=job.url;row.append(image);
+   }else{
+    const icon=make('span','reader-file-mark');
+    icon.innerHTML='<svg class="mobile-icon" aria-hidden="true"><use href="#icon-file"/></svg>';row.append(icon);
+   }
+   const body=make('div','upload-body');
+   body.append(make('span','upload-name',job.label));
+   if(!job.error){
+    const track=make('progress','upload-track');track.max=1;track.value=job.progress;
+    track.setAttribute('aria-label','Upload progress');body.append(track);
+   }
+   const note=make('span','upload-note');note.setAttribute('role','status');body.append(note);row.append(body);
+   if(job.error){
+    const retry=action('Retry','upload-retry',()=>{
+     if(disposed||!jobs.includes(job))return;
+     job.error=job.note='';job.progress=0;paint();start();
+    });
+    retry.title='Retry upload';retry.setAttribute('aria-label',retry.title);row.append(retry);
+   }
+   const remove=action('×','reader-image-remove',()=>{
+    if(disposed||!jobs.includes(job))return;
+    if(active===job)job.controller.abort();
+    release(job);paint();
+   });
+   remove.title='Remove attachment';remove.setAttribute('aria-label',remove.title);row.append(remove);
+   list.append(row);update(job);
+  }
+ }
+ function explain(){
+  const job=jobs.find(item=>item.error)||jobs[0];
+  if(!job)return false;
+  if(!job.error&&!job.note){job.hintUntil=Date.now()+1500;job.note='Wait for upload';update(job);}
+  job.row?.scrollIntoView({block:'nearest'});
+  return true;
+ }
+ return {jobs,start,rows,cancel,explain,pause};
+}
+function uploadAttachments(files,source,comment=null,held=attachmentRecipient()){
+ if(!files.length||pendingAttachmentSelection||attachmentController)return;
+ if(!['editing','accepted','refused'].includes(phase)){
   comment?.onError('Attachments unavailable right now.');return;
  }
- const typed=selected.map(file=>({file,type:attachmentType(file,source)}));
- const includesFiles=typed.some(({type})=>type?.kind==='file')||attachments.some(item=>item.kind==='file');
- if(!comment&&attachments.length+selected.length>MAX_ATTACHMENTS){
-  message='Attach up to '+MAX_ATTACHMENTS+(includesFiles?' items':' images')+' per input.';render();return;
+ if(!comment){
+  attachmentLost=true;
+  if(attachments.length+files.length>MAX_ATTACHMENTS){
+   const anyFile=files.some(f=>attachmentType(f,source)?.kind==='file')||attachments.some(a=>a.kind==='file');
+   message='Attach up to '+MAX_ATTACHMENTS+(anyFile?' items':' images')+' per input.';render();return;
+  }
+  if(phase!=='editing'){cancelIntent();phase='editing';}
+  message='';
  }
- for(const {file,type} of typed){
-  if(!type)return fail(comment?'Choose a supported image or file.':'Choose a JPEG, PNG or WebP image.');
-  const limit=type.kind==='image'?10:fileLimit;
-  if(file.size>limit*1024*1024){return fail(file.name+' exceeds '+limit+' MiB.');}
-  if(!file.size){return fail(file.name+' is empty.');}
- }
- if(!comment&&phase!=='editing'){cancelIntent();phase='editing';}
- const g=generation,controller=new AbortController();attachmentController=controller;
- let kind=source==='photo'?'image':'file';
- try{
-  for(const [index,{file,type}] of typed.entries()){
-   if(g!==generation||controller.signal.aborted)return;
-   kind=type.kind;
-   const progress='Uploading '+(kind==='image'?'image ':'file ')+(index+1)+' of '+typed.length+'…';
-   if(comment)comment.progress?.(progress);
-   else{message=progress;render();}
-   const marker=await storeAttachment(file,type,()=>({epoch:capability.epoch,choice:target.choice,revision:target.revision}),controller);
-   if(g!==generation||!sheet.open||document.hidden){if(comment)throw Error('cancelled');return;}
-   if(comment){
-    comment.onAdded({kind,marker,uploaded:Date.now(),label:file.name,url:kind==='image'?URL.createObjectURL(file):null});
-    continue;
-   }
+ const selection={files,source,held,comment};
+ const current=()=>pendingAttachmentSelection===selection;
+ const batch=selection.batch=uploadBatch(files,async(file,controller)=>{
+  const g=generation,type=attachmentType(file,source);
+  const verified=()=>current()&&g===generation&&sheet.open&&!document.hidden&&target&&
+   !controller.signal.aborted&&sameAttachmentRecipient(held);
+  if(!type||!previewOK||!identityVerified()||!verified())throw Error('Check recipient before retrying.');
+  const marker=await storeAttachment(file,type,()=>{
+   if(!verified())throw Error('Recipient changed.');
+   return {epoch:capability.epoch,choice:target.choice,revision:target.revision};
+  },controller);
+  if(!verified())throw Error('Recipient changed.');
+  if(!comment){
    const draft=[draftText(),marker].filter(Boolean).join(' ');
-   if(!validText(draft)||!validText(inputText(draft)))throw Error(kind+'_text_too_large');
-   attachments.push({kind,marker,label:file.name,file,uploaded:Date.now(),url:kind==='image'?URL.createObjectURL(file):null});
+   if(!validText(draft)||!validText(inputText(draft)))throw Error(type.kind+'_text_too_large');
   }
-  if(!comment){message='';attachmentLost=false;}
- }catch(error){
-  if(comment&&g===generation)fail(attachmentReasons[error.message]||'Could not save attachment. Choose the file again.');
-  else if(g===generation){
-   const noun=includesFiles?' attachment(s)':' image(s)';
-   const failed=kind==='image'?'Image':'File';
-   message=(attachments.length?attachments.length+noun+' attached. ':'')+(attachmentReasons[error.message]||failed+' could not be saved. No input was sent. Choose the file again.');
-  }
- }finally{
-  if(comment&&g!==generation)fail('Upload interrupted. Choose the file again.');
-  if(attachmentController===controller){attachmentController=null;if(!comment)render();}
- }
+  return {kind:type.kind,marker,uploaded:Date.now(),...(comment?{}:{file})};
+ },item=>{if(comment)comment.onAdded(item);else attachments.push(item);},()=>{
+  if(!current())return;
+  if(!batch.jobs.length){pendingAttachmentSelection=null;if(!comment)attachmentLost=false;}
+  if(comment)comment.progress(current()?batch:null);
+  else render();
+ });
+ pendingAttachmentSelection=selection;
+ if(comment){
+  batch.dismiss=()=>{if(current()){batch.cancel();pendingAttachmentSelection=null;}};
+  comment.progress(batch);
+ }else render();
+ return flushAttachmentSelection();
 }
 function currentSteerTarget(value=text){
  const agent=window.OrreryMobileAgent?.forName(name);
@@ -3268,6 +3426,7 @@ function submitReply(event){
 }
 async function prepareInput(option,fromApproval=null,mode=null,voiceGuard=null,voiceWire=null,pins=null){
  let retry=false;
+ if(pendingAttachmentSelection?.batch.explain())return;
  if(!identityVerified()||attachmentController)return;
  const card=!pins&&!fromApproval&&!voiceGuard&&option===undefined&&pinCard();
  if(card)return card.sendPins();
@@ -4110,8 +4269,7 @@ function attachmentPicker(panel,row,available){
    if(input.isConnected)show(false,true);
    if(!files.length||!target||!held&&conversation()?.reading?.())return;
    // A native picker can deliver its selection while the pane is being reverified.
-   pendingAttachmentSelection={files,source:kind,held:held||attachmentRecipient()};
-   flushAttachmentSelection();
+   uploadAttachments(files,kind,null,held||attachmentRecipient());
   };
   input.oncancel=()=>{if(activePicker?.input===input)activePicker=null;choosing=false;show(false,true);};
   choices[kind]={input,label};label.append(input);sources.append(label);
@@ -4138,7 +4296,7 @@ function attachmentPicker(panel,row,available){
  panel.refreshAttachmentPicker=()=>{
   const {image,file}=attachmentAccess;
   add.hidden=!image&&!file;
-  add.disabled=!available||!previewOK||!!attachmentController||attachments.length>=MAX_ATTACHMENTS;
+  add.disabled=!available||!previewOK||!!attachmentController||!!pendingAttachmentSelection||attachments.length>=MAX_ATTACHMENTS;
   panel.placeMic();
   if(add.hidden||add.disabled){sources.hidden=true;add.setAttribute('aria-expanded','false');}
   choices.photo.label.hidden=!image;choices.photo.input.accept=imageTypes.join(',');
@@ -4282,7 +4440,7 @@ function readerInputBar(){
   // the input is empty. Icon only; the name lives in title and aria-label.
   const stop=action('','terminal-primary reader-input-send reader-stop',interrupt);stop.id='terminal-stop';stop.title='Stop';stop.setAttribute('aria-label','Stop');stop.hidden=true;
   const stopSquare=make('span','reader-stop-square');stopSquare.setAttribute('aria-hidden','true');stop.append(stopSquare);
-  const stopping=()=>phase!=='review'&&previewOK&&available&&!busy()&&!stopBusy&&!attachmentController&&
+  const stopping=()=>!pendingAttachmentSelection&&phase!=='review'&&previewOK&&available&&!busy()&&!stopBusy&&!attachmentController&&
     !preview?.question&&!preview?.approval&&!inputText().trim()&&!attachments.length&&agentWorking();
   panel.refreshPrimary=()=>{
    const card=pinCard();
@@ -4295,7 +4453,8 @@ function readerInputBar(){
    }
    if(card)review.dataset.pins=card.draft.notes.length||'•';else if(review.dataset.pins)delete review.dataset.pins;
    review.title=card?'Send with draft':'Send';review.setAttribute('aria-label',review.title);
-   review.disabled=!available||!previewOK||!!attachmentController||!inputValid()||!!preview?.approval;
+   review.disabled=!pendingAttachmentSelection&&(!available||!previewOK||!!attachmentController||!inputValid()||!!preview?.approval);
+   review.classList.toggle('upload-held',!!pendingAttachmentSelection);
    const value=!card&&stopping(),call=panel.querySelector('.voice-call');
    // An empty message leaves its place to the phone. A finger on its way there must not
    // call after a send, nor stop the work that has just begun: what comes waits a moment.
@@ -4489,7 +4648,7 @@ sheet.addEventListener('beforeinput',event=>{
 sheet.addEventListener('keydown',e=>{if(e.key==='Escape'&&!e.defaultPrevented){e.preventDefault();if(!dismissLayer())close();}});
 sheet.addEventListener('cancel',e=>{if(e.target!==sheet)return;e.preventDefault();if(!dismissLayer())close();});sheet.addEventListener('close',()=>{if(name&&!sheet.open)close();});
 function pauseView(){
- if(!sheet.open)return;stopCommentDictation();paused=true;checkingView=true;rememberView();clearTimeout(pollTimer);pollTimer=0;
+ if(!sheet.open)return;pendingAttachmentSelection?.batch.pause();stopCommentDictation();paused=true;checkingView=true;rememberView();clearTimeout(pollTimer);pollTimer=0;
  fastIdentityController?.abort();fastIdentityController=null;
  previewController?.abort();previewController=null;olderController?.abort();olderController=null;
  attachmentProbeController?.abort();attachmentProbeController=null;attachmentProbe='';
@@ -4562,7 +4721,7 @@ function currentIncarnation(){
  if(inst&&id)return inst+':'+id;
  return (relayPrefix||remoteMachine?.slug||'')+':'+(target?.epoch||'');
 }
-window.OrreryMobileTerminal={bindView,restoringPeer:()=>!document.hidden&&restoreView?.agent.includes('@'),checkingSettings,permissionRow:pendingPermissions,open,close,store,dismissLayer,handlesBack:()=>sheet.open&&backEntry,layers,current:()=>name,currentIncarnation,pinKey,hasPins,canCheckPins,restorePins,checkPins,composerAttachmentCount:()=>attachments.length,invalidateDocNotes,switchingModel:key=>modelSwitch?.switching(key)===true,switchPending:()=>modelSwitch?.pending?.()===true,mail,restore:restoreSavedView,available:()=>enabled||history,inputAvailable:()=>enabled,reference:addReference,sendDocNotes,isInCall:()=>!!voice?.conversing?.(),startCommentDictation,stopCommentDictation,pickCommentAttachment,refreshReference,refreshAgent:()=>{conversation()?.syncPinOwner?.();q('.reader-input-bar')?.refreshPrimary?.();sendOptions?.refresh();modelSwitch?.refresh();},canReference:()=>['editing','accepted','refused'].includes(phase)&&tab==='conversation'&&previewOK&&!!target&&!conversation()?.reading?.(),
+window.OrreryMobileTerminal={bindView,restoringPeer:()=>!document.hidden&&restoreView?.agent.includes('@'),checkingSettings,permissionRow:pendingPermissions,open,close,store,uploadBatch,dismissLayer,handlesBack:()=>sheet.open&&backEntry,layers,current:()=>name,currentIncarnation,pinKey,hasPins,canCheckPins,restorePins,checkPins,composerAttachmentCount:()=>attachments.length,invalidateDocNotes,switchingModel:key=>modelSwitch?.switching(key)===true,switchPending:()=>modelSwitch?.pending?.()===true,mail,restore:restoreSavedView,available:()=>enabled||history,inputAvailable:()=>enabled,reference:addReference,sendDocNotes,isInCall:()=>!!voice?.conversing?.(),startCommentDictation,stopCommentDictation,pickCommentAttachment,refreshReference,refreshAgent:()=>{conversation()?.syncPinOwner?.();q('.reader-input-bar')?.refreshPrimary?.();sendOptions?.refresh();modelSwitch?.refresh();},canReference:()=>['editing','accepted','refused'].includes(phase)&&tab==='conversation'&&previewOK&&!!target&&!conversation()?.reading?.(),
  computerState:()=>['preparing','sending'].includes(phase)||modelSwitch?.pending?.()?'sending':
   voice?.active()||window.OrreryReading?.state?'voice':hasDraft()||attachmentController||pendingAttachmentSelection||phase==='unknown'?'draft':'clear',
  finishTaskDictation:()=>{if(commentDictation?.taskOpen)voice.finishDictation();},
@@ -4571,7 +4730,7 @@ window.OrreryMobileTerminal={bindView,restoringPeer:()=>!document.hidden&&restor
   if(!commentDictation||commentDictation.taskOpen)return false;
   voice.finishDictation();return true;
  },
- flushAttachmentSelection,stopVoice:()=>voice?.close(),canLeave:()=>!busy()&&phase!=='unknown'&&!attachmentController};entries();
+ flushAttachmentSelection,stopVoice:()=>voice?.close(),canLeave:()=>!busy()&&phase!=='unknown'&&!attachmentController&&!pendingAttachmentSelection};entries();
 const historyChecked=window.OrreryMobileConversation?window.OrreryMobileConversation.enabled():Promise.resolve(false);
 historyChecked.then(value=>{if(value!==true)return;history=true;const mode=document.querySelector('body>header>span');if(mode)mode.textContent=enabled?'History · Terminal':'History enabled';entries();});
 const terminalChecked=readCapability(new AbortController()).then(value=>{localCapability=value;if(!relayPrefix)capability=value;enabled=true;const mode=document.querySelector('body>header>span');if(mode)mode.textContent=history?'History · Terminal':'Terminal enabled';entries();}).catch(()=>{});

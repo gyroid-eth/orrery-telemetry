@@ -1,6 +1,9 @@
 """Real phone page: read a sticker's file above its reply field."""
+import base64
 import json
 import os
+import time
+from pathlib import Path
 
 import pytest
 
@@ -11,25 +14,140 @@ LONG = 'release_plan_with_one_very_long_name_that_has_no_spaces_at_all_' + '日�
 NOTE = '# Release plan\n\n' + '\n\n'.join(f'Paragraph {i} of the sample plan.' for i in range(40))
 
 
-def open_deck(js, wait, label, preview, file=None):
+def open_deck(js, wait, label, preview, file=None, detail='Three steps.', peer='', second=False):
     row = dict(key='a'*32, revision=2, created=1797900000, name='SampleAgent', color='gold',
-               question='Can I start the build with this plan?', detail='Three steps.',
+               question='Can I start the build with this plan?', detail=detail,
                origin_instance='f'*32, file=file or dict(label=label, ref='b'*32))
     page = dict(origin_instance='f'*32, revision=2, count=1, items=[row], before=None, writable=True)
+    if second:
+        page.update(count=2, items=[row, dict(row, key='d'*32, revision=1, file=None)])
     js("""(()=>{
       const request=window.fetch.bind(window),answer=v=>new Response(JSON.stringify(v),{headers:{'Content-Type':'application/json'}});
+      const peer=%s;
       window.reads=0;window.sent=[];
       window.fetch=async(url,...rest)=>{
         if(url==='/view/stickers/reply'){window.sent.push(JSON.parse(rest[0].body));return answer({status:200});}
-        if(String(url).startsWith('/view/stickers'))return answer(%s);
-        if(String(url).includes('preview?name=SampleAgent&ref=%s')){window.reads++;return answer(%s);}
+        if(peer&&url==='/view/stickers')return answer({revision:1,count:0,items:[]});
+        if(String(url).endsWith('/view/stickers'))return answer(%s);
+        if(String(url).includes('preview?name=SampleAgent&ref=%s')){
+          window.lastPreview=String(url);window.reads++;
+          const data=%s;if(data)return answer(Array.isArray(data)?data[window.reads-1]:data);
+        }
         return request(url,...rest);
       };
       document.documentElement.dataset.demoSync='ready';
-      OrreryStickers.observe({revision:2,count:1,origin_instance:'%s'});
-    })()""" % (json.dumps(page), 'b'*32, json.dumps(preview), 'f'*32))
+      OrreryStickers.observe({revision:2,count:1,origin_instance:'%s'},peer);
+    })()""" % (json.dumps(peer), json.dumps(page), 'b'*32, json.dumps(preview), 'f'*32))
     js("document.querySelector('[title=\"Open stickers\"]').click()")
     wait("!!document.querySelector('.sticker-field')&&document.querySelector('.sticker-deck').getAnimations().every(a=>a.playState!=='running')")
+
+
+def tap_file(client, js, selector='.sticker-file-toggle'):
+    x,y = js("(()=>{const r=document.querySelector("+json.dumps(selector)+").getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]})()")
+    client.call('Input.dispatchTouchEvent',type='touchStart',touchPoints=[dict(x=x,y=y,id=1)])
+    client.call('Input.dispatchTouchEvent',type='touchEnd',touchPoints=[])
+
+
+def test_html_file_returns_to_choices_and_reply(phone):
+    client, js, wait, state = phone
+    if not os.environ.get('VISUAL_BRIDGE'):
+        pytest.skip('paired desktop scripts required')
+    client.call('Emulation.setTouchEmulationEnabled', enabled=True)
+    state['visual_assets']={'/view/conversation/html.js':(Path(os.environ['VISUAL_BRIDGE'])/'conversation_html.js').read_bytes()}
+    state['file_preview']=dict(ok=True,kind='html',text='<h1>Plan</h1>')
+    open_deck(js, wait, 'plan.html', None, detail='Pick any: Build | Test')
+    time.sleep(.5)  # The deck ignores choices during its first 450 ms.
+    tap_file(client, js, '.sticker-choice')
+    wait("!!document.querySelector('.sticker-choice.is-chosen')")
+    js("(()=>{const i=document.querySelector('.sticker-field input');i.value='Keep';i.oninput()})()")
+    tap_file(client, js)
+    ready = """document.querySelector('.sticker-file iframe')?.contentDocument?.querySelector('iframe')
+        ?.contentDocument?.querySelector('iframe[sandbox="allow-scripts"]')?.srcdoc.includes('<h1>Plan</h1>')"""
+    wait(ready)
+    # Redrawing the deck detaches and reattaches the document frame.
+    js("document.querySelector('[aria-label=Next]').click()")
+    wait(ready)
+    wait("!document.querySelector('.sticker-loose')&&document.querySelector('.sticker-card').getAnimations().every(a=>a.playState!=='running')")
+    tap_file(client, js)
+    wait("!document.querySelector('.sticker-file')")
+    assert js("document.querySelector('.sticker-field input').value==='Keep'&&!!document.querySelector('.sticker-choice.is-chosen')")
+
+
+@pytest.mark.parametrize('error,guide', [('preview_unavailable', False), ('preview_too_large', False),
+                                         ('preview_type_denied', True), ('preview_text_too_large', True)])
+def test_sticker_preview_guidance(phone, error, guide):
+    client, js, wait, _ = phone
+    client.call('Emulation.setTouchEmulationEnabled', enabled=True)
+    open_deck(js, wait, 'part.stl', dict(ok=False, error=error))
+    tap_file(client, js)
+    wait("document.querySelector('.sticker-file .sticker-notice')?.textContent!=='Loading…'&&!!document.querySelector('.sticker-file')")
+    expected = 'Open this file in the conversation view.' if guide else js(f"OrreryMobileConversation.previewError('{error}')")
+    assert js("document.querySelector('.sticker-file').textContent") == expected
+
+
+@pytest.mark.parametrize('kind', ['workbook', 'mesh', 'pdf'])
+def test_peer_sticker_document(phone, kind):
+    client, js, wait, state = phone
+    if not os.environ.get('VISUAL_BRIDGE'):
+        pytest.skip('paired desktop scripts required')
+    client.call('Emulation.setTouchEmulationEnabled', enabled=True)
+    if kind == 'workbook':
+        label = 'table.xlsx'
+        value = dict(ok=True,kind=kind,version='v1',pending=False,
+                     sheets=[dict(name=word,rows=[[[word,'','']]]) for word in ['Red','Blue']])
+        selector = '.workbook td'
+    elif kind == 'mesh':
+        label = 'part.obj'
+        state['visual_assets']={'/view/visual/'+p.name:p.read_bytes()
+                                for p in Path(os.environ['VISUAL_BRIDGE']).glob('conversation_mesh*.js')}
+        value = dict(ok=True,kind=kind,format='obj',mesh_version='a'*64,
+                     data=base64.b64encode(b'v 0 0 0\nv 1 0 0\nv 1 1 0\nf 1 2 3\n').decode())
+        selector = '.mesh-view canvas'
+    else:
+        label = 'slides.pptx'
+        value = [dict(ok=False,error='office_pending'),
+                 dict(ok=True,kind=kind,mime='application/pdf',media_ref='c'*32)]
+        selector = '.conversation-markdown-embed-pdf'
+    open_deck(js, wait, label, value, peer='remote')
+    tap_file(client, js)
+    if kind == 'mesh':
+        wait("!!document.querySelector('.mesh-view canvas')||document.querySelector('.sticker-file')?.textContent==='WebGL 2 unavailable.'")
+        if js("document.querySelector('.sticker-file').textContent==='WebGL 2 unavailable.'"):
+            pytest.skip('WebGL 2 unavailable in this browser')
+    wait(f"!!document.querySelector('.sticker-file {selector}')")
+    assert js("lastPreview.startsWith('/view/peer-relay/remote/view/conversation/preview?')")
+    if kind == 'workbook':
+        tap_file(client, js, '.workbook nav button:last-child')
+        wait("document.querySelector('.workbook td').textContent==='Blue'")
+    elif kind == 'mesh':
+        tap_file(client, js, '.mesh-view [aria-label="View from +X"]')
+    else:
+        assert js("reads===2")
+    tap_file(client, js)
+    wait("!document.querySelector('.sticker-file')")
+
+
+def test_calculation_resumes_on_return(phone):
+    client, js, wait, _ = phone
+    if not os.environ.get('VISUAL_BRIDGE'):
+        pytest.skip('paired desktop scripts required')
+    client.call('Emulation.setTouchEmulationEnabled', enabled=True)
+    values = [dict(ok=True, kind='workbook', version='v1', pending=not result,
+                   sheets=[dict(name='Sum', rows=[[[result, '=2+3', '']]])]) for result in ('', '5')]
+    open_deck(js, wait, 'sum.xlsx', values, second=True)
+    tap_file(client, js)
+    wait("document.querySelector('.workbook td')?.textContent==='…'")
+    # Reading hides the navigation bar. Swipe across the question instead.
+    y = js("document.querySelector('.sticker-card h3').getBoundingClientRect().top+10")
+    for x in (300, 250, 190, 130, 70):
+        client.call('Input.dispatchTouchEvent', type='touchStart' if x == 300 else 'touchMove',
+                    touchPoints=[dict(x=x, y=y, id=1)])
+    client.call('Input.dispatchTouchEvent', type='touchEnd', touchPoints=[])
+    wait("!document.querySelector('.workbook')")
+    time.sleep(1.5)
+    assert js('window.reads') == 1
+    tap_file(client, js, '.sticker-rail [aria-label=Previous]')
+    wait("document.querySelector('.workbook td')?.textContent==='5'")
 
 
 def read(js, wait, ready):

@@ -66,7 +66,7 @@ def draw(tab, selector, start=.4, pending=False):
     client, js, wait, _ = tab
     select_box(tab, selector, start)
     client.call('Input.insertText',text='Later detail' if pending else 'Check detail')
-    tap(tab,'.conversation-preview-resume-video' if pending else '.doc-comment-popover [title=Save]')
+    tap(tab,'.conversation-video-play' if pending else '.doc-comment-popover [title=Save]')
     wait("q('.doc-comment-popover').hidden")
 
 
@@ -165,7 +165,12 @@ def test_scene_ink(phone,model):
                 tap(phone,'.mesh-slice')
                 wait("q('.mesh-section-view').getAttribute('aria-busy')==='false'")
             else:
-                tap(phone,'.conversation-preview-resume-video')
+                tap(phone,'.conversation-video-range')
+                wait("q('video').currentTime>.8&&!q('.conversation-preview-add-video-note').disabled")
+                assert js("q('.conversation-ink-layer.drawing')?.offsetWidth>0&&!q('.conversation-ink-layer button')")
+                tap(phone,'.conversation-video-pins button')
+                wait("!!q('.conversation-ink-layer button')&&q('video').currentTime<.7")
+                tap(phone,'.conversation-video-play')
                 wait("q('video').currentTime>1.1")
                 tap(phone,'.conversation-preview-add-video-note')
         take(js,wait,lambda selector:tap(phone,selector),'Loop')
@@ -227,7 +232,7 @@ def test_scene_ink(phone,model):
 def test_video_old_picker(phone):
     _, js, wait, _ = phone
     freeze_video(phone, old_picker=True)
-    assert js("!q('.conversation-preview-resume-video')&&!q('.conversation-video-tools')")
+    assert js("!q('.conversation-video-play')&&!q('.conversation-video-tools')")
     tap(phone,'.conversation-preview-add-video-note')
     wait("q('video').offsetWidth>0&&q('video').paused")
 
@@ -252,14 +257,18 @@ def test_video_resume_during_attachments(phone):
       };
     })()""")
     tap(phone,'.doc-comment-popover [title^=Attach]')
-    wait("q('.doc-comment-popover .doc-comment-status').textContent.includes('Checking')")
-    resume='.conversation-preview-resume-video'
+    pending = "Array.from(document.querySelectorAll('.doc-comment-popover .upload-name'),e=>e.textContent)"
+    wait("document.hidden && " + pending + ".length===2")
+    resume='.conversation-video-play'
     tap(phone,resume)
     assert js("q('video').paused&&!q('.doc-comment-popover').hidden")
+    assert js(pending) == ['first.png','second.png']
     js("delete document.hidden;OrreryMobileTerminal.flushAttachmentSelection()")
     wait("!!window.finishSecond")
     tap(phone,resume)
     assert js("q('video').paused&&!q('.doc-comment-popover').hidden")
+    assert js("q('.doc-comment-popover .doc-comment-att').textContent") == 'first.png'
+    assert js(pending) == ['second.png']
     js("finishSecond()")
     wait("document.querySelectorAll('.doc-comment-popover .doc-comment-att').length===2")
     tap(phone,resume)
@@ -282,7 +291,7 @@ def test_video_frame(phone,legacy):
     assert js("q('.conversation-video-pins button').textContent")==js("q('.doc-comment-tag').textContent")==('1' if legacy else '2')
     state['image_paths']=['/workspace/.orrery-input-images/'+c*32+'.png' for c in 'ab']
     before=js("q('video').currentTime")
-    tap(phone,'.conversation-preview-resume-video')
+    tap(phone,'.conversation-video-play')
     wait("!q('video').paused&&q('video').currentTime>"+str(before+.08))
     wait("q('video').currentTime>1.1")
     tap(phone,'.conversation-preview-add-video-note')

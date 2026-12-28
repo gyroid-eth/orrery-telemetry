@@ -259,6 +259,20 @@ async function run(harness,peer,lang){
  const context={console,crypto:globalThis.crypto,Date:class extends Date{static now(){return Date.now()+(state.elapsed||0)}},node:()=>new Element(),document:doc,Event,TextEncoder,AbortController,MutationObserver:class{observe(){}},
   innerHeight:844,queueMicrotask,setTimeout,clearTimeout,ArrayBuffer,Uint8Array,DataView,
   URL:{createObjectURL:()=>'blob:photo',revokeObjectURL(){}},
+  XMLHttpRequest:class{
+   upload={};
+   open(method,url){this.url=url;assert.equal(method,'POST')}
+   setRequestHeader(){}
+   abort(){this.aborted=true;this.onabort()}
+   async send(body){
+    this.upload.onload();
+    try{
+     const response=await context.fetch(this.url,{body});
+     this.responseText=await response.text();
+    }catch{if(!this.aborted)this.onerror();return}
+    if(!this.aborted){this.status=200;this.onload()}
+   }
+  },
   FileReader:class{readAsDataURL(){setTimeout(()=>{this.result='data:image/png;base64,AAAA';this.onload()},5)}},
   addEventListener(){},scrollTo(){},history:{pushState(){}},location:{host:'reader.example.ts.net',protocol:'https:'},isSecureContext:true,
   navigator:{mediaDevices:{addEventListener(){},removeEventListener(){},async getUserMedia(){state.streams++;return stream}}},
@@ -571,7 +585,13 @@ async function run(harness,peer,lang){
    await wait(()=>sheet.find(e=>e.textContent==='Not sent · Added to your message'));
    await delay(400);
    assert.equal(commits(),0,'Nothing goes by itself');assert.deepEqual(texts(),[]);live();
-   photo();await wait(attached);
+   if(scenario==='hand-failed'){
+    assert.equal(field().value,'Check offline mode');
+    assert.ok(find('Retry upload'),'Failed photo remains with the spoken draft');
+    find('Retry upload').onclick();
+   }
+   else photo();
+   await wait(attached);
    await byHand();
    assert.deepEqual(texts(),['Check offline mode '+marker(1)]);
    await readAloud();

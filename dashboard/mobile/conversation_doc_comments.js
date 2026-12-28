@@ -206,7 +206,7 @@
     bar.append(micBtn,clipBtn,make('span','doc-comment-spacer'),quoteBtn,saveBtn);
     pop.append(meta,input,attRow,status,bar);host.append(pop);
 
-    let draft=null,dictating=false;
+    let draft=null,dictating=false,uploads=null;
     const autoGrow=()=>{input.style.height='auto';if(input.scrollHeight)input.style.height=Math.min(132,Math.max(36,input.scrollHeight))+'px';};
     const syncSaveLabel=()=>{
       if(draft?.editingId)decorate(saveBtn,'check','Save');
@@ -229,9 +229,13 @@
       if(!callbacks.finishDictation?.()){stopDictation();return false;}
       return true;
     };
-    const renderAtts=()=>renderAttChips(attRow,draft?.attachments||[],idx=>{
-      const [gone]=draft.attachments.splice(idx,1);revokeUrl(gone);renderAtts();change();
-    });
+    const renderAtts=()=>{
+      renderAttChips(attRow,draft?.attachments||[],idx=>{
+        const [gone]=draft.attachments.splice(idx,1);revokeUrl(gone);renderAtts();change();
+      });
+      clipBtn.disabled=!!uploads;
+      if(uploads){attRow.hidden=false;uploads.rows(attRow);}
+    };
     const setKbOffset=()=>{
       const vv=root.visualViewport;
       pop.style.setProperty('--doc-kb-offset',(vv?Math.max(0,Math.round(root.innerHeight-(vv.height+vv.offsetTop))):0)+'px');
@@ -289,22 +293,27 @@
       callbacks.pickAttachment?.(att=>{
         if(draft!==owner){revokeUrl(att);return;}
         status.textContent='';draft.attachments.push(att);renderAtts();change();ensureVisible(draft.getRect?.()||draft.rect);
-      },reason=>{if(draft===owner)status.textContent=reason||'Could not attach file.';},remaining,message=>{if(draft===owner)status.textContent=message;});
+      },reason=>{if(draft===owner)status.textContent=reason||'Could not attach file.';},remaining,batch=>{
+        if(draft!==owner){batch?.dismiss();return;}
+        uploads=batch;renderAtts();
+      });
     });
     const close=()=>{
       stopDictation();
+      uploads?.dismiss();uploads=null;
       const wasOpen=!pop.hidden;pop.hidden=true;draft=null;
       if(wasOpen){root.OrreryStickers?.avoidComment?.(null);syncBack();}
     };
     decorate(closeX,'close','Close');
     closeX.onclick=close;
-    quoteBtn.onclick=()=>{if(!draft||finishDictation())return;const chosen={...draft};close();callbacks.onQuote?.(chosen);};
+    quoteBtn.onclick=()=>{if(!draft||uploads?.explain()||finishDictation())return;const chosen={...draft};close();callbacks.onQuote?.(chosen);};
     saveBtn.onclick=()=>{
-      if(!draft||finishDictation(true))return;
+      if(!draft||uploads?.explain()||finishDictation(true))return;
       const saved={...draft,comment:input.value.trim(),attachments:[...draft.attachments]};
       close();callbacks.onSave?.(saved);
     };
     function open(next){
+      if(uploads?.explain())return;
       if(draft)close();
       draft={...next,attachments:Array.isArray(next.attachments)?[...next.attachments]:[]};
       headingEl.textContent=next.selectionTitle||humanHeading(next);input.value=next.comment||'';status.textContent='';
@@ -321,10 +330,10 @@
     root.visualViewport?.addEventListener('scroll',reposition);
     function canResume(){
       if(pop.hidden)return true;
-      if(finishDictation()||!draft.editingId)return false;
+      if(uploads?.explain()||finishDictation()||!draft.editingId)return false;
       close();return true;
     }
-    return {open,close,canResume,isOpen:()=>!pop.hidden,destroy:()=>{
+    return {open,close,canResume,holdUploads:()=>uploads?.explain(),isOpen:()=>!pop.hidden,destroy:()=>{
       close();
       root.visualViewport?.removeEventListener('resize',reposition);
       root.visualViewport?.removeEventListener('scroll',reposition);
@@ -639,7 +648,7 @@
     }
 
     function closeSheet(){if(!sheetEl)return;sheetEl.remove();sheetEl=null;syncBack();}
-    badge.onclick=()=>{popover.close();openSheet();};
+    badge.onclick=()=>{if(popover.holdUploads())return;popover.close();openSheet();};
 
     function openForRange({range,heading,text,page}){
       const scope=getPageDocEl&&page?getPageDocEl(page):getDocEl?.();
