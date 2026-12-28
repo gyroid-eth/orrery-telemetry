@@ -72,9 +72,8 @@ def test_document_selection_fills_the_normal_mobile_input_and_uses_its_transport
         js("document.querySelector('.document-quote-button').click()")
     js("const edit=document.querySelector('.reader-reference-edit');edit.value=edit.value.replace('role beneath','role below');edit.dispatchEvent(new Event('input'))")
     js("document.querySelector('#terminal-review').click()")
-    wait("document.querySelector('.terminal-exact')?.textContent==="+json.dumps(edited))
+    wait("!!document.querySelector('.reader-receipt.accepted')")
     assert [body['text'] for op,body in state['calls'] if op=='prepare']==[edited]
-    js("document.querySelector('.terminal-confirm').click()")
     wait("Boolean(document.querySelector('.reader-receipt.accepted'))")
     assert js("[...document.querySelectorAll('.conversation-pending :is(.conversation-reply-reference>span,.conversation-text)')].map(n=>n.textContent)")==[
         'rollout.md',PASSAGE.replace('role beneath','role below'),DOCUMENT_REPLY]
@@ -112,8 +111,8 @@ def test_document_quote_shortens_against_existing_attachment_markers(phone):
     js("document.querySelector('.document-quote-button').click()")
     assert js("!document.querySelector('#terminal-review').disabled")
     js("document.querySelector('#terminal-review').click()")
-    wait("Boolean(document.querySelector('.terminal-exact'))")
-    sent=js("document.querySelector('.terminal-exact').textContent")
+    wait("!!document.querySelector('.reader-receipt.accepted')")
+    sent=state['draft']
     assert len(sent.encode())==4096
     assert ' (shortened) | Reply: ' in sent
     assert sent.endswith('r'*600+" [image: '/workspace/.orrery-input-images/"+'a'*32+".png']")
@@ -193,7 +192,7 @@ def capture(client,name):
 
 
 @pytest.mark.parametrize('theme',['dark','light'])
-def test_selected_reference_review_and_once_send(phone,theme):
+def test_selected_reference_sends_once(phone,theme):
     client,js,wait,state=setup(phone)
     if theme=='light':
         js((Path(__file__).resolve().parents[1]/'dashboard/theme_core.js').read_text())
@@ -203,18 +202,21 @@ def test_selected_reference_review_and_once_send(phone,theme):
     capture(client,theme+'-selection')
     js("document.querySelector('.reader-selection-reference').click()")
     wait("document.querySelector('.reader-reference-card')!==null")
+    assert js("document.querySelector('.reader-reference-card').offsetHeight<=48")
+    js("document.querySelector('.reader-reference-summary').click()")
+    wait("document.querySelector('.reader-reference-quote').offsetHeight>0")
+    js("document.querySelector('.reader-reference-summary').click()")
+    wait("!document.querySelector('.reader-reference-body').open && document.querySelector('.reader-reference-card').offsetHeight<=48")
     assert js("document.querySelector('.reader-reference-quote').textContent")==PASSAGE
     draft(js,'Keep the role visible in Focus.')
     capture(client,theme+'-reference')
-    js("document.querySelector('#terminal-review').click()")
-    wait("document.querySelector('.reader-review .terminal-exact')!==null")
+    js("const send=document.querySelector('#terminal-review');send.click();send.click()")
+    wait("document.querySelector('.reader-receipt.accepted')!==null")
     expected='Reference: SampleAgent · assistant · '+STAMP+' | Recorded message: reference | Quote: '+json.dumps(PASSAGE)+' | Reply: Keep the role visible in Focus.'
-    assert js("document.querySelector('.terminal-exact').textContent")==expected
+    assert state['draft']==expected and js("!document.querySelector('.terminal-exact')")
     assert not any(c in expected for c in '\r\n')
     assert [body['text'] for op,body in state['calls'] if op=='prepare']==[expected]
-    capture(client,theme+'-review')
-    js("const send=[...document.querySelectorAll('button')].find(b=>b.textContent==='Send once');send.click();send.click()")
-    wait("document.querySelector('.reader-receipt.accepted')!==null")
+    capture(client,theme+'-sent')
     assert sum(op=='commit' for op,_ in state['calls'])==1
     assert js("document.querySelector('.reader-reference-card')===null")
     state['events'].append(dict(id='recorded',kind='text',role='user',text=expected,ts=STAMP))
@@ -229,14 +231,12 @@ def test_referenced_send_with_no_receipt_stops_waiting_without_resending(phone):
     client,js,wait,state=setup(phone)
     stage(client,js,wait)
     draft(js,'Keep the role visible in Focus.')
-    js("document.querySelector('#terminal-review').click()")
-    wait("Boolean(document.querySelector('.terminal-exact'))")
     client.call('Fetch.enable',patterns=[dict(urlPattern='*/view/terminal/commit',requestStage='Response')])
     try:
-        js("document.querySelector('.terminal-confirm').click()")
+        js("document.querySelector('#terminal-review').click()")
         wait("Boolean(document.querySelector('.reader-receipt.sending'))")
         wait("Boolean(document.querySelector('.reader-receipt.unknown'))", timeout=10)
-        assert js("document.querySelector('.reader-receipt.unknown strong').textContent")=='Outcome unknown'
+        assert js("document.querySelector('.reader-receipt.unknown strong').textContent")=='Delivery unknown'
         assert not js("Boolean(document.querySelector('.reader-receipt.sending,.conversation-pending[data-state=sending]'))")
         assert sum(op=='commit' for op,_ in state['calls'])==1
     finally:
@@ -247,10 +247,8 @@ def test_reference_preview_exception_restores_the_unsent_draft(phone):
     client,js,wait,state=setup(phone)
     stage(client,js,wait)
     draft(js,'Keep the role visible in Focus.')
-    js("document.querySelector('#terminal-review').click()")
-    wait("Boolean(document.querySelector('.terminal-exact'))")
     js("""OrreryMobileConversation.beginPending=()=>{throw Error('fixture preview error');};
-       document.querySelector('.terminal-confirm').click();""")
+       document.querySelector('#terminal-review').click();""")
     wait("Boolean(document.querySelector('.reader-receipt.refused'))")
     assert js("document.querySelector('#terminal-text').value")=='Keep the role visible in Focus.'
     assert js("document.querySelector('.reader-reference-quote').textContent")==PASSAGE
@@ -301,7 +299,7 @@ def test_multiline_selection_survives_unchanged_in_the_one_line_payload(phone):
     assert js("document.querySelector('.reader-reference-quote').textContent")==selected
     draft(js,'Check both lines.')
     js("document.querySelector('#terminal-review').click()")
-    wait("document.querySelector('.terminal-exact')!==null")
+    wait("document.querySelector('.reader-receipt.accepted')!==null")
     sent=[body['text'] for op,body in state['calls'] if op=='prepare'][-1]
     encoded = sent.split(' | Quote: ', 1)[1]
     quoted, end = json.JSONDecoder().raw_decode(encoded)
@@ -321,20 +319,22 @@ def test_long_quote_is_retained_and_blocked_without_truncation(phone):
     assert not any(op=='prepare' for op,_ in state['calls'])
 
 
-@pytest.mark.parametrize('when',['editing','review'])
+@pytest.mark.parametrize('when',['editing','preparing'])
 def test_history_reset_blocks_reference_and_keeps_draft(phone,when):
     client,js,wait,state=setup(phone)
-    stage(client,js,wait);draft(js,'Keep this draft.')
-    if when=='review':
+    stage(client,js,wait);draft(js,'/keep this draft.')
+    if when=='preparing':
+        js("const original=fetch;window.fetch=async(...a)=>{let r=await original(...a);if(a[0].endsWith('/prepare'))await new Promise(ok=>window.release=ok);return r}")
         js("document.querySelector('#terminal-review').click()")
-        wait("document.querySelector('.reader-review')!==null")
+        wait("!!window.release")
     state['error']='history_changed'
     js("document.dispatchEvent(new Event('visibilitychange'))")
     wait("document.querySelector('.terminal-input-error')?.textContent.includes('changed')")
+    if when=='preparing':js('release()')
     assert js("document.querySelector('#terminal-review').disabled")
     assert not any(op=='commit' for op,_ in state['calls'])
     js("document.querySelector('.reader-reference-remove').click()")
-    assert js("document.querySelector('#terminal-text').value")=='Keep this draft.'
+    assert js("document.querySelector('#terminal-text').value")=='/keep this draft.'
 
 
 @pytest.mark.parametrize('agent',['same','another'])
@@ -352,7 +352,7 @@ def test_only_another_agent_blocks_the_reference(phone,agent):
             time.sleep(.05)
         wait("document.querySelector('#terminal-review')?.disabled===false")
         js("document.querySelector('#terminal-review').click()")
-        wait("document.querySelector('.reader-review')!==null")
+        wait("!!document.querySelector('.reader-receipt.accepted')")
         assert [body['revision'] for op,body in state['calls'] if op=='prepare']==['new-revision']
         assert 'Check this part.' in state['draft'] and state['draft']!='Check this part.'
         return

@@ -124,15 +124,15 @@ def test_only_a_view_at_the_bottom_follows_new_output(distance):
     """.replace('DISTANCE', str(distance)))
 
 
-def test_review_rerenders_keep_the_reading_position():
+def test_send_rerenders_keep_the_reading_position():
     run("""
       q('#terminal-output').scrollTop=100;
       const reading=q('#terminal-output').textContent;shift+=3;await tick();
       const field=q('#terminal-text');field.value='synthetic one line';field.oninput();
-      await button('Review input').onclick();await settle();
-      assert.equal(q('#terminal-output').scrollTop,100,'review must keep reader position');
+      await button('Send').onclick();await settle();
+      assert.equal(q('#terminal-output').scrollTop,100,'send must keep reader position');
       assert.equal(q('#terminal-output').textContent,reading);
-      button('Edit').onclick();await settle();assert.equal(q('#terminal-output').scrollTop,100);
+      assert.equal(q('#terminal-output').scrollTop,100);
     """)
 
 
@@ -196,9 +196,9 @@ def test_held_text_and_its_timestamp_and_notes_stay_on_the_same_snapshot():
       assert.match(q('.terminal-preview-note').textContent,/Scroll to bottom/);
       assert.match(q('.terminal-preview-note').textContent,/200 lines.*16 KiB.*may be missing/);
       const field=q('#terminal-text');field.value='literal test input';field.oninput();
-      await button('Review input').onclick();await settle();
+      await button('Send').onclick();await settle();
       assert.equal(q('.terminal-age').textContent,age);assert.equal(q('#terminal-output').textContent,shown);
-      button('Edit').onclick();await settle();const current=q('#terminal-output');
+      const current=q('#terminal-output');
       current.scrollTop=bottom(current);current.events.scroll();
       assert.notEqual(current.textContent,shown);assert.notEqual(q('.terminal-age').textContent,age);
       assert.match(q('.terminal-preview-note').textContent,/Tail shortened to fit the snapshot limits/);
@@ -224,17 +224,14 @@ def test_keyboard_and_rotation_geometry_changes_keep_follow_or_reading_intent(re
          .replace('READING', 'true' if reading else 'false'))
 
 
-def test_input_review_send_keeps_the_exact_text_and_sends_once_while_output_is_held():
+def test_input_send_keeps_the_exact_text_and_sends_once_while_output_is_held():
     run("""
       const p=q('#terminal-output');p.scrollTop=100;updates++;shift+=3;await tick();
       const field=q('#terminal-text');field.value='literal selected input';field.oninput();
-      await button('Review input').onclick();await settle();
-      assert.equal(q('.terminal-exact').textContent,'literal selected input');
-      assert.equal(calls.filter(c=>c.op==='commit').length,0);
-      await button('Send once').onclick();await settle();
+      await button('Send').onclick();await settle();
       assert.equal(calls.filter(c=>c.op==='commit').length,1);
       assert.equal(calls.find(c=>c.op==='prepare').payload.text,'literal selected input');
-      assert.equal(q('.terminal-result').textContent,'Received by terminal');
+      assert.equal(q('.terminal-result').textContent,'Sent to terminal');
       assert.equal(q('#terminal-output').scrollTop,100);
     """)
 
@@ -284,7 +281,7 @@ def test_successful_empty_preview_is_held_until_the_reader_returns_to_bottom(rer
       assert.equal(current.textContent,'');assert.equal(current.scrollTop,0);
       assert.notEqual(q('.terminal-age').textContent,age);
       assert.equal(q('.terminal-stream').textContent,'Updating every 3s');
-    """.replace('RERENDER;', "const field=q('#terminal-text');field.value='safe fixture input';field.oninput();await button('Review input').onclick();await settle();button('Edit').onclick();await settle();" if rerender else ''))
+    """.replace('RERENDER;', "const field=q('#terminal-text');field.value='safe fixture input';field.oninput();await button('Send').onclick();await settle();" if rerender else ''))
 
 
 def test_resize_clamp_cannot_resume_a_reader_on_the_next_scroll_or_poll():
@@ -299,7 +296,7 @@ def test_resize_clamp_cannot_resume_a_reader_on_the_next_scroll_or_poll():
       }
       assert.equal(q('.terminal-stream').textContent,'New output · paused');
       const field=q('#terminal-text');field.value='safe fixture input';field.oninput();
-      await button('Review input').onclick();await settle();button('Edit').onclick();await settle();
+      await button('Send').onclick();await settle();
       p=q('#terminal-output');assert.equal(p.textContent,shown);assert.equal(q('.terminal-age').textContent,age);
       assert.equal(typeof p.events.touchmove,'function');
       p.events.touchstart?.({touches:[{identifier:1,clientX:100,clientY:200}]});
@@ -573,17 +570,15 @@ def test_latest_fetches_a_fresh_tail_immediately():
     """)
 
 
-def test_history_text_survives_review_and_edit_rerenders():
+def test_history_text_survives_send_and_edit_rerenders():
     run("""
       paged=true;total=300;tailHistory=true;viewHeight=400;rowHeight=20;
       context.OrreryMobileTerminal.close();await open();
       await q('.terminal-older').onclick();await settle();
       const p=q('#terminal-output'),shown=p.textContent,rows=shown.split(String.fromCharCode(10)).length;
       const field=q('#terminal-text');field.value='history draft';field.oninput();
-      await button('Review input').onclick();await settle();
-      assert.equal(q('#terminal-output').textContent,shown,'Review keeps the history body');
-      button('Edit').onclick();await settle();
-      assert.equal(q('#terminal-output').textContent,shown,'Edit keeps the history body');
+      await button('Send').onclick();await settle();
+      assert.equal(q('#terminal-output').textContent,shown,'Send keeps the history body');
       await q('.terminal-older').onclick();await settle();
       assert.ok(q('#terminal-output').textContent.endsWith('row 299'));
       assert.ok(q('#terminal-output').textContent.split(String.fromCharCode(10)).length>rows,'the next page continues from the first');

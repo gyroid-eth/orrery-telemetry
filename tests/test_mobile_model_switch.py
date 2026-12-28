@@ -186,7 +186,9 @@ def test_an_option_answers_the_question_and_does_not_switch(phone, page):  # noq
     state['question'] = claude_question(dict(id=1, label='Option A'), dict(id=2, label='Option B'))
     wait("document.querySelectorAll('.reader-question-choice').length===2", timeout=10)
     js("document.querySelector('.reader-question-choice[data-choice=\"1\"]').click()")
-    wait("document.body.textContent.includes('Answer this question?')")
+    wait("!!document.querySelector('.reader-receipt.accepted')")
+    assert [op for op, _ in state['calls'] if op in ('prepare', 'commit')] == ['prepare', 'commit']
+    assert state['draft'] == 'Option A'
     assert js("S.length") == 1
 
 
@@ -243,8 +245,6 @@ def test_only_dismissing_removes_the_text_kept_to_copy(phone, page):  # noqa: F8
     js("type('Go on is wrong')")
     wait("!document.querySelector('#terminal-review').disabled", 2)  # The pane is looked at again first.
     js("press()")
-    wait("!!document.querySelector('.terminal-confirm')")
-    js("document.querySelector('.terminal-confirm').click()")
     wait("document.body.textContent.includes('Sent to terminal')||!!document.querySelector('.reader-receipt.accepted')")
     assert js("new Promise(done=>setTimeout(()=>done(kept()),1300))") == 'Go on'
     js("[...document.querySelectorAll('.switch-action')].at(-1).click()")
@@ -712,8 +712,7 @@ def test_the_receipt_of_an_earlier_message_does_not_stay_on_a_switch(phone, page
     phone[3]['commit_state'] = 'refused'
     js("document.querySelector('.switch-action').click()")
     js("type('Next step');press()")
-    wait("!!document.querySelector('.terminal-confirm')")
-    js("document.querySelector('.terminal-confirm').click()")
+    assert not js("!!document.querySelector('.terminal-confirm')")
     wait("!!document.querySelector('.reader-receipt.refused')")
     js("document.querySelector('.reader-summary').click()")
     js("document.querySelector('.reader-detail-row[aria-label=Model] button').click()")

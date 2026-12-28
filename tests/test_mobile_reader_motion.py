@@ -17,12 +17,11 @@ def media(client, reduced=False):
 def send_once(js, wait, text):
     draft(js, text)
     js("document.querySelector('#terminal-review').click()")
-    wait("!!document.querySelector('.reader-review .terminal-exact')")
-    js("[...document.querySelectorAll('button')].find(b=>b.textContent==='Send once').click()")
+    assert js("!document.querySelector('.reader-review')")
 
 
 @pytest.mark.parametrize('reference,reduced', [(False,False),(True,False),(True,True)])
-def test_c_starts_at_the_review_input_and_keeps_one_row_until_the_record(phone,reference,reduced):
+def test_c_starts_at_the_composer_and_keeps_one_row_until_the_record(phone,reference,reduced):
     client,js,wait,state=setup(phone)
     media(client,reduced)
     if reference:

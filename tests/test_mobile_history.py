@@ -554,7 +554,7 @@ def test_conversation_source_has_no_html_sinks():
     # Native document media loads only through the fixed, same-origin route.
     # The relay-issued 32-hex reference and encoded agent name select the
     # already admitted document attachment. PDF adds only a numeric fragment.
-    media = source.split('function nativeDocumentMedia(value,label,page,{prefix=source().prefix,targetName=source().key,signal,host}={}){', 1)[1].split('\nfunction ', 1)[0]
+    media = source.split('function nativeDocumentMedia(value,label,page,{prefix=source().prefix,targetName=source().key,signal,host,firstFrame=false}={}){', 1)[1].split('\nfunction ', 1)[0]
     assert "REF=/^[a-f0-9]{32}$/" in source
     assert "if(!REF.test(value.media_ref??''))return null;" in media
     assert "const url=prefix+'/view/conversation/document-media?name='+encodeURIComponent(targetName)+'&ref='+value.media_ref;" in media
@@ -566,7 +566,7 @@ def test_conversation_source_has_no_html_sinks():
     assert "openPdfViewer({url,label,page:safePage,host,signal});" in media
     assert "const destination=url+(safePage?'#page='+safePage:'');" in media
     assert "expand.target='_blank';expand.rel='noopener noreferrer';" in media
-    for use in ('video.src=url;', 'frame.src=destination;', 'expand.href=destination;'):
+    for use in ("video.src=url+(firstFrame?'#t=0.001':'');", 'frame.src=destination;', 'expand.href=destination;'):
         assert use in media and source.count(use) == 1
         source = source.replace(use, '', 1)
     # The PDF viewer module and stylesheet are loaded lazily from fixed same-origin paths.
@@ -587,9 +587,9 @@ def test_conversation_source_has_no_html_sinks():
     assert media_files == ['conversation.js', 'stickers.js'], media_files
     assert source.count('nativeDocumentMedia') == 4
     assert re.findall(r'nativeDocumentMedia\([^\n;]*\)', source) == [
-        'nativeDocumentMedia(value,label,page,{prefix=source().prefix,targetName=source().key,signal,host}={})',
+        'nativeDocumentMedia(value,label,page,{prefix=source().prefix,targetName=source().key,signal,host,firstFrame=false}={})',
         'nativeDocumentMedia(value,embed.alt,embed.page,{signal})',
-        "nativeDocumentMedia(v,label,heading?.startsWith('page=')?heading.slice(5):undefined)",
+        "nativeDocumentMedia(v,label,heading?.startsWith('page=')?heading.slice(5):undefined,{firstFrame:true})",
     ]
     stickers = re.sub(r'/\*.*?\*/', '', (ROOT / 'dashboard/mobile/stickers.js').read_text(), flags=re.S)
     assert stickers.count('nativeDocumentMedia') == 1
@@ -838,8 +838,7 @@ def test_sheet_opens_on_conversation_and_sends_only_through_the_reviewed_termina
       const field=q('#terminal-text');field.value='synthetic line';field.oninput();
       await q('#terminal-review').onclick();await settle();
       assert.ok(calls.some(c=>c.op==='prepare'),'review uses the existing prepare step');
-      assert.ok(!calls.some(c=>c.op==='commit'),'nothing is sent before Send once');
-      await button('Send once').onclick();await settle();
+      assert.equal(q('.terminal-exact'),null,'a reply skips the manual confirmation');
       assert.deepEqual(calls.filter(c=>c.op==='commit').length,1);
       assert.deepEqual(pend,[{text:'synthetic line',origin:{top:0,right:viewWidth,width:viewWidth},
         beforeCommit:true,accepted:true}]);
@@ -851,7 +850,7 @@ def test_history_without_terminal_opt_in_is_read_only():
     run_sheet(r'''
       await context.OrreryMobileTerminal.open('ScrollFixture');await settle();
       assert.ok(q('#conversation'));
-      assert.equal(q('#terminal-text'),null);assert.equal(button('Review input'),undefined);
+      assert.equal(q('#terminal-text'),null);assert.equal(button('Send'),undefined);
       assert.equal(button('Terminal'),undefined,'no Terminal tab without its own opt-in');
       assert.ok(!calls.some(c=>c.op&&c.op!=='terminal'),'no pane operation is requested: '+JSON.stringify(calls.map(c=>c.op)));
       context.OrreryMobileTerminal.close();
@@ -1029,14 +1028,14 @@ def test_review_from_the_conversation_tab_shows_only_the_target_and_text():
       const tail=q('#terminal-output').textContent;assert.ok(tail.includes('line'));
       q('.reader-bar').children.find(b=>b['aria-label']==='Conversation').onclick();await settle();
       q('#terminal-text').onfocus();
-      const field=q('#terminal-text');field.value='synthetic line';field.oninput();
+      const field=q('#terminal-text');field.value='/synthetic line';field.oninput();
       await q('#terminal-review').onclick();await settle();
       assert.equal(q('#terminal-output'),null,'review omits the terminal tail');
       assert.equal(q('.terminal-observed'),null);
       assert.equal(q('.reader-input-target').textContent,'Pane 1 ⌄');
       assert.equal(q('.reader-input-target')['aria-label'],'Change pane for ScrollFixture · Pane 1');
-      assert.equal(q('.terminal-exact').textContent,'synthetic line');
-      assert.ok(button('Send once'));
+      assert.equal(q('.terminal-exact'),null);
+      assert.ok(!button('Send once'));
       context.OrreryMobileTerminal.close();
     ''')
 
@@ -1287,6 +1286,12 @@ def test_path_and_probe_inputs_are_refused_before_cockpit(monkeypatch):
 
 def test_relay_path_route_probes_and_previews_a_known_agent():
     def post(payload):
+        if 'event' in payload:
+            if payload['event'] == 'old':
+                return 400, {'ok': False, 'error': 'invalid_query'}
+            if payload['event'] == 'raw':
+                return 200, {'ok': True, 'kind': 'pdf', 'media': 'c'*32}
+            return 200, {'ok': True, 'ref': 'c'*32}
         if 'texts' in payload:
             return 200, {'ok': True, 'paths': [
                 {'shown': '/tmp/reader-path/report.md', 'path': '/tmp/reader-path/report.md'}
@@ -1296,14 +1301,15 @@ def test_relay_path_route_probes_and_previews_a_known_agent():
                      'document_path': '/tmp/reader-path/report.md'}
     with cockpit(lambda q: (200, {'ok': True, 'events': [], 'has_older': False})) as cport:
         Cockpit.post_reply = staticmethod(post)
-        with serving(reader(client=history.HistoryClient(cport))) as port:
+        client = history.HistoryClient(cport)
+        with serving(reader(client=client)) as port:
             headers = {**OWNER, 'Content-Type': 'application/json',
                        'Origin': 'https://' + OWNER['Host']}
-            def request(payload):
+            def request(payload, suffix='', **changes):
                 con = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
                 try:
-                    con.request('POST', '/view/conversation/path', body=history.encode(payload),
-                                headers=headers)
+                    con.request('POST', '/view/conversation/path'+suffix, body=history.encode(payload),
+                                headers={**headers, **changes})
                     response = con.getresponse()
                     return response.status, json.loads(response.read())
                 finally:
@@ -1319,6 +1325,20 @@ def test_relay_path_route_probes_and_previews_a_known_agent():
             assert request({'name': 'Vega', 'texts': []})[0] == 400
             status, value = request({'name': 'Vega', 'texts': ['/' + 'x' * 1000] * 20})
             assert status == 200 and value['paths'] == [None] * 20
+            link = dict(name='Vega', path='/tmp/report.pdf', event='42')
+            route = '?click=1'
+            assert request(link)[0] == 400
+            for change in [{'Origin':'https://other.invalid'}, {'Host':'other.invalid'},
+                           {'Tailscale-User-Login':'other@example.test'}]:
+                assert request(link, route, **change)[0] == 403
+            assert request(dict(link, name='Nobody'), route)[0] == 404
+            for event in ('old', 'raw', None, '', 'x'*161):
+                assert request(dict(link, event=event), route)[0] == 400
+            status, value = request(link, route)
+            assert status == 200 and set(value) == {'ok','ref'} and value['ref'] != 'c'*32
+            assert client._resolve_ref('Vega', value['ref'], 'preview') == 'c'*32
+            with pytest.raises(LookupError):
+                client._resolve_ref('Atlas', value['ref'], 'preview')
 
 
 def test_phone_prefers_the_conversation_machine_and_opens_local_machine_names_locally():

@@ -1001,7 +1001,7 @@ class Handler(BaseHTTPRequestHandler):
                 limit=(MAX_CHILD_HANDOFF_BYTES if self.path=='/view/spawn'
                        else 256*1024 if self.path=='/voice/pdf/split'
                        else 3200 if self.path in {'/voice/pdf/say','/voice/pdf/voices'}
-                       else 64*1024 if self.path=='/view/conversation/path'
+                       else 64*1024 if self.path in ('/view/conversation/path','/view/conversation/path?click=1')
                        else mobile_input.ATTACHMENT_JSON_LIMITS.get(operation,mobile_input.MAX_JSON_BYTES))
             if (len(lengths)!=1 or re.fullmatch(r'[0-9]{1,8}',lengths[0]) is None or not 0<int(lengths[0])<=limit
                     or self.headers.get_all('Content-Type',[])!=['application/json']
@@ -1044,11 +1044,11 @@ class Handler(BaseHTTPRequestHandler):
             except (OSError, ValueError):
                 self._send(503, {'error':'unavailable'});return
             self._send(200, data, 'text/javascript; charset=utf-8');return
-        if parts.path in {'/view/visual/conversation_video_region.js','/view/visual/conversation_mesh.js',
+        if parts.path in {'/view/visual/conversation_ink.js','/view/visual/conversation_video_region.js','/view/visual/conversation_mesh.js',
                           '/view/visual/conversation_mesh_worker.js'}:
             config = self.server.mobile_config
             if (self.command != 'GET' or parts.query or not config.history_enabled or
-                    (parts.path.endswith('video_region.js') and (not config.input_enabled or not self.server.mobile_can_send()))):
+                    (parts.path.endswith(('video_region.js','conversation_ink.js')) and (not config.input_enabled or not self.server.mobile_can_send()))):
                 self._send(404, {'error':'not_found'});return
             try:
                 data = Upstream(config.cockpit_port)._read('/'+parts.path.rsplit('/',1)[1],
@@ -1555,7 +1555,7 @@ class Handler(BaseHTTPRequestHandler):
             self._document_post();return
         if self.path=='/view/conversation/image-region' and self.server.mobile_config.history_enabled:
             self._image_region_post();return
-        if self.path=='/view/conversation/path' and self.server.mobile_config.history_enabled:
+        if self.path in ('/view/conversation/path','/view/conversation/path?click=1') and self.server.mobile_config.history_enabled:
             self._path_post();return
         if self.path in {'/view/conversation/find','/view/find'} and self.server.mobile_config.history_enabled:
             self._find_post();return
@@ -1693,10 +1693,14 @@ class Handler(BaseHTTPRequestHandler):
         if not self._admitted(write=True):
             self._send(403, {'ok': False, 'error': 'request_denied'})
             return
-        texts = value = None
+        texts = value = event = None
         try:
             payload = self._request_json(64 * 1024, 5)
             name = payload.pop('name')
+            if self.path.endswith('?click=1'):
+                event = payload.pop('event')
+                if not isinstance(event, str) or 'path' not in payload:
+                    raise ValueError('invalid_path')
             if not isinstance(name, str) or not NAME.fullmatch(name) or len(payload) != 1:
                 raise ValueError('invalid_path')
             if 'texts' in payload:
@@ -1713,7 +1717,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             client = self.server.mobile_history
-            result = client.probe_paths(name, texts) if texts is not None else client.path(name, value)
+            if event is not None:
+                result = client.path(name, value, event=event)
+            else:
+                result = client.probe_paths(name, texts) if texts is not None else client.path(name, value)
             self._send(200, mobile_history.encode(result))
         except LookupError:
             self._send(410, {'ok': False, 'error': 'preview_expired'})

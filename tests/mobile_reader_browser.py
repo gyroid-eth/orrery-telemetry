@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from dashboard.mobile_relay import CSP, PANE_CSP, SHELL_CSP, static_assets
+from dashboard.mobile_relay import CSP, PANE_CSP, SHELL_CSP, HTML_HOST, HTML_HOST_CSP, static_assets
 from test_dashboard_help_map import _WebSocket
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -111,7 +111,7 @@ def serve_reader(session=None, root=None):
             self.send_response(status)
             self.send_header('Content-Type', mime)
             path = urlsplit(self.path).path
-            self.send_header('Content-Security-Policy', {'/': SHELL_CSP, '/reader-pane': PANE_CSP}.get(path, CSP))
+            self.send_header('Content-Security-Policy', {'/': SHELL_CSP, '/reader-pane': PANE_CSP, '/view/conversation/html-host': HTML_HOST_CSP}.get(path, CSP))
             self.send_header('Content-Length', str(len(data)))
             self.end_headers()
             self.wfile.write(data)
@@ -220,6 +220,8 @@ def serve_reader(session=None, root=None):
                 if state.get('steer') and self.headers.get('X-ORRERY-Mobile-Steer')=='1':features['steer']=True
                 return self.send(dict(terminal_contract(), api=31, supported='legacy-managed-pane',
                                       enabled=not state.get('read_only'), ack='tmux-command-accepted', **features))
+            if path == '/view/conversation/html-host':
+                return self.send(HTML_HOST, 'text/html')
             if path in state.get('visual_assets', {}):
                 return self.send(state['visual_assets'][path], 'text/javascript')
             if path == '/view/conversation/document-media' and state.get('silent_video'):
@@ -266,6 +268,11 @@ def serve_reader(session=None, root=None):
             if self.path == '/view/conversation/image-region' and state.get('crop'):
                 state.setdefault('crops', []).append(payload)
                 return self.send(state['crop'], status=state.get('crop_status', 200))
+            if self.path == '/view/conversation/path?click=1':
+                if 'clicked_ref' not in state:
+                    return self.send(dict(ok=False, error='invalid_query'), status=400)
+                state.setdefault('clicks', []).append(payload)
+                return self.send(dict(ok=True, ref=state['clicked_ref']))
             if self.path == '/view/conversation/path' or (state.get('reader_peer') and
                     self.path == '/view/peer-relay/'+state['reader_peer']+'/view/conversation/path'):
                 state.setdefault('path_calls', []).append(payload)
@@ -586,14 +593,25 @@ def test_phone_approval_ready_renders_and_sends_choice(phone):
     wait("document.querySelectorAll('.reader-question-choice').length===2")
     assert 'A hook needs confirmation' in js("document.querySelector('.reader-approval-reason').textContent")
     assert js("document.querySelector('.reader-approval-command').textContent").startswith('echo approved')
-    js("document.querySelector('.reader-question-choice[data-choice=\"1\"]').click()")
-    wait("document.querySelector('.terminal-confirm')!==null")
-    js("document.querySelector('.terminal-confirm').click()")
+    js("(()=>{const b=document.querySelector('.reader-question-choice');b.click();b.click()})()")
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline and not [c for c in state['calls'] if c[0] == 'commit']:
         time.sleep(.03)
     prepared = [c for c in state['calls'] if c[0] == 'prepare'][-1][1]
     assert prepared['question'] == dict(token='a' * 32, choice=1)
+    assert [op for op,_ in state['calls'] if op in ('prepare','commit')] == ['prepare','commit']
+
+
+def test_phone_approval_changed_request_is_not_answered(phone):
+    _, js, wait, state = phone
+    state['approval'] = dict(READY_APPROVAL)
+    wait("!!document.querySelector('.reader-question-choice')")
+    js("window.oldChoice=document.querySelector('.reader-question-choice')")
+    state['approval'] = dict(READY_APPROVAL, token='b' * 32, body='Updated request')
+    wait("document.querySelector('.reader-approval-command')?.textContent==='Updated request'", timeout=10)
+    js("oldChoice.click()")
+    wait("document.querySelector('.terminal-message').textContent.includes('Nothing sent')")
+    assert not [op for op, _ in state['calls'] if op in ('prepare', 'commit')]
 
 
 def test_phone_approval_terminal_shows_reason_and_open_terminal(phone):
@@ -661,15 +679,13 @@ def test_phone_approval_screenshots(phone):
 
 
 @pytest.mark.parametrize('flag', ['tell', 'other'])
-def test_phone_approval_tell_claude_enters_review(phone, flag):
+def test_phone_approval_tell_claude_opens_terminal(phone, flag):
     client, js, wait, state = phone
     choice = dict(id=2, label='No, and tell Claude what to do differently', **{flag: True})
     state['approval'] = dict(READY_APPROVAL, choices=[dict(id=1, label='Yes'), choice])
     js("document.querySelector('[aria-label=Terminal]').click()")
     wait("document.querySelectorAll('.reader-question-choice').length===2", timeout=10)
     js("document.querySelector('.reader-question-choice[data-choice=\"2\"]').click()")
-    wait("document.querySelector('.terminal-confirm')!==null", timeout=10)
-    js("document.querySelector('.terminal-confirm').click()")
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline and not [c for c in state['calls'] if c[0] == 'commit']:
         time.sleep(.03)
@@ -734,7 +750,7 @@ def test_phone_approval_reader_tab_screenshots(phone):
     (Path(shot) / 'phone-approval-reader-terminal-dark.png').write_bytes(base64.b64decode(image['data']))
 
 
-def test_phone_terminal_approval_ignores_generic_review(phone):
+def test_phone_terminal_approval_blocks_generic_send(phone):
     client, js, wait, state = phone
     state['approval'] = dict(state='terminal', title='Bash command', body='', reason='A hook needs confirmation.',
                              message='Approval needs terminal review — the recorded command is unavailable')

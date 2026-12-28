@@ -36,14 +36,14 @@ def capture(client,name):
 
 @pytest.mark.parametrize('mode',['Conversation','Terminal','legacy'])
 @pytest.mark.parametrize('ending',['\n','\r\n','\r','\r\n\n\r','\u2028','\u2029','\u0085'])
-def test_trailing_line_endings_are_removed_before_review(phone,mode,ending):
+def test_trailing_line_endings_are_removed_before_send(phone,mode,ending):
     client,js,wait,state=phone
     view(client,js,wait,mode);paste(js,COMMAND+ending)
     wait("!document.querySelector('#terminal-review').disabled")
     assert js("document.querySelector('#terminal-input-error').hidden")
     js("document.querySelector('#terminal-review').click()")
-    wait("document.querySelector('.terminal-exact')!==null")
-    assert js("document.querySelector('.terminal-exact').textContent")==COMMAND
+    wait("!!document.querySelector('.reader-receipt.accepted')||document.querySelector('.terminal-result')?.textContent==='Sent to terminal'")
+    assert state['draft']==COMMAND
     assert [body['text'] for op,body in state['calls'] if op=='prepare']==[COMMAND]
 
 
@@ -76,20 +76,20 @@ def test_invalid_input_has_a_visible_reason_and_cannot_prepare(phone,mode,text,r
     ('first command\u0085second command','first command\nsecond command'),
     ('one\ntwo\nthree','one\ntwo\nthree'),
 ])
-def test_body_line_endings_are_normalized_to_lf_and_reviewed_as_one_input(phone,mode,text,expected):
+def test_body_line_endings_are_normalized_to_lf_and_sent_as_one_input(phone,mode,text,expected):
     client,js,wait,state=phone
     view(client,js,wait,mode);paste(js,text)
     wait("!document.querySelector('#terminal-review').disabled")
     assert js("document.querySelector('#terminal-input-error').hidden")
     js("document.querySelector('#terminal-review').click()")
-    wait("document.querySelector('.terminal-exact')!==null")
-    assert js("document.querySelector('.terminal-exact').textContent")==expected
-    assert js("getComputedStyle(document.querySelector('.terminal-exact')).whiteSpace")=='pre-wrap'
+    if mode=='Conversation':
+        wait("!!document.querySelector('.reader-receipt.accepted')")
+        assert not js("!!document.querySelector('.terminal-exact')")
+        capture(client,'multiline-sent')
+    else:
+        wait("!!document.querySelector('.reader-receipt.accepted,.terminal-result')")
     assert [body['text'] for op,body in state['calls'] if op=='prepare']==[expected]
-    if mode=='Conversation' and text=='one\ntwo\nthree':
-        capture(client,'multiline-review')
-    js("const send=[...document.querySelectorAll('button')].find(b=>b.textContent==='Send once');send.click();send.click()")
-    wait("document.querySelector('.reader-receipt.accepted')!==null||document.querySelector('.terminal-result')?.textContent==='Received by terminal'")
+    wait("document.querySelector('.reader-receipt.accepted')!==null||document.querySelector('.terminal-result')?.textContent==='Sent to terminal'")
     assert state['draft']==expected
     assert sum(op=='commit' for op,_ in state['calls'])==1
 
@@ -99,8 +99,7 @@ def test_line_breaks_show_in_the_bubble_of_the_person_who_sent_them(phone):
     text='first line\nsecond line\n\nlast line'
     paste(js,text)
     js("document.querySelector('#terminal-review').click()")
-    wait("document.querySelector('.terminal-exact')!==null")
-    js("[...document.querySelectorAll('button')].find(b=>b.textContent==='Send once').click()")
+    assert not js("!!document.querySelector('.terminal-exact')")
     wait("document.querySelector('.conversation-pending')!==null")
     assert js("document.querySelector('.conversation-pending .conversation-text').innerText")==text
     quoted='Reference: SampleAgent · assistant\nRecorded message: result\n> The short runs stay stable.\n\n'+text
@@ -124,8 +123,8 @@ def test_enter_inserts_a_line_break_and_the_button_sends(phone):
     assert not any(op in {'prepare','commit'} for op,_ in state['calls'])
     assert js("!document.querySelector('#terminal-review').disabled")
     js("document.querySelector('#terminal-review').click()")
-    wait("document.querySelector('.terminal-exact')!==null")
-    assert js("document.querySelector('.terminal-exact').textContent")=='first line'
+    wait("!!document.querySelector('.reader-receipt.accepted')")
+    assert state['draft']=='first line'
     assert [body['text'] for op,body in state['calls'] if op=='prepare']==['first line']
 
 
@@ -137,15 +136,14 @@ def test_byte_limit_counts_the_normalized_multiline_payload(phone,mode):
     wait("!document.querySelector('#terminal-review').disabled")
     assert js("document.querySelector('.reader-input-count').textContent")=='4096 / 4096 bytes'
     js("document.querySelector('#terminal-review').click()")
-    wait("document.querySelector('.terminal-exact')!==null")
-    js("document.querySelector('.terminal-actions .terminal-button').click()")
-    wait("document.querySelector('#terminal-text')!==null")
+    wait("!!document.querySelector('.reader-receipt.accepted')")
+    assert js("document.querySelector('#terminal-text').value===''")
     paste(js,'a'*4094+'\n'+'b'+'c')
     assert js("document.querySelector('#terminal-review').disabled")
     assert '4096 bytes' in js("document.querySelector('#terminal-input-error').textContent")
 
 
-def test_actual_code_copy_paste_review_and_once_send(phone):
+def test_actual_code_copy_paste_and_send_once(phone):
     client,js,wait,state=phone
     state['events']=[dict(id='command',kind='text',role='assistant',text='Copy this command:\n\n```sh\n'+COMMAND+'\n```',ts='2026-11-13T05:00:00Z')]
     js("OrreryMobileTerminal.close();OrreryMobileTerminal.open('SampleAgent');Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async value=>{window.copiedCommand=value}}})")
@@ -157,10 +155,7 @@ def test_actual_code_copy_paste_review_and_once_send(phone):
     wait("!document.querySelector('#terminal-review').disabled")
     capture(client,'trailing-newline-ready')
     js("document.querySelector('#terminal-review').click()")
-    wait("document.querySelector('.terminal-exact')!==null")
-    assert js("document.querySelector('.terminal-exact').textContent")==COMMAND
-    capture(client,'trailing-newline-review')
-    js("const send=[...document.querySelectorAll('button')].find(b=>b.textContent==='Send once');send.click();send.click()")
+    assert not js("!!document.querySelector('.terminal-exact')")
     wait("document.querySelector('.reader-receipt.accepted')!==null")
     assert sum(op=='commit' for op,_ in state['calls'])==1
     assert state['draft']==COMMAND
@@ -172,9 +167,9 @@ def test_image_marker_is_added_after_removing_trailing_line_endings(phone):
     select(js,1)
     wait("document.querySelectorAll('.reader-image-thumb').length===1&&!document.querySelector('#terminal-review').disabled")
     js("document.querySelector('#terminal-review').click()")
-    wait("document.querySelector('.terminal-exact')!==null")
+    wait("!!document.querySelector('.reader-receipt.accepted')")
     expected=COMMAND+" [image: '"+state['image_paths'][0]+"']"
-    assert js("document.querySelector('.terminal-exact').textContent")==expected
+    assert state['draft']==expected and sum(op=='commit' for op,_ in state['calls'])==1
     assert [body['text'] for op,body in state['calls'] if op=='prepare']==[expected]
 
 
@@ -188,9 +183,9 @@ def test_utf8_limit_is_applied_after_removing_trailing_newline(phone,extra):
 
 
 def test_spaces_before_the_trailing_newline_are_preserved(phone):
-    _,js,wait,_=phone
+    _,js,wait,state=phone
     paste(js,COMMAND+'  \n')
     wait("!document.querySelector('#terminal-review').disabled")
     js("document.querySelector('#terminal-review').click()")
-    wait("document.querySelector('.terminal-exact')!==null")
-    assert js("document.querySelector('.terminal-exact').textContent")==COMMAND+'  '
+    wait("!!document.querySelector('.reader-receipt.accepted')")
+    assert state['draft']==COMMAND+'  '

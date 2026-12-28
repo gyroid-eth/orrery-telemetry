@@ -258,15 +258,15 @@ def test_workspace_keeps_the_same_reader_and_private_draft_across_layouts(phone)
     # The Reader's own preview binds a send to this frame's verified target.
     js("paneDoc('SampleAgent').querySelector('.workspace-compose-button').click()")
     wait("paneDoc('SampleAgent').querySelector('#terminal-review').disabled === false")
+    state['commit_state']='refused'
     js("paneDoc('SampleAgent').querySelector('#terminal-review').click()")
-    wait("!!paneDoc('SampleAgent').querySelector('.reader-review')")
+    wait("!!paneDoc('SampleAgent').querySelector('.reader-receipt.refused')")
     assert state['prepared_target']['name'] == 'SampleAgent'
     assert state['prepared_target']['choice'] == 'fixture-choice'
     assert state['draft'].startswith('Private draft for SampleAgent [image: ')
-    assert js("!!paneDoc('SampleAgent').querySelector('.reader-review .reader-image-thumb')")
-    assert not any(op == 'commit' for op, _ in state['calls'])
-    assert js("!paneDoc('Peer').querySelector('.reader-review')")
-    js("Array.from(paneDoc('SampleAgent').querySelectorAll('.reader-review button')).find(b=>b.textContent==='Edit').click()")
+    assert js("!!paneDoc('SampleAgent').querySelector('.reader-image-thumb')")
+    assert sum(op == 'commit' for op, _ in state['calls']) == 1
+    assert js("!paneDoc('Peer').querySelector('.reader-receipt')")
     js("paneDoc('SampleAgent').querySelector('.workspace-collapse-button').click()")
     wait("!workspaceFrame('SampleAgent').hasAttribute('data-composer-overlay')")
     js("paneDoc('Peer').querySelector('.reader-bar .terminal-close').click()")
@@ -310,10 +310,8 @@ def test_two_workspace_readers_send_in_turn_after_one_refreshes_its_choice(phone
         }})()""")
         wait(f"reader({name!r}).querySelector('#terminal-review')?.disabled===false",12)
         js(f"reader({name!r}).querySelector('#terminal-review').click()")
-        wait(f"reader({name!r}).querySelector('.terminal-exact')?.textContent==={draft!r}")
-        assert state['prepared_target']['name']==name
-        js(f"reader({name!r}).querySelector('.terminal-confirm').click()")
         wait(f"!!reader({name!r}).querySelector('.reader-receipt.accepted')")
+        assert state['draft']==draft and state['prepared_target']['name']==name
         js(f"reader({name!r}).querySelector('.workspace-collapse-button')?.click()")
         wait(f"reader({name!r}).documentElement.dataset.workspaceComposer==='collapsed'")
 
@@ -343,13 +341,13 @@ def test_successful_receipt_disappears_but_unknown_waits_for_a_status_check(phon
         })()""" % text)
         wait("document.querySelector('#terminal-review')?.disabled === false")
         js("document.getElementById('terminal-review').click()")
-        wait("!!document.querySelector('.reader-send-confirm')")
-        js("document.querySelector('.reader-send-confirm').click()")
+        assert js("!document.querySelector('.reader-send-confirm')")
 
     send('Check the test result.')
     wait("!!document.querySelector('.reader-receipt.accepted')")
+    assert js("!document.querySelector('.conversation-pending .pending-sent').offsetHeight")
     wait("!document.querySelector('.reader-receipt')", timeout=5)
-    assert js("!!document.querySelector('.conversation-pending')")
+    assert js("document.querySelector('.conversation-pending .pending-sent').offsetHeight>0")
 
     state['commit_state'] = 'unknown'
     send('Check another test result.')
@@ -471,7 +469,7 @@ def test_model_picker_search_and_local_connections_preserve_exact_launch_selecti
 
 
 @pytest.mark.parametrize('phone', [(390, 844), (820, 1180), (1180, 820)], indirect=True)
-def test_file_picker_adds_a_binary_file_to_existing_input_review(phone):
+def test_file_picker_adds_a_binary_file_to_existing_input(phone):
     client, js, wait, state = phone
     state['files'] = True
     recipient = dict(name='SampleAgent', pane_label='Window 0 · pane 0', choice='a'*64,
@@ -530,11 +528,12 @@ def test_file_picker_adds_a_binary_file_to_existing_input_review(phone):
     if js('innerWidth') > 720:
         assert uploads[0]['choice'] == 'c'*64
     assert not any(op=='prepare' or op=='commit' for op,_ in state['calls'])
+    state['commit_state']='refused'
     js("document.querySelector('#terminal-review').click()")
-    wait("document.querySelector('.reader-review .reader-attachment-label')?.textContent === 'Screen recording 1.02.MOV'")
+    wait("!!document.querySelector('.reader-receipt.refused')")
+    assert js("document.querySelector('.reader-attachment-label')?.textContent === 'Screen recording 1.02.MOV'")
     assert state['draft'] == "[file: '/workspace/.orrery-input-files/"+'b'*32+".mov']"
-    assert not any(op=='commit' for op,_ in state['calls'])
-    js("Array.from(document.querySelectorAll('.reader-review button')).find(b=>b.textContent==='Edit').click()")
+    assert sum(op=='commit' for op,_ in state['calls'])==1
     wait("!!document.querySelector('button[aria-label=\"Remove Screen recording 1.02.MOV\"]')")
     js("document.querySelector('button[aria-label=\"Remove Screen recording 1.02.MOV\"]').click()")
     assert js("!document.querySelector('.reader-file-mark') && document.querySelector('#terminal-review').disabled")
@@ -561,8 +560,7 @@ def test_picker_keeps_same_recipient_after_send_and_resize(phone, outcome):
     wait("document.querySelector('#terminal-image-add')?.disabled===false")
     js("""const field=document.querySelector('#terminal-text');field.value='Earlier message';
           field.dispatchEvent(new Event('input'));document.querySelector('#terminal-review').click()""")
-    wait("document.querySelector('.terminal-confirm')?.disabled===false")
-    js("document.querySelector('.terminal-confirm').click()")
+    assert js("!document.querySelector('.terminal-confirm')")
     wait(f"!!document.querySelector('.reader-receipt.{outcome}')")
     js("document.querySelector('#terminal-image-add').click()")
     tap_attachment_input(client, js, wait, 'terminal-file-image')

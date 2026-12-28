@@ -2,11 +2,6 @@
   align-items: flex-end;
 }
 
-.mobile .reader-review .terminal-actions .reader-send-confirm {
-  flex: 0 1 152px;
-  margin-inline-start: auto;
-}
-
 .reader-input-bar .reader-receipt-motion {
   display: grid;
   grid-template-columns: minmax(0, 1fr) min(60%, 174px);

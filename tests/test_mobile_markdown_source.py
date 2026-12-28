@@ -10,12 +10,12 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def bundled():
     header, source = (ROOT / 'dashboard/mobile/conversation_markdown.js').read_bytes().split(b'\n', 1)
-    assert header.startswith(b'// Source: gyroid-eth/orrery bridge/conversation_markdown.js @ aa255bf6 ')
+    assert header.startswith(b'// Source: gyroid-eth/orrery bridge/conversation_markdown.js @ f76881fe ')
     return source
 
 
 def test_bundled_parser_has_the_reviewed_upstream_digest():
-    assert hashlib.sha256(bundled()).hexdigest() == 'c02653d21f92b30dc67839091c1f15f85de2883738e0558222b17767b51056cc'
+    assert hashlib.sha256(bundled()).hexdigest() == '3157df473f2f0710207b7ae501c6a84f1befe8fd01446a49e7d5abaf7c5c4a7f'
 
 
 def test_bundled_parser_matches_upstream_byte_for_byte():
@@ -30,8 +30,8 @@ def test_bundled_parser_matches_upstream_byte_for_byte():
      '41f9708f94eb3c176bd65b1e0e15bcce6438d6916247e0715c317acb0017f08f'),
     ('conversation_document_quote.js','6492f9b037577d9f3ca7fe3278dd1b7c1f57d295',
      '4f9bec8202957716da5c6077fdc189d6a0e5df156b3c58ae4026c5636cf9c3ea'),
-    ('conversation_find.js','e71204266af0e255fef321cfd1fc08afb8ad2eea',
-     '533c36019fe58468980960b65f2423c1aa35928dcc0d97b251cf7cbca12f15d5'),
+    ('conversation_find.js','547e2f4bc9ae2b8ebfe4f54810aebe6fac06f122',
+     '6211327cb621fddf9621d0546e5e6ca51ea317b59a5ebd3527a342413886d591'),
     ('conversation_find.css','8bd234fe1d32ec50a714cdc7389ef83b52177409',
      '751841d77771946696c0f8042176b0c6c3b2170b9fdf02d391ae00f2a801d63f'),
 ])

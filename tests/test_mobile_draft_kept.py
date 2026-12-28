@@ -25,15 +25,21 @@ def prepared(state):
 
 
 @pytest.mark.parametrize('phone', [{}, {'workspace': True}], indirect=True, ids=['phone', 'workspace-api'])
-@pytest.mark.parametrize('reviewing', [False, True])
-def test_a_resize_keeps_the_draft_and_images_but_asks_for_a_new_review(phone, reviewing):  # noqa: F811
+@pytest.mark.parametrize('preparing', [False, True])
+def test_a_resize_keeps_the_draft_and_images_but_cancels_pending_preparation(phone, preparing):  # noqa: F811
     _, js, wait, state = phone
     start(js, wait, state)
     select(js, 1)
     wait("document.querySelector('.reader-image-thumb')!==null&&!document.querySelector('#terminal-review').disabled")
-    if reviewing:
-        js("document.querySelector('#terminal-review').click()")
-        wait("document.querySelector('.terminal-confirm')?.disabled===false")
+    if preparing:
+        js("""const sendFetch=window.fetch;
+        window.fetch=async(...a)=>{const r=await sendFetch(...a);
+          if(a[0].endsWith('/prepare')){window.fetch=sendFetch;await new Promise(ok=>window.releasePrepare=ok);}
+          return r};document.querySelector('#terminal-review').click()""")
+        wait('!!window.releasePrepare')
+        js("""Object.defineProperty(document,'hidden',{configurable:true,value:true});
+              document.dispatchEvent(new Event('visibilitychange'));releasePrepare();delete document.hidden;
+              document.dispatchEvent(new Event('visibilitychange'))""")
     state['targets'] = [dict(SAME, revision='resized')]
     seen = previews(state)
     wait(f"{FIELD}?.value==='Compare these'&&document.querySelector('.reader-review')===null", 8)
@@ -46,7 +52,7 @@ def test_a_resize_keeps_the_draft_and_images_but_asks_for_a_new_review(phone, re
     assert js("document.querySelector('.reader-pane-recovery')===null")
     assert not any(op == 'commit' for op, _ in state['calls'])
     js("document.querySelector('#terminal-review').click()")
-    wait("document.querySelector('.terminal-confirm')?.disabled===false")
+    wait("!!document.querySelector('.reader-receipt.accepted')")
     assert prepared(state)[-1]['revision'] == 'resized'
 
 
@@ -88,7 +94,7 @@ def test_a_draft_that_lost_its_pane_can_be_copied_but_not_sent(phone, owner):  #
     assert not any(op in {'prepare', 'commit'} for op, _ in state['calls'])
 
 
-def test_an_answer_kept_after_its_question_closed_is_not_sent_as_a_message_without_asking(phone):  # noqa: F811
+def test_an_answer_kept_after_its_question_closed_waits_for_a_new_tap(phone):  # noqa: F811
     _, js, wait, state = phone
     state['question'] = dict(token='a' * 32, kind='question', harness='claude', mode='other', body='Which report?',
                              choices=[], draft_empty=True)
@@ -98,7 +104,8 @@ def test_an_answer_kept_after_its_question_closed_is_not_sent_as_a_message_witho
     state['targets'] = [dict(SAME, revision='resized')]
     wait("document.querySelector('.reader-question').hidden", 8)
     assert js(FIELD + '.value') == 'Keep these words'
+    assert not any(op=='commit' for op,_ in state['calls'])
     js("document.querySelector('#terminal-review').click()")
-    wait("document.querySelector('.terminal-confirm')?.disabled===false")
-    assert js("document.querySelector('.reader-review h3').textContent") == 'SampleAgent — send this input?'
-    assert not any(op == 'commit' for op, _ in state['calls'])
+    wait("!!document.querySelector('.reader-receipt.accepted')")
+    assert state['draft']=='Keep these words'
+    assert sum(op=='commit' for op,_ in state['calls'])==1

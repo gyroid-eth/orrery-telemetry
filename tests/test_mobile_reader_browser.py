@@ -536,14 +536,14 @@ def two_pane_targets():
     ]
 
 
-def review_when_ready(phone):
+def send_when_ready(phone):
     """The field opens with the pane; Review waits for that pane's first preview."""
     _, js, wait, _ = phone
     wait("document.querySelector('#terminal-review')?.disabled===false")
     js("document.querySelector('#terminal-review').click()")
 
 
-def open_with_two_panes(phone):
+def open_with_two_panes(phone, index=0):
     _, js, wait, state = phone
     state['targets'] = two_pane_targets()
     js('OrreryMobileTerminal.close()')
@@ -551,12 +551,12 @@ def open_with_two_panes(phone):
     js("OrreryMobileTerminal.open('SampleAgent')")
     wait("document.querySelectorAll('.terminal-choices button').length===2")
     assert js("document.querySelector('#terminal-text').disabled&&document.querySelector('.reader-input-target')===null")
-    js("document.querySelector('.terminal-choices button').click()")
+    js(f"document.querySelectorAll('.terminal-choices button')[{index}].click()")
     wait("document.querySelector('#terminal-text')?.disabled===false")
 
 
 @pytest.mark.parametrize('theme',['dark','light'])
-def test_image_path_uses_existing_review_and_once_send(phone,tmp_path,theme):
+def test_image_path_sends_once(phone,tmp_path,theme):
     import base64
     import io
     import os
@@ -591,15 +591,6 @@ def test_image_path_uses_existing_review_and_once_send(phone,tmp_path,theme):
     js("document.querySelector('#terminal-text').value='Inspect this';document.querySelector('#terminal-text').dispatchEvent(new Event('input'))")
     assert not any(op in {'prepare','commit'} for op,_ in state['calls'])
     js("document.querySelector('#terminal-review').click()")
-    wait("document.querySelector('.reader-review')!==null")
-    assert js("document.querySelector('.terminal-exact').textContent")==complete
-    assert js("document.querySelector('.reader-image-thumb')!==null")
-    capture('review')
-    js("[...document.querySelectorAll('button')].find(b=>b.textContent==='Edit').click()")
-    assert js("document.querySelector('#terminal-text').value")==value
-    js("document.querySelector('#terminal-review').click()")
-    wait("document.querySelector('.reader-review')!==null")
-    js("[...document.querySelectorAll('button')].find(b=>b.textContent==='Send once').click()")
     wait("document.querySelector('.reader-receipt.accepted')!==null")
     assert state['draft']==complete
     assert sum(op=='commit' for op,_ in state['calls'])==1
@@ -1176,11 +1167,9 @@ def test_bar_composer_and_guarded_send(phone):
     js("document.querySelector('#terminal-text').focus();const f=document.querySelector('#terminal-text');f.value='Please continue';f.dispatchEvent(new Event('input',{bubbles:true}))")
     wait("document.querySelector('#terminal-review').disabled===false")
     js("document.querySelector('#terminal-review').click()")
-    wait("[...document.querySelectorAll('button')].some(b=>b.textContent==='Send once')")
-    assert js("document.querySelector('.reader-review #terminal-output')===null")
-    assert not any(op == 'commit' for op, _ in state['calls'])
-    js("[...document.querySelectorAll('button')].find(b=>b.textContent==='Send once').click()")
-    wait("document.querySelector('#terminal-sheet').innerText.includes('Received by terminal')")
+    wait("document.querySelector('.reader-receipt.accepted strong')?.textContent==='Sent to terminal'")
+    assert not js("!!document.querySelector('.reader-review')")
+    assert [body['text'] for op,body in state['calls'] if op=='prepare']==['Please continue']
     assert sum(op == 'commit' for op, _ in state['calls']) == 1
 
 
@@ -1449,12 +1438,9 @@ def test_pending_send_cannot_change_pane_or_discard_its_receipt(phone, operation
     _, js, wait, state = phone
     open_with_two_panes(phone)
     js("document.querySelector('#terminal-text').focus();window.__oldPaneAction=document.querySelector('.reader-composer .terminal-pane-button').onclick")
-    js("window.__realFetch=fetch;window.__release=null;window.fetch=async(...args)=>{const response=await __realFetch(...args);if(String(args[0]).endsWith('/'+" + json.dumps(operation) + "))return new Promise((resolve,reject)=>{__release=()=>" + ("reject(Error('Fixture response lost'))" if outcome == 'unknown' else "resolve(response)") + "});return response};const field=document.querySelector('#terminal-text');field.value='One fixture action';field.dispatchEvent(new Event('input',{bubbles:true}))")
+    js("window.__realFetch=fetch;window.__release=null;window.fetch=async(...args)=>{const response=await __realFetch(...args);if(String(args[0]).endsWith('/'+" + json.dumps(operation) + "))return new Promise((resolve,reject)=>{__release=()=>" + ("reject(Error('Fixture response lost'))" if outcome == 'unknown' else "resolve(response)") + "});return response};const field=document.querySelector('#terminal-text');field.value='/One fixture action';field.dispatchEvent(new Event('input',{bubbles:true}))")
     wait("document.querySelector('#terminal-review').disabled===false")
     js("document.querySelector('#terminal-review').click()")
-    if operation == 'commit':
-        wait("[...document.querySelectorAll('button')].some(b=>b.textContent==='Send once')")
-        js("[...document.querySelectorAll('button')].find(b=>b.textContent==='Send once').click()")
     wait('window.__release!==null')
     before = list(state['calls'])
     assert js("[...document.querySelectorAll('.terminal-pane-button')].every(b=>b.disabled)")
@@ -1466,52 +1452,37 @@ def test_pending_send_cannot_change_pane_or_discard_its_receipt(phone, operation
     js("__oldPaneAction();OrreryMobileTerminal.open('OtherAgent')")
     assert state['calls'] == before
     js('window.__release();void 0')
-    if operation == 'prepare':
-        wait("[...document.querySelectorAll('button')].some(b=>b.textContent==='Send once')")
-        assert js("document.querySelector('.terminal-exact').textContent==='One fixture action'")
-        assert not any(op == 'commit' for op, _ in state['calls'])
-    else:
-        wait("document.querySelector('#terminal-sheet').innerText.includes(" + json.dumps('Outcome unknown' if outcome == 'unknown' else 'Received by terminal') + ")")
+    wait("!!document.querySelector('.reader-receipt.'+"+json.dumps(outcome)+")")
+    assert state['draft']=='/One fixture action'
+    assert sum(op == 'commit' for op, _ in state['calls']) == 1
+    assert not any(op == 'cancel' for op, _ in state['calls'])
+    if outcome == 'unknown':
+        state['targets'][0]['revision']='changed-revision'
+        wait("document.querySelector('.terminal-message').innerText==='Pane could not be verified. Check receipt before writing again.'",8)
+        assert js("document.querySelector('.reader-receipt.unknown')!==null&&document.querySelector('#terminal-text').readOnly&&document.querySelector('.reader-input-target').disabled")
+        js('__oldPaneAction()')
+        assert not any(op=='cancel' for op,_ in state['calls'])
+        js("[...document.querySelectorAll('button')].find(b=>b.textContent==='Check receipt').click()")
+        wait("document.querySelector('#terminal-sheet').innerText.includes('Receipt unavailable')")
+        assert next(p for op, p in state['calls'] if op == 'status')['intent'] == 'fixture-intent'
         assert sum(op == 'commit' for op, _ in state['calls']) == 1
-        assert not any(op == 'cancel' for op, _ in state['calls'])
-        if outcome == 'unknown':
-            state['targets'][0]['revision']='changed-revision'
-            wait("document.querySelector('.terminal-message').innerText==='Pane could not be verified. Check receipt before writing again.'",8)
-            assert js("document.querySelector('.reader-receipt.unknown')!==null&&document.querySelector('#terminal-text').disabled&&document.querySelector('.reader-input-target').disabled")
-            js('__oldPaneAction()')
-            assert not any(op=='cancel' for op,_ in state['calls'])
-            js("[...document.querySelectorAll('button')].find(b=>b.textContent==='Check receipt').click()")
-            wait("document.querySelector('#terminal-sheet').innerText.includes('Receipt unavailable')")
-            assert next(p for op, p in state['calls'] if op == 'status')['intent'] == 'fixture-intent'
-            assert sum(op == 'commit' for op, _ in state['calls']) == 1
 
 
 @pytest.mark.parametrize('initial_tab', ['Conversation', 'Terminal'])
-def test_review_stays_on_its_tab_and_send_returns_to_conversation_tail(phone, initial_tab):
+def test_one_tap_send_returns_to_conversation_tail(phone, initial_tab):
     _, js, wait, state = phone
     wait("document.querySelector('#terminal-text')?.disabled===false")
     if initial_tab == 'Terminal':
         js("document.querySelector('.reader-bar [aria-label=Terminal]').click()")
     assert js("document.querySelector('.reader-input-target')===null")
     assert not js("document.querySelector('.reader-input-bar').innerText.includes('SampleAgent')")
-    js("document.querySelector('#terminal-text').focus();const field=document.querySelector('#terminal-text');field.value='A fixture reply';field.dispatchEvent(new Event('input',{bubbles:true}))")
+    js("document.querySelector('#terminal-text').focus();const field=document.querySelector('#terminal-text');field.value='/A fixture reply';field.dispatchEvent(new Event('input',{bubbles:true}))")
     wait("document.querySelector('#terminal-review').disabled===false")
     js("document.querySelector('#terminal-review').click()")
-    wait("[...document.querySelectorAll('button')].some(b=>b.textContent==='Send once')")
-    assert js("document.querySelector('.reader-review .terminal-preview')===null")
-    assert js("document.querySelector('.reader-bar [data-tab="+initial_tab.lower()+"]').getAttribute('aria-pressed')==='true'")
-    assert js("!document.querySelector('.reader-input-target')&&!document.querySelector('.reader-review').innerText.includes('Window 0 · pane 0')")
-    for expected in ['SampleAgent — send this input?', 'Not sent yet',
-                     'A fixture reply', 'After this text', 'Enter', 'It may be a shell.', 'Edit', 'Send once']:
-        assert js("document.querySelector('.reader-review').innerText.includes("+json.dumps(expected)+")")
-    for omitted in ['Terminal tail', 'Updating every 3s', 'Latest 120 lines', 'Shown ', 'Generated terminal tail']:
-        assert not js("document.querySelector('.reader-review').innerText.includes("+json.dumps(omitted)+")")
-    assert not any(op == 'commit' for op, _ in state['calls'])
-    js("[...document.querySelectorAll('button')].find(b=>b.textContent==='Send once').click()")
-    wait("document.querySelector('#terminal-sheet').innerText.includes('Received by terminal')")
+    wait("!!document.querySelector('.reader-receipt.accepted')")
     assert js("document.querySelector('.reader-bar [data-tab=conversation]').getAttribute('aria-pressed')==='true'")
     assert js("document.querySelector('.conversation-list')?.isConnected===true&&document.querySelector('#terminal-output')===null&&document.querySelector('.reader-input-bar')!==null")
-    assert js("document.querySelector('.conversation-pending').innerText.includes('A fixture reply')")
+    assert js("document.querySelector('.conversation-pending').innerText.includes('/A fixture reply')")
     assert js("document.querySelector('.reader-compose-toggle')===null&&document.querySelector('#terminal-text').value===''")
     assert sum(op == 'commit' for op, _ in state['calls']) == 1
     # A deliberate switch after receipt keeps the new Terminal reading layout.
@@ -1527,11 +1498,17 @@ def test_bar_has_large_touch_targets_without_info_and_tabs_open_by_touch(phone):
     min_width = 40 if js("matchMedia('(width < 380px)').matches") else 44
     assert all(r['width'] >= min_width and r['height'] >= 44 for r in sizes), sizes
     assert js("document.querySelector('.reader-info-toggle')===null")
-    for tab in ('terminal','conversation'):
-        point = js("(()=>{const r=document.querySelector('.reader-bar [data-tab="+tab+"]').getBoundingClientRect();return {x:r.x+4,y:r.y+4}})()")
+    assert len(sizes) == 3
+    assert js("!document.querySelector('.reader-tools').offsetWidth")
+    for tab in ('more','terminal','conversation'):
+        selector = '.reader-more' if tab == 'more' else '.reader-bar [data-tab='+tab+']'
+        point = js("(()=>{const r=document.querySelector('"+selector+"').getBoundingClientRect();return {x:r.x+4,y:r.y+4}})()")
         client.call('Input.dispatchTouchEvent', type='touchStart', touchPoints=[dict(**point, radiusX=10, radiusY=10, force=1)])
         client.call('Input.dispatchTouchEvent', type='touchEnd', touchPoints=[])
-        wait("document.querySelector('.reader-bar [data-tab="+tab+"]').getAttribute('aria-pressed')==='true'")
+        if tab == 'more':
+            wait("document.querySelector('.reader-tools:popover-open [data-tab=terminal]')?.offsetWidth>=44")
+        else:
+            wait("document.querySelector('.reader-bar [data-tab="+tab+"]').getAttribute('aria-pressed')==='true'")
 
 
 @pytest.mark.parametrize('phone', [(390, 844), (360, 800)], indirect=True)
@@ -1683,24 +1660,21 @@ def test_reader_swipe_ignores_other_gestures_and_scrollable_content(phone,kind):
     assert js("document.querySelector('.reader-bar [data-tab=conversation]').getAttribute('aria-pressed')==='true'")
 
 
-@pytest.mark.parametrize('panel',['composer','review','sending'])
-def test_reader_swipe_is_blocked_while_editing_reviewing_or_sending(phone,panel):
+@pytest.mark.parametrize('panel',['composer','preparing','sending'])
+def test_reader_swipe_is_blocked_while_editing_preparing_or_sending(phone,panel):
     _,js,wait,state=phone
     wait("document.querySelector('#terminal-text')?.disabled===false")
     js("document.querySelector('#terminal-text').focus()")
     if panel!='composer':
-        js("window.__realFetch=fetch;window.__release=null;window.fetch=async(...args)=>{const response=await __realFetch(...args);if(String(args[0]).endsWith('/commit'))return new Promise(resolve=>__release=()=>resolve(response));return response};const f=document.querySelector('#terminal-text');f.value='Single fixture input';f.dispatchEvent(new Event('input',{bubbles:true}))")
+        js("window.__realFetch=fetch;window.__release=null;window.fetch=async(...args)=>{const response=await __realFetch(...args);if(String(args[0]).endsWith('/commit'))return new Promise(resolve=>__release=()=>resolve(response));return response};const f=document.querySelector('#terminal-text');f.value='/Single fixture input';f.dispatchEvent(new Event('input',{bubbles:true}))".replace("/commit","/prepare" if panel=="preparing" else "/commit"))
         wait("document.querySelector('#terminal-review').disabled===false")
         js("document.querySelector('#terminal-review').click()")
-        wait("document.querySelector('.reader-review')!==null")
-        if panel=='sending':
-            js("[...document.querySelectorAll('button')].find(b=>b.textContent==='Send once').click()")
-            wait('window.__release!==null')
+        wait('window.__release!==null')
     calls=list(state['calls'])
     assert not any(synthetic_swipe(js,'.conversation-list'))
     assert js("document.querySelector('.reader-bar [data-tab=conversation]').getAttribute('aria-pressed')==='true'")
     assert state['calls']==calls
-    if panel=='sending':
+    if panel!='composer':
         js('window.__release();void 0')
         wait("document.querySelector('.reader-receipt.accepted')!==null")
         assert sum(op=='commit' for op,_ in state['calls'])==1
@@ -1768,24 +1742,21 @@ def test_legacy_multi_pane_reader_requires_selection_and_can_still_change_panes(
     assert js("document.querySelector('.reader-info-toggle')===null&&document.querySelector('.reader-info')===null")
     open_with_two_panes(phone)
     assert js("document.querySelector('.reader-input-target').innerText==='Window 0 · pane 0 ⌄'")
-    js("document.querySelector('#terminal-text').focus();const field=document.querySelector('#terminal-text');field.value='Original pane draft';field.dispatchEvent(new Event('input',{bubbles:true}))")
+    js("document.querySelector('#terminal-text').focus();const field=document.querySelector('#terminal-text');field.value='/Original pane draft';field.dispatchEvent(new Event('input',{bubbles:true}))")
     wait("!document.querySelector('#terminal-review').disabled")
-    js("document.querySelector('#terminal-review').click()")
-    wait("document.querySelector('.reader-review')!==null")
     assert js("document.querySelector('.reader-input-target').matches('button')&&document.querySelector('.reader-input-target').innerText==='Window 0 · pane 0 ⌄'")
     js("document.querySelector('.reader-input-target').click()")
     wait("document.querySelector('.terminal-choices')!==null")
-    assert any(op=='cancel' for op,_ in state['calls'])
     assert not any(op=='commit' for op,_ in state['calls'])
     js("document.querySelectorAll('.terminal-choices button')[1].click()")
     wait("document.querySelector('#terminal-text')?.disabled===false")
     assert js("document.querySelector('#terminal-text').value===''")
     assert js("(()=>{const b=document.querySelector('.reader-input-target');return b.innerText==='Window 2 · pane 2 ⌄'&&b.getAttribute('aria-label')==='Change pane for SampleAgent · Window 2 · pane 2';})()")
-    js("const f=document.querySelector('#terminal-text');f.value='Input for the second pane';f.dispatchEvent(new Event('input',{bubbles:true}))")
+    js("const f=document.querySelector('#terminal-text');f.value='/Input for the second pane';f.dispatchEvent(new Event('input',{bubbles:true}))")
     wait("document.querySelector('#terminal-review')?.disabled===false")
     js("document.querySelector('#terminal-review').click()")
-    wait("document.querySelector('.reader-review')!==null")
-    assert [p['choice'] for op,p in state['calls'] if op=='prepare']==['fixture-choice','fixture-second']
+    wait("!!document.querySelector('.reader-receipt.accepted')")
+    assert [p['choice'] for op,p in state['calls'] if op=='prepare']==['fixture-second']
 
 
 def test_pane_picker_follows_refreshed_catalog_without_resetting_the_draft(phone):
@@ -1804,7 +1775,7 @@ def test_pane_picker_follows_refreshed_catalog_without_resetting_the_draft(phone
              "&&document.querySelector('#terminal-review')?.disabled===false")
         assert js("draftField===document.querySelector('#terminal-text')&&draftField.value==='Keep this draft on pane zero'")
     js("document.querySelector('#terminal-review').click()")
-    wait("document.querySelector('.reader-review')!==null")
+    wait("!!document.querySelector('.reader-receipt.accepted')")
     assert next(p['choice'] for op,p in state['calls'] if op=='prepare')=='fixture-choice'
 
 
@@ -1838,8 +1809,7 @@ def test_unselected_pane_shows_guidance_with_disabled_persistent_input(phone):
     wait("!document.querySelector('#terminal-sheet').open")
 
 
-@pytest.mark.parametrize('reviewed',[False,True])
-def test_single_preview_failure_keeps_input_available(phone,reviewed):
+def test_single_preview_failure_keeps_input_available(phone):
     _,js,wait,state=phone
     wait("document.querySelector('#terminal-text')?.disabled===false")
     js("""const fetchTerminal=fetch;window.fetch=async(...args)=>{
@@ -1849,21 +1819,14 @@ def test_single_preview_failure_keeps_input_available(phone,reviewed):
       return response;
     };
     const field=document.querySelector('#terminal-text');
-    field.value='Keep this draft';field.dispatchEvent(new Event('input',{bubbles:true}));""")
+    field.value='/Keep this draft';field.dispatchEvent(new Event('input',{bubbles:true}));""")
     wait("!document.querySelector('#terminal-review').disabled")
-    if reviewed:
-        js("document.querySelector('#terminal-review').click()")
-        wait("document.querySelector('.reader-review')!==null")
     state['preview_failures']=1
     wait("window.failedPreview!==undefined")
     js("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))")
     assert js("document.querySelector('.terminal-message').textContent===''&&document.querySelector('.reader-pane-recovery')===null")
-    if not reviewed:
-        assert js("document.querySelector('#terminal-text').value==='Keep this draft'&&!document.querySelector('#terminal-review').disabled")
-        js("document.querySelector('#terminal-review').click()")
-    wait("document.querySelector('.reader-review')!==null")
-    assert js("document.querySelector('.terminal-exact').textContent==='Keep this draft'")
-    js("[...document.querySelectorAll('button')].find(b=>b.textContent==='Send once').click()")
+    assert js("document.querySelector('#terminal-text').value==='/Keep this draft'&&!document.querySelector('#terminal-review').disabled")
+    js("document.querySelector('#terminal-review').click()")
     wait("document.querySelector('.reader-receipt.accepted')!==null")
     assert [op for op,_ in state['calls'] if op in {'prepare','commit','cancel'}]==['prepare','commit']
 
@@ -1879,11 +1842,8 @@ def test_preview_renews_capability_and_pane_after_restart(phone,restart):
       return response;
     };
     const field=document.querySelector('#terminal-text');
-    field.value='Keep this draft';field.dispatchEvent(new Event('input',{bubbles:true}));""")
+    field.value='/Keep this draft';field.dispatchEvent(new Event('input',{bubbles:true}));""")
     wait("!document.querySelector('#terminal-review').disabled")
-    if restart!='prepare':
-        js("document.querySelector('#terminal-review').click()")
-        wait("document.querySelector('.reader-review')!==null")
     background=restart in {'background','healthy-background'}
     if background:
         js("""window.fixtureHidden=true;
@@ -1902,22 +1862,11 @@ def test_preview_renews_capability_and_pane_after_restart(phone,restart):
     wait("window.verifiedChoice==='renewed-choice'",12)
     assert state['get_calls'].count('/view/terminal')>=3
     assert not any(op=='commit' for op,_ in state['calls'])
-    if restart=='healthy-background':
-        wait("document.querySelector('.terminal-confirm')?.disabled===false")
-        assert any(op=='status' for op,_ in state['calls'])
-    else:
-        wait("document.querySelector('#terminal-review')?.disabled===false",12)
-        assert js("document.querySelector('#terminal-text').value==='Keep this draft'")
-        if restart=='prepare':
-            assert [p['choice'] for op,p in state['calls'] if op=='prepare']==['fixture-choice']
-        else:
-            assert js("document.querySelector('.terminal-message').textContent.includes('Review input again')")
-        js("document.querySelector('#terminal-review').click()")
-        wait("document.querySelector('.terminal-exact')?.textContent==='Keep this draft'")
-        prepared=[payload for op,payload in state['calls'] if op=='prepare'][-1]
-        assert (prepared['epoch'],prepared['choice'])==(epoch,'renewed-choice')
-    wait("document.querySelector('.terminal-exact')?.textContent==='Keep this draft'")
-    js("[...document.querySelectorAll('button')].find(b=>b.textContent==='Send once').click()")
+    wait("document.querySelector('#terminal-review')?.disabled===false",12)
+    assert js("document.querySelector('#terminal-text').value==='/Keep this draft'")
+    if restart=='prepare':
+        assert [p['choice'] for op,p in state['calls'] if op=='prepare']==['fixture-choice']
+    js("document.querySelector('#terminal-review').click()")
     wait("document.querySelector('.reader-receipt.accepted')!==null")
     assert [payload['epoch'] for op,payload in state['calls'] if op=='commit']==[epoch]
 
@@ -1946,69 +1895,41 @@ def test_metadata_shrink_cannot_release_paused_near_tail(phone):
 
 
 @pytest.mark.parametrize('tab',['Conversation','Terminal'])
-def test_input_bar_is_persistent_and_reviews_in_place_before_one_commit(phone,tab):
+def test_input_bar_is_persistent_and_commits_once(phone,tab):
     _,js,wait,state=phone
     assert js("document.querySelector('.reader-input-bar')!==null"),'input must be present without opening a panel'
     if tab=='Terminal':js("document.querySelector('.reader-bar [aria-label=Terminal]').click()")
     wait("document.querySelector('#terminal-text')?.disabled===false")
     assert js("document.querySelector('.reader-compose-toggle')===null&&document.querySelector('[aria-label=\"Add image\"]')===null")
     assert js("document.activeElement?.id!=='terminal-text'")
-    js("const f=document.querySelector('#terminal-text');f.value='Please review this result';f.dispatchEvent(new Event('input',{bubbles:true}))")
+    js("const f=document.querySelector('#terminal-text');f.value='/Please review this result';f.dispatchEvent(new Event('input',{bubbles:true}))")
     wait("!document.querySelector('#terminal-review').disabled")
-    js("document.querySelector('#terminal-review').click()")
-    wait("document.querySelector('.reader-input-bar .terminal-exact')!==null")
-    assert js("document.querySelector('.terminal-exact').textContent==='Please review this result'")
-    assert js("document.querySelector('.reader-bar [data-tab="+tab.lower()+"]').getAttribute('aria-pressed')==='true'")
-    assert js("document.querySelector('.reader-input-bar').innerText.includes('Not sent yet')")
-    assert sum(op=='prepare' for op,_ in state['calls'])==1
-    assert not any(op=='commit' for op,_ in state['calls'])
-    js("[...document.querySelectorAll('button')].find(b=>b.textContent==='Edit').click()")
-    assert js("document.querySelector('#terminal-text').value==='Please review this result'")
-    js("document.querySelector('#terminal-review').click()")
-    wait("[...document.querySelectorAll('button')].some(b=>b.textContent==='Send once')")
-    js("const send=[...document.querySelectorAll('button')].find(b=>b.textContent==='Send once');send.click();send.click()")
+    js("const send=document.querySelector('#terminal-review');send.click();send.click()")
     wait("document.querySelector('.reader-receipt.accepted')!==null")
     assert sum(op=='commit' for op,_ in state['calls'])==1
     assert js("document.querySelector('#terminal-text').value===''&&document.querySelector('.reader-bar [data-tab=conversation]').getAttribute('aria-pressed')==='true'")
 
 
-@pytest.mark.parametrize('change',['revision','pane'])
-def test_input_bar_discards_old_confirmation_when_target_changes(phone,change):
+@pytest.mark.parametrize('change',['revision','choice','expires_in','text'])
+def test_input_bar_rejects_changed_preparation(phone,change):
     _,js,wait,state=phone
-    assert js("document.querySelector('.reader-input-bar')!==null")
     open_with_two_panes(phone)
-    js("const f=document.querySelector('#terminal-text');f.value='Discard this old confirmation';f.dispatchEvent(new Event('input',{bubbles:true}))")
-    review_when_ready(phone)
-    wait("document.querySelector('.reader-input-bar .terminal-exact')!==null")
-    if change=='revision':
-        state['targets'][0]['revision']='changed-revision'
-        wait("document.querySelector('.reader-review')===null&&document.querySelector('#terminal-sheet').innerText.includes('Review input again')",8)
-    else:
-        js("document.querySelector('.reader-input-target').click()")
-        wait("document.querySelector('.terminal-choices')!==null")
-        js("document.querySelectorAll('.terminal-choices button')[1].click()")
-        wait("document.querySelector('#terminal-text')?.disabled===false")
-        assert js("document.querySelector('.reader-input-target').innerText==='Window 2 · pane 2 ⌄'")
-    assert js("document.querySelector('#terminal-text').value")==('Discard this old confirmation' if change=='revision' else '')
-    assert any(op=='cancel' for op,_ in state['calls'])
-    assert not any(op=='commit' for op,_ in state['calls'])
-
-
-def test_input_bar_expiry_requires_a_new_review_without_sending(phone):
-    _,js,wait,state=phone
-    wait("document.querySelector('#terminal-text')?.disabled===false")
-    js("window.realTimer=setTimeout;window.setTimeout=(fn,ms,...args)=>{if(ms===30000)window.expireReview=fn;return realTimer(fn,ms,...args)};const f=document.querySelector('#terminal-text');f.value='A draft that expires';f.dispatchEvent(new Event('input',{bubbles:true}))")
-    review_when_ready(phone)
-    wait("document.querySelector('.reader-review')!==null&&typeof expireReview==='function'")
-    js("window.oldSend=[...document.querySelectorAll('button')].find(b=>b.textContent==='Send once').onclick;expireReview();oldSend()")
-    wait("document.querySelector('#terminal-text')?.value==='A draft that expires'")
-    assert js("document.querySelector('.reader-review')===null&&document.querySelector('.terminal-message').innerText.includes('Confirmation expired')")
-    assert any(op=='cancel' for op,_ in state['calls'])
-    assert not any(op=='commit' for op,_ in state['calls'])
+    js("""const original=fetch;window.fetch=async(...args)=>{
+        const r=await original(...args);if(!args[0].endsWith('/prepare'))return r;
+        const data=await r.json(),key=%r;
+        if(key==='text')data.text+=' extra';
+        else if(key==='expires_in')data.expires_in=0;
+        else data.target[key]='changed';
+        return new Response(JSON.stringify(data));
+    };
+    const f=document.querySelector('#terminal-text');f.value='/Keep this';f.dispatchEvent(new Event('input'))""" % change)
+    send_when_ready(phone)
+    wait("document.querySelector('#terminal-text:enabled')?.value==='/Keep this'")
+    assert [op for op,_ in state['calls'] if op in ('prepare','commit')]==['prepare']
 
 
 @pytest.mark.parametrize('first_state', ['refused', 'expired', 'unknown'])
-def test_failed_send_keeps_text_and_attachment_for_a_new_review(phone, first_state):
+def test_failed_send_keeps_text_and_attachment_for_a_manual_retry(phone, first_state):
     _, js, wait, state = phone
     state.update(images=True, commit_state=first_state, receipt_state='refused')
     js("OrreryMobileTerminal.close();OrreryMobileTerminal.open('SampleAgent')")
@@ -2024,14 +1945,12 @@ def test_failed_send_keeps_text_and_attachment_for_a_new_review(phone, first_sta
     })()""")
     wait("document.querySelector('.reader-image-thumb')?.naturalWidth===1&&!document.querySelector('#terminal-review').disabled")
     js("document.querySelector('#terminal-review').click()")
-    wait("document.querySelector('.terminal-confirm')!==null")
-    reviewed = js("document.querySelector('.terminal-exact').textContent")
-    js("document.querySelector('.terminal-confirm').click()")
     if first_state == 'unknown':
         wait("document.querySelector('.reader-receipt.unknown')!==null")
-        assert js("document.querySelector('#terminal-text').disabled&&document.querySelector('#terminal-text').value===''&&document.querySelector('.reader-image-thumb')===null")
+        assert js("document.querySelector('#terminal-text').readOnly")
         js("document.querySelector('.reader-receipt.unknown button').click()")
     wait("document.querySelector('.reader-receipt.refused')!==null")
+    original=state['draft']
     assert js("document.querySelector('#terminal-text').value") == draft
     wait("document.querySelector('.reader-image-thumb')?.naturalWidth===1&&!document.querySelector('#terminal-review').disabled")
     assert sum(op=='commit' for op,_ in state['calls']) == 1
@@ -2039,17 +1958,14 @@ def test_failed_send_keeps_text_and_attachment_for_a_new_review(phone, first_sta
 
     state['commit_state'] = 'accepted'
     js("document.querySelector('#terminal-review').click()")
-    wait("document.querySelector('.terminal-confirm')!==null")
-    assert js("document.querySelector('.terminal-exact').textContent") == reviewed
-    assert sum(op=='prepare' for op,_ in state['calls']) == 2
-    assert sum(op=='commit' for op,_ in state['calls']) == 1
-    js("document.querySelector('.terminal-confirm').click()")
-    wait("document.querySelector('.reader-receipt.accepted')!==null")
+    wait("!!document.querySelector('.reader-receipt.accepted')")
+    assert state['draft']==original
+    assert sum(op=='prepare' for op,_ in state['calls'])==2
     assert sum(op=='commit' for op,_ in state['calls']) == 2
     assert js("document.querySelector('#terminal-text').value===''&&document.querySelector('.reader-image-thumb')===null")
 
 
-def test_input_bar_growth_and_review_keep_the_held_terminal_character(phone):
+def test_input_bar_growth_and_refusal_keep_the_held_terminal_character(phone):
     _,js,wait,state=phone
     raw='\n'.join('    recorded line '+str(i)+' /long/path/to/artifacts/result.txt' for i in range(90))
     state['preview_text']=raw
@@ -2062,16 +1978,16 @@ def test_input_bar_growth_and_review_keep_the_held_terminal_character(phone):
     wait("document.querySelector('.reader-terminal-state').textContent==='New output · paused'",8)
     js("const f=document.querySelector('#terminal-text');f.value='Please compare the recorded measurements and explain the difference in the longer input runs.';f.dispatchEvent(new Event('input',{bubbles:true}))")
     assert js("document.querySelector('#terminal-text').clientHeight>44")
-    for action in [None,"document.querySelector('#terminal-review').click()","[...document.querySelectorAll('button')].find(b=>b.textContent==='Edit').click()"]:
+    for action in [None,"document.querySelector('#terminal-review').click()"]:
         if action:
-            js(action)
-            wait("document.querySelector('.terminal-exact')!==null" if 'terminal-review' in action else "document.querySelector('#terminal-text')!==null")
+            state['commit_state']='refused';js(action)
+            wait("!!document.querySelector('.reader-receipt.refused')")
         after=js(position)
         assert abs(after['top']-before['top'])<=1
         assert abs(after['y']-before['y'])<=1
         assert after['text']==before['text'] and after['observed']==before['observed']
         assert after['following'] is False
-    assert not any(op=='commit' for op,_ in state['calls'])
+    assert sum(op=='commit' for op,_ in state['calls'])==1
 
 
 @pytest.mark.parametrize('view', ['Conversation', 'Terminal'])
@@ -2124,12 +2040,29 @@ def test_refresh_panes_after_a_pane_change_keeps_the_reading_position(phone):
     assert abs(js('__list.scrollTop') - top) <= 1, (js('__list.scrollTop'), top)
 
 
-def test_input_bar_confirmation_uses_the_prepared_destination_label(phone):
+def test_ordinary_reply_commits_only_the_visible_second_pane(phone):
+    _, js, wait, state = phone
+    open_with_two_panes(phone, index=1)
+    wait("!!document.querySelector('#terminal-stop:not([hidden])')")
+    selected = state['targets'][1]
+    assert js("document.querySelector('.reader-input-target').innerText") == selected['pane_label'] + ' ⌄'
+    js("const f=document.querySelector('#terminal-text');f.value='Use the second pane';f.dispatchEvent(new Event('input'))")
+    send_when_ready(phone)
+    wait("!!document.querySelector('.reader-receipt.accepted')")
+    assert state['prepared_target'] == selected
+    assert [(p['choice'], p['revision']) for op, p in state['calls'] if op == 'prepare'] == [
+        (selected['choice'], selected['revision'])]
+    assert [p['intent'] for op, p in state['calls'] if op == 'commit'] == ['fixture-intent']
+
+
+def test_input_bar_rejects_a_change_in_the_prepared_destination_label(phone):
     _,js,wait,state=phone
     open_with_two_panes(phone)
+    wait("!!document.querySelector('#terminal-stop:not([hidden])')")
+    assert js("document.querySelector('.reader-input-target').innerText==='Window 0 · pane 0 ⌄'")
     js("window.oldFetch=fetch;window.fetch=async(...args)=>{const r=await oldFetch(...args);if(!String(args[0]).endsWith('/prepare'))return r;const data=await r.json();data.target.pane_label='Window 2 · pane 3';return new Response(JSON.stringify(data),{status:200})};const f=document.querySelector('#terminal-text');f.value='Check the prepared destination';f.dispatchEvent(new Event('input',{bubbles:true}))")
-    review_when_ready(phone)
-    wait("document.querySelector('.reader-review')!==null")
-    assert js("document.querySelector('.reader-input-target').innerText==='Window 2 · pane 3 ⌄'")
+    send_when_ready(phone)
+    wait("document.querySelector('#terminal-text:enabled')?.value==='Check the prepared destination'")
+    assert js("document.querySelector('.reader-input-target').innerText==='Window 0 · pane 0 ⌄'")
     assert not any(op=='commit' for op,_ in state['calls'])
 

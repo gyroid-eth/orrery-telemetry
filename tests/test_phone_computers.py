@@ -91,5 +91,6 @@ def test_only_bound_apps_offer_the_switch(phone):
                        return [r.x+r.width/2,r.y+r.height/2]})()""")
     for kind in ('mousePressed', 'mouseReleased'):
         client.call('Input.dispatchMouseEvent', type=kind, x=x, y=y, button='left', clickCount=1)
-    assert js("requests.some(([what])=>what==='orrery:computers')")
+    assert js("""(()=>{const pos=JSON.parse(requests.find(([what])=>what==='orrery:computers')[1]);
+      return pos.right>0 && pos.right<1 && pos.top>0 && pos.top<1 && pos.theme===document.documentElement.dataset.colorTheme})()""")
     assert js("document.querySelector('.mobile-header-actions').getBoundingClientRect().right<=innerWidth")

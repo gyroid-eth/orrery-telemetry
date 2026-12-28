@@ -87,7 +87,9 @@ Open a file from a conversation. To send comments, first enable input for that c
 
 1. Select text in Markdown or a PDF, or use the pencil to box a PDF figure or still image.
 2. Enter a comment and tap **Add** or **Save**. To reply with just the quote, tap **Reply with quote** before typing if the button is available.
-3. Tap a number to edit or the count to list comments. Choose **Return to draft** (**Move to composer for review** for an unknown recipient). Check the recipient and comments, then send together. Drafts remain until accepted.
+3. Tap a number to edit or the count to list comments. Choose **Return to draft**, check the recipient and count, then tap the up arrow to send the batch. Drafts remain until accepted.
+
+One tap sends attachments, quoted replies, commands, dictated text and terminal input. Tapping an answer or approval choice sends it immediately. For multiple selections, tap **Send choices** when ready. If the recipient or request changes, sending stops. Check the terminal if delivery is uncertain. When a message may already have arrived, **Send again** confirms a repeat attempt.
 
 If the connection drops, you can still review the parts already loaded in the open preview. Send after reconnecting. Yellow marks show changed text in PDFs, Word and PowerPoint, changed passages in Markdown and changed cells in Excel.
 

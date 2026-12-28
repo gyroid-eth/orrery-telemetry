@@ -51,6 +51,9 @@ def phone_push(monkeypatch,env):
           PushManager.prototype.subscribe=async()=>{pushSubscribeCalls++;return window.testPushSub={toJSON:()=>window.testSubJSON,unsubscribe:async()=>{window.testPushSub=null;pushUnsubscribed++;return true}};};
         })()""")
         def click(selector):
+            if selector == '.reader-push-bell':
+                click('.reader-more')
+                wait("document.querySelector('.reader-push-bell').offsetWidth>0")
             point=js("(()=>{const r=document.querySelector("+json.dumps(selector)+").getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()")
             client.call('Input.dispatchMouseEvent',type='mousePressed',button='left',clickCount=1,**point)
             client.call('Input.dispatchMouseEvent',type='mouseReleased',button='left',clickCount=1,**point)

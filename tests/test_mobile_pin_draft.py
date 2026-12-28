@@ -1,4 +1,4 @@
-"""Phone draft persistence and reviewed delivery across independent browser windows."""
+"""Phone draft persistence and delivery across independent browser windows."""
 import base64
 import json
 import os
@@ -7,6 +7,17 @@ import pytest
 
 from mobile_reader_browser import ROOT, cdp_reader, phone, serve_reader
 from test_mobile_show_files_browser import shown
+
+
+def test_legacy_notes_do_not_replace_a_quote(phone):
+    _, js, wait, state = phone
+    wait("!!document.querySelector('#terminal-text:enabled')")
+    assert js("""OrreryMobileTerminal.reference({agent:'SampleAgent', text:'Keep this quote',
+        role:'assistant', eventId:'result', isCurrent:()=>true})""")
+    assert not js("""OrreryMobileTerminal.sendDocNotes([{id:'one',text:'Check this'}],
+        {agent:'SampleAgent',path:'/work/test.md',storageKey:'legacy',isCurrent:()=>true})""")
+    assert js("document.querySelector('.reader-reference-summary').textContent") == 'Keep this quote'
+    assert not any(op in ('prepare','commit') for op,_ in state['calls'])
 
 
 def test_pin_card_survives_new_window():
@@ -92,10 +103,8 @@ def test_pin_card_survives_new_window():
                     tap('.pin-head [aria-label="Collapse draft"]')
                     type_in('#terminal-text', '/compact')
                     tap('#terminal-review')
-                    wait("!!document.querySelector('.terminal-confirm')")
-                    assert state['draft'] == '/compact'
-                    tap('.terminal-confirm')
                     wait("!!document.querySelector('.reader-receipt.accepted')")
+                    assert state['draft'] == '/compact'
                     assert js("!!document.querySelector('.pin-card')")
                     state['calls'].clear()
                     continue
@@ -164,14 +173,13 @@ def test_pin_card_survives_new_window():
                 wait("document.querySelector('.pin-card .doc-comment-status').textContent.includes('Image changed')")
                 assert not any(op=='prepare' for op, _ in state['calls'])
                 state.update(crop=good,crop_status=200,crops=[])
+                state['commit_state'] = 'unknown'
                 tap('#terminal-review')
-                wait("!!document.querySelector('.terminal-confirm')")
+                wait("!!document.querySelector('.reader-receipt.unknown')")
                 assert not any(op == 'queue' for op, _ in state['calls'])
                 assert state['draft'].startswith('Overall: ')
                 assert 'Note 6:' in state['draft'] and '比較の条件' in state['draft']
                 assert len(state['crops']) == 5 and '/work/notes.md' in state['draft']
-                state['commit_state'] = 'unknown'
-                tap('.terminal-confirm')
                 wait("!!document.querySelector('.pin-check')")
                 assert not js("document.querySelector('.pin-card').textContent.includes('比較の条件')")
                 assert js("document.querySelectorAll('.pin-body p').length===6")
@@ -230,7 +238,7 @@ def test_draft_recovery(phone, case):
     elif case == 'bundle':
         client.call('Emulation.setTouchEmulationEnabled',enabled=True)
         touch_button(client,js,wait,'#terminal-review')
-        wait("!!document.querySelector('.terminal-confirm')")
+        wait("!!document.querySelector('.reader-receipt.accepted')")
         assert state['draft'] == "Document notes: [file: '/workspace/.orrery-input-files/" + 'b'*32 + ".txt']"
         uploaded, = [body['file'] for op,body in state['calls'] if op=='file' and body.get('file')]
         assert base64.b64decode(uploaded['data']).decode().startswith('Overall: "' + draft['summary'] + '" | Note 1:')
@@ -351,11 +359,9 @@ def test_pin_sticker_controls(phone):
     client.call('Input.insertText',text='Check the chart for readability.')
     settle()
     tap('#terminal-review')
-    wait("!!document.querySelector('.terminal-confirm')")
-    tap('.terminal-confirm')
+    wait("!!document.querySelector('.reader-receipt.accepted')")
     wait("!document.querySelector('.pin-card')")
     assert len([op for op,_ in state['calls'] if op=='commit'])==1
-    wait("!!document.querySelector('.reader-receipt.accepted')")
     settle()
 
 
@@ -452,15 +458,13 @@ def test_one_composer(phone,case):
         state['question']=mixed_question()
         wait("!!document.querySelector('.reader-question-choice')",timeout=10)
         tap('.reader-question-choice')
-        wait("!!document.querySelector('.terminal-confirm')")
+        wait("!!document.querySelector('.reader-receipt.accepted')")
         assert state['draft']=='Option A'
         state['question']=None
-        tap('.terminal-confirm')
-        wait("!!document.querySelector('.reader-receipt.accepted')")
         wait("document.querySelector('#terminal-review')?.dataset.pins==='1'")
         assert js("document.querySelector('#terminal-text').value")=='Important overall comment'
         tap('#terminal-review')
-        wait("!!document.querySelector('.terminal-confirm')")
+        wait("!!document.querySelector('.reader-receipt.accepted')")
         assert 'Important overall comment' in state['draft'] and 'Note 1:' in state['draft']
         return
     if case=='other_window':
@@ -470,6 +474,8 @@ def test_one_composer(phone,case):
         return
     if case=='tab':
         type_text('Check scale')
+        tap('.reader-more')
+        wait("!!document.querySelector('.reader-tools:popover-open')")
         tap('[aria-label=Terminal]')
         js("document.querySelector('#terminal-text').select()")
         type_text('Check scale please')
@@ -485,7 +491,7 @@ def test_one_composer(phone,case):
         tap('.pin-remove')
         assert js("!localStorage[key] && !document.querySelector('.pin-card')")
         tap('#terminal-review')
-        wait("!!document.querySelector('.terminal-confirm')")
+        wait("!!document.querySelector('.reader-receipt.accepted')")
         assert state['draft']=='Please run tests'
         return
     if case=='slash':
@@ -496,8 +502,6 @@ def test_one_composer(phone,case):
         js("document.querySelector('#terminal-text').select()")
         type_text('/compact')
         tap('#terminal-review')
-        wait("!!document.querySelector('.terminal-confirm')")
-        tap('.terminal-confirm')
         wait("!!document.querySelector('.reader-receipt.accepted')")
         assert js("!JSON.parse(localStorage[key]).summary && !JSON.parse(localStorage[key]).attachments?.length")
         js("OrreryMobileTerminal.close();OrreryMobileTerminal.open('SampleAgent',"+json.dumps(identity)+")")
@@ -559,12 +563,11 @@ def test_one_composer(phone,case):
         tap('#terminal-send-menu button:first-child')
     else:
         tap('#terminal-review')
-    wait("!!document.querySelector('.terminal-confirm')")
+    expected={'failure':'refused','unknown':'unknown'}.get(case,'accepted')
+    wait(f"!!document.querySelector('.reader-receipt.{expected}')")
     wire=state['draft']
     if case in ('approval','question','command','terminal'):
         assert 'Note 1:' not in wire and js('!!localStorage[key]')
-        tap('.terminal-confirm')
-        wait("!document.querySelector('.terminal-confirm')")
         assert js("!!localStorage[key]")
         return
     assert wire.count('Note 1:')==1 and 'Show units on both axes' in wire
@@ -577,7 +580,6 @@ def test_one_composer(phone,case):
     if case=='legacy':
         assert 'Earlier' in wire and wire.count("[file: '/work/notes.txt']")==1
     assert state['prepared_mode']=={}
-    tap('.terminal-confirm')
     if case=='remote':
         wait("!localStorage[key]")
         assert '/view/peer-relay/beta/view/terminal/commit' in state['post_paths']
@@ -636,15 +638,13 @@ def test_folded_pins_leave_stop_and_plain_send_available(phone):
     assert js("document.querySelector('#terminal-text').value==='Separate message' && !!document.querySelector('.reader-image-thumb')")
     assert js("!JSON.parse(localStorage[key]).summary && !JSON.parse(localStorage[key]).attachments?.length")
     tap('#terminal-review')
-    wait("!!document.querySelector('.terminal-confirm')")
+    wait("!!document.querySelector('.reader-receipt.accepted')")
     assert 'Separate message' in state['draft'] and state['draft'].count('[image:')==1
     assert 'Note 1:' not in state['draft']
-    tap('.terminal-confirm')
-    wait("!!document.querySelector('.reader-receipt.accepted')")
     js("document.querySelector('.pin-head').scrollIntoView({block:'center'})")
     tap('.pin-head [aria-expanded=false]')
     wait("document.querySelector('#terminal-review')?.dataset.pins==='1'")
     assert js("document.querySelector('#terminal-text').value==='' && !document.querySelector('.reader-image')")
     tap('#terminal-review')
-    wait("!!document.querySelector('.terminal-confirm')")
+    wait("!!document.querySelector('.conversation-pending[data-state=accepted]') && !document.querySelector('.pin-card')")
     assert 'Show units' in state['draft'] and 'Separate message' not in state['draft'] and '[image:' not in state['draft']

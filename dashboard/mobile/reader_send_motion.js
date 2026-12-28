@@ -75,14 +75,14 @@
   };
 
   function createSendFeedback() {
-    let motion = null, reviewWidth = spinnerWidth, reviewTop = null, stop = null;
+    let motion = null, buttonWidth = spinnerWidth, buttonTop = null, stop = null;
     let offset = spring(0, 0, 300, 22);
 
     function reset() {
       stop?.();
       stop = motion = null;
-      reviewWidth = spinnerWidth;
-      reviewTop = null;
+      buttonWidth = spinnerWidth;
+      buttonTop = null;
       offset = spring(0, 0, 300, 22);
     }
 
@@ -90,8 +90,8 @@
       reset();
       const rect = button?.getBoundingClientRect();
       if (!rect?.width) return;
-      reviewWidth = rect.width;
-      reviewTop = rect.top;
+      buttonWidth = rect.width;
+      buttonTop = rect.top;
     }
 
     function show(box, phase) {
@@ -105,7 +105,7 @@
       if (motion?.phase !== phase) {
         motion = {
           phase,
-          width: spring(motion?.width.value ?? reviewWidth, sending ? spinnerWidth : receivedWidth, 300, 22, motion?.width.velocity),
+          width: spring(motion?.width.value ?? buttonWidth, sending ? spinnerWidth : receivedWidth, 300, 22, motion?.width.velocity),
           label: spring(sending ? 1 : 0, 0, 400, 30),
           loading: spring(motion?.loading.value ?? 0, sending ? 1 : 0, 300, 28),
           result: spring(0, accepted ? 1 : 0, 220, 20),
@@ -139,16 +139,16 @@
         done.append(icon, headline);
         pill.append(done);
       } else {
-        exit.textContent = 'Send once';
+        exit.textContent = '↑';
         pill.append(exit);
         copy.append(headline);
       }
       copy.append(description);
       box.classList.add('reader-receipt-motion');
       box.append(pill, copy);
-      if (reviewTop !== null) {
-        offset.value = reviewTop - pill.getBoundingClientRect().top;
-        reviewTop = null;
+      if (buttonTop !== null) {
+        offset.value = buttonTop - pill.getBoundingClientRect().top;
+        buttonTop = null;
       }
 
       stop = animate(pill, [width, offset, label, loading, result, tint, check], () => {

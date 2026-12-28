@@ -1,7 +1,7 @@
 # Bundled Markdown renderer
 
 `conversation_markdown.js` is from `gyroid-eth/orrery`,
-`bridge/conversation_markdown.js` at commit `aa255bf6`, under the
+`bridge/conversation_markdown.js` at commit `f76881fe`, under the
 Apache License 2.0 with the "Commons Clause" License Condition v1.0 (Copyright © 2026 gyroid).
 The first line records provenance; every byte after that line is unchanged.
 Mobile styling and integration belong in `mobile.css` and `conversation.js`.
@@ -28,7 +28,7 @@ the same preview as the PC cockpit (Markdown, text or image).
 Its source blob is `ef45204268b738d38ef30e1fc82ff750927cf0e6`. Preserve the phone’s onComment callback, selection range and speaker placement when updating.
 The helper shares link activation, headings, media elements and reading position.
 It needs `conversation_document_quote.js`, a copy of the upstream file of the same name
-(source blob `432368c474cbef33ad40c8ad644356830ff7f1fa`), loaded before it.
+(source blob `6492f9b037577d9f3ca7fe3278dd1b7c1f57d295`), loaded before it.
 The phone's own quote icon and the room beside the text are set in `conversation.js` and `mobile.css`.
 
 `conversation_find.js` and `conversation_find.css` are based on the upstream files of the same name, for the find field

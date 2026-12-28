@@ -528,8 +528,7 @@ async function run(harness,peer,lang){
   };
   const attached=()=>sheet.find(e=>e.className==='reader-image');
   const review=()=>doc.querySelector('#terminal-review').onclick();
-  const confirm=()=>sheet.find(e=>e.className?.includes('terminal-confirm')).onclick();
-  const byHand=async()=>{const n=commits();review();await wait(()=>sheet.find(e=>e.className?.includes('terminal-confirm')));live();confirm();await wait(()=>commits()===n+1)};
+  const byHand=async()=>{const n=commits();review();await wait(()=>commits()===n+1);live()};
   // The reply is read to its end, then the microphone listens again.
   const readAloud=async()=>{
    await wait(()=>state.plays===1);
@@ -605,12 +604,11 @@ async function run(harness,peer,lang){
    await wait(()=>commits()===1);
    assert.deepEqual(texts(),['Check offline mode '+marker(1)]);
   }else if(scenario==='hand-meanwhile'){
-   // Speech during the review and the send waits, and goes once.
+   // Speech during the send waits, and goes once.
    let done;state.committing=new Promise(resolve=>done=resolve);
    type('Look at this');review();
-   await wait(()=>sheet.find(e=>e.className?.includes('terminal-confirm')));
+   await wait(()=>commits()===1);
    pcm();await delay(400);assert.deepEqual(texts(),['Look at this']);
-   confirm();await wait(()=>commits()===1);
    await delay(400);assert.deepEqual(texts(),['Look at this']);
    state.committing=null;done();
    await readAloud();
@@ -619,8 +617,7 @@ async function run(harness,peer,lang){
   }else if(scenario==='hand-queued'){
    // The agent works, so its own terminal queues the message.
    state.working=true;type('Look at this');review();
-   await wait(()=>sheet.find(e=>e.className?.includes('terminal-confirm')));
-   confirm();await wait(()=>calls.some(c=>c.op==='queue'&&c.body.action==='queue'));
+   await wait(()=>calls.some(c=>c.op==='queue'&&c.body.action==='queue'));
    state.working=false;
    await readAloud();
    assert.equal(commits(),0);
@@ -640,8 +637,8 @@ async function run(harness,peer,lang){
   }else if(scenario==='hand-hidden'){
    // The page is hidden before the result, so the delivery is unknown.
    let done;state.committing=new Promise(resolve=>done=resolve);
-   type('Look at this');review();await wait(()=>sheet.find(e=>e.className?.includes('terminal-confirm')));
-   confirm();await wait(()=>commits()===1);
+   type('Look at this');review();
+   await wait(()=>commits()===1);
    const opened=state.ws,show=on=>{doc.hidden=!on;listeners.visibilitychange.forEach(f=>f())};
    show(false);await delay(50);state.committing=null;done();show(true);
    for(let i=0;i<300&&!(state.ws!==opened&&state.mode.mode==='listen'&&sheet.find(e=>e.textContent==='Ready'));i++)await delay(10);
@@ -656,9 +653,9 @@ async function run(harness,peer,lang){
    // An answer by touch goes as an answer, and the call goes on.
    const host=new Element(),before=doc.querySelector;doc.querySelector=s=>s==='.reader-question'?host:before(s);
    type('');await context.testPoll();host.find(e=>e.dataset?.choice===1).onclick();
-   await wait(()=>sheet.find(e=>e.className?.includes('terminal-confirm')));live();
+   await wait(()=>commits()===1);live();
    assert.equal(calls.filter(c=>c.op==='prepare').at(-1).body.question.choice,1);
-   state.question=undefined;confirm();await wait(()=>commits()===1);await context.testPoll();live();end();return;
+   state.question=undefined;await wait(()=>commits()===1);await context.testPoll();live();end();return;
   }else assert.fail(scenario);
   await delay(400);
   const wires=calls.filter(c=>c.op==='prepare').map(c=>c.body.text);
