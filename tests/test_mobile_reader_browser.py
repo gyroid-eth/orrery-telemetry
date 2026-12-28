@@ -616,7 +616,9 @@ def test_image_failure_and_removal_never_send_or_lose_original_draft(phone,case)
         assert js("document.querySelector('.reader-image-thumb')===null")
     else:
         reason={'invalid_type':'JPEG','too_large':'10 MiB','full_folder':'50 images','full_draft':'4096 bytes'}[case]
-        wait("document.querySelector('.terminal-message').textContent.includes("+json.dumps(reason)+")")
+        # Once its upload has started, a file's refusal stands in its own row.
+        place='.upload-note' if case in {'full_folder','full_draft'} else '.terminal-message'
+        wait("document.querySelector("+json.dumps(place)+")?.textContent.includes("+json.dumps(reason)+")")
         assert not js("document.querySelector('.reader-image-thumb')!==null")
     assert js("document.querySelector('#terminal-text').value")==draft
     assert not any(op in {'prepare','commit'} for op,_ in state['calls'])
