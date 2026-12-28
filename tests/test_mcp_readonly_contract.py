@@ -9,6 +9,7 @@ import contextlib
 from datetime import datetime, timedelta, timezone
 from http.server import ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
 import sqlite3
 import sys
@@ -222,12 +223,7 @@ def _get_json(dashboard, route):
         return json.load(response)
 
 
-@pytest.mark.parametrize("program,receipt_fixture", [
-    ("claude-code", "claude_receipt"), ("codex-cli", None), ("antigravity", None),
-    ("dsh", "dsh_receipt"), ("hermes", "hermes_receipt"),
-])
-def test_instance_live_roster_and_history_binding_agree_for_each_harness(
-        instance_roster, monkeypatch, tmp_path, request, program, receipt_fixture):
+def _live_instance(instance_roster, monkeypatch, tmp_path, request, program, receipt_fixture):
     project_key, resume_registration = server._project_key, server._resume_registration
     session = {**server.tmux_state()["ScopedLive"], "tmux_pid": 42}
     identity = {"agent_name": "ScopedLive", "agent_id": 1, "project_key": PROJECT}
@@ -263,6 +259,16 @@ def test_instance_live_roster_and_history_binding_agree_for_each_harness(
     monkeypatch.setattr(server, "tmux_state", lambda: {name: session})
     monkeypatch.setattr(server, "_tmux_row_state", lambda *_: (program, "agent", True, None))
     monkeypatch.setattr(server, "_card_screen_launches", lambda: {})
+    return name, agent_id, session
+
+
+@pytest.mark.parametrize("program,receipt_fixture", [
+    ("claude-code", "claude_receipt"), ("codex-cli", None), ("antigravity", None),
+    ("dsh", "dsh_receipt"), ("hermes", "hermes_receipt"),
+])
+def test_instance_live_roster_and_history_binding_agree_for_each_harness(
+        instance_roster, monkeypatch, tmp_path, request, program, receipt_fixture):
+    name, agent_id, session = _live_instance(instance_roster, monkeypatch, tmp_path, request, program, receipt_fixture)
     history_path = f"/api/agents/{name}/history-binding"
 
     with real_dashboard() as dashboard:
@@ -270,6 +276,7 @@ def test_instance_live_roster_and_history_binding_agree_for_each_harness(
         history = _get_json(dashboard, history_path)["agent"]
         assert row["running"] is True and row["category"] == "agent"
         assert row["mail_agent_id"] == agent_id and row["observation"]["state"] == "observed"
+        assert (history.get("mail_instance_id"), history.get("mail_agent_id")) == (INSTANCE, agent_id)
         assert history == {key: row.get(key) for key in server.HISTORY_BINDING_FIELDS}
         assert history["history_binding"] == ("unconfirmed" if program == "codex-cli" else "bound")
         ref = {"mail_instance_id": INSTANCE, "mail_agent_id": agent_id}
@@ -285,6 +292,48 @@ def test_instance_live_roster_and_history_binding_agree_for_each_harness(
             _get_json(dashboard, history_path)
         assert denied.value.code == 404
         assert invoke("orrery_get_agent", ref, dashboard, "legacy")["agent"]["running"] is None
+
+
+@pytest.mark.parametrize("roster_first", [False, True])
+def test_file_grant_across_history_fallback(instance_roster, monkeypatch, tmp_path, request, roster_first):
+    bridge = os.environ.get("ORRERY_DEMO_BRIDGE_ROOT")
+    if not bridge:
+        pytest.skip("paired cockpit required")
+    monkeypatch.syspath_prepend(bridge)
+    from PIL import Image
+    from conversation_history import open_reader
+    from conversation_preview import ReferenceStore, PreviewUnavailable
+
+    name, _, _ = _live_instance(instance_roster, monkeypatch, tmp_path, request, "claude-code", "claude_receipt")
+    receipt = request.getfixturevalue("claude_receipt")
+    record = receipt["record"]
+    image = tmp_path / "example.jpg"
+    Image.new("RGB", (40, 40)).save(image)
+    call = dict(type="tool_use", id="example-call", name="mcp__orrery-mail__show_files", input={"paths": [str(image)]})
+    with receipt["transcript"].open("a") as stream:
+        stream.write(json.dumps(dict(type="assistant", sessionId=record["session_id"], cwd=str(tmp_path),
+                                     message=dict(role="assistant", content=[call]))) + "\n")
+    with real_dashboard() as dashboard:
+        def owner(roster):
+            if roster:
+                return _get_json(dashboard, "/api/agents?scope=live")["agents"][0]
+            return _get_json(dashboard, f"/api/agents/{name}/history-binding")["agent"]
+
+        original = owner(roster_first)
+        store = ReferenceStore(workspace_roots=[str(tmp_path)])
+        with open_reader(original) as reader:
+            event = next(e for e in reader.read_page()["events"] if e["kind"] == "tool")
+            store.decorate(original, reader, event)
+        ref = event["references"][0]["id"]
+        updated = receipt["path"].with_suffix(".tmp")
+        updated.write_text(json.dumps(dict(record, ts="2026-11-04T17:00:00Z")))
+        updated.replace(receipt["path"])
+        current = owner(not roster_first)
+        for mobile in (True, False):
+            assert store.read(ref, current, mobile=mobile)["kind"] == "image"
+            for field in ("mail_instance_id", "mail_agent_id", "history_session_id"):
+                with pytest.raises(PreviewUnavailable, match="reference_expired"):
+                    store.read(ref, dict(current, **{field: "other"}), mobile=mobile)
 
 
 def test_instance_graph_and_mobile_mail_use_the_verified_project_id(instance_roster, monkeypatch, tmp_path):

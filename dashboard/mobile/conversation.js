@@ -230,7 +230,7 @@ function placeCrops(box,tiles){
  });
 }
 // End sent notes.
-const MAX_BYTES=768*1024,MAX_KEPT=200,POLL=5000;
+const MAX_BYTES=768*1024,MAX_KEPT=200,PAGE_EVENTS=40,POLL=5000;
 const MAX_PREVIEW_BYTES=6*1024*1024,MAX_SIDE=8192,MAX_PIXELS=8000000,REF=/^[a-f0-9]{32}$/;
 // Repeating a capture group per quartet can exhaust the regexp stack on large PNGs.
 const BASE64=/^[A-Za-z0-9+/]+={0,2}$/;
@@ -460,7 +460,7 @@ async function request(token,slot){
   }
   if(!v||typeof v!=='object')throw Error('unavailable');
   if(v.ok===true&&v.agent!==from.key)return {ok:false,error:'invalid_agent'};
-  if(v.ok===true&&(!Array.isArray(v.events)||v.events.length>40))throw Error('unavailable');
+  if(v.ok===true&&(!Array.isArray(v.events)||v.events.length>PAGE_EVENTS))throw Error('unavailable');
   // Search can open another agent's record, so each page answers for its own messages.
   if(v.ok===true)for(const e of v.events)e.oneSend=['claude','codex','dsh','hermes'].includes(v.provider);
   return v;
@@ -1528,7 +1528,7 @@ function closePreview(restoreFocus=false){
  panel?.stopFollowing?.();
  if(panel)stopReading();
  const edited=!!docCommentSession;pinJump=null;
- controllers.preview?.abort();controllers.preview=null;documentReading?.abort();documentReading=null;dropSave();
+ controllers.preview?.abort();controllers.preview=null;controllers.reissue?.abort();documentReading?.abort();documentReading=null;dropSave();
  documentQuoting?.abort();documentQuoting=null;
  docCommentSession?.destroy?.();docCommentSession=null;
  if(previewPdfAbort){previewPdfAbort.abort();previewPdfAbort=null;}
@@ -2092,10 +2092,19 @@ async function openPreview(x,options={},renewed=null){
      // Relay restart: only the same recorded delivery may replace this phone token.
      const old=events.find(e=>e.shown&&e.files?.includes(x));
      if(old){
-      const page=await request(null,'reissue');
-      const event=page?.ok&&page.events.find(e=>e.shown&&e.id===old.id&&e.ts===old.ts&&
-       e.role===old.role&&e.kind===old.kind&&e.step?.id===old.step?.id);
-      const file=event?.files?.[old.files.indexOf(x)];
+      // A visible delivery can be older than the latest 40 events. Never
+      // append these pages or change the Reader's own scroll cursor.
+      let cursor=null,event;
+      for(let i=0;i<MAX_KEPT/PAGE_EVENTS&&!signal.aborted&&panel===box;i++){
+       if(source().key!==target.key||source().prefix!==target.prefix)break;
+       const page=await request(cursor,'reissue');
+       if(!page?.ok)break;
+       event=page.events.find(e=>e.id===old.id);
+       if(event||!REF.test(page.older)||page.older===cursor)break;
+       cursor=page.older;
+      }
+      const file=event?.shown&&event.ts===old.ts&&event.role===old.role&&event.kind===old.kind&&
+       event.step?.id===old.step?.id&&event.files?.[old.files.indexOf(x)];
       if(!signal.aborted&&panel===box&&file&&file.label===x.label&&file.kind===x.kind&&
          event.files.length===old.files.length&&event.files.filter(f=>f.label===x.label).length===1&&
          REF.test(file.ref)&&file.ref!==x.ref){
