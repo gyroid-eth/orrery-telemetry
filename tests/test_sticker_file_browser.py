@@ -14,11 +14,13 @@ LONG = 'release_plan_with_one_very_long_name_that_has_no_spaces_at_all_' + '日�
 NOTE = '# Release plan\n\n' + '\n\n'.join(f'Paragraph {i} of the sample plan.' for i in range(40))
 
 
-def open_deck(js, wait, label, preview, file=None, detail='Three steps.', peer=''):
+def open_deck(js, wait, label, preview, file=None, detail='Three steps.', peer='', second=False):
     row = dict(key='a'*32, revision=2, created=1797900000, name='SampleAgent', color='gold',
                question='Can I start the build with this plan?', detail=detail,
                origin_instance='f'*32, file=file or dict(label=label, ref='b'*32))
     page = dict(origin_instance='f'*32, revision=2, count=1, items=[row], before=None, writable=True)
+    if second:
+        page.update(count=2, items=[row, dict(row, key='d'*32, revision=1, file=None)])
     js("""(()=>{
       const request=window.fetch.bind(window),answer=v=>new Response(JSON.stringify(v),{headers:{'Content-Type':'application/json'}});
       const peer=%s;
@@ -123,6 +125,29 @@ def test_peer_sticker_document(phone, kind):
         assert js("reads===2")
     tap_file(client, js)
     wait("!document.querySelector('.sticker-file')")
+
+
+def test_calculation_resumes_on_return(phone):
+    client, js, wait, _ = phone
+    if not os.environ.get('VISUAL_BRIDGE'):
+        pytest.skip('paired desktop scripts required')
+    client.call('Emulation.setTouchEmulationEnabled', enabled=True)
+    values = [dict(ok=True, kind='workbook', version='v1', pending=not result,
+                   sheets=[dict(name='Sum', rows=[[[result, '=2+3', '']]])]) for result in ('', '5')]
+    open_deck(js, wait, 'sum.xlsx', values, second=True)
+    tap_file(client, js)
+    wait("document.querySelector('.workbook td')?.textContent==='…'")
+    # Reading hides the navigation bar. Swipe across the question instead.
+    y = js("document.querySelector('.sticker-card h3').getBoundingClientRect().top+10")
+    for x in (300, 250, 190, 130, 70):
+        client.call('Input.dispatchTouchEvent', type='touchStart' if x == 300 else 'touchMove',
+                    touchPoints=[dict(x=x, y=y, id=1)])
+    client.call('Input.dispatchTouchEvent', type='touchEnd', touchPoints=[])
+    wait("!document.querySelector('.workbook')")
+    time.sleep(1.5)
+    assert js('window.reads') == 1
+    tap_file(client, js, '.sticker-rail [aria-label=Previous]')
+    wait("document.querySelector('.workbook td')?.textContent==='5'")
 
 
 def read(js, wait, ready):

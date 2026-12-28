@@ -372,6 +372,7 @@ function unpack(uid,only){
 /* Without files this only asks whether the sender can take any. A choice made meanwhile goes ahead. */
 document.addEventListener('visibilitychange',()=>{
  if(document.hidden)for(const p of parcels.values())p.busy?.pause();
+ else files.get(selected)?.view.resumeBook?.();
 });
 async function pack(r,chosen,source){
  const p=parcels.get(r.uid);if(!p||p.busy)return;
@@ -519,7 +520,13 @@ async function load(r,view,signal){
    const book=await import('/view/conversation/workbook.js');
    if(signal.aborted)return;
    view.replaceChildren();
-   const workbook=book.mount({body:view,data:value,read,live:()=>view.isConnected&&!document.hidden});
+   const live=()=>view.isConnected&&!document.hidden;
+   const workbook=book.mount({body:view,data:value,live,read:async cancel=>{
+    const next=await read(cancel);
+    if(live()&&!next.pending)view.resumeBook=null;
+    return next;
+   }});
+   if(value.pending)view.resumeBook=workbook.look;
    signal.addEventListener('abort',workbook.stop,{once:true});
   }catch{unavailable();}
   return;
@@ -561,7 +568,7 @@ async function load(r,view,signal){
   else view.replaceChildren(make('p','sticker-notice','Preview unavailable right now.'));
  }else view.replaceChildren(make('p','sticker-notice',value.error==='preview_expired'?'No longer available. Reopen the stickers.':tools.previewError(value.error)));
 }
-const resume=uid=>{const view=files.get(uid)?.view;if(view?.isConnected)view.scrollTop=view.readTo||0;};
+const resume=uid=>{const view=files.get(uid)?.view;if(view?.isConnected){view.scrollTop=view.readTo||0;view.resumeBook?.();}};
 function closeFile(uid){
  const entry=files.get(uid);
  if(entry){
