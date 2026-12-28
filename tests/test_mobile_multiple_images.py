@@ -232,12 +232,10 @@ def test_failure_in_second_image_stops_batch_and_retains_first(phone):
 def test_second_upload_cannot_restore_attachments_after_target_change(phone, change):
     _, js, wait, state = phone
     start(js, wait, state)
-    js("""window.originalFetch=fetch;window.releaseImage=null;window.uploadCount=0;
-      window.fetch=async(...args)=>{const response=await originalFetch(...args);
-      if(String(args[0]).endsWith('/image')&&JSON.parse(args[1].body).image!==null&&++uploadCount===2)
-        return new Promise(resolve=>releaseImage=()=>resolve(response));return response}""")
+    from mobile_reader_browser import hold_image_response
+    hold_image_response(js, attempt=2)
     select(js, 3)
-    wait("releaseImage!==null")
+    wait("!!window.releaseImage")
     assert js("attachmentURLs.length") == 1
     if change == 'close':
         js("OrreryMobileTerminal.close()")
@@ -251,3 +249,34 @@ def test_second_upload_cannot_restore_attachments_after_target_change(phone, cha
     assert js("attachmentURLs.length") == 1 and js("revokedURLs.length") == 1 - kept
     assert js("document.querySelectorAll('.reader-image-thumb').length") == kept
     assert not any(op in {'prepare', 'commit'} for op, _ in state['calls'])
+
+
+def test_upload_deadline_moves_only_with_bytes_and_ends_on_stall(phone):
+    _, js, wait, state = phone
+    start(js, wait, state)
+    js("""(()=>{
+      const schedule=window.setTimeout, cancel=window.clearTimeout;
+      window.deadlines=new Map();
+      window.setTimeout=(fn,ms,...args)=>{
+        const id=schedule(fn,ms,...args);
+        if(ms===30000)deadlines.set(id,fn);
+        return id;
+      };
+      window.clearTimeout=id=>{deadlines.delete(id);cancel(id)};
+      XMLHttpRequest.prototype.send=function(){window.pendingUpload=this;this.abort=()=>this.onabort()};
+    })()""")
+    select(js, 1)
+    wait('!!window.pendingUpload')
+    assert js("""(()=>{
+      const id=()=>Array.from(deadlines.keys()).at(-1);
+      const before=id();
+      pendingUpload.upload.onprogress({loaded:10});
+      const moved=id();
+      pendingUpload.upload.onprogress({loaded:10});
+      const ok=before!==undefined&&before!==moved&&!deadlines.has(before)&&id()===moved;
+      deadlines.get(moved)();
+      return ok;
+    })()""")
+    wait("document.querySelector('.terminal-message').textContent.includes('could not be saved')")
+    assert not uploads(state)
+    assert js("!document.querySelector('.reader-image')&&document.querySelector('#terminal-text').value==='Compare these'")

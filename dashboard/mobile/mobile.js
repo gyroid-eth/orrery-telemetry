@@ -2319,14 +2319,42 @@ function restoreSavedView(){
  const view=restoreView;restoreView=null;open(view.agent,identity,view.tab);
 }
 const action=(label,cls,fn)=>{const b=make('button','terminal-button '+cls,label);b.type='button';b.onclick=fn;return b;};
+// Fetch has no upload progress events. Keep the response deadline separate
+// from inactivity on the wire, including when the server replies early.
+function postAttachment(url,body,signal,responseTimeout){
+ return new Promise((resolve,reject)=>{
+  if(signal.aborted)return reject(signal.reason);
+  const xhr=new XMLHttpRequest();
+  xhr.open('POST',url);
+  xhr.setRequestHeader('Content-Type','application/json');
+  let timer,loaded=0;
+  const abort=()=>xhr.abort();
+  const arm=ms=>{clearTimeout(timer);timer=setTimeout(abort,ms);};
+  const cleanup=()=>{clearTimeout(timer);signal.removeEventListener('abort',abort);};
+  xhr.upload.onprogress=event=>{
+   if(event.loaded>loaded){loaded=event.loaded;arm(30000);}
+  };
+  xhr.upload.onload=()=>arm(responseTimeout);
+  xhr.onabort=xhr.onerror=xhr.ontimeout=()=>{cleanup();reject(Error('unavailable'));};
+  xhr.onload=()=>{
+   cleanup();
+   resolve({ok:xhr.status>=200&&xhr.status<300,status:xhr.status,text:()=>xhr.responseText});
+  };
+  signal.addEventListener('abort',abort);
+  arm(30000);
+  try{xhr.send(body);}catch(error){cleanup();reject(error);}
+ });
+}
 async function request(operation,payload,controller,timeout=8000,steer=false,relay=relayPrefix){
  const agent=name;
- const timer=setTimeout(()=>controller.abort(),timeout);
+ const upload=(operation==='image'||operation==='file')&&payload[operation]!=null;
+ const timer=upload?null:setTimeout(()=>controller.abort(),timeout);
  try{
   const body=operation?JSON.stringify(payload):undefined;
   if(operation==='session'&&new TextEncoder().encode(body).length>16384)
    throw Object.assign(Error('Request too large. Nothing was sent.'),{session:true});
-  const response=await fetch(relay+'/view/terminal'+(operation?'/'+operation:''),{method:operation?'POST':'GET',
+  const url=relay+'/view/terminal'+(operation?'/'+operation:'');
+  const response=upload?await postAttachment(url,body,controller.signal,timeout):await fetch(url,{method:operation?'POST':'GET',
    headers:{...(operation?{'Content-Type':'application/json'}:{}),...(steer?{[steerHeader]:'1'}:{})},body,
    credentials:'same-origin',cache:'no-store',referrerPolicy:'no-referrer',signal:controller.signal});
   const raw=await response.text();if(new TextEncoder().encode(raw).length>MAX_TERMINAL_RESPONSE)throw Error('unavailable');

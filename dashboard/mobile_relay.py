@@ -7,6 +7,7 @@ Started by hand with flags, or by the launchd job that ``agentstack-mobile``
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 from dataclasses import dataclass
 import gzip
 import hashlib
@@ -64,6 +65,7 @@ SPAWN_ROUTES = frozenset({'/view/spawn', '/view/spawn/dirs', '/view/spawn/dir-se
 PEER_SNAPSHOT_ROUTE = '/view/peer-snapshot'
 PEER_RELAY_PREFIX = '/view/peer-relay/'
 PEER_RELAY_TIMEOUT = 20.0
+ATTACHMENT_IDLE_TIMEOUT = 30.0
 # A launch runs the same readiness checks as the desktop form. Keep the
 # receipt path alive long enough for the answer; a dropped answer can still be
 # recovered by asking /view/spawn/status with the same receipt.
@@ -1592,7 +1594,7 @@ class Handler(BaseHTTPRequestHandler):
             instance_identity=self.headers.get_all(mobile_input.INSTANCE_IDENTITY_HEADER,[])
             if instance_identity and (instance_identity!=['1'] or operation not in mobile_input.INSTANCE_IDENTITY_OPERATIONS):
                 raise ValueError('input_header_invalid')
-            timeout={'file':60,'image':20}.get(operation,5)
+            timeout=None if operation in mobile_input.ATTACHMENT_JSON_LIMITS else 5
             payload=self._request_json(mobile_input.ATTACHMENT_JSON_LIMITS.get(operation,mobile_input.MAX_JSON_BYTES),timeout)
             if not mobile_input.request_fields(operation,payload,steer=bool(steer),instance_identity=bool(instance_identity)):raise ValueError('input_json_invalid')
         except (ValueError,OSError):
@@ -1846,12 +1848,29 @@ class Handler(BaseHTTPRequestHandler):
                       else 400)
             self._send(status, {'ok': False, 'error': code})
 
-    def _request_json(self, limit, timeout, *, spawn=False):
+    @contextmanager
+    def _body_timeout(self, timeout):
+        if timeout is None:
+            # Attachment reads may take minutes. BufferedReader issues a new
+            # socket read as bytes arrive, so only a gap expires this timeout.
+            previous = self.connection.gettimeout()
+            self.connection.settimeout(ATTACHMENT_IDLE_TIMEOUT)
+            try:
+                yield
+            finally:
+                self.connection.settimeout(previous)
+            return
         def expire():
             try:self.connection.shutdown(socket.SHUT_RDWR)
             except OSError:pass
         timer=threading.Timer(timeout,expire);timer.daemon=True;timer.start()
         try:
+            yield
+        finally:
+            timer.cancel()
+
+    def _request_json(self, limit, timeout, *, spawn=False):
+        with self._body_timeout(timeout):
             size=int(self.headers['Content-Length']);data=self.rfile.read(size)
             if len(data)!=size:raise ValueError('input_json_invalid')
             value = mobile_input.decode_json(data,max_bytes=limit)
@@ -1869,7 +1888,6 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(value['launch'], dict) or not isinstance(parent, str) or not parent:
                 raise ValueError('invalid_launch')
             return value['launch'], parent, value['parent_id']
-        finally:timer.cancel()
 
     @staticmethod
     def _spawn_folder_query(parts):
@@ -2113,25 +2131,16 @@ class Handler(BaseHTTPRequestHandler):
         if size > PEER_RELAY_MAX_POST_BYTES:
             self._send(413, {'ok': False, 'error': 'payload_too_large'})
             return
-        timeout = {'/view/terminal/file': 60, '/view/terminal/image': 20}.get(relay_path, 5)
-        def expire():
-            try:
-                self.connection.shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass
-        timer = threading.Timer(timeout, expire)
-        timer.daemon = True
-        timer.start()
+        attachment = relay_path in {'/view/terminal/file', '/view/terminal/image'}
         try:
-            body_bytes = self.rfile.read(size)
+            with self._body_timeout(None if attachment else 5):
+                body_bytes = self.rfile.read(size)
             if len(body_bytes) != size:
                 self._send(400, {'ok': False, 'error': 'truncated_request_body'})
                 return
         except OSError:
             self._send(400, {'ok': False, 'error': 'invalid_request'})
             return
-        finally:
-            timer.cancel()
         self._peer_relay_forward('POST', machine, relay_path, target, body_bytes=body_bytes)
 
     def _no_method(self):

@@ -457,6 +457,21 @@ def phone(request):
         yield from cdp_reader(cdp, origin, size, state)
 
 
+def hold_image_response(js, attempt=1):
+    """Delay delivery of a completed image response across a view change."""
+    js("""(()=>{
+      const send=XMLHttpRequest.prototype.send;
+      let count=0;
+      XMLHttpRequest.prototype.send=function(body){
+        if(typeof body==='string'&&body.includes('"image":')&&++count===ATTEMPT){
+          const loaded=this.onload;
+          this.onload=()=>{window.releaseImage=()=>loaded.call(this)};
+        }
+        return send.call(this,body);
+      };
+    })()""".replace('ATTEMPT',str(attempt)))
+
+
 def fail_snapshot_fetch(js, wait, *, elapsed_seconds):
     js(f"""(() => {{
       const now=performance.now.bind(performance);
