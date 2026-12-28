@@ -126,6 +126,9 @@ def serve_reader(session=None, root=None):
         def do_GET(self):
             path = self.path.split('?')[0]
             state['get_calls'].append(self.path)
+            if 'sticker_transport' in state and path.endswith(('/view/stickers','/view/conversation/preview')):
+                status, data = state['sticker_transport'](self.path)
+                return self.send(data, status=status)
             if state.get('reader_peer'):
                 path = path.removeprefix('/view/peer-relay/'+state['reader_peer'])
             if path.endswith('/model-inventory') and 'inventory' in state:

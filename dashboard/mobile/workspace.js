@@ -609,6 +609,9 @@
   });
   window.OrreryMobileWorkspace = Object.freeze({
     viewFor(frame){return bindings.get(frame);},
+    bindSticker(frame,pane){
+      bindings.set(frame,{...pane,parent:window,compact:()=>false,expand(){},fold(){},openPeer:pane.unavailable});
+    },
     showActivity(){
       if (picker.open) picker.close();
       if (readerSelection && $('#terminal-sheet').open) window.OrreryMobileTerminal.close();

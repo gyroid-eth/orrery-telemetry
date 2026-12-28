@@ -32,7 +32,7 @@ def validate(action, value):
         if set(value) - {'before'} or type(value.get('before', 0)) is not int or not 0 <= value.get('before', 0) < 2**63:
             raise ValueError
         return
-    if action in ('pending', 'file') and set(value) == {'key'} and isinstance(value['key'], str) and _KEY.fullmatch(value['key']):
+    if action in ('pending', 'file', 'expand') and set(value) == {'key'} and isinstance(value['key'], str) and _KEY.fullmatch(value['key']):
         return
     fields = {'key', 'revision', 'operation_id', 'origin_instance'}
     if action == 'reply':
@@ -275,6 +275,12 @@ def internal(handler, path, read_db, deliver):
         return reply(400)
     try:
         with read_db() as db:
+            if action == 'expand':
+                row = db.execute('SELECT a.name,a.id,m.instance_id,' + _file(db) + _CURRENT +
+                                 " AND s.state='pending' AND s.handle=?", (body['key'],)).fetchone()
+                if not row or not row[3]:
+                    return reply(409)
+                return reply(200, name=row[0], mail_agent_id=row[1], mail_instance_id=row[2], file=row[3])
             if action in ('pending', 'file'):
                 row = db.execute('SELECT ' + _file(db) + _CURRENT + " AND s.state='pending' AND s.handle=?",
                                  (body['key'],)).fetchone()

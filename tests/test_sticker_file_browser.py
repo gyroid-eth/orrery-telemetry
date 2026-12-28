@@ -268,3 +268,125 @@ def test_unknown_file_shape_keeps_the_sticker_and_its_reply(phone, file):  # noq
     js("document.querySelector('[title=\"Send reply\"]').click()")
     wait('window.sent.length===1')
     assert js('window.sent[0].text+window.sent[0].key') == 'Yes' + 'a'*32
+
+@pytest.mark.parametrize('back', [True, False])
+def test_expand_and_return(phone, back):
+    client, js, wait, state = phone
+    client.call('Emulation.setTouchEmulationEnabled', enabled=True)
+    value = dict(image(png(640, 320), width=640, height=320), ok=True, expand='c'*32, label='chart.png')
+    state.update(images=True,files=True)
+    js("OrreryMobileTerminal.close();OrreryMobileTerminal.open('SampleAgent')")
+    wait("document.querySelector('#terminal-image-add')?.disabled===false")
+    js('''(()=>{
+      const clip=new DataTransfer(),picker=document.querySelector('#terminal-image-file');
+      clip.items.add(new File([new Uint8Array([137,80,78,71])],'example.png',{type:'image/png'}));
+      picker.files=clip.files;picker.dispatchEvent(new Event('change'));
+    })()''')
+    wait("!!document.querySelector('.reader-image-thumb')")
+    open_deck(js, wait, 'chart.png', value, detail='Pick any: Build | Test')
+    time.sleep(.5)
+    tap_file(client, js, '.sticker-choice')
+    wait("!!document.querySelector('.sticker-choice.is-chosen')")
+    js('''(()=>{
+       const request=window.fetch;
+       window.fetch=(url,...args)=>String(url).endsWith('ref='+'c'.repeat(32))
+        ?Promise.resolve(new Response(JSON.stringify({ok:true,ref:'d'.repeat(32),document_path:'/workspace/chart.png',
+         mail_instance_id:'a'.repeat(32),mail_agent_id:1}))):request(url,...args);
+    })()''')
+    read(js, wait, "document.querySelector('.sticker-file img')?.naturalWidth===640")
+    tap_file(client, js, '.sticker-expand')
+    js("window.paneDoc=()=>document.querySelector('.sticker-preview iframe')?.contentDocument")
+    wait("paneDoc()?.querySelector('.conversation-preview-image')?.naturalWidth===640", 12)
+    assert js("paneDoc().querySelector('.conversation-preview').offsetWidth") > 300
+    js("history.back()" if back else "paneDoc().querySelector('.conversation-preview-close').click()")
+    wait("!document.querySelector('.sticker-preview')")
+    assert js("document.querySelector('.sticker-deck[open] .sticker-field input').value") == 'Yes'
+    assert js("!!document.querySelector('.sticker-choice.is-chosen')&&!!document.querySelector('.reader-image-thumb')")
+    assert js("reads") == 1
+
+
+@pytest.mark.parametrize('ext', ['png','pdf','docx','pptx','xlsx','html','md','txt','webm','stl'])
+def test_sticker_reader_formats(phone, ext):
+    """Each viewer opens in the pane. Exercise its comment session with a supplied selection."""
+    from test_mobile_pdf_viewer_browser import make_text_pdf
+    import struct
+    client, js, wait, state = phone
+    if not os.getenv('VISUAL_BRIDGE'):
+        pytest.skip('paired desktop scripts required')
+    bridge = Path(os.environ['VISUAL_BRIDGE'])
+    client.call('Network.setUserAgentOverride',userAgent='Mozilla/5.0 (Linux; Android 13) Chrome/131.0 Mobile')
+    client.call('Emulation.setTouchEmulationEnabled', enabled=True)
+    client.call('Emulation.setEmulatedMedia',features=[dict(name='prefers-reduced-motion',value='reduce')])
+    identity=dict(mail_instance_id='e'*32, mail_agent_id=12)
+    state.update(live_identity=identity,images=True,files=True,visual_assets={
+        '/view/visual/'+p.name:p.read_bytes() for p in bridge.glob('conversation_*.js')})
+    state['visual_assets']['/view/conversation/html.js']=(bridge/'conversation_html.js').read_bytes()
+    # Observe the real session without replacing its editor or its send path.
+    comments=Path(__file__).parents[1]/'dashboard/mobile/conversation_doc_comments.js'
+    state['visual_assets']['/conversation_doc_comments.js']=comments.read_bytes().replace(
+        b'return {penUnavailable,', b'return window.selectionSession={penUnavailable,')
+    label='chart.'+ext
+    if ext=='png':
+        value=image(png(640,320),width=640,height=320,image_version='a'*64)
+        ready='.conversation-preview-image'
+    elif ext in ('pdf','docx','pptx'):
+        state['pdf_bytes']=make_text_pdf(1)
+        value=dict(kind='pdf',mime='application/pdf',media_ref='e'*32)
+        ready='.pdf-page canvas'
+    elif ext=='xlsx':
+        value=dict(kind='workbook',version='v1',pending=False,sheets=[dict(name='Plan',rows=[[['A','','']]])])
+        ready='.workbook td'
+    elif ext=='webm':
+        state['silent_video']=base64.b64decode(js("""(async()=>{
+          const canvas=document.createElement('canvas'),ctx=canvas.getContext('2d'),stream=canvas.captureStream(15);
+          const recorder=new MediaRecorder(stream,{mimeType:'video/webm'});
+          const data=new Promise(resolve=>recorder.ondataavailable=e=>resolve(e.data));
+          recorder.start();
+          for(let i=0;i<16;i++){ctx.fillRect(i,1,50,50);await new Promise(r=>setTimeout(r,65));}
+          recorder.stop();stream.getTracks().forEach(t=>t.stop());
+          return btoa(String.fromCharCode(...new Uint8Array(await (await data).arrayBuffer())));
+        })()"""))
+        value=dict(kind='video',mime='video/webm',media_ref='e'*32)
+        ready='.conversation-preview-add-video-note:enabled'
+    elif ext=='stl':
+        mesh=b' '.ljust(80)+struct.pack('<I12fH',1,0,0,1,0,0,0,10,0,0,0,10,0,0)
+        value=dict(kind='mesh',format='stl',mesh_version='a'*64,data=base64.b64encode(mesh).decode())
+        ready='.conversation-preview-add-mesh-note:enabled'
+    elif ext=='html':
+        value=dict(kind='html',text='<h1>Review</h1>')
+        ready='.conversation-preview-frame:enabled'
+    else:
+        value=dict(kind='text',text='Review this line.')
+        ready='.conversation-preview-markdown' if ext=='md' else '.conversation-preview-text'
+    value.update(ok=True,label=label,expand='c'*32)
+    state['previews']={'c'*32:dict(identity,ok=True,ref='d'*32,document_path='/work/'+label),
+                       'd'*32:dict(value,document_path='/work/'+label)}
+    open_deck(js,wait,label,value)
+    read(js,wait,"!!document.querySelector('.sticker-expand:not([hidden])')")
+    js("""window.frame=()=>document.querySelector('.sticker-preview iframe')?.contentWindow;
+        window.q=s=>frame()?.document.querySelector(s);
+        document.querySelector('.sticker-expand').click()""")
+    wait(f"!!q({ready!r})",12)
+    assert not js("document.querySelector('.sticker-preview').getAnimations().length")
+    if ext=='txt':
+        js("q('.conversation-preview-close').click()")
+    else:
+        if ext in ('webm','stl'):
+            js(f"q({ready!r}).click()")
+        try:
+            wait("!!frame()?.selectionSession&&!!q('#terminal-text:enabled')", 10)
+        except AssertionError:
+            pytest.fail(str(js("[!!frame()?.selectionSession,!!q('.doc-comment-badge'),!!frame()?.OrreryMobileDocComments,frame()?.OrreryMobileTerminal.pinKey(),frame()?.document.body.innerText]")))
+        js("""frame().selectionSession.openForSelection({heading:'Area',text:'Review',rect:q('.conversation-preview-body').getBoundingClientRect()})""")
+        wait("!!q('.doc-comment-input')")
+        js("""(()=>{const input=q('.doc-comment-input');input.value='Check this';input.dispatchEvent(new Event('input'));
+          q('.doc-comment-popover .doc-comment-act.is-primary').click()})()""")
+        wait("!!q('.doc-comment-badge span')")
+        js("q('.doc-comment-badge').click();q('.doc-comment-sheet-actions .is-primary').click()")
+        wait("!!q('.pin-line')")
+        js("q('#terminal-review').click()")
+        wait("!!q('.reader-receipt.accepted')")
+        assert 'Check this' in state['draft']
+        js("history.back()")
+    wait("!document.querySelector('.sticker-preview')")
+    assert js("document.querySelector('.sticker-field input').value")=='Yes'

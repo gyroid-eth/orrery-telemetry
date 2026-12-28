@@ -1,0 +1,196 @@
+"""Real paired relays and a signed sticker lookup, with an isolated phone terminal."""
+import base64
+import io
+import json
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+import threading
+import time
+
+import pytest
+
+from mobile_reader_browser import phone
+from dashboard import server, mobile_relay as relay
+from test_sticker_file import make_ledger, add
+from test_mobile_history import Store, serving
+from test_mobile_measure import plate
+import test_peer_relay_bridge as peers
+
+
+@pytest.fixture
+def paired(tmp_path, monkeypatch):
+    bridge = os.getenv('VISUAL_BRIDGE')
+    python = os.getenv('COCKPIT_PYTHON')
+    if not bridge or not python:
+        pytest.skip('VISUAL_BRIDGE and COCKPIT_PYTHON required')
+    path = tmp_path/'fixture.db'
+    monkeypatch.setenv('AGENTSTACK_HOME', str(tmp_path/'stack'))
+    monkeypatch.setattr(server, 'DB_PATH', str(path))
+    actor = make_ledger(path)
+    actor.name = 'SampleAgent'
+    with sqlite3.connect(path) as db:
+        db.execute("UPDATE agents SET name=?", (actor.name,))
+        db.execute("UPDATE mail_instances SET instance_id=?", ('c'*32,))
+    model = tmp_path/'plate.obj'
+    model.write_bytes(plate())
+    add(path, actor, model)
+    from _dashboard_http_fixture import dashboard_http_fixture
+    with serving(dashboard_http_fixture(server)) as dash:
+        process = subprocess.Popen([python, '-B', '-c', """
+import asyncio, sys
+from aiohttp import web, ClientSession
+import orrery_backend as backend
+import conversation_preview as preview
+async def start():
+    backend.DASHBOARD_URL='http://127.0.0.1:'+sys.argv[1]
+    async with ClientSession() as session:
+        app=web.Application()
+        app[backend.HTTP_SESSION_KEY]=session
+        app[backend.CONVERSATION_REFERENCES_KEY]=preview.ReferenceStore()
+        app.router.add_post('/telemetry/conversation/path-image',backend.preview_clicked_path)
+        runner=web.AppRunner(app)
+        await runner.setup()
+        await web.TCPSite(runner,'127.0.0.1',0).start()
+        print(runner.addresses[0][1],flush=True)
+        await asyncio.to_thread(sys.stdin.read)
+        await runner.cleanup()
+asyncio.run(start())
+""", str(dash)], cwd=bridge, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+            env={**os.environ, 'PYTHONPATH':bridge})
+        try:
+            cockpit = int(process.stdout.readline())
+            def remote(**opts):
+                config = relay.Config(opts['expected_login'], opts['expected_origin'], upstream_port=dash,
+                                      input_enabled=True, history_enabled=True, phone_policy_reviewed=True, cockpit_port=cockpit)
+                remote = relay.make_server(config, test_port=0)
+                remote.mobile_store = Store([actor.name])
+                threading.Thread(target=remote.serve_forever, daemon=True).start()
+                return remote, []
+            monkeypatch.setattr(peers, '_start_mock_mobile_relay', remote)
+            stack = peers._make_bridge_stack(tmp_path, monkeypatch)
+            try:
+                config = relay.Config('owner@example.test','https://phone.example.ts.net',
+                                      upstream_port=stack['dash_httpd'].server_port, cockpit_port=cockpit,
+                                      input_enabled=True, history_enabled=True, phone_policy_reviewed=True)
+                with serving(relay.make_server(config, test_port=0)) as port:
+                    def fetch(url):
+                        if url == '/view/stickers':
+                            return 200, dict(status=200, items=[], count=0, revision=0)
+                        status, _, body = peers._http_req(port, 'GET', url, headers={
+                            'Host':'phone.example.ts.net','Tailscale-User-Login':config.owner_login})
+                        return status, body
+                    yield fetch
+            finally:
+                peers._teardown_bridge_stack(stack)
+        finally:
+            process.communicate(timeout=10)
+
+
+def test_paired_transport(paired):
+    prefix = '/view/peer-relay/node-b/view/'
+    status, body = paired(prefix+'stickers')
+    assert status == 200, body
+    row = json.loads(body)['items'][0]
+    preview = prefix+'conversation/preview?name=SampleAgent&ref='
+    status, body = paired(preview+row['file']['ref'])
+    assert status == 200 and json.loads(body).get('kind') == 'mesh', body[:200]
+    status, body = paired(preview+json.loads(body)['expand'])
+    assert status == 200 and json.loads(body)['mail_agent_id'] == 1, body
+    status, body = paired(preview+json.loads(body)['ref'])
+    assert status == 200 and json.loads(body)['document_path'].endswith('/plate.obj')
+
+
+@pytest.mark.parametrize('phone', [{'block_quota':True}], indirect=True)
+def test_paired_touch(phone, paired):
+    from PIL import Image
+    from test_mobile_ink import take
+    import math
+    client, js, wait, state = phone
+    bridge = Path(os.environ['VISUAL_BRIDGE'])
+    identity = dict(mail_instance_id='c'*32, mail_agent_id=1)
+    peer = dict(identity, name='SampleAgent', isLocal=False, machine_slug='node-b',
+                shareable=True, presence_observed=True, act_state='idle')
+    state.update(reader_peer='node-b', live_identity=identity, images=True, files=True,
+                 sticker_transport=paired, peer_snapshot=dict(agents=[peer], machines=[], configured=True, version=1, messages=[]),
+                 visual_assets={'/view/visual/'+p.name:p.read_bytes() for p in bridge.glob('conversation_*.js')})
+    client.call('Emulation.setTouchEmulationEnabled', enabled=True)
+    client.call('Emulation.setDeviceMetricsOverride',width=390,height=844,deviceScaleFactor=1,mobile=True)
+    js("""window.remoteAgent=""" + json.dumps(peer) + """;
+        window.query=s=>document.querySelector(s);
+        const target=OrreryMobileProfile.target;
+        OrreryMobileProfile.target=n=>n.endsWith('@node-b')?({agent:remoteAgent,isRemote:true,baseName:'SampleAgent',
+          machine:{slug:'node-b',name:'Studio'},relayPrefix:'/view/peer-relay/node-b'}):target(n);
+        OrreryMobileProfile.agent=()=>remoteAgent;
+        const text=query('#terminal-text');text.value='Original Reader draft';text.dispatchEvent(new Event('input'));
+        window.frameDoc=()=>query('.sticker-preview iframe')?.contentDocument;
+        window.q=s=>frameDoc()?.querySelector(s);
+        OrreryStickers.observe({revision:1,count:1},'node-b');
+        query('[title="Open stickers"]').click()""")
+    def check(expr):
+        try:
+            wait(expr, 12)
+        except AssertionError:
+            pytest.fail(str((expr,js("[query('.sticker-deck')?.innerText,query('.sticker-preview')?.innerText,frameDoc()?.body.innerText]"),
+                             state['get_calls'][-12:],state.get('post_paths'))))
+    def tap(selector, outer=False):
+        find='query' if outer else 'q'
+        check(f"{find}({selector!r})?.offsetWidth")
+        x,y=js(f"(()=>{{const r={find}({selector!r}).getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]}})()")
+        client.call('Input.dispatchTouchEvent',type='touchStart',touchPoints=[dict(x=x,y=y,id=1)])
+        client.call('Input.dispatchTouchEvent',type='touchEnd',touchPoints=[])
+        time.sleep(.15)
+    output=os.getenv('STICKER_SCREENSHOT')
+    shots=[]
+    def snap():
+        if not output:
+            return
+        time.sleep(.4)
+        shots.append(Image.open(io.BytesIO(base64.b64decode(client.call('Page.captureScreenshot', format='png')['data']))))
+        board=Image.new('RGB',(390*len(shots),844))
+        for i,shot in enumerate(shots):
+            board.paste(shot,(390*i,0))
+        board.save(output,quality=94)
+    check("query('.sticker-file-toggle')&&query('.sticker-deck').getAnimations().length===0")
+    js("(()=>{const i=query('.sticker-field input');i.value='Reviewing the plate';i.oninput()})()")
+    tap('.sticker-file-toggle',True)
+    check("query('.sticker-file .mesh-view canvas')?.width>0")
+    snap()
+    tap('.sticker-expand',True)
+    check("q('.mesh-hole')?.offsetWidth&&q('#terminal-text:enabled')")
+    snap()
+    tap('.conversation-preview-add-mesh-note')
+    take(lambda e:js(e.replace('document.querySelector','q')),lambda e:check(e.replace('document.querySelector','q')),tap,'Loop')
+    check("q('.conversation-ink-layer.drawing')?.offsetWidth")
+    x,y,w,h=js("(()=>{const r=q('.conversation-ink-layer').getBoundingClientRect();return [r.x,r.y,r.width,r.height]})()")
+    for j in range(34):
+        angle=math.tau*j/32
+        client.call('Input.dispatchTouchEvent',type='touchStart' if not j else 'touchEnd' if j==33 else 'touchMove',
+                    touchPoints=[] if j==33 else [dict(x=x+w*(.5+.17*math.cos(angle)),y=y+h*.48+w*.17*math.sin(angle))])
+    check("frameDoc().activeElement?.classList.contains('doc-comment-input')")
+    client.call('Input.insertText',text='Check bore')
+    snap()
+    js("q('.doc-comment-close-x').click()")
+    check("!!q('.conversation-ink-layer button')")
+    tap('.doc-comment-badge')
+    tap('.doc-comment-sheet-actions .is-primary')
+    check("!!q('.pin-line')")
+    # Closing the sticker between annotation and send must not discard the note.
+    check("!!q('#terminal-review:enabled')")
+    js("""window.savedRequest=frameDoc().defaultView.fetch;
+        frameDoc().defaultView.fetch=(url,...args)=>String(url).includes('/conversation/preview?')
+          ?Promise.resolve(new Response('{}',{status:410})):savedRequest(url,...args)""")
+    tap('#terminal-review')
+    check("q('.pin-card .doc-comment-status')?.textContent.includes('Sticker closed')")
+    assert not any(path.endswith('/commit') for path in state['post_paths'])
+    js("frameDoc().defaultView.fetch=savedRequest")
+    tap('#terminal-review')
+    check("!!q('.reader-receipt.accepted')")
+    assert 'Check bore' in state['draft']
+    assert '/view/peer-relay/node-b/view/terminal/commit' in state['post_paths']
+    js("query('#mobile-theme').click();history.back()")
+    check("!query('.sticker-preview')&&!!query('.sticker-deck[open]')")
+    snap()
+    assert js("query('.sticker-field input').value") == 'Reviewing the plate'
+    assert js("query('#terminal-text').value") == 'Original Reader draft'
