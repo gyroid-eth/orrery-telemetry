@@ -334,7 +334,8 @@ def test_successful_file_sticker_explains_phone_preview(tmp_path, reply):
     assert result.returncode == 0
     note = json.loads(result.stdout)["file_note"]
     help_text = _run(tmp_path, home, tool, "--help").stdout
-    for fmt in ("UTF-8", "PNG", "JPEG", "GIF", "WebP", "PDF", "MP4", "MOV", "WebM"):
+    for fmt in ("UTF-8", "HTML", "PNG", "JPEG", "GIF", "WebP", "PDF", "DOCX", "PPTX", "XLSX",
+                "STL", "OBJ", "MP4", "MOV", "WebM"):
         assert fmt in note and fmt in help_text
 
 

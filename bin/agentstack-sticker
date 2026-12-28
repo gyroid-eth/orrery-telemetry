@@ -31,7 +31,7 @@ import urllib.request
 from urllib.parse import urlsplit
 
 PROG = "agentstack-sticker"
-PHONE_PREVIEW = "Phone preview supports UTF-8 text, PNG/JPEG/GIF/WebP, PDF and MP4/MOV/WebM."
+PHONE_PREVIEW = "Phones preview UTF-8 text, HTML, PNG/JPEG/GIF/WebP, PDF, DOCX/PPTX/XLSX, STL/OBJ and MP4/MOV/WebM."
 HERE = pathlib.Path(__file__).resolve().parent
 INSTALL = HERE.parent
 # The same sender and request shapes Mail accepts for a sticker.
