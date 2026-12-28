@@ -269,6 +269,9 @@ def serve_reader(session=None, root=None):
 
         def do_POST(self):
             payload = json.loads(self.rfile.read(int(self.headers.get('Content-Length', '0'))))
+            if 'sticker_transport' in state and self.path.endswith(('/view/stickers/reply','/view/conversation/image-region')):
+                status, data = state['sticker_transport'](self.path, payload)
+                return self.send(data, status=status)
             if self.path.endswith('/model-control') and 'inventory' in state:
                 state.setdefault('controls', []).append((self.path, payload))
                 return self.send(state.get('control', {'ticket': 'b'*32}), status=state.get('control_status', 202))

@@ -2114,7 +2114,15 @@ async function sendDocNotes(notes,{agent,path,storageKey,unchanged,isCurrent,ima
     }else if(!region?.body){onError?.('Reopen the annotated file.');return false;}
     else if(note.ink.media){
      const viewer=await import('/pdf_viewer.js');
-     const url=(region.prefix||'')+'/view/conversation/document-media?name='+encodeURIComponent(region.body.name)+'&ref='+encodeURIComponent(note.ink.media);
+     const base=(region.prefix||'')+'/view/conversation/',query='?name='+encodeURIComponent(region.body.name)+'&ref=';
+     const ref=note.source?.expand&&note.source.ref;
+     if(ref&&pdfCache.ref!==ref){
+      const response=await fetch(base+'preview'+query+encodeURIComponent(ref),{cache:'no-store',signal:controller.signal});
+      const file=await response.json();
+      if(!file.ok||file.kind!=='pdf'||file.document_path!==note.path||!file.media_ref)throw Error('preview_expired');
+      pdfCache.ref=ref;pdfCache.media=file.media_ref;
+     }
+     const url=base+'document-media'+query+encodeURIComponent(ref?pdfCache.media:note.ink.media);
      const page=await viewer.inkPage(url,note.ink,controller.signal,pdfCache);
      if(!page){onError?.('PDF changed. Check the notes before sending.');return false;}
      cropped=await window.OrreryInk.compose(note.ink,page);

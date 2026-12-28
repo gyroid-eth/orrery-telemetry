@@ -20,7 +20,7 @@ import test_peer_relay_bridge as peers
 
 
 @pytest.fixture
-def paired(tmp_path, monkeypatch):
+def paired(tmp_path, monkeypatch, request):
     bridge = os.getenv('VISUAL_BRIDGE')
     python = os.getenv('COCKPIT_PYTHON')
     if not bridge or not python:
@@ -33,8 +33,12 @@ def paired(tmp_path, monkeypatch):
     with sqlite3.connect(path) as db:
         db.execute("UPDATE agents SET name=?", (actor.name,))
         db.execute("UPDATE mail_instances SET instance_id=?", ('c'*32,))
-    model = tmp_path/'plate.obj'
-    model.write_bytes(plate())
+    from dashboard import mobile_stickers
+    from test_mobile_preview import png
+    now = [100]
+    monkeypatch.setattr(mobile_stickers, '_clock', lambda: now[0], raising=False)
+    model = tmp_path/getattr(request, 'param', 'plate.obj')
+    model.write_bytes(png(640,560) if model.suffix=='.png' else plate())
     add(path, actor, model)
     from _dashboard_http_fixture import dashboard_http_fixture
     with serving(dashboard_http_fixture(server)) as dash:
@@ -50,6 +54,11 @@ async def start():
         app[backend.HTTP_SESSION_KEY]=session
         app[backend.CONVERSATION_REFERENCES_KEY]=preview.ReferenceStore()
         app.router.add_post('/telemetry/conversation/path-image',backend.preview_clicked_path)
+        async def recipient(request, name):
+            assert name=='SampleAgent'
+            return {}
+        backend.phone_document_row=recipient
+        app.router.add_post('/telemetry/conversation/image-region',backend.preview_image_region)
         runner=web.AppRunner(app)
         await runner.setup()
         await web.TCPSite(runner,'127.0.0.1',0).start()
@@ -75,12 +84,23 @@ asyncio.run(start())
                                       upstream_port=stack['dash_httpd'].server_port, cockpit_port=cockpit,
                                       input_enabled=True, history_enabled=True, phone_policy_reviewed=True)
                 with serving(relay.make_server(config, test_port=0)) as port:
-                    def fetch(url):
+                    def fetch(url, payload=None):
+                        if url.endswith('/stickers/reply'):
+                            with sqlite3.connect(path) as db:
+                                assert db.execute("UPDATE sticker_requests SET state='replied',revision=revision+1 WHERE handle=?",
+                                                  (payload['key'],)).rowcount == 1
+                            now[0] += 901
+                            return 200, dict(status=200)
+                        if payload:
+                            status, _, body = peers._http_req(port, 'POST', url, body=json.dumps(payload).encode(), headers={
+                                'Host':'phone.example.ts.net','Tailscale-User-Login':config.owner_login,'Origin':config.public_origin})
+                            return status, body
                         if url == '/view/stickers':
                             return 200, dict(status=200, items=[], count=0, revision=0)
                         status, _, body = peers._http_req(port, 'GET', url, headers={
                             'Host':'phone.example.ts.net','Tailscale-User-Login':config.owner_login})
                         return status, body
+                    fetch.image = model.suffix=='.png'
                     yield fetch
             finally:
                 peers._teardown_bridge_stack(stack)
@@ -103,7 +123,8 @@ def test_paired_transport(paired):
 
 
 @pytest.mark.parametrize('phone', [{'block_quota':True}], indirect=True)
-def test_paired_touch(phone, paired):
+@pytest.mark.parametrize('paired,reply_first',[('plate.obj',False),('plate.obj',True),('chart.png',True)],indirect=['paired'])
+def test_paired_touch(phone, paired, reply_first):
     from PIL import Image
     from test_mobile_ink import take
     import math
@@ -144,7 +165,7 @@ def test_paired_touch(phone, paired):
     output=os.getenv('STICKER_SCREENSHOT')
     shots=[]
     def snap():
-        if not output:
+        if not output or reply_first:
             return
         time.sleep(.4)
         shots.append(Image.open(io.BytesIO(base64.b64decode(client.call('Page.captureScreenshot', format='png')['data']))))
@@ -155,12 +176,13 @@ def test_paired_touch(phone, paired):
     check("query('.sticker-file-toggle')&&query('.sticker-deck').getAnimations().length===0")
     js("(()=>{const i=query('.sticker-field input');i.value='Reviewing the plate';i.oninput()})()")
     tap('.sticker-file-toggle',True)
-    check("query('.sticker-file .mesh-view canvas')?.width>0")
+    check("query('.sticker-file img')?.naturalWidth>0" if paired.image else "query('.sticker-file .mesh-view canvas')?.width>0")
     snap()
     tap('.sticker-expand',True)
-    check("q('.mesh-hole')?.offsetWidth&&q('#terminal-text:enabled')")
+    check("q('.conversation-preview-image')?.naturalWidth>0&&!!q('#terminal-text:enabled')" if paired.image
+          else "q('.mesh-hole')?.offsetWidth&&q('#terminal-text:enabled')")
     snap()
-    tap('.conversation-preview-add-mesh-note')
+    tap('.conversation-preview-frame' if paired.image else '.conversation-preview-add-mesh-note')
     take(lambda e:js(e.replace('document.querySelector','q')),lambda e:check(e.replace('document.querySelector','q')),tap,'Loop')
     check("q('.conversation-ink-layer.drawing')?.offsetWidth")
     x,y,w,h=js("(()=>{const r=q('.conversation-ink-layer').getBoundingClientRect();return [r.x,r.y,r.width,r.height]})()")
@@ -173,6 +195,18 @@ def test_paired_touch(phone, paired):
     snap()
     js("q('.doc-comment-close-x').click()")
     check("!!q('.conversation-ink-layer button')")
+    if reply_first:
+        tap('.conversation-preview-close')
+        check("!query('.sticker-preview')")
+        js("query('[title=\"Send reply\"]').click()")
+        check("!query('.sticker-deck[open]')")
+        js("OrreryMobileTerminal.close();OrreryMobileTerminal.open('SampleAgent@node-b',remoteAgent)")
+        check("!!query('.pin-line')&&!!query('#terminal-review:enabled')")
+        tap('#terminal-review',True)
+        check("!!query('.reader-receipt.accepted')||!!query('.pin-card .doc-comment-status')?.textContent.match(/expired|unavailable|changed/i)")
+        assert 'Check bore' in state['draft'], js("query('.pin-card .doc-comment-status')?.textContent")
+        assert '/view/peer-relay/node-b/view/terminal/commit' in state['post_paths']
+        return
     tap('.doc-comment-badge')
     tap('.doc-comment-sheet-actions .is-primary')
     check("!!q('.pin-line')")

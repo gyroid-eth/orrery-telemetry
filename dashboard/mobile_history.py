@@ -930,12 +930,12 @@ class HistoryClient:
             raise HistoryUnavailable('preview_unavailable') from None
         if row.get('status') != 200 or row.get('name') != name or row.get('file') != path:
             raise LookupError('preview_expired')
-        return dict(ok=True, document_path=path, ref=self._issue_ref(name, ('full', key, path)),
+        return dict(ok=True, document_path=path, ref=self._issue_ref(name, ('full', row.get('reopen', key), path)),
                     mail_agent_id=row['mail_agent_id'],
                     mail_instance_id=row['mail_instance_id'])
 
     def _sticker_file(self, name, key, value):
-        """Ask the ledger on every read: an answered or closed sticker opens nothing."""
+        """Read only the pending attachment or the exact file previously expanded."""
         if not value:
             raise LookupError('preview_expired')
         if not os.path.isfile(value):

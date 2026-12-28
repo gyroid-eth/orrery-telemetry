@@ -381,7 +381,23 @@ def test_sticker_reader_formats(phone, ext):
             wait("!!frame()?.selectionSession&&!!q('#terminal-text:enabled')", 10)
         except AssertionError:
             pytest.fail(str(js("[!!frame()?.selectionSession,!!q('.doc-comment-badge'),!!frame()?.OrreryMobileDocComments,frame()?.OrreryMobileTerminal.pinKey(),frame()?.document.body.innerText]")))
-        js("""frame().selectionSession.openForSelection({heading:'Area',text:'Review',rect:q('.conversation-preview-body').getBoundingClientRect()})""")
+        if ext in ('pdf','docx','pptx'):
+            from test_mobile_ink import take
+            import math
+            wait("!!q('.pdf-viewer-frame:enabled')&&!!q('.conversation-ink-layer')")
+            js("q('.pdf-viewer-frame').click()")
+            take(lambda e:js(e.replace('document.querySelector','q')),lambda e:wait(e.replace('document.querySelector','q')),
+                 lambda selector:js(f"q({selector!r}).click()"),'Loop')
+            wait("!!q('.conversation-ink-layer.drawing')")
+            x,y,w,h=js("(()=>{const r=q('.conversation-ink-layer').getBoundingClientRect();return [r.x,r.y,r.width,r.height]})()")
+            for j in range(34):
+                angle=math.tau*j/32
+                client.call('Input.dispatchTouchEvent',type='touchStart' if not j else 'touchEnd' if j==33 else 'touchMove',
+                            touchPoints=[] if j==33 else [dict(x=x+w*(.5+.14*math.cos(angle)),y=y+h*.38+w*.14*math.sin(angle))])
+            wait("frame().document.activeElement?.classList.contains('doc-comment-input')")
+            state['previews']['d'*32]['media_ref']='f'*32
+        else:
+            js("""frame().selectionSession.openForSelection({heading:'Area',text:'Review',rect:q('.conversation-preview-body').getBoundingClientRect()})""")
         wait("!!q('.doc-comment-input')")
         if pending_photo:
             state['image_error']='image_folder_full'
@@ -460,6 +476,8 @@ def test_sticker_reader_formats(phone, ext):
             return
         js("q('#terminal-review').click()")
         wait("!!q('.reader-receipt.accepted')")
+        if ext in ('pdf','docx','pptx'):
+            assert any('document-media?' in url and 'f'*32 in url for url in state['get_calls'])
         assert 'Check this' in state['draft']
         js("history.back()")
     wait("!document.querySelector('.sticker-preview')")
