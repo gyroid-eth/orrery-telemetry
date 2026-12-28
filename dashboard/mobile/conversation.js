@@ -1541,6 +1541,7 @@ function closePreview(restoreFocus=false){
 }
 function dismissPreview(){
  if(!panel)return false;
+ if(window.OrreryMobilePane?.sticker&&window.OrreryMobileTerminal?.attachmentBusy())return true;
  if(docCommentSession?.dismissLayer?.())return true;
  const pdf=panel.querySelector('.conversation-pdf-viewer');
  if(pdf){pdf.close();return true;}
@@ -2846,6 +2847,7 @@ async function poll(){
  const g=gen,serial=++pollSerial,current=()=>g===gen&&serial===pollSerial;
  clearTimeout(timer);timer=0;
  if(!root||document.hidden)return;
+ if(window.OrreryStickers?.previewing?.()){timer=setTimeout(poll,POLL);return;}
  const started=Date.now();
  try{
   if(window.OrreryMobileTerminal?.switchingModel?.(name))leftAt=started;

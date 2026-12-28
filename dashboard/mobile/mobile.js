@@ -2066,26 +2066,8 @@ async function cropRegion({prefix,body,documentPath},note,signal,current){
 }
 async function sendDocNotes(notes,{agent,path,storageKey,unchanged,isCurrent,imageRegionTarget,pngBytes,onError,pins}){
  if(!Array.isArray(notes)||(!notes.length&&!pins))return false;
- // Pins can outlive the pane. Check each attached sticker once, including
- // notes restored in the ordinary Reader alongside other documents.
- const tickets=new Map();
- if(pane?.sticker){
-  if(pinKey()!==pane.sticker.key){
-   onError?.('Sender unavailable. Draft kept.');return false;
-  }
-  tickets.set(pane.sticker.ticket,pane.sticker);
- }
- for(const {source,path} of notes)if(source?.expand)tickets.set(source.expand,{path,ref:source.ref});
- for(const [ticket,expected] of tickets){
-  try{
-   if(!/^[a-f0-9]{32}$/.test(ticket))throw Error();
-   const response=await fetch(relayPrefix+'/view/conversation/preview?name='+encodeURIComponent(baseName)+'&ref='+ticket,
-    {cache:'no-store',referrerPolicy:'no-referrer',signal:AbortSignal.timeout(10000)});
-   if(response.status===410){onError?.('Sticker closed or file changed. Draft kept.');return false;}
-   const grant=await response.json();
-   if(!grant.ok||grant.ref!==expected.ref||grant.document_path!==expected.path||
-      pinKey()!=='orrery.mobile.pins.v1:'+grant.mail_instance_id.replaceAll('-','')+':'+grant.mail_agent_id)throw Error();
-  }catch{onError?.('Cannot verify the sticker sender. Draft kept.');return false;}
+ if(pane?.sticker&&pinKey()!==pane.sticker){
+  onError?.('Sender unavailable. Draft kept.');return false;
  }
  if(!pins&&replyReference){onError?.('Remove the existing reference in your draft first.');return false;}
  if(pins&&(preview?.question||preview?.approval||modelSwitch?.holds())){

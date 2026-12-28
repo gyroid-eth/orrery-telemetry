@@ -305,7 +305,7 @@ def test_expand_and_return(phone, back):
     assert js("reads") == 1
 
 
-@pytest.mark.parametrize('ext', ['png','pdf','docx','pptx','xlsx','html','md','txt','webm','stl'])
+@pytest.mark.parametrize('ext', ['png','pdf','docx','pptx','xlsx','html','md','txt','webm','stl','after_reply','pending_photo','draft_text'])
 def test_sticker_reader_formats(phone, ext):
     """Each viewer opens in the pane. Exercise its comment session with a supplied selection."""
     from test_mobile_pdf_viewer_browser import make_text_pdf
@@ -325,6 +325,10 @@ def test_sticker_reader_formats(phone, ext):
     comments=Path(__file__).parents[1]/'dashboard/mobile/conversation_doc_comments.js'
     state['visual_assets']['/conversation_doc_comments.js']=comments.read_bytes().replace(
         b'return {penUnavailable,', b'return window.selectionSession={penUnavailable,')
+    after_reply = ext == 'after_reply'
+    pending_photo, draft_text = ext == 'pending_photo', ext == 'draft_text'
+    if after_reply or pending_photo or draft_text:
+        ext = 'md'
     label='chart.'+ext
     if ext=='png':
         value=image(png(640,320),width=640,height=320,image_version='a'*64)
@@ -379,11 +383,81 @@ def test_sticker_reader_formats(phone, ext):
             pytest.fail(str(js("[!!frame()?.selectionSession,!!q('.doc-comment-badge'),!!frame()?.OrreryMobileDocComments,frame()?.OrreryMobileTerminal.pinKey(),frame()?.document.body.innerText]")))
         js("""frame().selectionSession.openForSelection({heading:'Area',text:'Review',rect:q('.conversation-preview-body').getBoundingClientRect()})""")
         wait("!!q('.doc-comment-input')")
+        if pending_photo:
+            state['image_error']='image_folder_full'
+            wait("!!q('#terminal-image-add:enabled')")
+            js("""(()=>{
+              const w=frame(),dt=new w.DataTransfer(),proto=w.XMLHttpRequest.prototype,send=proto.send;
+              proto.send=function(body){w.resumeUpload=()=>send.call(this,body)};
+              w.HTMLInputElement.prototype.click=function(){w.picker=this};
+              q('[title="Attach photo or file"]').click();
+              dt.items.add(new w.File([new Uint8Array([137,80,78,71])],'photo.png',{type:'image/png'}));
+              w.picker.files=dt.files;w.picker.dispatchEvent(new w.Event('change'));
+            })()""")
+            wait("!!frame()?.resumeUpload&&!!q('.upload-row progress')")
+            js("history.back()")
+            time.sleep(.4)
+            assert js("!!q('.upload-row progress')")
+            js("frame().resumeUpload()")
+            wait("!!q('.upload-retry')")
+            js("q('.doc-comment-close-x').click()")
+            assert js("!!q('.doc-comment-popover:not([hidden]) .upload-retry')")
+            js("q('.conversation-preview-close').click()")
+            time.sleep(.4)
+            assert js("!!q('.upload-retry')")
+            js("q('.upload-row .reader-image-remove').click();q('.conversation-preview-close').click()")
+            wait("!document.querySelector('.sticker-preview')")
+            return
         js("""(()=>{const input=q('.doc-comment-input');input.value='Check this';input.dispatchEvent(new Event('input'));
           q('.doc-comment-popover .doc-comment-act.is-primary').click()})()""")
         wait("!!q('.doc-comment-badge span')")
+        if after_reply:
+            js("q('.conversation-preview-close').click()")
+            wait("!document.querySelector('.sticker-preview')")
+            js('''(()=>{
+                const request=fetch;
+                window.fetch=(url,...args)=>{
+                  if(url==='/view/stickers'&&sent.length)return Promise.resolve(new Response(JSON.stringify({
+                    revision:3,count:0,items:[],origin_instance:'f'.repeat(32)})));
+                  if(String(url).includes('/conversation/preview?'))return Promise.resolve(new Response('{}',{status:410}));
+                  return request(url,...args);
+                };
+                document.querySelector('[title="Send reply"]').click();
+            })()''')
+            wait("sent.length===1&&!document.querySelector('.sticker-deck[open]')")
+            assert js("sent[0].text") == 'Yes'
+            other = dict(identity, mail_agent_id=13)
+            state['live_identity'] = other
+            js("OrreryMobileTerminal.close();OrreryMobileTerminal.open('SampleAgent',"+json.dumps(other)+")")
+            wait("!!document.querySelector('#terminal-text:enabled')")
+            assert not js("!!document.querySelector('.pin-line')")
+            state['live_identity'] = identity
+            js("OrreryMobileTerminal.close();OrreryMobileTerminal.open('SampleAgent',"+json.dumps(identity)+")")
+            wait("!!document.querySelector('.pin-line')&&!!document.querySelector('#terminal-review:enabled')")
+            js("document.querySelector('#terminal-review').click()")
+            wait("!!document.querySelector('.reader-receipt.accepted')")
+            assert 'Check this' in state['draft'], js("document.querySelector('.pin-card .doc-comment-status')?.textContent")
+            return
         js("q('.doc-comment-badge').click();q('.doc-comment-sheet-actions .is-primary').click()")
         wait("!!q('.pin-line')")
+        if draft_text:
+            js("q('#terminal-text').value='Keep me';q('#terminal-text').oninput();history.back()")
+            time.sleep(.4)
+            assert js("q('#terminal-text')?.value") == 'Keep me'
+            wait("!!q('#terminal-image-add:enabled')")
+            js('''(()=>{
+              const w=frame(),dt=new w.DataTransfer(),picker=q('#terminal-image-file');
+              q('#terminal-text').value='';q('#terminal-text').oninput();
+              dt.items.add(new w.File([new Uint8Array([137,80,78,71])],'photo.png',{type:'image/png'}));
+              picker.files=dt.files;picker.dispatchEvent(new w.Event('change'));
+            })()''')
+            wait("!!q('.reader-image-thumb')")
+            js("q('.terminal-close').click()")
+            time.sleep(.4)
+            assert js("!!q('.reader-image-thumb')")
+            js("q('.reader-image-remove').click();history.back()")
+            wait("!document.querySelector('.sticker-preview')")
+            return
         js("q('#terminal-review').click()")
         wait("!!q('.reader-receipt.accepted')")
         assert 'Check this' in state['draft']

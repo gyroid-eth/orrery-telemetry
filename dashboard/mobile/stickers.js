@@ -596,7 +596,8 @@ function expandFile(r,view){
   sheet.animate([small,{transform:'none'}],{duration:220,easing:'ease-out',direction:reverse?'reverse':'normal'});
  let closing=false;
  const close=async()=>{
-  if(closing)return;
+  const terminal=frame.contentWindow?.OrreryMobileTerminal;
+  if(closing||terminal&&(!terminal.canLeave()||['draft','sending'].includes(terminal.computerState())))return;
   closing=true;
   await move(true)?.finished;
   sheet.close();
@@ -625,10 +626,10 @@ function expandFile(r,view){
   const name=r.name+(r.source.name?'@'+r.source.name:'');
   const key='orrery.mobile.pins.v1:'+mail_instance_id.replaceAll('-','')+':'+mail_agent_id;
   workspace.bindSticker(frame,{name,identity,close,unavailable:fail,
-   sticker:{key,ticket:data.expand,ref:identity.ref,path:document_path},
+   sticker:key,
    ready:(reader,agent,prefix)=>{
     if(agent!==r.name||prefix!==r.source.prefix)return fail();
-    const file={...r.file,ref:identity.ref,expand:data.expand,format:data.kind==='html'?'html':undefined};
+    const file={...r.file,ref:identity.ref,expand:true,format:data.kind==='html'?'html':undefined};
     if(!reader.stickerPreview(file,{...data,document_path}))return fail();
     clearTimeout(timer);status.remove();exit.remove();frame.style.visibility='visible';
    }
@@ -913,6 +914,7 @@ function fromPush(){
 }
 window.addEventListener('hashchange',fromPush);
 window.OrreryStickers={observe,peers,avoidComment,avoidDraft,mount};
+window.OrreryStickers.previewing=()=>!!document.querySelector('dialog.sticker-preview[open]');
 window.OrreryStickers.pending=()=>sending.size>0||[...drafts.values()].some(v=>v?.trim())||[...picked.values()].some(s=>s?.size)||[...parcels.values()].some(p=>p?.items?.length||p?.busy)||operations.size>0;
 fromPush();
 })();

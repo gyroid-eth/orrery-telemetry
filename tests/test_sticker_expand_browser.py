@@ -176,13 +176,13 @@ def test_paired_touch(phone, paired):
     tap('.doc-comment-badge')
     tap('.doc-comment-sheet-actions .is-primary')
     check("!!q('.pin-line')")
-    # Closing the sticker between annotation and send must not discard the note.
+    # A model still needs a version check. A failed read must retain the pin.
     check("!!q('#terminal-review:enabled')")
     js("""window.savedRequest=frameDoc().defaultView.fetch;
         frameDoc().defaultView.fetch=(url,...args)=>String(url).includes('/conversation/preview?')
           ?Promise.resolve(new Response('{}',{status:410})):savedRequest(url,...args)""")
     tap('#terminal-review')
-    check("q('.pin-card .doc-comment-status')?.textContent.includes('Sticker closed')")
+    check("q('.pin-card .doc-comment-status')?.textContent.includes('Model changed or unavailable')")
     assert not any(path.endswith('/commit') for path in state['post_paths'])
     js("frameDoc().defaultView.fetch=savedRequest")
     tap('#terminal-review')
