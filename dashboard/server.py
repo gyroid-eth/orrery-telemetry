@@ -3265,22 +3265,37 @@ def _unregistered_legacy_children(project_key: str, excluded: set[str], *, cutof
         return _is_legacy_child_state(state, name, project_key) if state is not None else None
 
     try:
-        for path in directory.glob("*.json") if only is None else [directory / f"{only}.json"] if _valid(only) else ():
-            name = path.stem
-            if (not _valid(name) or name in excluded
+        if only is None:
+            entries = os.listdir(directory)
+        else:
+            entries = [f"{only}.json"] if _valid(only) else ()
+        for entry in entries:
+            if not os.path.normcase(entry).endswith(".json"):
+                continue
+            name = Path(entry).stem if entry.startswith(".") else entry[:-5]
+            if (name in excluded or not _valid(name)
                     or (registrations is not None and (project_key, name) in registrations.by_project)):
                 continue
 
+            # Reuse the cutoff stat for this lookup only. A cache miss still
+            # rechecks the file after reading, including same-mtime replacements.
+            path = os.path.join(directory, entry)
+            info = file_version(path)
+            first = True
+
             def version():
+                nonlocal first
+                if first:
+                    first = False
+                    return info
                 return file_version(path)
 
-            info = version()
             if info is None:
                 continue
             stamp = info[3] / 1_000_000_000
             if cutoff is not None and stamp <= cutoff:
                 continue
-            if _LEGACY_CHILD_DISPLAY.get((path, project_key), version, lambda: check(path, name)):
+            if _LEGACY_CHILD_DISPLAY.get((path, project_key), version, lambda: check(Path(path), name)):
                 yield name, int(stamp)
     except OSError:
         return
