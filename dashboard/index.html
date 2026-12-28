@@ -3666,7 +3666,7 @@ async function bulkResume(){
 
 
 
-/* Crew state in the header, from each agent's act_state (the same field the
+/* Crew state in the header, from each agent's act_disp (the same field the
    cards read): work = a turn in progress, wait = at the prompt and free for
    work, ask / question = waiting on a human. Agents whose process has
    stopped fall in none of these; the card says ○ SHELL. */
@@ -3859,7 +3859,7 @@ async function netTick(){
           y:h/2+(Math.random()-.5)*120,vx:0,vy:0,fixed:false};
         gmap.set(n.name,g);}
       // 呟き: 状態遷移を検出（前回値と比較。初回は発火しない）
-      const newSt=n.act_state||'';
+      const newSt=n.act_disp||n.act_state||'';
       const newTier=(typeof n.ctx_used==='number')
         ?(n.ctx_used<50?'hi':n.ctx_used<80?'mid':'lo'):null;
       if(!n.isRemote&&g._prevSt!==undefined&&n.running&&!drag&&!pan){
@@ -3884,7 +3884,7 @@ async function netTick(){
         task:n.annot?.task||n.task||'',registered_task:n.task||'',live:n.live||'',deg:0,act:+n.act||0,
         state:n.state||'',sig:+n.sig||0,deliv:+n.deliv||0,
         ctxUsed:(typeof n.ctx_used==='number'?n.ctx_used:null),
-        actState:n.act_state||'',ctxWindow:n.ctx_window||'',
+        actState:n.act_disp||n.act_state||'',ctxWindow:n.ctx_window||'',
         stallReason:n.stall_reason||'',
         provider_stall:n.provider_stall||null,
         workDisp:n.work_disp||'',workSecs:(+n.work_secs||0),
@@ -6767,7 +6767,7 @@ function renderPanelSummary(name, a, g){
   const task=a.task||g.task;
   const live=a.live||g.live;
   const role=g.role||a.role;
-  const actState=a.act_state||g.actState||g.act_state;
+  const actState=a.act_disp||a.act_state||g.actState||g.act_state;
   const ctxUsed=(typeof a.ctx_used==='number')?a.ctx_used
     :(typeof g.ctxUsed==='number'?g.ctxUsed:null);
   const ctxWin=a.ctx_window||g.ctxWindow||g.ctx_window;

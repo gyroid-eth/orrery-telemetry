@@ -4492,7 +4492,7 @@ _MOBILE_FIELDS = (
     "project_key", "created",  # Legacy push identity and pane generation.
 )
 _MOBILE_RUNNING_FIELDS = (
-    "act_state", "stall_reason_code", "ctx_used", "work_disp", "effort_live", "effort_unavailable",
+    "act_state", "act_disp", "stall_reason_code", "ctx_used", "work_disp", "effort_live", "effort_unavailable",
     "computer_use", "browser_use", "browser_mode", "computer_use_source", "browser_use_source",
     "permission_source", "computer_use_reason", "browser_use_reason", "reader_phase", "reader_phase_elapsed",
     "decode_tps", "decode_at", "decode_avg_tps", "decode_active", "decode_estimated",
@@ -5229,6 +5229,9 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
             _stable_live(row.get("live") or ""),
         )
         row["observed_active"] = _observe_activity(row["name"], signature, observed_now)
+        name = row["name"]
+        row["act_disp"] = _shown_state(row.get("act_state"), runtime_by_name.get(name, {}), panes.get(name),
+                                       row.get("program"), process_tree)
 
     deferred_ids = set()
     rotation_gone = []
@@ -6307,6 +6310,7 @@ def graph_payload(days: float, show_all: bool, reader: bool = False) -> dict:
             "sig": round(sig, 3) if running else 0.0,
             "ctx_used": context.get("ctx_used", rt.get("ctx_used")),
             "act_state": rt.get("act_state"),
+            "act_disp": _shown_state(rt.get("act_state"), rt, s, program, process_tree),
             "provider_stall": _provider_stall_view(name, s) if running else None,
             "ctx_window": context.get("ctx_window", rt.get("ctx_window")),
             "work_disp": rt.get("work_disp"),    # work 中の経過（live）
@@ -6344,7 +6348,8 @@ def graph_payload(days: float, show_all: bool, reader: bool = False) -> dict:
     ]
     for row in fn:
         checkpoint()
-        if row.get("act_state") == "wait" and row["name"] in waits:
+        shown = row.setdefault("act_disp", row.get("act_state"))
+        if shown == "wait" and row["name"] in waits:
             row["declared_wait"] = waits[row["name"]]
         row.update(harness_runtime.metadata(RUNTIME_DIR, row["name"], row.get("program")))
         category = (
@@ -12422,6 +12427,7 @@ def _parse_runtime(text: str, *, current_activity=None) -> dict:
     card_model, card_effort = codex_model_effort(text)
     pane_model = card_model.replace(" ", "-") if card_model else _pane_model_from(model_rows)
     act, work_block = current_activity or _runtime_activity(text)
+    unread = act is None
     act = act or "wait"
     work_secs = work_disp = last_disp = None
     if act == "work":
@@ -12447,6 +12453,8 @@ def _parse_runtime(text: str, *, current_activity=None) -> dict:
     phase = reader_compaction(text, ("claude", "codex", "antigravity"))
     if phase:
         result["_reader_compaction"] = phase
+    if unread:
+        result["_activity_unread"] = True
     if card_model:
         result.update(codex_card_model=card_model, codex_card_effort=card_effort)
     return result
@@ -12557,6 +12565,22 @@ def _roster_runtime(name, session, program, screens):
             and not idle_composer and _agy_confirmation_pending(name, session)):
         return {**runtime, "act_state": "ask"}
     return runtime
+
+
+# Codex puts one of these frames before its terminal title while a turn runs.
+_CODEX_TITLE_FRAMES = frozenset("⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏")
+
+
+def _shown_state(act_state, runtime, session, program, process_tree):
+    """The state the lists show. Sends, notices and exits keep reading act_state.
+
+    A Codex screen that gives no answer counts as waiting. The title frame of a
+    live Codex process then shows that its turn is running."""
+    if (act_state == "wait" and runtime.get("_activity_unread") and program in _CODEX_PROGRAMS
+            and session["title"].strip()[:1] in _CODEX_TITLE_FRAMES
+            and _agent_process_alive(session.get("pane_pid"), process_tree, program)):
+        return "work"
+    return act_state
 
 
 def _capture_pane(args, *, timeout):
@@ -19151,6 +19175,8 @@ def _format_peer_snapshot_agent(raw: dict, machine: dict, *, is_local: bool, dir
     raw_running = bool(raw.get("running"))
     running = False if is_stale else raw_running
     act_state = "unknown" if is_stale else (str(raw.get("act_state") or "").strip() or ("wait" if raw_running else "unknown"))
+    # An older version sends no act_disp.
+    act_disp = act_state if is_stale else (str(raw.get("act_disp") or "").strip() or act_state)
     presence_observed = True if is_local else (False if is_stale else bool(raw.get("presence_observed", False)))
     last_seen_ts = conn.get("last_seen_ts", conn.get("directory_synced_at"))
     offline_since = conn.get("offline_since") if not is_local else None
@@ -19171,7 +19197,7 @@ def _format_peer_snapshot_agent(raw: dict, machine: dict, *, is_local: bool, dir
         "machine_emoji": machine.get("emoji"), "machine_color": machine.get("color"),
         "machine_tone_token": machine.get("tone_token"),
         "machine_pattern_id": machine["pattern_id"], "isLocal": is_local, "shareable": True,
-        "running": running, "act_state": act_state,
+        "running": running, "act_state": act_state, "act_disp": act_disp,
         "presence_observed": presence_observed,
         "program": program, "provider": str(raw.get("provider") or "").strip(),
         "model": str(raw.get("model") or "").strip(), "role": role,
@@ -20068,7 +20094,7 @@ def _peer_snapshot_payload() -> dict:
                 seen_remote.add(formatted["name"].lower())
                 agents.append(formatted)
                 if counts is not None and row.get("running"):
-                    counts["working" if row.get("act_state") == "work" else "waiting"] += 1
+                    counts["working" if (row.get("act_disp") or row.get("act_state")) == "work" else "waiting"] += 1
                     if row.get("act_state") in ("ask", "question"):
                         counts["need"] += 1
         for edge in remote_edges:

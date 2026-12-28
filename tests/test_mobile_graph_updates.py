@@ -51,6 +51,19 @@ def test_question_refresh_stays_in_front_without_restarting_layout(phone):
         (path/'graph-metadata.png').write_bytes(base64.b64decode(client.call('Page.captureScreenshot',format='png')['data']))
 
 
+def test_the_node_and_the_menus_show_act_disp(phone):
+    """A waiting row that Telemetry shows as working (#1352)."""
+    _,js,wait,state=phone
+    graph(js,wait,state)
+    state['snapshot']['agents'][0].update(act_state='wait',act_disp='work')
+    state['snapshot']['agents'][1].update(act_state='wait')
+    js("OrreryMobileAgents.refresh()")
+    wait("testNetwork.elements.node.get('Agent1').grp.classList.contains('act-wait')",12)
+    menu="[...document.querySelectorAll('#graph-%s-agents .graph-status-agent')].map(row=>row.dataset.name).sort()"
+    assert [js(menu%state) for state in ('working','waiting')]==[['Agent0','Agent2'],['Agent1']]
+    assert js("testNetwork.elements.node.get('Agent0').grp.classList.contains('act-work')")
+
+
 def test_edges_roster_and_repeated_scope_selection_still_rebuild(phone):
     _,js,wait,state=phone
     graph(js,wait,state)

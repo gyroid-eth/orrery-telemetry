@@ -108,7 +108,7 @@ def test_mtls_get_agents_roster_and_authz(instance_id: str, tmp_path: Path, monk
          "model": "claude-sonnet", "effort": "high", "running": True, "act_state": "work", "parent_agent": "RootLead",
          "ctx_used": 42000, "ctx_window": 200000, "work_disp": "1m 20s", "last_disp": "30s",
          "annot": {"role": "reviewer", "api_key": "leaked"}, "registration_token": "secret-tok", "env": {"X": "1"}},
-        {"mail_agent_id": 59, "name": "ResidentBot", "category": "bot", "program": "helper-bot", "provider": "openai", "model": "gpt-5", "running": True, "act_state": "wait"},
+        {"mail_agent_id": 59, "name": "ResidentBot", "category": "bot", "program": "helper-bot", "provider": "openai", "model": "gpt-5", "running": True, "act_state": "wait", "act_disp": "work"},
         {"mail_agent_id": 56, "name": "PeerShadow", "program": "peer-mail", "running": True},
         {"mail_agent_id": 57, "name": "Bad@node-a", "program": "codex", "running": True},
         {"mail_agent_id": 58, "name": "OldWorker", "category": "retired", "program": "codex", "retired": True, "running": False},
@@ -134,6 +134,7 @@ def test_mtls_get_agents_roster_and_authz(instance_id: str, tmp_path: Path, monk
                 assert rt_b.collect_local_roster()["mail_instance_id"] == instance_id
                 assert rt_b._roster_instance_id({"mail_instance_id": "cd" * 16}) is None
                 assert set(by_name) == {"LiveWorker", "ResidentBot"} and by_name["ResidentBot"]["category"] == "bot"
+                assert (by_name["ResidentBot"]["act_state"], by_name["ResidentBot"]["act_disp"]) == ("wait", "work")
                 w = by_name["LiveWorker"]
                 assert w["mail_agent_id"] == 55
                 assert w["id"] == "55" and w["running"] is True and w["act_state"] == "work" and w["presence_observed"] is True
@@ -962,7 +963,8 @@ def test_busy_counts_do_not_restore_recipient_identity(slow_peer, monkeypatch, a
     cached = next(iter(server._PEER_SNAPSHOT_CACHE.values()))
     cached.update(directory_stale=stale_source, agents=[
         dict(name="Worker", running=True, act_state="work"), dict(name="Idle", running=True, act_state="wait"),
-        dict(name="Review", running=True, act_state="question"), dict(name="Worker", running=True, act_state="work")])
+        dict(name="Review", running=True, act_state="question"), dict(name="Worker", running=True, act_state="work"),
+        dict(name="Shown", running=True, act_state="wait", act_disp="work")])
     result = server._build_busy_roster(peer, cached, slow_peer.now + age)
     assert result["mail_instance_id"] is None
     monkeypatch.setattr(server, "_load_peer_snapshot_config", lambda: dict(
@@ -975,8 +977,8 @@ def test_busy_counts_do_not_restore_recipient_identity(slow_peer, monkeypatch, a
     snap = server._peer_snapshot_payload()
     conn = snap["machines"][1]["connection"]
     assert conn["directory_stale"] and all(not a["running"] and not a["presence_observed"] for a in snap["agents"])
-    assert len(snap["agents"]) == 3 and all(a["act_state"] == "unknown" for a in snap["agents"])
-    totals = {"working": 1, "waiting": 2, "need": 1}
+    assert len(snap["agents"]) == 4 and all(a["act_state"] == "unknown" for a in snap["agents"])
+    totals = {"working": 2, "waiting": 2, "need": 1}
     assert conn.get("last_counts") == (totals if age < 45 and not stale_source else None)
 
 
