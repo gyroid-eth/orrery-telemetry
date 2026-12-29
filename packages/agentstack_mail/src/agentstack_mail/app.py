@@ -40,7 +40,7 @@ from fastmcp.exceptions import ToolError
 from git import Repo
 from git.exc import InvalidGitRepositoryError, NoSuchPathError
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import asc as _sa_asc, desc as _sa_desc, func, or_ as _sa_or, select as _sa_select, text, update as _sa_update
+from sqlalchemy import asc as _sa_asc, desc as _sa_desc, func, insert as _sa_insert, or_ as _sa_or, select as _sa_select, text, update as _sa_update
 from sqlalchemy.exc import IntegrityError, NoResultFound, OperationalError, TimeoutError as SATimeoutError
 from sqlalchemy.orm import aliased, defer
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -3971,24 +3971,26 @@ async def _create_file_reservation(
     ttl_seconds: int,
     *,
     literal_absolute: bool = False,
+    batch: AsyncSession | None = None,
 ) -> FileReservation:
     if project.id is None or agent.id is None:
         raise ValueError("Project and agent must have ids before creating file_reservations.")
     path = instance_path_key(path) if literal_absolute else unicodedata.normalize("NFC", path)
     expires = _aware_utc() + timedelta(seconds=ttl_seconds)
     await ensure_schema()
-    async with get_session() as session:
-        file_reservation = FileReservation(
-            project_id=project.id,
-            agent_id=agent.id,
-            path_pattern=path,
-            exclusive=exclusive,
-            reason=reason,
-            expires_ts=expires,
-        )
-        session.add(file_reservation)
-        await session.commit()
-        await session.refresh(file_reservation)
+    file_reservation = FileReservation(
+        project_id=project.id,
+        agent_id=agent.id,
+        path_pattern=path,
+        exclusive=exclusive,
+        reason=reason,
+        expires_ts=expires,
+    )
+    if batch is None:
+        async with get_session() as session:
+            session.add(file_reservation)
+            await session.commit()
+            await session.refresh(file_reservation)
     return file_reservation
 
 
@@ -4011,25 +4013,34 @@ def _same_agent_exact_file_reservation(
     return _normalize_pathspec_pattern(existing.path_pattern) == _normalize_pathspec_pattern(candidate_path)
 
 
-async def _ensure_file_reservation_min_ttl(
-    reservation: FileReservation,
+async def _extend_active_file_reservations(
+    reservation_ids: set[int],
     ttl_seconds: int,
-) -> FileReservation:
-    if reservation.id is None:
-        raise ValueError("Reservation must have an id before extending TTL.")
+    *,
+    batch: AsyncSession | None,
+) -> dict[int, FileReservation]:
+    if not reservation_ids:
+        return {}
     await ensure_schema()
-    target_expiry = _aware_utc() + timedelta(seconds=ttl_seconds)
-    async with get_session() as session:
-        db_reservation = await session.get(FileReservation, reservation.id)
-        if db_reservation is None:
-            raise ValueError(f"Reservation {reservation.id} no longer exists.")
-        current_expiry = db_reservation.expires_ts
-        if current_expiry < target_expiry:
-            db_reservation.expires_ts = target_expiry
-            session.add(db_reservation)
+    now = _aware_utc()
+    target = now + timedelta(seconds=ttl_seconds)
+    expires = cast(Any, FileReservation.expires_ts)
+    active = (
+        cast(Any, FileReservation.id).in_(reservation_ids),
+        cast(Any, FileReservation.released_ts).is_(None),
+        expires > now,
+    )
+    async with (get_session() if batch is None else contextlib.nullcontext(batch)) as session:
+        # Sweeps and renewals can commit during the scan. Test the current
+        # expiry in the write itself, then read back only surviving leases.
+        await session.execute(
+            update(FileReservation).where(*active, expires < target).values(expires_ts=target)
+        )
+        rows = await session.scalars(select(FileReservation).where(*active))
+        current = {cast(int, row.id): row for row in rows}
+        if batch is None:
             await session.commit()
-            await session.refresh(db_reservation)
-        return db_reservation
+        return current
 
 
 def _file_reservation_payload(
@@ -9063,7 +9074,10 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
         granted: list[dict[str, Any]] = []
         conflicts: list[dict[str, Any]] = []
         archive = await ensure_archive(settings, project.slug)
-        async with _archive_write_lock(archive):
+        # Keep the single-path commit point. Multiple paths share one writer,
+        # including TTL extensions for duplicates, until all grants are ready.
+        writer = get_session() if len(paths) > 1 else contextlib.nullcontext(None)
+        async with _archive_write_lock(archive), writer as batch:
             async with get_session() as session:
                 existing_rows = await session.execute(
                     select(FileReservation, Agent.name)
@@ -9093,77 +9107,104 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
                         ctx_worktree = None
             except Exception:
                 pass
-            for path in paths:
-                conflicting_holders: list[dict[str, Any]] = []
-                reused_reservation: Optional[FileReservation] = None
+            # Check all paths before taking the database writer. Recheck
+            # exact matches within each bucket for literal instance paths.
+            own: dict[str, list[FileReservation]] = defaultdict(list)
+            for row, _ in existing_reservations:
+                if row.agent_id == agent.id:
+                    own[_normalize_pathspec_pattern(row.path_pattern)].append(row)
 
-                for file_reservation_record, _holder_name in existing_reservations:
-                    if _same_agent_exact_file_reservation(file_reservation_record, path, exclusive, agent, instance=instance):
-                        reused_reservation = await _ensure_file_reservation_min_ttl(
-                            file_reservation_record,
-                            ttl_seconds,
-                        )
-                        file_reservation_record.expires_ts = reused_reservation.expires_ts
-                        break
+            def find_own(path: str) -> FileReservation | None:
+                for row in own.get(_normalize_pathspec_pattern(path), []):
+                    if _same_agent_exact_file_reservation(row, path, exclusive, agent, instance=instance):
+                        return row
+                return None
 
-                if reused_reservation is not None:
-                    file_reservation_payload = _file_reservation_payload(
-                        project,
-                        reused_reservation,
-                        agent,
-                        branch=ctx_branch,
-                        worktree=ctx_worktree,
-                    )
-                    payloads.append(file_reservation_payload)
-                    granted.append(
-                        {
-                            "id": reused_reservation.id,
-                            "path_pattern": reused_reservation.path_pattern,
-                            "exclusive": reused_reservation.exclusive,
-                            "reason": reused_reservation.reason,
-                            "expires_ts": _iso(reused_reservation.expires_ts),
-                        }
-                    )
+            checks: list[tuple[str, FileReservation | None, list[dict[str, Any]]]] = [
+                (path, find_own(path), []) for path in paths
+            ]
+            # Use each cached pattern in holder order. Yield between
+            # groups of comparisons so other projects can make progress.
+            paths_per_check = 64
+
+            def check_holder(row: FileReservation, holder: str, start: int) -> None:
+                # Even a matching lease may expire before the write.
+                for path, _, holders in checks[start : start + paths_per_check]:
+                    if _file_reservations_conflict(row, path, exclusive, agent, instance=instance):
+                        holders.append({
+                            "agent": holder, "path_pattern": row.path_pattern,
+                            "exclusive": row.exclusive, "expires_ts": _iso(row.expires_ts),
+                        })
+
+            for row, holder in existing_reservations:
+                if row.agent_id == agent.id:
                     continue
+                if batch is None:
+                    check_holder(row, holder, 0)
+                else:
+                    for start in range(0, len(checks), paths_per_check):
+                        await asyncio.to_thread(check_holder, row, holder, start)
 
-                for file_reservation_record, holder_name in existing_reservations:
-                    if _file_reservations_conflict(file_reservation_record, path, exclusive, agent, instance=instance):
-                        conflicting_holders.append(
-                            {
-                                "agent": holder_name,
-                                "path_pattern": file_reservation_record.path_pattern,
-                                "exclusive": file_reservation_record.exclusive,
-                                "expires_ts": _iso(file_reservation_record.expires_ts),
-                            }
-                        )
-
-                if conflicting_holders:
-                    # Blocking model: deny reservation when exclusive conflict exists
-                    conflicts.append({"path": path, "holders": conflicting_holders})
+            current = await _extend_active_file_reservations(
+                {row.id for _, row, _ in checks if row is not None and row.id is not None},
+                ttl_seconds, batch=batch,
+            )
+            own.clear()  # Only reuse new grants here, never the stale snapshot.
+            created: list[FileReservation] = []
+            issued: list[FileReservation] = []
+            for path, previous, holders in checks:
+                match = current.get(previous.id) if previous is not None and previous.id is not None else None
+                if match is None:
+                    match = find_own(path)  # May have been granted earlier in this request.
+                if match is not None:
+                    file_reservation = match
+                    if match.id is None:
+                        match.expires_ts = max(match.expires_ts, _aware_utc() + timedelta(seconds=ttl_seconds))
+                elif holders:
+                    conflicts.append({"path": path, "holders": holders})
                     continue
-                file_reservation = await _create_file_reservation(
-                    project, agent, path, exclusive, reason, ttl_seconds,
-                    literal_absolute=instance and _uses_instance_path(path),
-                )
-                file_reservation_payload = _file_reservation_payload(
-                    project,
-                    file_reservation,
-                    agent,
-                    branch=ctx_branch,
-                    worktree=ctx_worktree,
-                )
-                payloads.append(file_reservation_payload)
-                granted.append(
-                    {
-                        "id": file_reservation.id,
-                        "path_pattern": file_reservation.path_pattern,
-                        "exclusive": file_reservation.exclusive,
-                        "reason": file_reservation.reason,
-                        "expires_ts": _iso(file_reservation.expires_ts),
-                    }
-                )
-                existing_reservations.append((file_reservation, agent.name))
+                else:
+                    file_reservation = await _create_file_reservation(
+                        project, agent, path, exclusive, reason, ttl_seconds,
+                        literal_absolute=instance and _uses_instance_path(path),
+                        batch=batch,
+                    )
+                    created.append(file_reservation)
+                    own[_normalize_pathspec_pattern(file_reservation.path_pattern)].append(file_reservation)
+                issued.append(file_reservation)
+                # Capture this occurrence's expiry before a duplicate extends it.
+                payloads.append(_file_reservation_payload(
+                    project, file_reservation, agent, branch=ctx_branch, worktree=ctx_worktree,
+                ))
+                granted.append({
+                    "id": file_reservation.id,
+                    "path_pattern": file_reservation.path_pattern,
+                    "exclusive": file_reservation.exclusive,
+                    "reason": file_reservation.reason,
+                    "expires_ts": _iso(file_reservation.expires_ts),
+                })
             if payloads:
+                if batch is not None:
+                    # Distinct virtual paths can have the same NFC spelling
+                    # in storage. Only match returned IDs by path when unique.
+                    if (
+                        created
+                        and batch.get_bind().dialect.insert_executemany_returning
+                        and len({row.path_pattern for row in created}) == len(created)
+                    ):
+                        result = await batch.execute(
+                            _sa_insert(FileReservation).returning(FileReservation.path_pattern, FileReservation.id),
+                            [row.model_dump(exclude={"id"}) for row in created],
+                        )
+                        ids = {path: row_id for path, row_id in result}
+                        for row in created:
+                            row.id = ids[row.path_pattern]
+                    else:
+                        batch.add_all(created)
+                    await batch.commit()
+                    # A repeated grant refers to the same newly assigned ID.
+                    for row, grant, payload in zip(issued, granted, payloads, strict=True):
+                        grant["id"] = payload["id"] = row.id
                 await write_file_reservation_records(archive, payloads)
         await ctx.info(f"Issued {len(granted)} file_reservations for '{agent.name}'. Conflicts: {len(conflicts)}")
         return {"granted": granted, "conflicts": conflicts}
