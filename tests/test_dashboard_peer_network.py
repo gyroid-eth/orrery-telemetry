@@ -439,7 +439,8 @@ class El {{
   getBoundingClientRect() {{ return {{width: 390, height: 600, left: 0, top: 0}}; }}
 }}
 const byId = new Map(['gsvg','net','netinfo','zoom-label','agent-search','agent-results','search-clear','nctl-rows','nc-reset','peer-machines-legend','graph-panel'].map(id => [id, new El(id === 'gsvg' ? 'svg' : 'div', {{id}})]));
-byId.get('graph-panel').hidden = true;
+// Exercise the visible graph; the stubbed RAF never runs physics.
+byId.get('graph-panel').hidden = false;
 global.document = {{
   getElementById: id => byId.get(id) || new El('div'),
   querySelector: () => new El('button'),
