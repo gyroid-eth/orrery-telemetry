@@ -62,7 +62,9 @@ _AGY_CONTROL_HINTS = {"? for shortcuts", "esc to cancel", "esc to interrupt"}
 _AGY_MENU_CONTINUATION_RE = re.compile(
     r"(?:[2-9]|[1-9]\d+)[.)](?:\s.*)?|esc to cancel|enter to (?:select|confirm|submit)"
     r"|↑/↓ Navigate(?: · (?:tab Amend(?: · ctrl\+g edit/expand command)?"
-    r"|enter Select(?: · (?:tab Complete|esc Skip))?|space Toggle · enter Submit · esc Skip))?",
+    r"|enter Select(?: · tab Complete)?))?"
+    r"|↑/↓ Navigate(?: · ← Back)?(?: · → Next)?(?: · space Toggle)?"
+    r" · enter (?:Select|Submit(?: All)?|Write-in) · esc (?:Skip|Later)(?: · .+)?",
     re.IGNORECASE)
 _AGY_RULE = re.compile(r"[─━]{8,}")
 _AGY_PROMPT = re.compile(r">(?:[ \t]+(.*))?")

@@ -33,6 +33,15 @@ AGY_STATUS = re.compile(
 AGY_SINGLE = '↑/↓ Navigate · enter Select · esc Skip'
 AGY_MULTIPLE = '↑/↓ Navigate · space Toggle · enter Submit · esc Skip'
 AGY_EDITOR = 'enter Submit · esc Back'
+# The hint names what the keys do on this question and row: Back and Next between several
+# questions, Submit All on the last of them, Write-in on the answer row.
+AGY_CHOICES = tuple(
+    ' · '.join(('↑/↓ Navigate', *moves, *toggle, enter, leave))
+    for toggle, submit in (((), 'enter Select'), (('space Toggle',), 'enter Submit'))
+    for moves in ((), ('→ Next',), ('← Back', '→ Next'), ('← Back',))
+    for enter in (submit, 'enter Submit All', 'enter Write-in')
+    for leave in ('esc Skip', 'esc Later'))
+AGY_EDITORS = (AGY_EDITOR, 'enter Submit All · esc Back')
 STATUS = re.compile(r'^(?:[^│]+ │ )?☤ \S')
 SINGLE = ('↑/↓ to select, Enter to lock, Tab next question',
           '↑/↓ で選択、Enter で確定、Tab で次の質問')
@@ -330,10 +339,12 @@ def parse_agy_question(text):
         return None
     control = rows[-2].strip()
     # A narrow pane clips the tail of the control hint, not its leading words.
-    control = next((value for value in (AGY_SINGLE, AGY_MULTIPLE, AGY_EDITOR)
-                    if len(control) >= 8 and value.startswith(control)), None)
-    if control is None:
+    # An open artifact adds a key after it.
+    hints = [full for full in (*AGY_CHOICES, *AGY_EDITORS)
+             if len(control) >= 8 and full.startswith(control) or control.startswith(full + ' · ')]
+    if not hints:
         return None
+    mode = 'other' if hints[0] in AGY_EDITORS else 'choice'
     heading = next((i for i in range(len(rows) - 3, 1, -1)
                     if AGY_HEADER.fullmatch(rows[i]) and RULE.fullmatch(rows[i - 1]) and rows[i - 2] == 'Question'), None)
     if heading is None:
@@ -341,7 +352,6 @@ def parse_agy_question(text):
     position, count, title = AGY_HEADER.fullmatch(rows[heading]).groups()
     if int(position) > int(count):
         return None
-    mode = 'other' if control == AGY_EDITOR else 'choice'
     content = rows[heading + 1:-2]
     draft = ''
     if mode == 'other':
@@ -379,7 +389,7 @@ def parse_agy_question(text):
     multiple = bool(options[:-1]) and all('checked' in item for item in options[:-1])
     if any(('checked' in item) != multiple for item in options[:-1]):
         return None
-    if mode == 'choice' and multiple != (control == AGY_MULTIPLE):
+    if mode == 'choice' and not any(('space Toggle' in full) == multiple for full in hints):
         return None
     if mode == 'other' and selected != options[-1]['id']:
         return None
@@ -391,7 +401,7 @@ def parse_agy_question(text):
         return None
     return dict(kind='question', harness='agy', mode=mode, body=prompt, choices=options,
                 selected=selected, position=int(position) - 1, count=int(count), multiple=multiple,
-                draft=draft, control=control)
+                draft=draft, control=AGY_EDITOR if mode == 'other' else AGY_MULTIPLE if multiple else AGY_SINGLE)
 
 def question_candidate(text):
     text = SGR.sub('', text)
@@ -399,8 +409,7 @@ def question_candidate(text):
             or 'to submit answer' in text or 'tab to add notes | enter to' in text
             or 'tab or esc to clear notes | enter to' in text
             or '📋 Question ' in text or '📋 提问 · 第 ' in text
-            or 'Navigate · enter Select · esc Skip' in text or 'space Toggle · enter Submit · esc Skip' in text
-            or 'enter Submit · esc Back' in text)
+            or any(hint in text for hint in (*AGY_CHOICES, *AGY_EDITORS)))
 
 
 def parse_question(text, harness):
