@@ -25,6 +25,8 @@ def files(target):
                         r"chrome_command\(|shutil\.which\(['\"]chromium|(?:from|import) (?:"
                         + "|".join(map(re.escape, names)) + r")\b")
     helpers = {"test_ci_screen", "test_ci_mobile_reader_browser", "test_test_browser_script",
+               # Opt-in paired Cockpit run with a private HOME and tmux server.
+               "test_pending_flow",
                "test_claude_chrome_local_browser", "test_ego_browser",
                "test_chromium_startup", "test_browser_fixture_startup", "test_browser_launch_keychain"}
     paths = [f"tests/{name}.py" for name in names]
