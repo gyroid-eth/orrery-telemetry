@@ -676,7 +676,8 @@ def _text_refusal(reason):
         return 'The agent is busy. Wait for its input prompt and try again.'
     if reason in ('agent-waiting', 'modal-open', 'editor_waiting', 'editor_compacting'):
         return 'The agent is waiting for an answer. Finish that first.'
-    if reason in ('editor_not_empty', 'draft-continues', 'draft_not_confirmed', 'editor_changed'):
+    if reason in ('editor_not_empty', 'draft-continues', 'draft_not_confirmed', 'editor_changed',
+                  'screen_changed_before_key'):
         return 'The agent has an unsent draft. Clear it and try again.'
     if reason in ('pane_locked',):
         return 'The agent input is in use. Try again.'
