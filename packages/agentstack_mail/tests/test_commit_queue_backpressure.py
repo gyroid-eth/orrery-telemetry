@@ -36,6 +36,32 @@ def _write_audit_files(root, count):
     return paths
 
 
+def test_requests_arriving_during_batch_wait_share_the_commit(archive):
+    async def run():
+        repo, root, settings = archive
+        paths = _write_audit_files(root, 3)
+        queue = storage._CommitQueue(max_wait_ms=5000)
+        await queue.start()
+        try:
+            await queue.enqueue(root, settings, "mail: first", paths[:1], wait=False)
+            # Give the worker one turn to take the first request and yield
+            # during collection. No wall-clock timing threshold is needed.
+            await asyncio.sleep(0)
+            assert queue.stats["queue_size"] == 0
+            for path in paths[1:]:
+                await queue.enqueue(root, settings, f"mail: {path}", [path], wait=False)
+            await asyncio.wait_for(queue.flush(), timeout=5)
+        finally:
+            await queue.stop()
+
+        assert repo.git.ls_tree("-r", "--name-only", "HEAD").splitlines() == paths
+        assert queue.stats["commits"] == 1
+        assert queue.stats["coalesced_count"] == 2
+        assert repo.head.commit.message.startswith("batch: 3 commits\n")
+
+    asyncio.run(run())
+
+
 def test_saturated_burst_uses_one_writer_and_flushes_all_paths(archive, monkeypatch, caplog):
     async def run():
         repo, root, settings = archive
