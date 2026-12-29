@@ -294,6 +294,7 @@ UNSAFE_NO_RESOURCES=false
 PRE_REGISTERED=""
 CHILD_TOKEN_FILE=""
 STANDALONE=false
+FULL_ACCESS=false
 EMBED_TASK=false
 TASK_FILE=""
 USE_WORKTREE=false
@@ -441,6 +442,10 @@ while [[ "${1:-}" == --* ]]; do
             CHILD_TOKEN_FILE="$2"
             shift 2
             ;;
+        --full-access)
+            FULL_ACCESS=true
+            shift
+            ;;
         --standalone)
             STANDALONE=true
             shift
@@ -487,6 +492,11 @@ while [[ "${1:-}" == --* ]]; do
             ;;
     esac
 done
+
+if [[ "$FULL_ACCESS" == true && ( "$STANDALONE" != true || "$HARNESS" == dsh ) ]]; then
+    echo "--full-access requires standalone Claude, Codex or Hermes" >&2
+    exit 1
+fi
 
 if [[ -n "$CODEX_SPEED" && "$USE_CODEX" != true ]]; then
     echo "[launch-failure] code=speed_unsupported_provider" >&2
@@ -1617,6 +1627,10 @@ codex_permission_flags() {
         printf '%s\n' "--sandbox $sandbox${approval:+ $approval}"
         return
     fi
+    if [[ "${FULL_ACCESS:-false}" == true ]]; then
+        echo '--sandbox danger-full-access --ask-for-approval never'
+        return
+    fi
     sandbox="$(agentstack_resolve_setting AGENTSTACK_CODEX_SANDBOX \
         "${AGENTSTACK_CODEX_SANDBOX:-}" workspace-write "${AGENTSTACK_HOME_DIR:-$HOME/.agentstack}/env.sh")"
     if [[ "$sandbox" == danger-full-access ]]; then
@@ -2355,6 +2369,11 @@ wait_for_claude_ready() {
             return 1
         fi
         if [[ "$choice_kind" == trust-* ]]; then
+            if [[ "${FULL_ACCESS:-false}" == true ]]; then
+                launch_failure "code=cli_question cli=Claude"
+                spawn_reason "Open Claude in this folder to review trust, then retry Full access."
+                return 1
+            fi
             ready_seen=false
             if [[ "$USE_WORKTREE" == true && ( -z "${WORKTREE_DIR:-}" || ! "$WORK_DIR" -ef "$WORKTREE_DIR" ) ]]; then
                 launch_failure "code=cli_question cli=Claude"
@@ -2863,6 +2882,11 @@ codex_watch_initial_task() {
         # A trust screen on the current screen comes first, whatever was seen
         # before: it is answered and the early end starts over.
         if codex_trust_screen_up "$pane_text"; then
+            if [[ "${FULL_ACCESS:-false}" == true ]]; then
+                launch_failure "code=cli_question cli=Codex"
+                spawn_reason "Open Codex in this folder to review trust, then retry Full access."
+                return 4
+            fi
             # Only maybe_create_worktree sets WORKTREE_DIR after a successful
             # checkout. Workspace preparation can resolve symlinks in WORK_DIR.
             if [[ -z "${WORKTREE_DIR:-}" || ! "${WORK_DIR:-}" -ef "$WORKTREE_DIR" ]]; then
@@ -3461,6 +3485,9 @@ claude_child_launch_command() {
         inner+=' export AGENTSTACK_EGO_SHIM_DIR="$ego_bin_dir" PATH="$ego_bin_dir:$PATH";'
     fi
     inner+=' MCP_ARGS=(); [[ -n "$CLAUDE_CHILD_MCP_CONFIG" ]] && MCP_ARGS=(--mcp-config "$CLAUDE_CHILD_MCP_CONFIG" --strict-mcp-config); "${CLAUDE_CHILD_BIN:-claude}" --model "$CLAUDE_CHILD_MODEL" "${MCP_ARGS[@]}"'
+    if [[ "${FULL_ACCESS:-false}" == true && "${STANDALONE:-false}" == true ]]; then
+        inner+=' --dangerously-skip-permissions'
+    fi
     if [[ -n "${CLAUDE_CHILD_TOOL_FLAGS:-}" ]]; then
         inner+=" $CLAUDE_CHILD_TOOL_FLAGS"
     fi
@@ -3508,6 +3535,8 @@ claude_tools_plan() {
     CLAUDE_CHILD_EGO_RECEIPT=""
     local flags spec
     local sandbox_args=() ego_args=()
+    local ego_sandbox="$AGENTSTACK_CHILD_SANDBOX"
+    [[ "${FULL_ACCESS:-false}" != true ]] || ego_sandbox=off
     if [[ "$STANDALONE" != true ]]; then
         sandbox_args=(--child-sandbox "$AGENTSTACK_CHILD_SANDBOX")
     fi
@@ -3518,7 +3547,7 @@ claude_tools_plan() {
     if [[ "$spec" == *'"browser_mode":"ego"'* ]]; then
         [[ "$STANDALONE" != true ]] || ego_args=(--standalone)
         CLAUDE_CHILD_EGO_RECEIPT="$("${AGENTSTACK_PYTHON:-python3}" "$HOOKS_DIR/child_tools.py" ego-prepare --receipt \
-            --spec "$spec" --runtime-dir "$RUNTIME_DIR" --sandbox "$AGENTSTACK_CHILD_SANDBOX" \
+            --spec "$spec" --runtime-dir "$RUNTIME_DIR" --sandbox "$ego_sandbox" \
             ${ego_args[@]+"${ego_args[@]}"})" || return 1
         ego_args=()
         if [[ -n "$CLAUDE_CHILD_EGO_RECEIPT" ]]; then
@@ -3729,6 +3758,7 @@ start_harness_child() {
     [[ -z "$HARNESS_HELPER_MODEL" ]] || native_args+=(--helper-model "$HARNESS_HELPER_MODEL")
     [[ -z "$HARNESS_WEB_SEARCH" ]] || native_args+=(--web-search "$HARNESS_WEB_SEARCH")
     [[ -z "$DSH_APPROVAL_MODE" ]] || native_args+=(--dsh-approval-mode "$DSH_APPROVAL_MODE")
+    [[ "$FULL_ACCESS" != true ]] || native_args+=(--full-access)
     [[ -z "$HARNESS_URL_INDEX" ]] || native_args+=(--url-index "$HARNESS_URL_INDEX")
     [[ -z "$HARNESS_URL_KEY" ]] || native_args+=(--url-key "$HARNESS_URL_KEY")
     launch="$("${AGENTSTACK_PYTHON:-python3}" "$HARNESS_HELPER" launch \

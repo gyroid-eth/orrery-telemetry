@@ -131,7 +131,7 @@ def _executable(path: pathlib.Path, text: str) -> None:
     path.chmod(path.stat().st_mode | stat.S_IEXEC)
 
 
-def _launch(tmp_path, screens, *, die_after=0, unknown=False, worktree=False):
+def _launch(tmp_path, screens, *, die_after=0, unknown=False, worktree=False, full_access=False):
     """Run a pre-registered Claude launch against a fake tmux.
 
     ``screens`` are shown on successive polls (capture-pane without -S); the
@@ -235,6 +235,7 @@ esac
     pathlib.Path(env["HOME"]).mkdir()
     result = subprocess.run(
         ["/bin/bash", str(SPAWN), "--pre-registered", "Probe-Curie",
+         *(["--standalone", "--full-access"] if full_access else []),
          *(["--worktree"] if worktree else []), "--child-token-file", str(handoff), "task", str(workdir)],
         cwd=ROOT, env=env, text=True, capture_output=True, timeout=60, check=False,
     )
@@ -398,6 +399,12 @@ def test_canonical_trust_screen_is_recognised_and_yes_is_confirmed(tmp_path, wor
     ]
     assert "selecting 'Yes, I trust this folder'" in result.stderr
     assert "unrecognised choice screen" not in incidents
+
+
+def test_full_access_never_answers_trust(tmp_path):
+    result, calls, _, _ = _launch(tmp_path, [TRUST_CANONICAL_YES], full_access=True)
+    assert result.returncode != 0 and "cli_question cli=Claude" in result.stderr
+    assert not _keys(calls)
 
 
 def test_canonical_trust_screen_never_confirms_no_exit(tmp_path):

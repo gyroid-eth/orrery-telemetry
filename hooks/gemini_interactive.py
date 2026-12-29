@@ -855,11 +855,13 @@ def _git_metadata_read_rules(cwd, explicit):
 
 
 def command(plan, cwd, *, prompt=None, conversation=None, config_dir=None, screen_mode=None, parent=None,
-            selection=None, steer_mode=None):
+            selection=None, steer_mode=None, full_access=False):
     if (prompt is None) == (conversation is None):
         raise ValueError("Provide the first task or an existing conversation")
     standalone = plan.get("standalone") is True
-    sandbox = _terminal_sandbox(standalone)
+    if full_access and (not standalone or conversation is not None or parent):
+        raise ValueError("Full access requires a new standalone launch")
+    sandbox = False if full_access else _terminal_sandbox(standalone)
     home = Path.home()
     if selection is None:
         selection = _tool_selection(plan)
@@ -907,7 +909,8 @@ def command(plan, cwd, *, prompt=None, conversation=None, config_dir=None, scree
         extra = ["--add-dir", str(config_dir)]
     model = ["--model", plan["model"]] if plan.get("model") else []
     effort = ["--effort", plan["effort"]] if plan.get("effort") else []
-    return [plan["binary"], *terminal_mode(sandbox), *extra, "--settings",
+    mode = ["--dangerously-skip-permissions"] if full_access else terminal_mode(sandbox)
+    return [plan["binary"], *mode, *extra, "--settings",
             json.dumps(settings, separators=(",", ":")), *model, *effort,
             *(["--conversation", conversation] if conversation else ["-i", prompt])]
 
@@ -1226,7 +1229,7 @@ def _ego_shim(spec, runtime, *, standalone, managed_resume):
             signal.pthread_sigmask(signal.SIG_SETMASK, mask)
 
 
-def run(runtime, name, task_file=None, conversation=None):
+def run(runtime, name, task_file=None, conversation=None, *, full_access=False):
     path, token, _child_home, _mcp, _lock = child_resume._paths(runtime, name)
     state = child_resume._load_state(path)
     project = os.environ["AGENTSTACK_PROJECT_KEY"]
@@ -1351,7 +1354,7 @@ def run(runtime, name, task_file=None, conversation=None):
             if observation_dir:
                 env["AGENTSTACK_GEMINI_STEER_READY"] = str(Path(observation_dir) / "ready")
             argv = command(plan, cwd, prompt=prompt, conversation=conversation, config_dir=config_dir,
-                           screen_mode=screen_mode, parent=parent, selection=spec,
+                           screen_mode=screen_mode, parent=parent, selection=spec, full_access=full_access,
                            steer_mode=steer_settings[2] if steer_settings else None)
             if prompt is not None:
                 return _run_first_task(argv, env=env, runtime=runtime, name=name, identity=identity,
@@ -1858,6 +1861,7 @@ def main():
     setup.add_argument("--no-worktree", action="store_true")
     setup.add_argument("--tools", action="append", default=[])
     launch = actions.add_parser("run")
+    launch.add_argument("--full-access", action="store_true")
     group = launch.add_mutually_exclusive_group(required=True)
     group.add_argument("--task-file", type=Path)
     group.add_argument("--conversation")
@@ -1935,7 +1939,7 @@ def main():
                 source=args.source, cwd=args.cwd, binary=args.binary, model=args.model, effort=args.effort,
                 standalone=args.standalone, worktree=not args.no_worktree, tools=args.tools)
     elif args.action == "run":
-        return run(runtime, name, args.task_file, args.conversation)
+        return run(runtime, name, args.task_file, args.conversation, full_access=args.full_access)
     elif args.action == "status":
         try:
             payload = json.loads(sys.stdin.buffer.read(256 * 1024))

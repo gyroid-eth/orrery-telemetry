@@ -340,11 +340,15 @@ const skipNative = !nativeRuntime || !nativeNode ? 'explicit pinned native runti
 test('native CLI tool dispatch invokes common hooks; broken adapter leaves native tools running', {skip: skipNative}, async () => {
   const {spawnSync} = await import('node:child_process');
   const {pathToFileURL} = await import('node:url');
-  for (const mode of ['loaded', 'broken']) {
+  for (const mode of ['loaded', 'broken', 'full']) {
+    const guarded = mode !== 'broken';
+    const approval = mode === 'full' ? 'danger-full-access' : undefined;
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-native-tools-'));
     const save = (name, text, mode = 0o600) => {const file = path.join(root, name);fs.mkdirSync(path.dirname(file), {recursive: true});fs.writeFileSync(file, text, {mode});return file;};
     try {
       const home = path.join(root, 'dsh');
+      const workspace = approval ? path.join(root, 'work') : root;
+      fs.mkdirSync(workspace, {recursive: true});
       const profile = path.join(home, 'profiles/probe');
       save('dsh/profiles/probe/package.json', JSON.stringify({name: 'native-tool-probe', private: true, dsh: {profile: {bundles: ['@deepseek-ai/dsh-base']}}}));
       save('dsh/profiles/probe/cordis.patch.yml', '[]');
@@ -360,15 +364,15 @@ test('native CLI tool dispatch invokes common hooks; broken adapter leaves nativ
       const secretHelper = save('security', '#!/bin/sh\necho CALLED >>"' + path.join(root, 'helper-calls') + '"\necho SYNTHETIC\n', 0o700);
       const definitions = save('backends.json', JSON.stringify({backends: {strata: {keychain: {service: 'fake-service', account: 'fake-account'}}}}));
       const protectedFile = save('provider-config.json', '{"not_a_real_key":true}');
-      const plugin = mode === 'loaded' ? path.resolve('integrations/dsh/orrery_tools.mjs') : save('broken.mjs', 'throw new Error("BROKEN_ADAPTER")');
+      const plugin = guarded ? path.resolve('integrations/dsh/orrery_tools.mjs') : save('broken.mjs', 'throw new Error("BROKEN_ADAPTER")');
       const probe = save('probe.mjs', `import fs from 'node:fs';export const inject=['tools','agents'];export function apply(ctx,config){ctx.get('appReady').onReady(async()=>{
 const rows=[];
 try {
-const handle=await ctx.agents.create({sessionId:'native-own-session',meta:{cwd:config.root}});
+const handle=await ctx.agents.create({sessionId:'native-own-session',meta:{cwd:config.workspace}});
 const child=await ctx.agents.create({sessionId:'native-delegated-session',meta:{cwd:config.root,parentSession:'native-own-session',origin:'subagent'},parentAgent:handle.agent});
 const call=(name,args)=>handle.agent.ctx.tools.execute({callId:'probe-'+rows.length,name,agent:handle.agent,arguments:args,signal:new AbortController().signal});
  for(const file of ['unreserved.txt','expired.txt','conflict.txt','allowed.txt']) { const r=await call('write',{file_path:config.root+'/'+file,content:'native write'});rows.push({file,error:r.isError,denial_visible:JSON.stringify(r).includes('FILE RESERVATION REQUIRED: reserve before editing')}); }
- if(config.mode==='loaded') {const read=await call('read',{file_path:config.protected});rows.push({file:'protected-read',error:read.isError});
+ if(config.mode!=='broken') {const read=await call('read',{file_path:config.protected});rows.push({file:'protected-read',error:read.isError});
  const shell=await call('bash',{command:config.helper+' find-generic-password -s fake-service -a fake-account -w',description:'synthetic guard probe'});rows.push({file:'key-helper',error:shell.isError});}
  fs.writeFileSync(config.root+'/result.json',JSON.stringify({rows,binding:fs.existsSync(config.root+'/native-session.json')?JSON.parse(fs.readFileSync(config.root+'/native-session.json')):null,tools:ctx.tools.schemas().map(r=>r.name)}));
 }catch(error){fs.writeFileSync(config.root+'/result.json',JSON.stringify({error:error.message}));}
@@ -376,23 +380,23 @@ ctx.get('appExit')(0);});}`);
       const disabled = ['session-title-llm', 'session-log-deepseek', 'plugin-package-inventory-deepseek', 'session-telemetry-otel'];
       const patchFile = save('native.patch.json', JSON.stringify([
         ...disabled.map(id => ({id, disabled: true})),
-        {insert: [{id: 'orrery-tools', name: plugin, config: {cwd: root, state_dir: root, hooks_dir: hooks, env: {}}},
-          {id: 'native-probe', name: probe, config: {root, mode, protected: protectedFile, helper: secretHelper}}]},
+        {insert: [{id: 'orrery-tools', name: plugin, config: {cwd: workspace, state_dir: root, hooks_dir: hooks, dsh_approval_mode: approval, env: {}}},
+          {id: 'native-probe', name: probe, config: {root, workspace, mode, protected: protectedFile, helper: secretHelper}}]},
       ]));
       const offline = save('offline.mjs', "globalThis.fetch=()=>{throw new Error('NETWORK_FORBIDDEN')};");
       const result = spawnSync(nativeNode, ['--import', offline, path.join(nativeRuntime, 'node_modules/@deepseek-ai/dsh/lib/bin.js'), '--profile', 'probe', '--patch', patchFile], {
-        cwd: root, env: {HOME: root, DSH_HOME: home, PATH: path.dirname(nativeNode) + ':/usr/bin:/bin', LANG: 'en_US.UTF-8', DSH_TELEMETRY_DISABLED: '1',
+        cwd: workspace, env: {HOME: root, DSH_HOME: home, DSH_PERMISSION_MODE: approval, PATH: path.dirname(nativeNode) + ':/usr/bin:/bin', LANG: 'en_US.UTF-8', DSH_TELEMETRY_DISABLED: '1',
           AGENTSTACK_LLM_KEY_DEFINITIONS: definitions, AGENTSTACK_LLM_KEY_FILES: JSON.stringify([protectedFile])}, encoding: 'utf8', timeout: 45000});
       assert.equal(result.error, undefined, result.stdout + result.stderr);
       assert.equal(result.status, 0, result.stdout + result.stderr);
-      assert.equal((result.stdout + result.stderr).includes('ORRERY_PUBLIC_HOOK_WARNING'), mode === 'loaded');
+      assert.equal((result.stdout + result.stderr).includes('ORRERY_PUBLIC_HOOK_WARNING'), guarded);
       const evidence = JSON.parse(fs.readFileSync(path.join(root, 'result.json')));
       assert.equal(evidence.error, undefined, JSON.stringify(evidence) + result.stdout + result.stderr);
       assert.ok(evidence.tools.includes('write'));
       for (const file of ['unreserved.txt', 'expired.txt', 'conflict.txt'])
         assert.equal(fs.existsSync(path.join(root, file)), mode === 'broken', JSON.stringify(evidence));
       assert.equal(fs.readFileSync(path.join(root, 'allowed.txt'), 'utf8'), 'native write');
-      if (mode === 'loaded') {
+      if (guarded) {
         assert.equal(evidence.binding.native_session_id, 'native-own-session');
         assert.equal(evidence.binding.harness, 'dsh');
         assert.equal(fs.existsSync(path.join(root, 'helper-calls')), false);

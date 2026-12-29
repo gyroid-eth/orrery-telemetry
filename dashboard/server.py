@@ -15008,7 +15008,10 @@ def _check_managed_personal_browser(browser, *, match_preferences=True):
     return status
 
 
-def _ego_launch_sandboxes(*, standalone, dsh_approval_mode=None, install_home=None):
+def _ego_launch_sandboxes(*, standalone, dsh_approval_mode=None, install_home=None, full_access=False):
+    if standalone and full_access:
+        return {"claude-code": "off", "codex": "danger-full-access", "antigravity": "off",
+                "dsh": "danger-full-access", "hermes": "local"}
     child_sandbox = (codex_models.read_launcher_setting("AGENTSTACK_CHILD_SANDBOX", install_home=install_home) or "off"
                      if install_home else _child_sandbox_mode())
     configured_approval = codex_models.read_launcher_setting(
@@ -15988,7 +15991,7 @@ def _spawn_fields(payload: dict) -> set[str]:
         "worktree_base", "name", "dir", "provider", "model", "effort",
         "claude_chrome", "claude_chrome_device", "async", "dry_run", "headless", "emoji",
         "base", "tools", "harness", "helper_model", "url_index", "url_key", "web_search",
-        "require_spawn_root", "dsh_approval_mode", "hermes_permission",
+        "require_spawn_root", "dsh_approval_mode", "hermes_permission", "access_mode",
     }
     if isinstance(payload.get("switch"), _Switch):  # Only do_switch can make one; a request from outside cannot.
         allowed.add("switch")
@@ -16046,6 +16049,12 @@ def _speed_error(code: str) -> dict:
 
 def _spawn_request(payload: dict) -> tuple[dict | None, dict | None]:
     """Validate the provider-independent NEW AGENT fields of a payload."""
+    if "access_mode" in payload and (
+            payload["access_mode"] != "full" or payload.get("standalone") is not True
+            or payload.get("parent") is not None
+            or {"parent_registration_id", "switch", "hermes_permission", "dsh_approval_mode"} & payload.keys()):
+        return None, {"ok": False, "error": "Full access requires a new standalone launch without other approval settings",
+                      "error_code": "invalid_access_mode"}
     allowed = _spawn_fields(payload)
     unknown = sorted(set(payload) - allowed)
     if unknown:
@@ -16080,6 +16089,7 @@ def _spawn_request(payload: dict) -> tuple[dict | None, dict | None]:
     request = {
         "dry_run": payload.get("dry_run", False),
         "standalone": standalone,
+        "full_access": payload.get("access_mode") == "full",
         "parent": "" if standalone else parent.strip(),
         "task": (payload.get("task") or "").strip(),
         "role": (payload.get("role") or "").strip()[:40],
@@ -16472,7 +16482,7 @@ def _spawn_tools_args(payload: dict, provider: str, chrome: bool,
                    "agy": "antigravity"}.get(provider, provider)
             sandbox = _ego_launch_sandboxes(
                 standalone=standalone, dsh_approval_mode=payload.get("dsh_approval_mode"),
-                install_home=install_home).get(key)
+                install_home=install_home, full_access=payload.get("access_mode") == "full").get(key)
             reason = tools_module.ego_harness_reason(provider, legacy_new_spawn=True,
                                                      sandbox=sandbox, standalone=standalone)
             if reason:
@@ -16623,6 +16633,11 @@ def do_spawn(payload: dict, *, model_only: bool = False) -> dict:
     _request, error = _spawn_request(payload)
     if error:
         return error
+    if _request["full_access"]:
+        if harness == "dsh":
+            dsh_approval_mode = "danger-full-access"
+        elif harness == "hermes":
+            hermes_permission = "danger-full-access"
     if is_native and connection.get('workspace_restricted'):
         directory = _request.get('work_dir') or _request['dir']
         if not _spawn_workspace_allowed(provider, directory):
@@ -16857,6 +16872,8 @@ def _spawn_argv(request: dict, spec: SpawnLaunchSpec,
     args = [spec.script, "--pre-registered", child_name, "--child-token-file", token_file]
     if request["standalone"]:
         args.append("--standalone")
+        if request.get("full_access") and spec.program != "dsh":
+            args.append("--full-access")
     if task_file is not None:
         args.extend(([] if request["standalone"] else ["--embed-task"]) + ["--task-file", task_file])
     args.extend(spec.provider_args)
@@ -21540,6 +21557,9 @@ class Handler(BaseHTTPRequestHandler):
                 status, result = 500, {"ok": False, "error": "browser_prefs_write_failed"}
             self._send(status, json.dumps(result).encode(),
                        "application/json; charset=utf-8")
+            return
+        if path in ("/api/switch", "/api/jump") and "access_mode" in body:
+            self._send(400, b'{"ok":false,"error":"access_mode requires New agent"}', "application/json")
             return
         if path == "/api/switch":
             result = do_switch(body)

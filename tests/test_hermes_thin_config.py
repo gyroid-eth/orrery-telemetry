@@ -655,6 +655,12 @@ try:
     source = Path(os.environ['ORRERY_HERMES_TEST_SOURCE'])
     for name in ('auth.py', 'config_defaults.py'):
         shutil.copyfile(source / 'hermes_cli' / name, fixture.source / 'hermes_cli' / name)
+    if os.environ.get('FIXTURE_FULL_ACCESS') == '1':
+        workspace = fixture.base / 'work'
+        workspace.mkdir()
+        fixture.document.update(cwd=str(workspace), child_sandbox=False)
+        os.chdir(workspace)
+        os.environ['HERMES_YOLO_MODE'] = '1'
     plan = generate(fixture.document)
     broken = os.environ.get('FIXTURE_BROKEN_GUARD') == '1'
     if broken:
@@ -755,7 +761,7 @@ finally:
 
 
 class NativeThinConfig(unittest.TestCase):
-    def run_native(self, broken=False):
+    def run_native(self, broken=False, full_access=False):
         source = os.environ.get('ORRERY_HERMES_TEST_SOURCE')
         python = os.environ.get('ORRERY_HERMES_TEST_PYTHON')
         if not source or not python:
@@ -765,6 +771,8 @@ class NativeThinConfig(unittest.TestCase):
                 env={'HOME': temporary, 'PATH': os.defpath, 'PYTHONDONTWRITEBYTECODE': '1',
                      'UV_OFFLINE': '1', 'HERMES_DISABLE_LAZY_INSTALLS': '1',
                      'FIXTURE_PRODUCT': str(ROOT), 'ORRERY_HERMES_TEST_SOURCE': source,
+                     'FIXTURE_FULL_ACCESS': '1' if full_access else '0',
+                     'TMPDIR': temporary,
                      'FIXTURE_BROKEN_GUARD': '1' if broken else '0'},
                 text=True, capture_output=True, timeout=60)
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -778,6 +786,9 @@ class NativeThinConfig(unittest.TestCase):
 
     def test_pinned_native_loader_dispatcher_and_file_handler_offline(self):
         self.run_native()
+
+    def test_full_access_native_guards_and_outside_write(self):
+        self.run_native(full_access=True)
 
     def test_broken_plugin_warns_and_native_continues_without_added_gate(self):
         self.run_native(broken=True)

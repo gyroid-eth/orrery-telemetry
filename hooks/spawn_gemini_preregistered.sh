@@ -34,6 +34,7 @@ WORKTREE_ROOT="${AGENTSTACK_WORKTREE_ROOT:-${AGENTSTACK_HOME_DIR:-$HOME/.agentst
 WORKTREE_BASE_REV=""
 USE_WORKTREE=""
 STANDALONE=false
+ACCESS_FLAG=""
 CHILD_NAME=""
 CHILD_TOKEN_FILE=""
 MODEL="${AGENTSTACK_GEMINI_MODEL:-gemini-4-neon-high}"
@@ -67,6 +68,7 @@ while [[ "${1:-}" == --* ]]; do
     --no-worktree) USE_WORKTREE=false; shift ;;
     --worktree-base) WORKTREE_BASE_REV="${2:-}"; shift 2 ;;
     --standalone) STANDALONE=true; shift ;;
+    --full-access) ACCESS_FLAG=--full-access; shift ;;
     *) echo "$PROG: unknown option: $1" >&2; usage; exit 2 ;;
   esac
 done
@@ -81,9 +83,14 @@ if [[ "$STANDALONE" == true ]]; then
   [[ -z "$RESOURCES" ]] || { echo "$PROG: declared resources require a parent" >&2; exit 2; }
   GEMINI_STANDALONE_SANDBOX="$(agentstack_resolve_setting AGENTSTACK_GEMINI_STANDALONE_SANDBOX \
     "${AGENTSTACK_GEMINI_STANDALONE_SANDBOX:-}" "" "$AGENTSTACK_HOME_DIR/env.sh")"
+  if [[ -n "$ACCESS_FLAG" ]]; then
+    CHILD_SANDBOX=off
+    GEMINI_STANDALONE_SANDBOX=off
+  fi
   export PARENT_AGENT=""
   USE_WORKTREE="${USE_WORKTREE:-false}"
 else
+  [[ -z "$ACCESS_FLAG" ]] || { echo "$PROG: --full-access requires standalone" >&2; exit 2; }
   [[ -n "${PARENT_AGENT:-}" ]] || { echo "$PROG: PARENT_AGENT is required" >&2; exit 2; }
   [[ -n "$RESOURCES" || -n "${AGENTSTACK_GEMINI_SWITCH:-}" ]] || { echo "$PROG: Gemini dashboard launch requires declared resources" >&2; exit 2; }
   USE_WORKTREE="${USE_WORKTREE:-true}"
@@ -676,7 +683,7 @@ fi
 if [[ $(printf '%q' "$INTERACTIVE") == 1 ]]; then
   rm -f -- "\$0"
   exec $(printf '%q' "$PYTHON_BIN") $(printf '%q' "$INTERACTIVE_HELPER") run \
-    --task-file $(printf '%q' "$TASK_EVENT_FILE")
+    $ACCESS_FLAG --task-file $(printf '%q' "$TASK_EVENT_FILE")
 fi
 
 set +e

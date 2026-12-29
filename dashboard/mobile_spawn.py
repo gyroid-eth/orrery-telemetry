@@ -493,9 +493,11 @@ class Receipt:
     failure_reason: str | None = None
     failure_stage: str | None = None
     failure_text: str = ''
+    full_access: bool = False
 
     def public(self):
         return {'state':self.state, **({'name':self.name} if self.name else {}),
+                **({'consent_hint': 'Check the terminal for first-run approval.'} if self.full_access else {}),
                 **({'failure_reason':self.failure_reason} if self.failure_reason else {}),
                 **({'failure_stage':self.failure_stage} if self.failure_stage else {}),
                 **({'failure_text':self.failure_text} if self.failure_text else {})}
@@ -632,6 +634,7 @@ class MobileSpawn:
         return {
             'catalog':token,
             'configurable':configurable,
+            'full_access': configurable,
             **({'model_inventory': True} if source.get('model_inventory') is True else {}),
             'models':[{key:value for key, value in model.items()
                        if key in {'model','provider','provider_label','locality','default','harnesses',
@@ -736,13 +739,16 @@ class MobileSpawn:
             if type(parent_id) is not int or parent_id <= 0:
                 raise SpawnError('invalid_launch', 400)
             identity = (parent, parent_id)
+        full_access = 'access_mode' in value
+        if full_access and (identity or value['access_mode'] != 'full'):
+            raise SpawnError('invalid_launch', 400)
         child_fields = PEER_CHILD_FIELDS.intersection(value) if identity else set()
         if ('worktree' in child_fields and type(value['worktree']) is not bool
                 or 'worktree_base' in child_fields and not isinstance(value['worktree_base'], str)
                 or 'dsh_approval_mode' in child_fields and (
                     value.get('harness') != 'dsh' or not isinstance(value['dsh_approval_mode'], str))):
             raise SpawnError('invalid_launch', 400)
-        if (set(value) - child_fields - {'browser', 'browser_mode', 'browser_auth', 'remember_directory', 'name'} != {'catalog','receipt','model','harness','directory','task','computer','effort','role'}
+        if (set(value) - child_fields - {'access_mode', 'browser', 'browser_mode', 'browser_auth', 'remember_directory', 'name'} != {'catalog','receipt','model','harness','directory','task','computer','effort','role'}
                 or 'browser' in value and 'browser_mode' in value):
             raise SpawnError('invalid_launch', 400)
         browser = value.get('browser', False)
@@ -776,7 +782,7 @@ class MobileSpawn:
             self._check_generation(epoch)
             self._prune()
             if previous := self._receipts.get(receipt_id):
-                if previous.epoch != epoch or previous.parent != identity:
+                if previous.epoch != epoch or previous.parent != identity or previous.full_access != full_access:
                     raise SpawnError('launch_unavailable', 409)
                 return previous.public()
             catalog = self._active_catalog(epoch, catalog_id)
@@ -793,6 +799,8 @@ class MobileSpawn:
                 raise SpawnError('invalid_launch', 400, 'That harness is not offered for this model on this machine.')
             if (effort is None and route['effort_required']) or (effort is not None and effort not in route['efforts']):
                 raise SpawnError('invalid_launch', 400, 'That effort is not offered for this model on this machine.')
+            if full_access and not configurable:
+                raise SpawnError('invalid_launch', 400, 'This machine does not support Full access.')
             if not configurable and (role or name or computer or browser or mode is not None):
                 raise SpawnError('invalid_launch', 400,
                                  'This machine does not take a name, role or tools for a remote launch.')
@@ -801,7 +809,7 @@ class MobileSpawn:
                 raise SpawnError('invalid_launch', 400, refusal)
             if len(self._receipts) >= RECEIPT_LIMIT:
                 raise SpawnError('launch_unavailable', 503)
-            receipt = Receipt(epoch, self._clock() + RECEIPT_TTL, parent=identity)
+            receipt = Receipt(epoch, self._clock() + RECEIPT_TTL, parent=identity, full_access=full_access)
             self._receipts[receipt_id] = receipt
 
         remember = remember and self._directories is not None
@@ -832,6 +840,8 @@ class MobileSpawn:
             options = _options(model, route, directory, task.strip(), role.strip(),
                                effort or route['default_effort'], computer, browser, configurable,
                                browser_mode=mode, browser_auth=auth, name=name)
+            if full_access:
+                options['access_mode'] = 'full'
             if parent is not None:
                 # The dashboard validates the selected revision and native approval mode.
                 options.update({key: value[key] for key in child_fields})
