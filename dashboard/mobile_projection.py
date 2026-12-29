@@ -305,6 +305,8 @@ def project_agent(row, *, retain_decode_at=False, codex_catalog=None):
             result['effort_count'] = count
         if index is not None:
             result['effort_index'] = index
+    if running is True and row.get('access_mode') == 'full' and row.get('resume_mode') != 'conversation_only':
+        result['access_mode'] = 'full'
     if running is True and row.get('effort_live') is True:
         result['effort_live'] = True
     if running is True and row.get('effort_unavailable') in ('unsupported', 'unreported'):

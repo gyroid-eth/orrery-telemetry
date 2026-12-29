@@ -149,6 +149,8 @@
   const receiptMachineKey = 'orrery-mobile-launch-machine';
   const providerIcons = new Map([['claude', 'anthropic'], ['codex', 'openai'], ['gemini', 'google'],
     ['opencode-go', 'opencode-go-dark'], ['deepseek', 'deepseek']]);
+  const harnessLogos = new Map([['claude-code','anthropic.svg'], ['codex','openai.svg'],
+    ['antigravity','google.svg'], ['dsh','dsh.svg'], ['hermes','hermes.png']]);
   const providerOrder = [...providerIcons.keys()];
   const failureReasons = new Map([
     ['unsupported_tools', 'Turn off optional tools or choose another harness.'],
@@ -252,7 +254,11 @@
   }
 
   function paintMachines() {
-    machineRow.hidden = machines.length < 2;
+    const trigger = $('rail-machine');
+    trigger.hidden = machines.length < 2;
+    const current = machines.find(item => item.isLocal ? !machineSlug : item.slug === machineSlug);
+    trigger.textContent = current?.name || 'Machine';
+    trigger.title = 'Machine · ' + trigger.textContent;
     machineRow.replaceChildren(...machines.map(item => {
       const slug = item.isLocal ? '' : item.slug;
       const button = document.createElement('button');
@@ -264,7 +270,10 @@
       button.setAttribute('aria-label', button.title);
       button.setAttribute('aria-checked', String(slug === machineSlug));
       button.setAttribute('aria-disabled', String(!item.usable));
-      if (item.usable) button.onclick = () => chooseMachine(slug);
+      if (item.usable) button.onclick = () => {
+        machineRow.hidePopover();
+        chooseMachine(slug);
+      };
       button.append(machineText(item));
       return button;
     }));
@@ -668,6 +677,11 @@
     const item = selectedModel();
     const name = item ? modelLabel(item) : 'Model';
     modelName.textContent = name;
+    const logo = $('rail-logo');
+    const asset = harnessLogos.get(next?.key);
+    logo.hidden = !asset;
+    if (asset && logo.getAttribute('src') !== '/assets/' + asset) logo.src = '/assets/' + asset;
+    $('rail-harness').textContent = next?.label || '';
     effortMark.hidden = !next?.efforts.length;
     const value = next && (effort.value || next.default_effort);
     const level = next?.efforts.indexOf(value) ?? -1;
@@ -690,6 +704,30 @@
       || (browserMode === 'ego' && !egoAuthAvailable(browserAuth));
   }
 
+  const access = $('launch-access'), speed = $('launch-speed');
+  function setAccess(on) {
+    access.setAttribute('aria-pressed', String(on));
+    $('launch-consent').hidden = !on;
+  }
+  access.onclick = () => setAccess(access.getAttribute('aria-pressed') !== 'true');
+  speed.onclick = () => speed.setAttribute('aria-pressed', String(speed.getAttribute('aria-pressed') !== 'true'));
+  $('launch-review').onclick = () => {
+    $('launch-menu').hidePopover();
+    editor.requestSubmit();
+  };
+  $('launch-discard').onclick = () => {
+    $('launch-menu').hidePopover();
+    task.value = '';
+    task.dispatchEvent(new Event('input'));
+  };
+  $('launch-reset').onclick = () => {
+    $('launch-menu').hidePopover();
+    catalog = null;
+    route = '';
+    role.value = effort.value = harness.value = '';
+    loadCatalog();
+  };
+
   function updateRoute() {
     const next = chosenRoute();
     if (!next) return;
@@ -699,6 +737,15 @@
       (next.key === 'antigravity' && !computerModes(next)?.length && !browserModes(next)?.length);
     const changed = route !== key;
     if (changed) dismissToolHelp();
+    if (!picking) {
+      if (changed) setAccess(false);
+      access.disabled = catalog.full_access !== true;
+      access.title = access.disabled ? 'This machine does not support Full access.' : 'Full access';
+      const initial = selectedModel().fast_default;
+      speed.disabled = !catalog.configurable || next.key !== 'codex' || initial == null;
+      speed.title = speed.disabled ? 'Fast is unavailable for this harness or model.' : 'Fast may use more of your usage limit.';
+      speed.setAttribute('aria-pressed', String(!speed.disabled && initial === 'fast'));
+    }
     syncComputer(next, changed);
     syncBrowser(next, changed);
     route = key;
@@ -785,7 +832,7 @@
       why.textContent = cause;
       notice.append(document.createElement('br'), why, document.createElement('br'),
         failureReasons.get(data.failure_reason) || 'Check the launch settings and try again.');
-      resultButton('Edit', loadCatalog);
+      resultButton('Edit', () => catalog ? show('editor') : loadCatalog());
     } else if (state === 'submitting' || state === 'launching') {
       show('result', state === 'launching' ? 'Starting ' + name + '…' : 'Submitting launch…');
       if (sheet.open && !document.hidden && !submitting) timer = setTimeout(checkReceipt, 2000);
@@ -957,6 +1004,7 @@
     folderChip.setAttribute('aria-expanded', String(open));
     folderUse.hidden = !open || !catalog?.folder_picker;
     reviewButton.hidden = open;
+    $('launch-modes').hidden = open;
   }
 
   function closeFolderPicker() {
@@ -1047,6 +1095,7 @@
   }
 
   async function loadCatalog() {
+    setAccess(false);
     catalogRequest?.abort();
     const controller = new AbortController();
     catalogRequest = controller;
@@ -1146,7 +1195,9 @@
   function reviewSelection(event) {
     event.preventDefault();
     if (mic.getAttribute('aria-pressed') === 'true') return finishTaskVoice();
-    if (reviewButton.disabled || folderOpen()) return;
+    if (reviewButton.disabled || folderOpen() || submitting || receipt || picking) return;
+    const full = !access.disabled && access.getAttribute('aria-pressed') === 'true';
+    const tier = speed.getAttribute('aria-pressed') === 'true' ? 'fast' : 'standard';
     const route = chosenRoute();
     const selectedDirectory = chosenFolder();
     const checked = control => control.getAttribute('aria-checked') === 'true';
@@ -1154,6 +1205,9 @@
     const modes = browserModes(route);
     const screens = computerModes(route);
     selection = {
+      ...(full ? {access_mode:'full'} : {}),
+      ...(!speed.disabled && (tier === 'fast' || selectedModel().fast_default === 'fast')
+        && tier !== selectedModel().fast_default ? {speed:tier} : {}),
       catalog:catalog.catalog, model:modelIndex, harness:harness.value, directory:selectedDirectory.index,
       task:task.value.trim(), role:catalog.configurable ? role.value.trim() : '',
       effort:effort.value || null,
@@ -1163,6 +1217,7 @@
         : canUseBrowser || (!catalog.configurable && route.key !== 'antigravity')
           ? {browser:Boolean(canUseBrowser) && checked(browser)} : {}),
     };
+    if (event.submitter === reviewButton) return launch();
     const item = selectedModel(), source = modelSource(item);
     const name = modelLabel(item) + (source ? ' on ' + source : '');
     const labels = [
@@ -1178,6 +1233,8 @@
       if (selection.browser_mode) labels.push(summaryValue('Browser', 'launch-browser', browserLabel(selection.browser_mode, route)));
       else if (!modes && canUseBrowser) labels.push(summaryValue('Browser', 'launch-browser', selection.browser ? 'On' : 'Off'));
     }
+    if (!speed.disabled && tier === 'fast') labels.push(summaryValue('Speed', 'working', 'Fast'));
+    if (full) labels.push(summaryValue('Permissions', 'agents', 'Full access'));
     $('spawn-summary').replaceChildren(...labels);
     $('spawn-task-copy').textContent = selection.task;
     show('review', personalBrowserNotice(route));
@@ -1187,6 +1244,7 @@
   async function launch() {
     if (!selection || submitting || receipt) return;
     submitting = true;
+    setAccess(false);
     const targetMachine = machineSlug;
     const id = [...crypto.getRandomValues(new Uint8Array(16))].map(byte => byte.toString(16).padStart(2, '0')).join('');
     saveReceipt(id, targetMachine);

@@ -63,6 +63,31 @@ def test_native_override(spawn_http, dsh_catalog, dsh_runtime, harness, monkeypa
     assert spawn_http(body)[0] == 400
 
 
+def test_mobile_fast_requires_an_offer():
+    calls = []
+    provider = dict(CATALOG['providers'][0], model_speeds={'fixture-model': ['fast', 'standard']},
+                    model_speed_defaults={'fixture-model': 'standard'})
+    store = MobileSpawn(lambda: dict(CATALOG, providers=[provider]),
+                        lambda opts: calls.append(opts) or {'ok': True, 'child_name': 'FixtureAgent'}, lambda _: {})
+    catalog = store.catalog('fixture', configurable=True)
+    assert catalog['models'][0]['fast_default'] == 'standard'
+    store.launch('fixture', dict(payload(catalog), speed='fast', access_mode='full'))
+    assert calls[0]['speed'] == 'fast' and calls[0]['access_mode'] == 'full'
+    provider.pop('model_speeds')
+    catalog = store.catalog('fixture', configurable=True)
+    with pytest.raises(SpawnError):
+        store.launch('fixture', dict(payload(catalog), speed='fast', receipt='e' * 32))
+    assert len(calls) == 1
+
+
+def test_mobile_access_only_for_live_runtime():
+    from dashboard.mobile_projection import project_agent
+    row = dict(name='FixtureAgent', running=True, access_mode='full')
+    assert project_agent(row)['access_mode'] == 'full'
+    for change in (dict(running=False), dict(retired=True), dict(resume_mode='conversation_only')):
+        assert 'access_mode' not in project_agent({**row, **change})
+
+
 def test_mobile_and_peer_admission():
     calls = []
     def launch(options):
@@ -184,12 +209,40 @@ def test_full_access_is_scoped_to_one_launch_and_conversation(tmp_path, program)
     child_resume._atomic_bytes(proof, SID.encode())
     assert allowed()
     assert not allowed('other-session')
+    assert not allowed(permission_adoption=SID)
+    assert not allowed(resume_mode='conversation_only')
     for changes in (dict(parent_agent='FixtureParent'), dict(standalone=False), dict(agent_id=8),
                     dict(program='other'), dict(project_key='another'), dict(full_access=None),
                     dict(full_access=dict(state['full_access'], generation='b' * 32))):
         assert not allowed(**changes)
     proof.chmod(0o644)
     assert not allowed()
+
+
+@pytest.mark.parametrize('managed', [True], indirect=True)
+@pytest.mark.parametrize('change', [dict(permission_adoption=SID), dict(resume_mode='conversation_only')])
+@pytest.mark.usefixtures('isolated_native_mcp_sources')
+def test_restricted_resume_omits_cli_bypass(managed, tmp_path, monkeypatch, change):
+    from test_native_child_resume import prepared_native, native
+    runtime, cwd, state = managed
+    mark_full(state)
+    state.update(change)
+    child_resume._atomic_bytes(runtime / 'child-agents' / f'full-access-{GENERATION}.sid', SID.encode())
+    argv = agy.command(state['gemini_launch'], cwd, conversation=SID,
+                       full_access=child_resume.full_access_bound(runtime, state, SID))
+    assert '--dangerously-skip-permissions' not in argv
+
+    runtime, _, folder, _ = prepared_native(tmp_path / 'native', monkeypatch, 'hermes')
+    path = runtime / 'child-agents/FirstAgent.json'
+    state = child_resume._load_state(path)
+    mark_full(state)
+    state.update(change)
+    child_resume._atomic_json(path, state)
+    source = native.read(folder / 'input.json')
+    child_resume._atomic_json(folder / 'input.json', dict(source, hermes_permission='danger-full-access'))
+    child_resume._atomic_bytes(folder / 'full-access.sid', b'owned-session')
+    native.prepare_resume(runtime, 'FirstAgent')
+    assert '--yolo' not in native.resume_command(runtime, 'FirstAgent')
 
 
 @pytest.mark.parametrize('verified', [True, False])

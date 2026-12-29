@@ -633,7 +633,8 @@ def _validate_identity(
 def full_access_bound(runtime: Path, state: dict, sid: str, *, native=None) -> bool:
     """Match the first self receipt of an explicit standalone launch, never a later session."""
     saved = state.get("full_access")
-    if (not isinstance(saved, dict) or state.get("launch_origin") != "child"
+    if (state.get("permission_adoption") or state.get("resume_mode") == "conversation_only"
+            or not isinstance(saved, dict) or state.get("launch_origin") != "child"
             or state.get("standalone") is not True or state.get("parent_agent")
             or not isinstance(sid, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,255}", sid)
             or any(not state.get(k) or saved.get(k) != state[k]

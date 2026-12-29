@@ -24,6 +24,39 @@ def open_local_editor(phone, source=local_catalog):
         task.dispatchEvent(new Event('input'));""")
 
 
+def test_direct_launch_double_click_and_failure_retains_editor(phone):
+    _, js, wait, state = phone
+    open_local_editor(phone)
+    state['spawn_receipt'] = {'state': 'failed'}
+    js("""const byId = id => document.getElementById(id);
+        byId('launch-access').click();
+        byId('spawn-review-button').click();
+        byId('spawn-review-button').click();""")
+    wait("byId('spawn-notice').textContent.startsWith('Launch failed.')")
+    posted, = [body for operation, body in state['calls'] if operation == 'spawn']
+    assert posted['access_mode'] == 'full'
+    js("byId('spawn-result').querySelector('button').click()")
+    assert js("byId('spawn-task').value") == posted['task']
+    assert js("byId('spawn-harness').value") == posted['harness']
+    assert js("byId('launch-access').getAttribute('aria-pressed')") == 'false'
+
+
+@pytest.mark.parametrize('phone', [(844, 390)], indirect=True)
+def test_landscape_keyboard_keeps_launch_reachable(phone):
+    _, js, _, _ = phone
+    open_local_editor(phone)
+    js("""const launchSheet=document.querySelector('#spawn-sheet');
+        launchSheet.style.setProperty('--spawn-visible-height','184px');
+        launchSheet.style.setProperty('--spawn-visible-bottom','206px');
+        document.querySelector('#spawn-task').focus();
+        launchSheet.scrollTop=launchSheet.scrollHeight;""")
+    assert js("""launchSheet.scrollWidth <= launchSheet.clientWidth &&
+        document.querySelector('#spawn-review-button').getBoundingClientRect().bottom <= 184""")
+    js("document.querySelector('#launch-access').click();document.querySelector('#launch-review').click()")
+    assert js("!document.querySelector('#spawn-review').hidden")
+    assert js("document.querySelector('#spawn-summary').textContent.includes('Full access')")
+
+
 def browser_choice(label):
     return ("[...document.querySelectorAll('#spawn-browser-menu > button:not([hidden])')]"
             f".find(button => button.textContent === {json.dumps(label)})")
@@ -581,6 +614,10 @@ def test_five_harnesses_offer_the_three_computer_use_modes(phone, provider, harn
     js("OrreryMobileTerminal.close();document.querySelector('#mobile-new-agent').click()")
     wait("!document.querySelector('#spawn-editor').hidden")
     assert js("document.querySelector('#spawn-harness').value") == harness
+    assert js("document.querySelector('#launch-speed').disabled && !!document.querySelector('#launch-speed').title")
+    assert js("document.querySelector('#rail-logo').getAttribute('src')") == '/assets/' + {
+        'claude-code':'anthropic.svg', 'codex-cli':'openai.svg', 'dsh':'dsh.svg',
+        'hermes':'hermes.png', 'antigravity':'google.svg'}[harness]
     for mode, label in [('off','Off'), ('control','Control'), ('view','View')]:
         js("document.querySelector('#spawn-computer').click()")
         wait("document.querySelector('#spawn-computer-menu').matches(':popover-open')")
@@ -613,6 +650,7 @@ def test_machine_choice_moves_the_spawn_family_to_that_machine(phone):
     }
     remote = dict(MobileSpawn(lambda: remote_source, None, None).catalog('fixture', configurable=True),
                   folder_picker=True)
+    remote.pop('full_access')
     root = dict(index=0, path='/remote/work', label='Remote work')
     child = dict(index=1, path='/remote/work/projects', label='projects')
     state['spawn_catalog'] = local
@@ -655,8 +693,11 @@ def test_machine_choice_moves_the_spawn_family_to_that_machine(phone):
               ".some(button => ['◆','▲','●','■','⬢'].some(glyph => button.textContent.includes(glyph)))") is False
     assert js("document.querySelector('#spawn-machines .spawn-machine[data-machine-slug=gamma]').textContent.includes('⚙')") is True
 
+    js("document.querySelector('#launch-access').click()")
     js("document.querySelector('#spawn-machines .spawn-machine[data-machine-slug=beta]').click()")
     wait("document.querySelector('#spawn-model-name').textContent === 'remote-mini (URL 1)'")
+    assert js("document.querySelector('#launch-access').disabled && !!document.querySelector('#launch-access').title")
+    assert js("document.querySelector('#launch-access').getAttribute('aria-pressed')") == 'false'
     wait("document.querySelector('#spawn-folder-name').textContent === 'work'")
     assert js("document.querySelector('#spawn-machines .spawn-machine[data-machine-slug=beta]').getAttribute('aria-checked')") == 'true'
     shot = os.environ.get('ORRERY_SPAWN_SHOT')
