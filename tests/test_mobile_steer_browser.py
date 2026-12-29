@@ -46,7 +46,8 @@ def test_mobile_promotes_only_the_verified_native_queue_tail(webkit, support, ha
                 assert sum(op == 'commit' for op, _ in state['calls']) == 1
                 assert not any(op == 'queue' and body.get('action') == 'promote' for op, body in state['calls'])
                 return
-            assert promote.bounding_box()['width'] >= 44
+            # WebKit derives the width from float edges, so 44px can read 43.99998.
+            assert round(promote.bounding_box()['width'], 3) >= 44
             promote.tap()
             page.get_by_text('Sent to the current turn', exact=True).wait_for()
             promote.wait_for(state='hidden')
