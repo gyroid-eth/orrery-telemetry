@@ -12,7 +12,7 @@ import time
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
-from PIL import Image
+from PIL import Image, ImageChops
 import io
 
 from dashboard.mobile_relay import CSP, PANE_CSP, SHELL_CSP, static_assets
@@ -41,6 +41,7 @@ def _build_pdf(objects: list[bytes], root_obj: int = 1, encrypt_obj: int | None 
 
 def make_text_pdf(page_count: int = 3, *, title_prefix: str = 'Synthetic PDF page',
                   extra_page_annots: list[bytes] | None = None,
+                  extra_page_drawing: str = '',
                   open_action: bytes | None = None) -> bytes:
     # obj 1: Catalog, obj 2: Pages, obj 3: Font
     # pages start at obj 4 (pair: page, content)
@@ -74,6 +75,7 @@ def make_text_pdf(page_count: int = 3, *, title_prefix: str = 'Synthetic PDF pag
             f'0.22 0.45 0.68 rg 36 520 523 110 re f\n'
             f'1 1 1 rg BT /F1 16 Tf 56 568 Td (Sample Box - Page {i + 1}) Tj ET\n'
             f'0.10 0.14 0.20 rg BT /F1 13 Tf 50 80 Td (Bottom line check: page {i + 1}) Tj ET\n'
+            + (extra_page_drawing if i == 0 else '')
         ).encode('latin-1')
         annots = f' /Annots [{" ".join(annot_refs)}]' if (i == 0 and annot_refs) else ''
         objs.append(
@@ -839,6 +841,131 @@ def test_pdf_pinch_zoom_and_demo_mode(pdf_browser):
               scroller.dispatchEvent(new TouchEvent('touchend', {touches: [], targetTouches: [], changedTouches: [t1b, t2b], bubbles: true, cancelable: true}));
             }""")
             wait_until(page, f"Number(document.querySelector('.pdf-viewer').dataset.zoom) >= 1.8 && document.querySelector('.pdf-page[data-page=\"1\"] canvas')?.width > {w1}")
+            assert not errors, errors
+            assert not csp_errors, csp_errors
+        finally:
+            ctx.close()
+
+
+LANDSCAPE, PORTRAIT = (844, 390), (390, 844)
+
+
+def make_linked_box_pdf(page_count: int = 1) -> bytes:
+    """Page 1 draws a green box and has a link on exactly that box."""
+    return make_text_pdf(
+        page_count,
+        extra_page_drawing='0 0.7 0.2 rg 50 400 230 40 re f\n',
+        extra_page_annots=[
+            b'<< /Type /Annot /Subtype /Link /Rect [50 400 280 440] /A << /S /URI /URI (https://example.test/box) >> >>',
+        ],
+    )
+
+
+def assert_link_on_drawn_box(page):
+    """The link is where the reader sees its box, so the page is whole and in scale."""
+    page.evaluate("document.querySelector('.pdf-link-hit').scrollIntoView({block: 'center'})")
+    dpr = page.evaluate('devicePixelRatio')
+    red, green, _ = Image.open(io.BytesIO(page.screenshot())).convert('RGB').split()
+    box = ImageChops.subtract(green, red).point(lambda v: 255 if v > 90 else 0).getbbox()
+    assert box, 'the box under the link is not on the screen'
+    link = page.evaluate("""() => {
+      const r = document.querySelector('.pdf-link-hit').getBoundingClientRect();
+      return [r.left, r.top, r.right, r.bottom];
+    }""")
+    drawn = [v / dpr for v in box]
+    assert all(abs(a - b) <= 2.5 for a, b in zip(drawn, link)), f'box drawn at {drawn}, link at {link}'
+
+
+def wait_until_page_1_is_drawn_for(page, size):
+    page.set_viewport_size({'width': size[0], 'height': size[1]})
+    # Sharp for this width: one canvas pixel for each pixel of the screen.
+    wait_until(page, f"""(() => {{
+      const sheet = document.querySelector('.pdf-page[data-page="1"]');
+      const width = sheet.querySelector('canvas')?.width || 0;
+      return innerWidth === {size[0]} && sheet.offsetWidth > {size[0]} * 0.8
+        && sheet.offsetWidth < {size[0]} && Math.abs(width - sheet.offsetWidth * devicePixelRatio) <= 2;
+    }})()""", timeout_ms=6000)
+
+
+@pytest.mark.parametrize('first', [LANDSCAPE, PORTRAIT], ids=['landscape-first', 'portrait-first'])
+def test_pdf_left_open_while_the_phone_turns_is_drawn_again(pdf_browser, first):
+    state = _make_state(make_linked_box_pdf(12), label='turn.pdf')
+    second = PORTRAIT if first == LANDSCAPE else LANDSCAPE
+    with serve_pdf_reader(state) as url:
+        ctx, page, errors, csp_errors = _new_page(
+            pdf_browser, url, width=first[0], height=first[1], user_agent=ANDROID_UA)
+        try:
+            page.evaluate('OrreryMobileTerminal.open("SampleAgent")')
+            wait_until(page, "!!document.querySelector('.conversation-chip')")
+            page.click('.conversation-chip')
+            wait_until(page, "!!document.querySelector('.pdf-link-hit')")
+            assert_link_on_drawn_box(page)
+            for size in (second, first):
+                wait_until_page_1_is_drawn_for(page, size)
+                assert_link_on_drawn_box(page)
+
+            # A page that was far away during the turn is drawn again on the way back to it.
+            page.evaluate("document.querySelector('.pdf-page[data-page=\"12\"]').scrollIntoView()")
+            wait_until(page, "document.querySelector('.pdf-page[data-page=\"12\"] canvas')?.width > 0")
+            page.set_viewport_size({'width': second[0], 'height': second[1]})
+            page.wait_for_timeout(300)
+            page.evaluate("document.querySelector('.pdf-page[data-page=\"1\"]').scrollIntoView()")
+            wait_until_page_1_is_drawn_for(page, second)
+            assert_link_on_drawn_box(page)
+            assert not errors, errors
+            assert not csp_errors, csp_errors
+        finally:
+            ctx.close()
+
+
+def test_pdf_turned_while_a_page_is_being_drawn(pdf_browser):
+    media_ref = 'a' * 32
+    state = _make_state(make_linked_box_pdf(), media_ref=media_ref, label='turn.pdf')
+    with serve_pdf_reader(state) as url:
+        ctx, page, errors, csp_errors = _new_page(
+            pdf_browser, url, width=LANDSCAPE[0], height=LANDSCAPE[1], user_agent=ANDROID_UA)
+        try:
+            # PDF.js draws in animation frames. Holding them keeps a page half drawn for as long as needed.
+            page.evaluate("""() => {
+              const frame = window.requestAnimationFrame.bind(window);
+              let held = null;
+              window.requestAnimationFrame = draw => held ? held.push(draw) : frame(draw);
+              window.holdDrawing = () => { held = []; };
+              window.heldDrawing = () => held.length;
+              window.goOnDrawing = () => { const all = held; held = null; all.forEach(draw => frame(draw)); };
+              holdDrawing();
+              const context = HTMLCanvasElement.prototype.getContext;
+              window.drawings = new Set();
+              HTMLCanvasElement.prototype.getContext = function (kind, options) {
+                if (options?.alpha === false) drawings.add(this);
+                return context.call(this, kind, options);
+              };
+            }""")
+            page.evaluate(f"""() => {{
+              const holder = window.OrreryMobileConversation.nativeDocumentMedia(
+                {{ok:true, kind:'pdf', mime:'application/pdf', media_ref:'{media_ref}'}},
+                'sticker.pdf', undefined, {{prefix:'', targetName:'SampleAgent', host:document.body}}
+              );
+              document.body.append(holder);
+              holder.querySelector('button').click();
+            }}""")
+            wait_until(page, "document.querySelector('.pdf-viewer')?.dataset.state==='ready' && heldDrawing() > 0")
+            page.set_viewport_size({'width': PORTRAIT[0], 'height': PORTRAIT[1]})
+            wait_until(page, "document.querySelector('.pdf-page').offsetWidth < 390 && drawings.size > 1")
+            page.wait_for_timeout(200)
+            assert page.evaluate('drawings.size') == 2  # the one before the turn and one after it
+            page.evaluate('goOnDrawing()')
+            wait_until_page_1_is_drawn_for(page, PORTRAIT)
+            assert_link_on_drawn_box(page)
+
+            # Until the next drawing is ready, the old one keeps to the new size, like the link on it.
+            page.evaluate('holdDrawing()')
+            page.set_viewport_size({'width': LANDSCAPE[0], 'height': LANDSCAPE[1]})
+            wait_until(page, "document.querySelector('.pdf-page').offsetWidth > 390")
+            assert_link_on_drawn_box(page)
+            page.evaluate('goOnDrawing()')
+            wait_until_page_1_is_drawn_for(page, LANDSCAPE)
+            assert_link_on_drawn_box(page)
             assert not errors, errors
             assert not csp_errors, csp_errors
         finally:
