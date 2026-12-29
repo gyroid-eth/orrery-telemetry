@@ -21,7 +21,11 @@
 # sharing the project. That is a choice to make deliberately, not a default.
 
 AGENTSTACK_POLICY_RUNTIME_DIR="${AGENTSTACK_RUNTIME_DIR:-$HOME/.agentstack/runtime}"
-AGENTSTACK_PROJECT_CONTEXT_LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/project-context.sh"
+case "${BASH_SOURCE[0]}" in
+    */*) AGENTSTACK_PROJECT_CONTEXT_LIB="${BASH_SOURCE[0]%/*}" ;;
+    *) AGENTSTACK_PROJECT_CONTEXT_LIB=. ;;
+esac
+AGENTSTACK_PROJECT_CONTEXT_LIB="$(CDPATH= cd -- "${AGENTSTACK_PROJECT_CONTEXT_LIB:-/}" && pwd)/project-context.sh"
 if [ -f "$AGENTSTACK_PROJECT_CONTEXT_LIB" ]; then
     # shellcheck disable=SC1090
     . "$AGENTSTACK_PROJECT_CONTEXT_LIB"

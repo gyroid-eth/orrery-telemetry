@@ -1,6 +1,10 @@
 #!/bin/bash
 # Only the model's shell tool goes through this hook, never a launcher process.
-GUARD="$(cd "$(dirname "$0")" && pwd)/deny-llm-key-read.py"
+case "$0" in
+    */*) GUARD="${0%/*}" ;;
+    *) GUARD=. ;;
+esac
+GUARD="$(CDPATH= cd -- "${GUARD:-/}" && pwd)/deny-llm-key-read.py"
 PAYLOAD="$(cat)"
 if printf '%s' "$PAYLOAD" | "${AGENTSTACK_PYTHON:-python3}" "$GUARD"; then
   exit 0

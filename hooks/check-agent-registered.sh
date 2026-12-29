@@ -1,6 +1,5 @@
 #!/bin/bash
 
-_ags_bin_lib="$(cd "$(dirname "${BASH_SOURCE[0]}")/../bin/lib" && pwd)"
 # check-agent-registered.sh
 # PreToolUse hook: blocks Edit/Write/Bash if agent has not called register_agent.
 # Exit 2 = block, 0 = allow
@@ -10,7 +9,11 @@ _ags_bin_lib="$(cd "$(dirname "${BASH_SOURCE[0]}")/../bin/lib" && pwd)"
 
 INPUT=$(cat)
 
-HOOKS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+case "${BASH_SOURCE[0]}" in
+    */*) HOOKS_DIR="${BASH_SOURCE[0]%/*}" ;;
+    *) HOOKS_DIR=. ;;
+esac
+HOOKS_DIR="$(CDPATH= cd -- "${HOOKS_DIR:-/}" && pwd)"
 POLICY_LIB="${AGENTSTACK_HOOKS_DIR:-$HOOKS_DIR}/session-identity-policy.sh"
 PROJECT_CONTEXT_LIB="$HOOKS_DIR/project-context.sh"
 # shellcheck disable=SC1090
@@ -145,6 +148,7 @@ if [ ! -f "$FLAG" ]; then
     if command -v agentstack_instruction_message >/dev/null 2>&1; then
         agentstack_instruction_message identity-binding-unresolved >&2
     else
+        _ags_bin_lib="$(cd "$HOOKS_DIR/../bin/lib" && pwd)"
         "${AGENTSTACK_PYTHON:-python3}" "$_ags_bin_lib/instruction_blocks.py" --message identity-binding-unresolved >&2 || true
     fi
     exit 2

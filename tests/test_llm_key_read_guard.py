@@ -201,6 +201,17 @@ def test_non_shell_tools_never_block(tmp_path):
     assert hook('security find-generic-password -w -s fixture-model-key', e, tool='Read').returncode == 0
 
 
+def test_key_guard_needs_no_external_dirname(tmp_path):
+    e = env(tmp_path)
+    definitions(tmp_path, e)
+    spy = tmp_path / 'dirname'
+    spy.write_text('#!/bin/sh\ntouch "$HOME/called"\nexec /usr/bin/dirname "$@"\n')
+    spy.chmod(0o700)
+    e['PATH'] = f"{tmp_path}:{e['PATH']}"
+    assert hook('security find-generic-password -w -s fixture-model-key', e).returncode == 2
+    assert not (Path(e['HOME']) / 'called').exists()
+
+
 def test_codex_plugin_executes_same_installed_guard(tmp_path):
     e = env(tmp_path)
     core_hooks = Path(e['AGENTSTACK_HOME']) / 'hooks'
