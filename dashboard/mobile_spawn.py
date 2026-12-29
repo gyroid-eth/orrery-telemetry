@@ -504,7 +504,7 @@ class Receipt:
 
     def public(self):
         return {'state':self.state, **({'name':self.name} if self.name else {}),
-                **({'consent_hint': 'Check the terminal for first-run approval.'} if self.full_access else {}),
+                **({'consent_hint': 'Review startup questions in the conversation or Terminal.'} if self.full_access else {}),
                 **({'failure_reason':self.failure_reason} if self.failure_reason else {}),
                 **({'failure_stage':self.failure_stage} if self.failure_stage else {}),
                 **({'failure_text':self.failure_text} if self.failure_text else {})}

@@ -2346,7 +2346,29 @@ wait_for_claude_ready() {
             fi
             return 0
         fi
+        # The launch argument already holds the task. Leave the CLI in
+        # control of its consent sequence and its ordinary exit cleanup.
+        if [[ "${FULL_ACCESS:-false}" == true ]]; then
+            local startup_question=""
+            if [[ "$choice_kind" == trust-* ]]; then
+                startup_question=folder_trust
+            elif [[ "$pane_text" == *"Bypass Permissions mode"* && "$pane_text" == *"Yes, I accept"* ]]; then
+                startup_question=bypass_permissions
+            elif [[ -n "$notice_title" ]]; then
+                startup_question=unrecognised_choice
+            fi
+            if [[ -n "$startup_question" ]]; then
+                STARTUP_CONFIRMATION="$startup_question"
+                spawn_note "Awaiting confirmation ($session_name) cli=Claude question=$startup_question"
+                return 0
+            fi
+        fi
         if claude_user_prompt_present "$pane_text"; then
+            if [[ "${FULL_ACCESS:-false}" == true ]]; then
+                STARTUP_CONFIRMATION=claude_in_chrome
+                spawn_note "Awaiting confirmation ($session_name) cli=Claude question=$STARTUP_CONFIRMATION"
+                return 0
+            fi
             if claude_chrome_question_current "$pane_text"; then
                 CLAUDE_WAITING_FOR_CHROME=true
                 echo "[$log_prefix] Waiting for your Claude in Chrome choice. Answer it in the child's terminal. No key was sent." >&2
@@ -2358,6 +2380,11 @@ wait_for_claude_ready() {
             return 1
         fi
         if claude_onboarding_present "$pane_text"; then
+            if [[ "${FULL_ACCESS:-false}" == true ]]; then
+                STARTUP_CONFIRMATION=onboarding
+                spawn_note "Awaiting setup in Terminal ($session_name) cli=Claude question=$STARTUP_CONFIRMATION"
+                return 0
+            fi
             claude_record_failure "$session_name" "Claude Code's first-run setup is not finished; not answered by the launcher" "$last_seen"
             echo "[$log_prefix] Aborting: Claude Code is showing its first-run setup (text style, login or Security notes). No key was sent: the choices are your settings, so ORRERY leaves them to you." >&2
             spawn_reason "Claude Code's first-run setup is not finished on this machine. Run 'claude' once in a terminal and go through text style, login, Security notes and trusting the folder until the normal input prompt appears, then /exit (if a 'claude' window is still on those screens, finish it there). Then launch the child again."
@@ -2370,11 +2397,6 @@ wait_for_claude_ready() {
             return 1
         fi
         if [[ "$choice_kind" == trust-* ]]; then
-            if [[ "${FULL_ACCESS:-false}" == true ]]; then
-                launch_failure "code=cli_question cli=Claude"
-                spawn_reason "Open Claude in this folder to review trust, then retry Full access."
-                return 1
-            fi
             ready_seen=false
             if [[ "$USE_WORKTREE" == true && ( -z "${WORKTREE_DIR:-}" || ! "$WORK_DIR" -ef "$WORKTREE_DIR" ) ]]; then
                 launch_failure "code=cli_question cli=Claude"
@@ -2406,6 +2428,11 @@ wait_for_claude_ready() {
             state=choice
             [[ $choice_since -lt 0 ]] && choice_since=$ticks
             if (( ticks - choice_since >= 4 * CLAUDE_CHOICE_WAIT_MAX )); then
+                if [[ "${FULL_ACCESS:-false}" == true ]]; then
+                    STARTUP_CONFIRMATION=unrecognised_choice
+                    spawn_note "Awaiting confirmation ($session_name) cli=Claude question=$STARTUP_CONFIRMATION"
+                    return 0
+                fi
                 claude_record_failure "$session_name" "Claude showed an unrecognised choice screen; not answered by the launcher" "$last_seen"
                 echo "[$log_prefix] Aborting: Claude has shown a choice screen ORRERY does not recognise for ${CLAUDE_CHOICE_WAIT_MAX}s. No key was sent. If it is expected, answer it once in a normal 'claude' session, then launch the child again." >&2
                 return 1
@@ -2884,9 +2911,9 @@ codex_watch_initial_task() {
         # before: it is answered and the early end starts over.
         if codex_trust_screen_up "$pane_text"; then
             if [[ "${FULL_ACCESS:-false}" == true ]]; then
-                launch_failure "code=cli_question cli=Codex"
-                spawn_reason "Open Codex in this folder to review trust, then retry Full access."
-                return 4
+                STARTUP_CONFIRMATION=folder_trust
+                spawn_note "Awaiting confirmation ($session_name) cli=Codex question=$STARTUP_CONFIRMATION"
+                return 3
             fi
             # Only maybe_create_worktree sets WORKTREE_DIR after a successful
             # checkout. Workspace preparation can resolve symlinks in WORK_DIR.
@@ -3326,6 +3353,7 @@ CLAUDE_CHILD_ARGV_PROMPT=false
 CLAUDE_CHILD_PROMPT_FILE=""
 CLAUDE_START_CHECK=false
 CLAUDE_WAITING_FOR_CHROME=false
+STARTUP_CONFIRMATION=""
 # Taken just before the child is started (or its warm session gets the task):
 # the transcript of this launch begins after it.
 CLAUDE_LAUNCH_EPOCH=""
@@ -4427,7 +4455,7 @@ ${TASK}"
             sleep 2
             flush_queued_prompt "$CHILD_NAME" || true
             verify_injection "$CHILD_NAME" "$CHILD_PROMPT" || true
-        elif [[ "$CLAUDE_WAITING_FOR_CHROME" != true ]]; then
+        elif [[ "$CLAUDE_WAITING_FOR_CHROME" != true && -z "$STARTUP_CONFIRMATION" ]]; then
             # The prompt was the launch argument; the start check below says
             # whether the child acted on it.
             INJECTION_VERIFIED=true
@@ -4468,7 +4496,7 @@ ${TASK}"
     if [[ "${CLAUDE_START_CHECK:-false}" == true ]]; then
         claude_watch_initial_task "$CHILD_NAME" "$PARENT_NAME" "$CHILD_TOKEN_FILE" "$CHILD_PROMPT"
     fi
-    if [[ "$USE_CODEX" == true && "$INJECTION_VERIFIED" != true ]]; then
+    if [[ "$USE_CODEX" == true && "$INJECTION_VERIFIED" != true && -z "$STARTUP_CONFIRMATION" ]]; then
         spawn_note "start_unconfirmed: $CHILD_NAME; registration retained, first-task start and readiness are not confirmed. Await its normal Mail report or verified launch receipt; do not spawn a replacement."
     fi
     echo "$CHILD_NAME"
@@ -5260,7 +5288,7 @@ else
     fi
     # The prompt was the launch argument; the start check says whether the
     # child acted on it.
-    if [[ "$CLAUDE_WAITING_FOR_CHROME" != true ]]; then
+    if [[ "$CLAUDE_WAITING_FOR_CHROME" != true && -z "$STARTUP_CONFIRMATION" ]]; then
         INJECTION_VERIFIED=true
         echo "[spawn_child] Claude started after ${CLAUDE_READY_WAITED}s with its first prompt" >&2
     fi
@@ -5275,7 +5303,7 @@ if [[ "${CLAUDE_START_CHECK:-false}" == true ]]; then
 fi
 
 # --- Complete: stdout contains only child agent name ---
-if [[ "$USE_CODEX" == true && "$INJECTION_VERIFIED" != true ]]; then
+if [[ "$USE_CODEX" == true && "$INJECTION_VERIFIED" != true && -z "$STARTUP_CONFIRMATION" ]]; then
     spawn_note "start_unconfirmed: $CHILD_NAME; registration retained, first-task start and readiness are not confirmed. Await its normal Mail report or verified launch receipt; do not spawn a replacement."
 fi
 echo "$CHILD_NAME"

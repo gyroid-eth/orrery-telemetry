@@ -127,8 +127,9 @@ def test_one_launch_only(program):
 def test_codex_full_access_never_answers_worktree_trust(tmp_path, monkeypatch):
     from test_codex_initial_prompt_argv import TRUST, _watch
     monkeypatch.setenv('FULL_ACCESS', 'true')
-    result, keys, _ = _watch(tmp_path, [TRUST])
-    assert 'STATUS=4' in result.stdout and not keys
+    result, keys, notes = _watch(tmp_path, [TRUST])
+    assert 'STATUS=3 VERIFIED=false' in result.stdout and not keys
+    assert 'question=folder_trust' in notes
 
 
 def test_machine_defaults_do_not_override_launch(monkeypatch):
@@ -146,6 +147,39 @@ def test_machine_defaults_do_not_override_launch(monkeypatch):
     assert result.startswith('--sandbox danger-full-access --ask-for-approval never\n')
     assert '--dangerously-skip-permissions' in result and '--strict-mcp-config' in result
     assert '--sandbox workspace-write' in server._codex_child_launch_flags(standalone=True)
+
+
+@pytest.mark.parametrize("reply", ["decline", "accept"])
+def test_full_access_claude_keeps_task_in_argv_until_cli_exits(tmp_path, reply):
+    source = (Path(__file__).parents[1] / "hooks/spawn_child.sh").read_text()
+    function = source[source.index("claude_child_launch_command() {"):].split("\n}", 1)[0] + "\n}"
+    task = tmp_path / "task"
+    task.write_text("Keep this exact request\nincluding the second line.")
+    cli = tmp_path / "fixture-cli"
+    cli.write_text("""#!/bin/bash
+[[ $* == *--dangerously-skip-permissions* ]] || exit 2
+echo Waiting
+read -r reply
+[[ $reply == accept ]] || exit 1
+printf '%s' "${!#}" > started
+""")
+    cli.chmod(0o700)
+    (tmp_path / "cleanup-child-agent.sh").write_text("echo cleaned\n")
+    env = dict(HOME=str(tmp_path), PATH=os.environ["PATH"], CHILD_SHELL="/bin/bash",
+               CLAUDE_CHILD_BIN=str(cli), CLAUDE_CHILD_ARGV_PROMPT="true",
+               CLAUDE_CHILD_PROMPT_FILE=str(task), AGENTSTACK_HOOKS_DIR=str(tmp_path),
+               STANDALONE="true", FULL_ACCESS="true")
+    command = subprocess.check_output(["bash", "-c", function + "\nclaude_child_launch_command"],
+                                      env=env, text=True)
+    with subprocess.Popen(["bash", "-c", command], cwd=tmp_path, env=env,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as child:
+        assert child.stdout.readline() == "Waiting\n"
+        assert not task.exists() and not (tmp_path / "started").exists()
+        assert child.communicate(reply + "\n", timeout=5)[0] == "cleaned\n"
+    if reply == "accept":
+        assert (tmp_path / "started").read_text() == "Keep this exact request\nincluding the second line."
+    else:
+        assert not (tmp_path / "started").exists()
 
 
 def test_hermes_full_launch_keeps_proxy_and_saves_only_terminal_policy(tmp_path):

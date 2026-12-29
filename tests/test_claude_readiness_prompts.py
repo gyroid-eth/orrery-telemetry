@@ -401,9 +401,21 @@ def test_canonical_trust_screen_is_recognised_and_yes_is_confirmed(tmp_path, wor
     assert "unrecognised choice screen" not in incidents
 
 
-def test_full_access_never_answers_trust(tmp_path):
-    result, calls, _, _ = _launch(tmp_path, [TRUST_CANONICAL_YES], full_access=True)
-    assert result.returncode != 0 and "cli_question cli=Claude" in result.stderr
+@pytest.mark.parametrize("screen,kind", [
+    (TRUST_CANONICAL_YES, "folder_trust"),
+    (CHROME_PROMPT, "claude_in_chrome"),
+    (INCOMPLETE_CHROME_PROMPT, "claude_in_chrome"),
+    (ONBOARDING_THEME, "onboarding"),
+    (ONBOARDING_LOGIN, "onboarding"),
+    ("WARNING: Claude Code running in Bypass Permissions mode\n"
+     " ❯ No, exit\n   Yes, I accept\n Enter to confirm · Esc to cancel", "bypass_permissions"),
+    ("Review settings\n ❯ Later\n   Continue\n Enter to confirm · Esc to cancel", "unrecognised_choice"),
+])
+def test_full_access_leaves_initial_question_open(tmp_path, screen, kind):
+    result, calls, _, incidents = _launch(tmp_path, [screen], full_access=True)
+    assert result.returncode == 0, result.stderr
+    assert "question=" + kind in incidents and "cli_question" not in result.stderr
+    assert not any("kill-session" in call for call in calls)
     assert not _keys(calls)
 
 

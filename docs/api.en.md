@@ -929,7 +929,7 @@ Only a new standalone launch may request `access_mode: "full"`. The server rejec
 
 Send `standalone: true` with an absent or null parent to `POST /api/spawn`. Omit `access_mode` for the existing defaults. Do not combine it with `dsh_approval_mode` or `hermes_permission`. Those fields retain their existing semantics when used alone. This request overrides machine defaults for one launch. Never copy it into another form, draft or retry with different settings.
 
-For mobile and peer launches, require `full_access: true` in the destination's current catalog before sending `access_mode: "full"`. Refuse an unsupported destination and explain that it needs an update. Never retry by dropping the field. Receipts include a `consent_hint` for Full access. This is guidance to check the terminal, not detection of a pending prompt. The launcher never answers a first-run consent screen.
+For mobile and peer launches, require `full_access: true` in the destination's current catalog before sending `access_mode: "full"`. Refuse an unsupported destination and explain that it needs an update. Never retry by dropping the field. Receipts include a `consent_hint` for Full access. The hint is static. When Claude or Codex asks for confirmation, the launcher leaves the task with the CLI. Reader and mobile show the current supported choices. If the menu is incomplete or unfamiliar, review it in Terminal. Each answer applies to one screen. The launcher never answers a first-run consent screen.
 
 | Harness | New launch | Managed restart or resume |
 | --- | --- | --- |

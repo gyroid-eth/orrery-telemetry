@@ -2974,12 +2974,14 @@ function refreshQuestion(){
   questionSelection={token:question?.token,choices:new Set((question?.choices||[]).filter(item=>item.checked&&item.input!==true).map(item=>item.id))};
  }
  if(previewOK&&preview?.approval){refreshApproval(host,preview.approval);return;}
- host.dataset.approval='';host.classList.remove('reader-question-approval');
  const signature=JSON.stringify([question?.token,phase,[...questionSelection.choices]]);
  if(host.dataset.question===signature)return;
+ host.dataset.approval='';host.classList.remove('reader-question-approval');
  host.dataset.question=signature;host.replaceChildren();host.hidden=!question||!canSubmit();
  if(host.hidden)return;
- host.append(make('strong','','Waiting for your answer'),make('p','reader-question-prompt',question.body));
+ const consent=question.choices.some(c=>['Yes, I accept','Yes, I trust this folder','Trust and continue','Yes, use my browser'].includes(c.label));
+ host.classList.toggle('reader-question-approval',consent);
+ host.append(make('strong','',consent?'Awaiting confirmation':'Waiting for your answer'),make('p','reader-question-prompt',question.body));
  if(question.mode==='other'){
   host.append(make('p','',question.draft_empty?'Write your answer in the message field.':'The terminal already contains an answer draft.'));
   return;
