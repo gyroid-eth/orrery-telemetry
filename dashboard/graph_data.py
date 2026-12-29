@@ -781,9 +781,23 @@ def build_graph(*, connection: sqlite3.Connection | None = None, lineage_only: b
         #   - 親 inception < 子 inception → 逆向き/相互エッジを構造的に排除
         #     （親は必ず子より先に存在する）
         #   - 子の状態ファイル → 単独起動のエージェントに親を誤認しない
+        spawn = []
+        seen = set()
+        # Live sessions first: PARENT_AGENT is the spawn relationship itself,
+        # not a trace of it, so it holds for a child that has not spoken yet.
+        node_names = {n["name"] for n in nodes}
+        for child, parent in _live_parents().items():
+            if child in node_names and parent in node_names and child != parent:
+                seen.add(child)
+                spawn.append(
+                    {"source": parent, "target": child, "type": "spawn"}
+                )
+        child_state_dir = os.path.join(RUNTIME_DIR, "child-agents")
+        # Start from what these agents received. No one else can get a parent here.
+        children = ",".join(str(n["_mail_agent_id"]) for n in nodes
+                            if n["name"] not in seen and os.path.basename(n["name"]) == n["name"]
+                            and os.path.isfile(os.path.join(child_state_dir, f"{n['name']}.json")))
         message_epoch = _sql_epoch("m.created_ts")
-        # Keep the scan on the covering (project, sender, created_ts) index.
-        # Read importance from the message row only for each child's first delivery.
         child_epoch = _sql_epoch("ra.inception_ts")
         parent_epoch = _sql_epoch("sa.inception_ts")
         local_spawn_filter = f"{_local_agent_filter(con, 'sa')} AND {_local_agent_filter(con, 'ra')}"
@@ -792,11 +806,11 @@ def build_graph(*, connection: sqlite3.Connection | None = None, lineage_only: b
             WITH inbound AS (
             SELECT ra.name AS child, ra.id AS child_id,
                    {message_epoch} AS ts, m.id AS message_id
-            FROM agents sa
-            CROSS JOIN messages m ON m.sender_id = sa.id
-            CROSS JOIN message_recipients mr ON mr.message_id = m.id
-            CROSS JOIN agents ra ON ra.id = mr.agent_id
-            WHERE m.project_id = ?
+            FROM agents ra
+            CROSS JOIN message_recipients mr ON mr.agent_id = ra.id
+            CROSS JOIN messages m ON m.id = mr.message_id
+            CROSS JOIN agents sa ON sa.id = m.sender_id
+            WHERE ra.id IN ({children}) AND m.project_id = ?
               AND sa.id <> mr.agent_id
               AND {local_spawn_filter}
             ), ranked AS (
@@ -813,31 +827,14 @@ def build_graph(*, connection: sqlite3.Connection | None = None, lineage_only: b
             """,
             (PROJECT_ID,),
         )
-        spawn = []
-        seen = set()
-        # Live sessions first: PARENT_AGENT is the spawn relationship itself,
-        # not a trace of it, so it holds for a child that has not spoken yet.
-        node_names = {n["name"] for n in nodes}
-        for child, parent in _live_parents().items():
-            if child in node_names and parent in node_names and child != parent:
-                seen.add(child)
-                spawn.append(
-                    {"source": parent, "target": child, "type": "spawn"}
-                )
-        child_state_dir = os.path.join(RUNTIME_DIR, "child-agents")
         for r in cur:
-            child = r["child"]
-            if child in seen:
-                continue            # Live parent takes precedence.
             if (
                 (r["imp"] or "").lower() in ("high", "urgent")
                 and r["p_inc"] and r["c_inc"]
                 and r["p_inc"] < r["c_inc"]
-                and os.path.basename(child) == child
-                and os.path.isfile(os.path.join(child_state_dir, f"{child}.json"))
             ):
                 spawn.append(
-                    {"source": r["parent"], "target": child,
+                    {"source": r["parent"], "target": r["child"],
                      "type": "spawn"}
                 )
 
