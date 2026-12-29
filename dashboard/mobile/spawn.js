@@ -672,7 +672,7 @@
     return available;
   }
 
-  let previousTask = null;
+  let previousTask = null, pendingTask = null;
   const restoreTask = $('launch-restore');
   restoreTask.onclick = () => {
     if (!previousTask || previousTask.machine !== machineSlug || task.value || picking) return;
@@ -819,6 +819,10 @@
   }
 
   function paintResult(data) {
+    if (pendingTask && pendingTask.id === receipt && ['ready', 'failed'].includes(data.state)) {
+      if (data.state === 'ready') previousTask = pendingTask.task;
+      pendingTask = null;
+    }
     lastResult = data;
     const {state, name} = data;
     result.replaceChildren();
@@ -1264,7 +1268,7 @@
     setAccess(false);
     const targetMachine = machineSlug;
     const id = [...crypto.getRandomValues(new Uint8Array(16))].map(byte => byte.toString(16).padStart(2, '0')).join('');
-    previousTask = selection.access_mode === 'full' ? {machine:targetMachine, text:task.value} : null;
+    pendingTask = {id, task:selection.access_mode === 'full' ? {machine:targetMachine, text:task.value} : null};
     saveReceipt(id, targetMachine);
     paintResult({state:'submitting'});
     let state;

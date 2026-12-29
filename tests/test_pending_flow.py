@@ -12,7 +12,6 @@ import shutil
 import os
 from pathlib import Path
 import subprocess
-import sys
 import sqlite3
 import tempfile
 import time
@@ -27,10 +26,15 @@ ROOT = Path(__file__).resolve().parents[1]
 WARNING = """WARNING: Claude Code running in Bypass Permissions mode
 In Bypass Permissions mode, Claude Code will not ask for your approval before running potentially dangerous commands.
 This mode should only be used in a sandboxed container/VM that has restricted internet access and can easily be restored if damaged.
-By proceeding, you accept all responsibility for actions taken while running in Bypass Permissions mode.
+By proceeding, you accept all responsibility for actions taken while running
+in Bypass Permissions mode.
+
+https://code.claude.com/docs/en/security
+
  ❯ No, exit
    Yes, I accept
- Enter to confirm · Esc to cancel"""
+
+ enter to confirm · esc to cancel"""
 
 
 @pytest.mark.skipif(not os.getenv("ORRERY_TEST_CONSENT"), reason="isolated tmux only")
@@ -64,31 +68,37 @@ def test_pending_flow(tmp_path, monkeypatch, roster_world, http, decision):
     binary = tmp_path / ".local/bin"
     binary.mkdir(parents=True)
     cli = binary / "claude"
-    cli.write_text(f"""#!{sys.executable}
-import json, os, sys, tty, datetime
-from pathlib import Path
-tty.setraw(0)
-screen = {WARNING!r}
-while True:
-    print('\\033[2J\\033[H' + screen.replace('\\n','\\r\\n'), flush=True)
-    key = os.read(0, 1)
-    if key == b'\\x1b' and os.read(0, 2) == b'[B':
-        screen = screen.replace('❯ No','  No').replace('  Yes','❯ Yes')
-    if key == b'\\r':
-        if '❯ No' in screen:
-            Path({str(tmp_path / 'declined')!r}).touch()
-            sys.exit()
-        stamp = {stamp!r}
-        stamp['ts'] = datetime.datetime.now(datetime.timezone.utc).isoformat()
-        generation = os.environ['AGENTSTACK_ACCESS_GENERATION']
-        proof = Path({str(runtime / 'child-agents')!r}) / ('full-access-' + generation + '.sid')
-        proof.write_text(stamp['session_id'])
-        proof.chmod(0o600)
-        Path({str(receipt)!r}).write_text(json.dumps(stamp))
-        Path({str(tmp_path / 'started')!r}).open('a').write(json.dumps(sys.argv)+'\\n')
-        print('\\033[2J\\033[HStarted', flush=True)
-        os.read(0, 1)
-        break
+    cli.write_text(f"""#!/usr/bin/env node
+const fs = require('node:fs');
+// Recent Node versions label the main thread node-MainThread on Linux.
+process.title = 'claude';
+const path = require('node:path');
+const dir = {json.dumps(str(tmp_path))};
+const stamp = {json.dumps(stamp)};
+let screen = {json.dumps(WARNING)};
+process.stdin.setRawMode(true);
+function draw() {{
+    process.stdout.write('\\x1b[2J\\x1b[H' + screen.replaceAll('\\n','\\r\\n'));
+}}
+fs.writeFileSync(path.join(dir,'cli.pid'),String(process.pid));
+draw();
+process.stdin.on('data', key => {{
+    if (key.toString() === '\\x1b[B') {{
+        screen = screen.replace('❯ No','  No').replace('  Yes','❯ Yes');
+        draw();
+    }} else if (key.toString() === '\\r') {{
+        if (screen.includes('❯ No')) {{
+            fs.writeFileSync(path.join(dir,'declined'),'');
+            process.exit(0);
+        }}
+        stamp.ts = new Date().toISOString();
+        const proof = 'full-access-' + process.env.AGENTSTACK_ACCESS_GENERATION + '.sid';
+        fs.writeFileSync(path.join(dir,'runtime','child-agents',proof),stamp.session_id,{{mode:0o600}});
+        fs.writeFileSync({json.dumps(str(receipt))},JSON.stringify(stamp));
+        fs.appendFileSync(path.join(dir,'started'),JSON.stringify(process.argv)+'\\n');
+        process.stdout.write('\\x1b[2J\\x1b[HStarted');
+    }}
+}});
 """)
     cli.chmod(0o700)
     for key, value in dict(HOME=tmp_path, PATH=f"{binary}:{os.environ['PATH']}",
@@ -116,6 +126,9 @@ while True:
         except HTTPError as exc:
             pytest.fail(exc.read().decode())
         assert result["ok"], result
+        pid = (tmp_path / "cli.pid").read_text()
+        comm = subprocess.check_output(["ps", "-p", pid, "-o", "comm="], text=True).strip()
+        assert server._is_claude_process_name(comm), comm
         _clear_roster_caches()
         full = named_rows(http())[name]
         live = named_rows(http("/api/agents?scope=live"))
@@ -218,6 +231,12 @@ def answer(tmp_path, monkeypatch, http, row, decision, task, result, socket):
                 until("document.querySelectorAll('.reader-question-choice').length===2", timeout=10)
                 assert 'all responsibility' in run("document.querySelector('.reader-question').textContent")
                 assert state.get("history_error") == "history_unconfirmed"
+                assert not js("""[...document.querySelectorAll('.conversation-retry,.conversation-status-label,.conversation-empty')]
+                    .some(e=>e.offsetWidth && /Read failed|Retry|newly launched child/i.test(e.innerText))""")
+                until("document.querySelector('.conversation-status[data-unconfirmed]')?.offsetWidth===0")
+                for evaluate, selector in ((js, '.reader-approval-lead'), (run, '.reader-question')):
+                    assert 'https://code.claude.com/docs/en/security' in evaluate(
+                        f"document.querySelector('{selector}').textContent")
                 if decision == "yes":
                     run("document.querySelectorAll('.reader-question-choice')[1].click()")
                     deadline = time.monotonic() + 8

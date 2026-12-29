@@ -68,6 +68,12 @@ def test_last_task_recovery_is_opt_in_and_never_overwrites(phone, full):
     js("document.querySelector('#launch-options').click()")
     assert js("const restore=document.querySelector('#launch-restore'); !!restore.offsetWidth") == full
     if full:
+        js("document.querySelector('#launch-menu').hidePopover()")
+        state['spawn_receipt'] = {'state': 'failed'}
+        js("""task.value='Another request';task.dispatchEvent(new Event('input'));
+            document.querySelector('#spawn-review-button').click()""")
+        wait("document.querySelector('#spawn-notice').textContent.startsWith('Launch failed.')")
+        js("document.querySelector('#spawn-result button').click()")
         assert js("task.value='new';restore.click();task.value==='new'")
         js("task.value='';task.dispatchEvent(new Event('input'));restore.click()")
         assert js("task.value") == initial

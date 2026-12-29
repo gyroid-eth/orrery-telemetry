@@ -2970,6 +2970,8 @@ function refreshApproval(host,approval){
 function refreshQuestion(){
  const host=q('.reader-question');if(!host)return;
  const question=previewOK?preview?.question:null;
+ host.toggleAttribute('data-startup',!!question&&!preview.approval&&question.choices.some(c=>
+  ['Yes, I accept','Yes, I trust this folder','Trust and continue','Yes, use my browser'].includes(c.label)));
  if(previewOK&&question?.token!==questionSelection.token){
   questionSelection={token:question?.token,choices:new Set((question?.choices||[]).filter(item=>item.checked&&item.input!==true).map(item=>item.id))};
  }
@@ -2979,7 +2981,7 @@ function refreshQuestion(){
  host.dataset.approval='';host.classList.remove('reader-question-approval');
  host.dataset.question=signature;host.replaceChildren();host.hidden=!question||!canSubmit();
  if(host.hidden)return;
- const consent=question.choices.some(c=>['Yes, I accept','Yes, I trust this folder','Trust and continue','Yes, use my browser'].includes(c.label));
+ const consent=host.hasAttribute('data-startup');
  host.classList.toggle('reader-question-approval',consent);
  host.append(make('strong','',consent?'Awaiting confirmation':'Waiting for your answer'),make('p','reader-question-prompt',question.body));
  if(question.mode==='other'){

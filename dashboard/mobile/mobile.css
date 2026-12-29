@@ -1742,6 +1742,7 @@ html[data-color-theme=light] .mobile .conversation-preview{border-color:var(--th
   .conversation-step-check{stroke-dashoffset:0!important}
 }
 .reader-question{max-height:min(320px,48dvh);overflow:auto;padding:.65rem .8rem;border:1px solid var(--hair);border-radius:.65rem}
+.terminal-sheet:has(.reader-question[data-startup]:not([hidden])) .conversation-status[data-unconfirmed]{display:none}
 .reader-question[hidden]{display:none}
 .reader-question-approval{max-height:min(60dvh,560px)}
 .reader-question-approval .reader-approval-command{max-height:min(18dvh,180px)}
