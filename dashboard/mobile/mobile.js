@@ -2445,6 +2445,7 @@ function cancelIntent(){
 }
 function stop(why='reader'){activePicker=null;stopCommentDictation();moved=null;clearTimeout(movedTimer);if(voice?.active())voice.close('Recipient changed',why);sendOptions?.close();keyOperation++;keyBusy='';clearTimeout(pollTimer);pollTimer=0;previewController?.abort();previewController=null;olderController?.abort();olderController=null;historyView=false;historyPossible=false;pagingSupported=true;historySnapshot=null;historyOffset=0;historyAtTop=true;historyClipped=false;historyText='';historyPreview=null;forceTail=false;operationController?.abort();operationController=null;attachmentController?.abort();attachmentController=null;attachmentProbeController?.abort();attachmentProbeController=null;attachmentAccess={image:false,file:false};attachmentProbe='';pendingAttachmentSelection?.batch.cancel();pendingAttachmentSelection?.comment?.progress(null);pendingAttachmentSelection?.comment?.onError('Recipient changed.');pendingAttachmentSelection=null;paused=false;checkingView=false;generation++;}
 function clear(){
+ checkedPinIntent=null;
  questionSelection={token:null,choices:new Set()};
  effortTurn=permissionTurn=null;stopCommentDictation();if(!voice?.active())voice?.close();keyOperation++;keyBusy='';sessionControls?.close(true);window.OrreryMobilePush?.close();sendFeedback?.reset();replyReference=preparedReference=null;inputObserver?.disconnect();inputObserver=null;readerSwipe=null;composer=false;fastIdentityController?.abort();fastIdentityController=null;fastIdentityAttempted=null;pendingSavedIdentity=null;verifiedByLive=null;stop();cancelIntent();conversation()?.unmount();tab='terminal';name='';baseName='';relayPrefix='';remoteMachine=null;capability=localCapability;selector=null;choices=[];choice=null;target=null;dropDraft();output='';preview=null;previewOK=false;message='';phase='loading';failures=0;closeDetailAtRest=null;closeAnyOpenDetail();clearTimeout(readerToast._hide);readerToast.classList.remove('on');readerToast.textContent='';sheet.replaceChildren();}
 function close(fromBack=false,keepView=false){
@@ -3608,9 +3609,9 @@ async function send(voiceSend=false){
  }catch(_){if(g===generation&&sheet.open){phase=commitStarted?'unknown':'refused';showSendReceipt(p);}}
  finally{if(g===generation){operationController=null;if(!document.hidden&&sheet.open)poll();}}
 }
-function settlePins(key,intent,state){
+function settlePins(key,intent,state,version){
  const api=window.OrreryMobileDocComments,batch=api.readDraft(key);
- if(batch.pending?.intent!==intent)return;
+ if(batch.pending?.intent!==intent||version!==undefined&&batch.version!==version)return;
  if(state==='accepted')api.writeDraft(key,{...batch,notes:[],pending:undefined});
  else if(['refused','cancelled','expired'].includes(state)){
   delete batch.pending;api.writeDraft(key,batch);
@@ -3626,15 +3627,26 @@ function restorePins(key,pending){
  }
  settlePins(key,pending.intent,'cancelled');
 }
-async function checkPins(key,pending,report){
+let checkedPinIntent=null;
+async function checkPins(key,pending,report,automatic=false){
+ if(automatic){
+  // One lookup per open, never race a send in this window.
+  if(!pending.intent||!pending.revision||receipt?.intent===pending.intent||checkedPinIntent===pending.intent||
+     !enabled||document.hidden||key!==pinKey()||!canCheckPins(pending))return;
+  checkedPinIntent=pending.intent;
+ }
  if(phase==='unknown'&&receipt?.pins?.key===key&&receipt.intent===pending.intent&&!pending.nativeQueue)return status();
  if(key!==pinKey()||pending.nativeQueue||pending.epoch!==capability?.epoch)return report('Check the terminal. Nothing was sent again.');
  try{
+  const version=window.OrreryMobileDocComments.readDraft(key).version;
+  if(automatic&&!version)return;
   const result=await request('status',{epoch:pending.epoch,intent:pending.intent},new AbortController(),8000,pending.mode==='steer');
-  if(key!==pinKey()||result.intent!==pending.intent||result.target?.revision!==pending.revision)throw Error();
+  if(key!==pinKey()||result.intent!==pending.intent||result.target?.name!==(baseName||name)||
+     result.target.revision!==pending.revision||result.mode!==pending.mode)throw Error();
+  if(automatic&&result.state!=='accepted')return;
   if(!['accepted','refused','expired','cancelled'].includes(result.state))throw Error();
-  settlePins(key,pending.intent,result.state);
- }catch(_){report('Receipt unavailable. Check the terminal.');}
+  settlePins(key,pending.intent,result.state,version);
+ }catch(_){if(!automatic)report('Receipt unavailable. Check the terminal.');}
 }
 function showSendReceipt(p){
  if(p.pins)settlePins(p.pins.key,p.intent,phase);
