@@ -687,7 +687,9 @@ html[data-color-theme=light] .mobile #net .peer-cloud-pill{fill:rgba(252,250,245
 .mobile #spawn-tools [data-browser-mode=personal]{color:var(--amber);background:var(--control-active)}
 .mobile #spawn-tools :is([data-computer-mode=view],[data-computer-mode=control]){color:var(--amber);background:var(--control-active)}
 .mobile #spawn-tools [data-computer-mode=view] .mobile-icon{opacity:.68}
-.mobile #spawn-tools [data-browser-mode=temporary]::after{content:"";position:absolute;right:7px;bottom:7px;
+.mobile #spawn-editor #spawn-tools #spawn-browser[aria-checked=true]::after,
+.mobile #spawn-tools :is([data-browser-mode=temporary],[data-browser-mode=personal],[data-browser-mode=ego])::after{
+  content:"";position:absolute;left:calc(50% + 6px);top:calc(50% - 11px);pointer-events:none;
   width:5px;height:5px;border-radius:50%;background:var(--amber)}
 .mobile .spawn-browser-menu{position:fixed;inset:auto;margin:0;padding:4px;min-width:156px;
   border:1px solid var(--hair);border-radius:9px;background:var(--elev,var(--panel,#1c212a));color:var(--ink);
@@ -697,6 +699,7 @@ html[data-color-theme=light] .mobile #net .peer-cloud-pill{fill:rgba(252,250,245
 .spawn-browser-menu button:is(:hover,:focus-visible,[aria-pressed=true]){background:var(--control-active)}
 .spawn-browser-menu button[aria-pressed=true]::after{content:"✓";float:right;padding-left:12px;color:var(--amber)}
 .spawn-browser-menu button[hidden]{display:none}
+.spawn-browser-note{margin:0 6px 4px;color:var(--ink-dim);font-size:12px;line-height:1.4}
 .spawn-ego-reason{margin:6px 0 0;font-size:10px;line-height:1.45;color:var(--ink-dim)}
 .spawn-ego-auth{margin-top:4px;padding:7px 4px 2px;border-top:1px solid var(--line, rgba(255,255,255,.1))}
 .spawn-ego-auth[hidden]{display:none!important}
@@ -766,10 +769,11 @@ html[data-color-theme=light] #rail-logo:not([src$=".png"],[src$="dsh.svg"]){filt
 #spawn-editor .spawn-context{flex-wrap:wrap;gap:3px}
 .mobile #spawn-editor .spawn-model-chip{flex:1 0 100%;border:0;border-radius:0;border-bottom:1px solid var(--hair);background:transparent}
 .mobile #spawn-editor .spawn-folder,.mobile #spawn-editor #spawn-tools button{border:none;background:transparent}
+#launch-speed:disabled{display:none}
 #launch-speed[aria-pressed=true] svg{fill:currentColor}
 #launch-access[aria-pressed=true] .lock-link{display:none}
 #launch-access[aria-pressed=true]{box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--amber) 37%,transparent)}
-.launch-modes:not([hidden]){display:flex;gap:3px;align-items:center;margin-right:auto}
+.launch-modes:not([hidden]){display:flex;gap:3px;align-items:center;margin-left:auto}
 .mobile .launch-modes button,#launch-menu button{display:flex;align-items:center;gap:4px;min-height:42px;padding:0 7px;border:0;border-radius:11px;background:transparent;color:var(--ink-dim);font-size:13px}
 .mobile .launch-modes button[aria-pressed=true]{color:var(--amber);background:color-mix(in srgb,var(--amber) 12%,transparent)}
 .mobile .launch-modes button:disabled{opacity:.55}

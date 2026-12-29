@@ -1660,7 +1660,9 @@ let dialogs=[],leaving=false,last=history.state;  // open dialogs, in the order 
 const later=[];
 const terminal=()=>window.OrreryMobileTerminal,depth=()=>history.state?.orreryLayer||0;
 const open=()=>dialogs.filter(d=>d.open&&d.isConnected);
-const count=()=>open().filter(d=>d!==reader).length+window.OrreryMobileMenus().length+(reader.open?terminal().layers():0);
+const menuLayers=new WeakMap();
+const menusFor=dialog=>menuLayers.get(dialog)?.()||[];
+const count=()=>open().reduce((n,d)=>n+Number(d!==reader)+menusFor(d).length,0)+window.OrreryMobileMenus().length+(reader.open?terminal().layers():0);
 const graph=()=>document.documentElement.classList.contains('graph-fullscreen');
 const linked=()=>/^#(stickers$|notify=)/.test(location.hash);
 const put=(state,how='pushState')=>{history[how](state,'');last=state;};
@@ -1684,6 +1686,8 @@ function dismiss(){
  const voices=document.querySelector(':is(.reading-menu:popover-open)');
  if(voices){voices.hidePopover();return;}
  const top=open().at(-1);
+ const menu=menusFor(top)[0];
+ if(menu){menu();return;}
  if(top&&top!==reader){if(top.dispatchEvent(new Event('cancel',{cancelable:true})))top.close();}
  else if(top)terminal().dismissLayer();
  else window.OrreryMobileMenus()[0]?.();
@@ -1708,7 +1712,7 @@ window.addEventListener('popstate',event=>{
  if(count()>depth())event.stopImmediatePropagation();
  for(let n;(n=count())>depth();){dismiss();if(count()===n)break;}
 },true);
-window.OrreryMobileBack={enter,leave,topDialog:()=>open().at(-1),sync:()=>queueMicrotask(sync)};
+window.OrreryMobileBack={enter,leave,registerMenus:(dialog,menus)=>menuLayers.set(dialog,menus),topDialog:()=>open().at(-1),sync:()=>queueMicrotask(sync)};
 sync();
 })();
 

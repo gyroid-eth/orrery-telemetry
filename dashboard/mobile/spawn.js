@@ -601,7 +601,7 @@
   }
 
   function personalBrowserNotice(next) {
-    const why = browserModes(next)?.includes('personal') && personalBrowserStatus(next)?.reason;
+    const why = browserMode === 'personal' && browserModes(next)?.includes('personal') && personalBrowserStatus(next)?.reason;
     return why ? browserLabel('personal', next) + ': ' + why : '';
   }
 
@@ -691,7 +691,11 @@
     modelChip.setAttribute('aria-label', 'Model settings: ' + modelChip.title);
     if (!editor.hidden) {
       const message = next?.launch_blocked ? 'Antigravity needs a parent agent and declared resources. Set these in the Telemetry dashboard.'
-        : [item?.workspace_restricted ? 'This connection requires an allowed workspace.' : '', personalBrowserNotice(next)].filter(Boolean).join(' ');
+        : item?.workspace_restricted ? 'This connection requires an allowed workspace.' : '';
+      const note = $('spawn-browser-note');
+      const reason = personalBrowserNotice(next);
+      if (note.textContent !== reason) note.textContent = reason;
+      note.hidden = !reason;
       for (const destination of [notice, modelNotice]) {
         if (destination.textContent !== message) destination.textContent = message;
         destination.hidden = !message;
@@ -1234,10 +1238,12 @@
       else if (!modes && canUseBrowser) labels.push(summaryValue('Browser', 'launch-browser', selection.browser ? 'On' : 'Off'));
     }
     if (!speed.disabled && tier === 'fast') labels.push(summaryValue('Speed', 'working', 'Fast'));
+    const browserNote = personalBrowserNotice(route);
+    if (browserNote) labels.push(folderText('small', browserNote));
     if (full) labels.push(summaryValue('Permissions', 'agents', 'Full access'));
     $('spawn-summary').replaceChildren(...labels);
     $('spawn-task-copy').textContent = selection.task;
-    show('review', personalBrowserNotice(route));
+    show('review');
     $('spawn-edit').focus({preventScroll:true});
   }
 
@@ -1289,6 +1295,16 @@
     closeFolderPicker();
     folderChip.focus({preventScroll:true});
   }
+  // Popovers do not mutate the dialog's open attribute. Keep the existing
+  // Back stack in sync even when the browser dismisses one by tapping outside.
+  const launchMenus = [browserMenu, computerMenu, machineRow, $('launch-menu')];
+  for (const menu of launchMenus) menu.addEventListener('toggle', () => window.OrreryMobileBack?.sync());
+  window.OrreryMobileBack?.registerMenus(sheet, () => [
+    ...launchMenus.filter(menu => menu.matches(':popover-open')).map(menu => () => menu.hidePopover()),
+    ...(folderOpen() ? [() => { closeFolderPicker(); folderChip.focus({preventScroll:true}); }] : []),
+  ]);
+  window.OrreryMobileBack?.registerMenus(settings, () =>
+    settings.querySelector('.om-select-trigger[aria-expanded=true]') ? [() => selects.get(harness).close()] : []);
   sheet.addEventListener('cancel', dismissFolderPicker);
   sheet.addEventListener('keydown', event => {
     if (event.key === 'Escape') dismissFolderPicker(event);
