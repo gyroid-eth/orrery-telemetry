@@ -33,8 +33,10 @@ def _command(pane):
     return lambda *args, **kwargs: pane.command(list(args), **kwargs)
 
 
-def test_submit_terminal_text_pastes_and_confirms(monkeypatch):
+@pytest.mark.parametrize("legacy", [False, True])
+def test_submit_terminal_text_pastes_and_confirms(monkeypatch, legacy):
     runtime, pane = _pane(monkeypatch)
+    pane.legacy_metadata = legacy
 
     error = runtime["submit_terminal_text"](_command(pane), lambda: True, "%41", "/effort high")
 
@@ -50,6 +52,46 @@ def test_submit_terminal_text_refuses_a_working_agent(monkeypatch):
 
     assert error == "The agent is busy. Wait for its input prompt and try again."
     assert pane.mutations == []
+
+
+@pytest.mark.parametrize("editor,text", [("claude", "/effort high"), ("codex", "/model --reasoning=persistent")])
+@pytest.mark.parametrize("when", ["before_paste", "before_key"])
+def test_effort_stops_if_work_begins_after_the_initial_check(monkeypatch, editor, text, when):
+    runtime, pane = _pane(monkeypatch, editor=editor)
+
+    def admit():
+        # Same target, but a new turn starts just before the last capture.
+        if pane.loaded and (when == "before_paste" or pane.input):
+            screen, row, col = pane.render()
+            if editor == "claude":
+                screen += "✻ Working… (1s · esc to interrupt)\n"
+            else:
+                screen = screen.replace("? for shortcuts", "tab to queue message")
+            pane.screen = screen, row, col
+            pane.generation += 1
+        return True
+
+    error = runtime["submit_terminal_text"](_command(pane), admit, "%41", text)
+    if when == "before_paste":
+        assert pane.mutations == []
+        assert "busy" in error
+    else:
+        assert pane.mutations == [("paste", text)]
+        assert pane.input == text and "unsent draft" in error
+
+
+def test_effort_does_not_submit_a_persons_edit_after_the_last_capture(monkeypatch):
+    runtime, pane = _pane(monkeypatch)
+
+    def command(*args, **kwargs):
+        if args[0] in ("send-keys", "if-shell"):
+            pane.input += "my note"
+            pane.generation += 1
+        return pane.command(list(args), **kwargs)
+
+    error = runtime["submit_terminal_text"](command, lambda: True, "%41", "/effort high")
+    assert pane.mutations == [("paste", "/effort high")]
+    assert pane.input == "/effort highmy note" and "unsent draft" in error
 
 
 def test_submit_terminal_text_refuses_a_draft(monkeypatch):

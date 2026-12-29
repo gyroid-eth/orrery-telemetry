@@ -957,6 +957,9 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
         view = capture(command, pane, **options)
         return confirm_wrapped_editor(view) if needs_wrapped_editor(view, text) else view
 
+    def working(view):
+        return require_idle and (view.running or view.codex_queue_hint)
+
     def capture_draft(identity):
         view = capture_input()
         if view is None or view.identity != identity or not view.redrawing:
@@ -991,7 +994,7 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
             return defer('refused', 'input_not_found')
         if before.waiting:
             return defer('refused', 'editor_waiting')
-        if require_idle and (before.running or before.codex_queue_hint):
+        if working(before):
             return defer('refused', 'agent_working')
         if require_idle and not before.empty:
             return defer('refused', 'editor_not_empty')
@@ -1119,7 +1122,7 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
         submit_key_attempted=False
         receipt = None
         accepted = False
-        guarded_input = bare_slash(text) is not None or _bare_codex_skill(text) is not None
+        guarded_input = require_idle or bare_slash(text) is not None or _bare_codex_skill(text) is not None
         saw_output_generation = current.has_output_generation or before.has_output_generation
         lost_output_generation = False
 
@@ -1152,6 +1155,8 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
                     return defer('refused', 'antigravity_mcp_preparing')
                 if current.compacting:
                     return defer('refused', 'editor_compacting')
+                if working(current):
+                    return defer('refused', 'agent_working')
                 if not current.empty or not current.allows_paste(text):
                     return defer('refused', 'editor_changed')
                 if output_generation_lost(current):
@@ -1260,6 +1265,9 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
                         return defer('unknown', 'completion_generation_unavailable')
                     latest=view
                     remember_claude_paste(view)
+                    if working(view):
+                        # Leave the paste in place. New keystrokes may not have been drawn yet.
+                        return defer('unknown', 'draft_not_confirmed')
                     if navigated is not None:
                         if not _picker_effect_guarded(navigated, view):
                             return defer('unknown', 'completion_generation_unavailable')
