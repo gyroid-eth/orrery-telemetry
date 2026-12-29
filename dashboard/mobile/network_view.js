@@ -167,6 +167,12 @@ class NetworkView{
   if(!this.agents.some(a=>a.name===this.selected)){
    this.selected=this.agents.find(a=>a.running)?.name||this.agents[0]?.name||'';this.userView=false;
   }
+  // Maintain the roster for the Reader while the Graph tab is hidden, but
+  // defer its layout and SVG work until the user opens it.
+  if(document.getElementById('graph-panel').hidden){
+   if(!this.covered)this.comets.update(snapshot);
+   return;
+  }
   const roster=[...this.agents].sort((a,b)=>compare(a.name,b.name));
   const searchKey=JSON.stringify(roster.map(a=>[a.name,a.role]));
   if(searchKey!==this.searchKey){this.searchKey=searchKey;this.search();}

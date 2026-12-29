@@ -619,6 +619,7 @@ function syncView(){
   closeGraphMenus();
   network.pause();
  }else if(wasHidden){
+  if(network.snapshot)network.update(network.snapshot);
   network.applyView();network.hot=Math.max(network.hot,120);network.run();
  }
 }

@@ -2,6 +2,7 @@
 import time
 from pathlib import Path
 
+from dashboard.mobile_projection import SnapshotStore
 from mobile_reader_browser import phone
 
 PORTRAIT = (Path(__file__).resolve().parents[1] / 'dashboard/portraits_64/Curie.png').read_bytes()
@@ -192,6 +193,30 @@ def test_resize_drops_the_cached_box_before_reflow(phone):
     js("new Promise(r=>setTimeout(r,120))")
     assert js("testNetwork.raf") > 0
     assert js("testNetwork.viewport.w") > before
+
+
+def test_activity_keeps_the_roster_but_defers_drawing_until_graph_opens(phone):
+    client, js, wait, state = phone
+    rows = agents(1)
+    data = {'agents': dict(agents=rows), 'graph': dict(nodes=rows, spawn=[]),
+            'mail:day': dict(status='available', window='day', scope='a' * 32, edges=[], events=[],
+                             events_truncated=False, edges_truncated=False, degraded=False)}
+    store = SnapshotStore(data.__getitem__, refresh_seconds=0)
+    state['snapshot'].update(store.snapshot())
+    js("OrreryMobileTerminal.close();window.testNetwork=null;const original=OrreryMobileNetwork.prototype.update;"
+       "OrreryMobileNetwork.prototype.update=function(...args){testNetwork=this;return original.apply(this,args)};"
+       "OrreryMobileAgents.refresh()")
+    wait("testNetwork?.elements.node.has('Agent00')", 12)
+    js("document.querySelector('[data-mode=all]').click();document.querySelector('[data-view=activity]').click()")
+    wait("document.getElementById('graph-panel').hidden", 5)
+
+    rows.append(agents(2)[1])
+    state['snapshot'].update(store.snapshot())
+    js("OrreryMobileAgents.refresh()")
+    wait("testNetwork.agents.some(a=>a.name==='Agent01')", 12)
+    assert js("!testNetwork.map.has('Agent01')&&!testNetwork.elements.node.has('Agent01')")
+    assert js("document.querySelector('[data-view=graph]').click();"
+              "testNetwork.map.has('Agent01')&&testNetwork.elements.node.get('Agent01').grp.isConnected")
 
 
 def test_graph_shown_after_hidden_measures_the_real_box(phone):
