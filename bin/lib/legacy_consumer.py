@@ -64,7 +64,7 @@ class LegacyConsumer:
             parts = re.split(rf'(?m)^{marker}\n', result.stdout)
             if len(parts) == len(commands) + 1 and parts[-1] == '':
                 missing = result.stderr.splitlines()
-                if result.returncode == 0 or (
+                if (result.returncode == 0 and not (parent_environment and missing)) or (
                     parent_environment and missing
                     and missing == ['unknown variable: PARENT_AGENT'] * parts[:-1].count('')
                 ):
@@ -74,7 +74,10 @@ class LegacyConsumer:
         reads = {}
         for name, command in commands.items():
             result = self.transport.command(*command, deadline=deadline)
-            reads[name] = result.stdout if result.returncode == 0 else None
+            if parent_environment and result.returncode and result.stderr.strip().lower() == 'unknown variable: parent_agent':
+                reads[name] = ''
+            else:
+                reads[name] = result.stdout if result.returncode == 0 else None
         return reads
 
     def dashboard_inventory(self, session_format, pane_format, client_format):
@@ -107,7 +110,13 @@ class LegacyConsumer:
         return {pid: rows[pid][2] for pid in pids if pid in rows} if rows else None
 
     def dashboard_observations(self, sessions, captures, variables):
-        """Read one refresh's singleton legacy panes against shared snapshots."""
+        """Cards only use positive matches. Unknown values cannot verify a parent."""
+        screens, environment = self.monitor_observations(sessions, captures, variables)
+        return screens, {name: {'PARENT_AGENT': value['PARENT_AGENT'] or ''}
+                         for name, value in environment.items()}
+
+    def monitor_observations(self, sessions, captures, variables):
+        """Keep a failed parent observation (None) distinct from an unset parent ('')."""
         if (any(options not in {('-J', '-S', '-45'), ('-J',), ('-J', '-e')} for options in captures.values())
                 or any(key != 'PARENT_AGENT' for keys in variables.values() for key in keys)):
             return {}, {}
@@ -143,7 +152,7 @@ class LegacyConsumer:
                            for name, row in targets.items()
                            if variables.get(name) and row['pid'] in births}
         screens = self._dashboard_reads(commands, deadline)
-        environment = {name: {'PARENT_AGENT': (value or '').rstrip('\n')}
+        environment = {name: {'PARENT_AGENT': value.rstrip('\n') if value is not None else None}
                        for name, value in self._dashboard_reads(
                            parent_commands, deadline, parent_environment=True).items()}
 
@@ -160,7 +169,7 @@ class LegacyConsumer:
             if name in captures:
                 screens[name] = None
             if name in variables:
-                environment[name] = dict.fromkeys(variables[name], '')
+                environment[name] = dict.fromkeys(variables[name])
         return screens, environment
 
     def _session_flag(self, session_id, name):

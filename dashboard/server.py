@@ -11714,12 +11714,22 @@ _parent_env_memo: dict[str, tuple[str, str]] = {}
 _parent_env_lock = threading.Lock()
 
 
-def _stall_parent(name: str, generation: str) -> str | None:
+def _cached_parent(name, generation):
     with _parent_env_lock:
         hit = _parent_env_memo.get(name)
         if hit and hit[0] == generation:
             return hit[1]
+
+
+def _stall_parent(name: str, generation: str) -> str | None:
+    cached = _cached_parent(name, generation)
+    if cached:
+        return cached
     env = _tmux_observed(["show-environment", "-t", "=" + name, "PARENT_AGENT"])
+    return _observed_parent(name, generation, env)
+
+
+def _observed_parent(name, generation, env):
     if env is None:
         return None
     env = env.strip()
@@ -11780,9 +11790,6 @@ def _provider_stall_samples(human_samples=None):
         try:
             if not _tmux_row_state(name, session, agent, tree)[2]:
                 continue
-            parent = _stall_parent(name, _provider_generation(session))
-            if parent is None:
-                continue
             human = human_samples is not None and session.get("mail_disabled") != "1"
             if not human and native != "codex":
                 continue
@@ -11790,14 +11797,23 @@ def _provider_stall_samples(human_samples=None):
                             else _resume_registration(name, {program}))
             if not registration:
                 continue
-            pending[name] = (program, native, human, registration, parent)
+            pending[name] = (program, native, human, registration)
         except Exception:
             logging.warning("Provider-stop sample unavailable for %s", name)
 
-    screens, _ = _runtime_observations(sessions, {name: row[0] for name, row in pending.items()})
-    for name, (program, native, human, registration, parent) in pending.items():
+    variables = {name: ("PARENT_AGENT",) for name in pending
+                 if _valid(name) and sessions[name].get("server_pid") and sessions[name].get("pane_pid")
+                 and not _cached_parent(name, _provider_generation(sessions[name]))}
+    screens, environment = _runtime_observations(
+        sessions, {name: row[0] for name, row in pending.items()}, variables, monitor=True)
+    for name, (program, native, human, registration) in pending.items():
         session = sessions[name]
         try:
+            generation = _provider_generation(session)
+            parent = (_observed_parent(name, generation, environment[name]["PARENT_AGENT"])
+                      if name in environment else _stall_parent(name, generation))
+            if parent is None:
+                continue
             args = (name, *_runtime_cache_args(session))
             captured_screen = {"screen": screens[name]} if name in screens else {}
             if program in harness_runtime.HARNESSES:
@@ -12523,7 +12539,7 @@ def _roster_tmux_observations(sessions, classifications):
     return _runtime_observations(sessions, running, variables)
 
 
-def _runtime_observations(sessions, running, variables=None):
+def _runtime_observations(sessions, running, variables=None, *, monitor=False):
     """Batch only due pane reads. Missing targets keep the individual read path."""
     captures = {}
     now = time.monotonic()
@@ -12541,7 +12557,14 @@ def _runtime_observations(sessions, running, variables=None):
                 captures[name] = ('-J', *_runtime_capture_suffix(program))
     if captures or variables:
         try:
-            batch = getattr(_legacy_tmux_consumer(), "dashboard_observations", None)
+            consumer = _legacy_tmux_consumer()
+            if monitor:
+                batch = getattr(consumer, "monitor_observations", None)
+                if batch is not None:
+                    return batch(sessions, captures, variables)
+                # Older helpers conflate failed and absent parents. Only use their screens.
+                variables = {}
+            batch = getattr(consumer, "dashboard_observations", None)
             if batch is not None:
                 return batch(sessions, captures, variables or {})
         except (OSError, RuntimeError, subprocess.SubprocessError):
