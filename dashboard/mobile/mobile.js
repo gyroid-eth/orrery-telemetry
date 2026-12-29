@@ -2176,6 +2176,10 @@ async function sendDocNotes(notes,{agent,path,storageKey,unchanged,isCurrent,ima
    wire=['Document notes:',bundleMarker,...markers].join(' ');
   }
   if(inputError(candidate())||!stillOk()){onError?.(inputError(candidate())||'Draft changed. Try again.');return false;}
+  if(prepared.some(n=>n.ink)){
+   await window.OrreryInk.claim(prepared.map(n=>n.ink),agent);
+   if(!stillOk())return false;
+  }
   if(pins){
    attachmentController=null;
    if(phase==='accepted'){phase='editing';receipt=null;}

@@ -702,6 +702,14 @@
     }
     return '';
   }
+  async function discardInk(notes){
+    const shared=notes.filter(n=>n.ink?.items?.some(a=>a.uid&&!a.foreign));
+    if(!shared.length)return;
+    try{
+      await import('/view/visual/conversation_ink.js');
+      root.OrreryInk.discard(shared,shared[0].agent);
+    }catch{}
+  }
   function renderCard({key,list,terminal,open,thumbnail,refresh,send}){
     const batch=readDraft(key);
     const {notes}=batch;
@@ -717,7 +725,9 @@
     };
     const trash=btn('pin-icon','trash','Discard draft',()=>{
       if(!current()||!root.confirm('Discard this draft and all its pins?'))return;
-      if(writeDraft(key,{version:batch.version,notes:[]}))refresh();else report(warning);
+      if(writeDraft(key,{version:batch.version,notes:[]})){
+        discardInk(notes);refresh();
+      }else report(warning);
     });
     const fold=btn('pin-icon','chevron-up','Collapse draft',()=>{
       batch.collapsed=!batch.collapsed;
@@ -792,7 +802,7 @@
       field.oninput=()=>{note.comment=field.value;grow(field);save();};
       const remove=btn('pin-remove','trash','Remove note '+number,()=>{
         notes.splice(notes.indexOf(note),1);
-        if(save())refresh();
+        if(save()){discardInk([note]);refresh();}
       });
       row.append(badge,field,remove);group.items.append(row);
       if(note.attachments?.length){
