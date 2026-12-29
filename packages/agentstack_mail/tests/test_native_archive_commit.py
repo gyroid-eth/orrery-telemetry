@@ -157,6 +157,37 @@ def test_native_never_deserializes_or_commits_the_gitpython_index(isolated, monk
         assert repo.head.commit.message == 'native'
 
 
+def test_a_commit_does_not_check_the_other_files_of_the_archive(isolated, monkeypatch):
+    """Each message is a file: a check of all of them grows with the whole history."""
+    root, trace = isolated / 'archive', isolated / 'trace'
+    with make_repo(root) as repo:
+        before = repo.head.commit.hexsha
+        (root / 'next.md').write_text('next\n')
+        monkeypatch.setenv('GIT_TRACE2_EVENT', str(trace))
+        direct(root, 'next', ['next.md'])
+        monkeypatch.delenv('GIT_TRACE2_EVENT')
+        assert (repo.head.commit.message, repo.head.commit.parents[0].hexsha) == ('next', before)
+        assert repo.head.commit.tree['next.md'].data_stream.read() == b'next\n'
+    # Git writes this region whenever it compares the tracked files with the index.
+    events = trace.read_text()
+    assert 'update-index' in events and '"label":"refresh"' not in events
+
+
+def test_a_commit_made_in_between_is_not_lost(isolated, monkeypatch):
+    root = isolated / 'archive'
+    with make_repo(root) as repo:
+        original = storage._native_archive_git
+        def run(target, command, *args, **kwargs):
+            if command == 'update_ref':
+                repo.index.commit('in between', author=ACTOR, committer=ACTOR)
+            return original(target, command, *args, **kwargs)
+        monkeypatch.setattr(storage, '_native_archive_git', run)
+        (root / 'tracked.md').write_text('after\n')
+        with pytest.raises(GitCommandError, match='update-ref'):
+            direct(root, 'late', ['tracked.md'])
+        assert repo.head.commit.message == 'in between'
+
+
 def test_missing_path_still_fails_instead_of_staging_a_deletion(isolated):
     root = isolated / 'archive'
     with make_repo(root) as repo:

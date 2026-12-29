@@ -2042,6 +2042,24 @@ def _native_archive_git(repo: Repo, command: str, *args: str, **kwargs: Any) -> 
         raise
 
 
+def _commit_archive_index(repo: Repo, message_file: Any) -> None:
+    """Commit the index as it is, without looking at the files of the archive.
+
+    ``git commit`` first compares every tracked file with the index. An archive
+    keeps each message as a file, so that check grows with its whole history,
+    while the paths of this commit were staged just before.
+    """
+    def git(command: str, *args: str, **kwargs: Any) -> str:
+        # One-command override; do not change repo/user config or run hooks.
+        repo.git(c=["core.hooksPath=/dev/null"])
+        return _native_archive_git(repo, command, *args, **kwargs)
+
+    parent = repo.head.commit.hexsha if repo.head.is_valid() else ""
+    sha = git("commit_tree", git("write_tree"), *(("-p", parent) if parent else ()), istream=message_file)
+    # The old value keeps a commit made in between; an unborn branch has none.
+    git("update_ref", "-m", "commit", "HEAD", sha, parent or "0" * len(sha))
+
+
 def _stage_archive_bytes(repo: Repo, rel_paths: Sequence[str]) -> None:
     """Stage raw audit bytes without ignore, clean, or newline conversion."""
     root = Path(repo.working_tree_dir)
@@ -2194,14 +2212,7 @@ async def _commit_direct(
                             GIT_AUTHOR_NAME=actor.name, GIT_AUTHOR_EMAIL=actor.email,
                             GIT_COMMITTER_NAME=actor.name, GIT_COMMITTER_EMAIL=actor.email,
                         ):
-                            # One-command override; do not change repo/user config
-                            # or run the hooks above a second time.
-                            target_repo.git(c=["core.hooksPath=/dev/null", "maintenance.auto=false"])
-                            _native_archive_git(
-                                target_repo, "commit", "--quiet", "--allow-empty",
-                                "--allow-empty-message", "--cleanup=verbatim",
-                                "--no-gpg-sign", "--file=-", istream=message_file,
-                            )
+                            _commit_archive_index(target_repo, message_file)
                     run_commit_hook("post-commit", index)
                 else:
                     target_repo.index.commit(final_message, author=actor, committer=actor)
