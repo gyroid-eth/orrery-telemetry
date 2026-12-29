@@ -438,6 +438,53 @@ class Interrupted(ExitTerminal):
 TYPED, ENTER = ("paste", "/exit"), ("send-keys", "-t", "%41", "C-m")
 
 
+def test_exit_again_at_claudes_background_menu_does_not_exit_after_stay(monkeypatch, server):
+    terminal = Interrupted(monkeypatch, server, "claude-code", cause=None)
+    assert server.do_exit_after_turn(NAME)["actions"] == ["exit-sent"]
+    # Claude keeps the same launch open for a decision after that first Enter.
+    terminal.open = True
+    terminal.screen = (
+        "  Background work is running\n  The following will stop when you exit:\n\n"
+        "  shell · sleep 60\n  shell · sleep 90\n\n"
+        "  ❯ \x1b[38;5;248m1. \x1b[39mExit and stop tasks\n"
+        "    2. Move to background and exit\n    3. Stay\n\n  enter to confirm · esc to cancel\n", 6, 2)
+    again = server.do_exit_after_turn(NAME)
+    mark = terminal.value
+    terminal.screen = None  # Stay returns to an empty prompt.
+    terminal.finish()
+    assert again == {"ok": False, "error": server._runtime_tmux_api()["EXIT_VIEW_OPEN"]}
+    assert not mark  # No pending Exit to hold new Mail.
+    assert terminal.open and terminal.mutations == [TYPED, ENTER]
+
+
+@pytest.mark.parametrize(("menu", "reason"), [
+    ("Choose a fixture\n  1. First\n❯ 2. Second\nenter to confirm · esc to cancel\n", "EXIT_VIEW_OPEN"),
+    ("Which fixture?\n❯ 1. First\n  2. Second\nEnter to select · ↑/↓ to navigate · Esc to cancel\n",
+     "EXIT_APPROVAL_WAITING"),
+    ("Do you want to continue?\n❯ 1. Yes\n  2. No\nEsc to cancel\n", "EXIT_APPROVAL_WAITING"),
+], ids=["choice", "question", "approval"])
+def test_exit_does_not_book_a_turn_for_a_persons_answer(monkeypatch, server, menu, reason):
+    terminal = Interrupted(monkeypatch, server, "claude-code", cause=None)
+    terminal.screen = (menu, 1, 2)
+    result = server.do_exit_after_turn(NAME)
+    terminal.screen = None
+    terminal.finish()
+    assert not result["ok"] and result["error"] == server._runtime_tmux_api()[reason]
+    assert (result.get("error_code") == "exit_waiting") is (reason == "EXIT_APPROVAL_WAITING")
+    assert not terminal.mutations
+
+
+def test_a_past_choice_above_an_active_turn_still_allows_exit_after_work(monkeypatch, server):
+    terminal = Interrupted(monkeypatch, server, "claude-code", working=True, cause=None)
+    past = "❯ 1. First\n  2. Second\nenter to confirm · esc to cancel\n"
+    screen, row, col = terminal.busy
+    terminal.busy = past + screen, row + past.count("\n"), col
+    assert server.do_exit_after_turn(NAME)["booked"] and not terminal.mutations
+    terminal.events[1] = terminal.settle
+    terminal.finish()
+    assert terminal.mutations == [TYPED, ENTER]
+
+
 @pytest.mark.parametrize(("program", "working", "cause"), [
     *((program, False, "turn") for program in WORKING),
     ("claude-code", True, "turn"),  # Accepted during a turn, and typed by the waiting request.
