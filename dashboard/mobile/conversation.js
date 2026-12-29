@@ -2441,7 +2441,8 @@ function restore(){
  loadThumbnails();
 }
 function setStatus(text,unconfirmed=false){if(!status)return;status.textContent=text;
- status.toggleAttribute('data-unconfirmed',unconfirmed);
+ if(unconfirmed)status.setAttribute('data-unconfirmed','');
+ else status.removeAttribute('data-unconfirmed');
  // Routine explanations live in Information; failures remain on the surface.
  status.hidden=/^(?:Read-only record · updating|Latest record · updating|New messages below · paused while you read)$/.test(text);
 }

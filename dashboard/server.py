@@ -16718,7 +16718,7 @@ def do_spawn(payload: dict, *, model_only: bool = False) -> dict:
     _request, error = _spawn_request(payload)
     if error:
         return error
-    if _request["full_access"]:
+    if _request.get("full_access", False):
         if harness == "dsh":
             dsh_approval_mode = "danger-full-access"
         elif harness == "hermes":

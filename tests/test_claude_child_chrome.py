@@ -277,6 +277,11 @@ def test_default_spawn_preserves_pre_chrome_launch_and_prompt_with_child_setting
             assert removed == 1
         else:
             shell, option, raw_inner = shlex.split(launch[-1])
+            pane_id, = [arg for arg in launch if arg.startswith("AGENTSTACK_PANE_LAUNCH_ID=")]
+            assert re.fullmatch(r"AGENTSTACK_PANE_LAUNCH_ID=[0-9a-f]{32}", pane_id)
+            index = launch.index(pane_id)
+            assert index > 0 and launch[index - 1] == "-e"
+            del launch[index - 1:index + 1]
             settings_flags = ' ' + shlex.join(_expected_child_settings_flags())
             assert settings_flags in raw_inner
             raw_inner = raw_inner.replace(settings_flags, '', 1)
