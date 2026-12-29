@@ -339,9 +339,9 @@ def parse_agy_question(text):
         return None
     control = rows[-2].strip()
     # A narrow pane clips the tail of the control hint, not its leading words.
-    # An open artifact adds a key after it.
+    # An artifact adds the key to review it.
     hints = [full for full in (*AGY_CHOICES, *AGY_EDITORS)
-             if len(control) >= 8 and full.startswith(control) or control.startswith(full + ' · ')]
+             if len(control) >= 8 and full.startswith(control) or control.startswith(full + ' · ctrl+r ')]
     if not hints:
         return None
     mode = 'other' if hints[0] in AGY_EDITORS else 'choice'
@@ -350,7 +350,8 @@ def parse_agy_question(text):
     if heading is None:
         return None
     position, count, title = AGY_HEADER.fullmatch(rows[heading]).groups()
-    if int(position) > int(count):
+    position, count = int(position), int(count)
+    if position > count:
         return None
     content = rows[heading + 1:-2]
     draft = ''
@@ -389,9 +390,15 @@ def parse_agy_question(text):
     multiple = bool(options[:-1]) and all('checked' in item for item in options[:-1])
     if any(('checked' in item) != multiple for item in options[:-1]):
         return None
-    if mode == 'choice' and not any(('space Toggle' in full) == multiple for full in hints):
+    writing = selected == options[-1]['id']
+    if mode == 'other' and not writing:
         return None
-    if mode == 'other' and selected != options[-1]['id']:
+    # The place of the question, its boxes and the focused row decide the hint.
+    last = 1 < count == position
+    shown = {'Submit All': last} if mode == 'other' else {
+        '← Back': position > 1, '→ Next': position < count, 'space Toggle': multiple,
+        'enter Write-in': writing, 'Submit All': last and not writing}
+    if not any(all((words in full) == wanted for words, wanted in shown.items()) for full in hints):
         return None
     options[-1]['other'] = True
     if multiple:
@@ -400,7 +407,7 @@ def parse_agy_question(text):
     if len(prompt) > 1000 or any(len(option['label']) > 400 or '…' in option['label'] for option in options):
         return None
     return dict(kind='question', harness='agy', mode=mode, body=prompt, choices=options,
-                selected=selected, position=int(position) - 1, count=int(count), multiple=multiple,
+                selected=selected, position=position - 1, count=count, multiple=multiple,
                 draft=draft, control=AGY_EDITOR if mode == 'other' else AGY_MULTIPLE if multiple else AGY_SINGLE)
 
 def question_candidate(text):

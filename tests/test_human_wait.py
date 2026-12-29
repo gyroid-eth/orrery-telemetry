@@ -403,9 +403,20 @@ def test_agy_question_hints_of_a_dialog_with_several_questions():
         screen = screen.replace("Question 1/1", f"Question {place}").replace(single, hint)
         assert server._parse_runtime(screen)["act_state"] == "question", hint
         assert observed(screen, "agy") == human_wait.Screen("question", (kind,)), hint
-    # The boxes and the hint must agree.
-    broken = boxes.replace(single, "↑/↓ Navigate · → Next · enter Select · esc Skip")
-    assert server._parse_runtime(broken)["act_state"] != "question"
+    # The hint must agree with the boxes, the place of the question and the focused row.
+    for place, screen, hint in (
+        ("1/2", boxes, "↑/↓ Navigate · → Next · enter Select · esc Skip"),
+        ("1/2", text, "↑/↓ Navigate · ← Back · → Next · enter Select · esc Skip"),
+        ("2/2", text, "↑/↓ Navigate · → Next · enter Select · esc Skip"),
+        ("2/2", text, "↑/↓ Navigate · ← Back · enter Select · esc Skip"),
+        ("1/2", text, "↑/↓ Navigate · → Next · enter Write-in · esc Skip"),
+        ("1/1", text, "↑/↓ Navigate · enter Select · esc Skip · x Erase"),
+        ("1/2", typed, "enter Submit All · esc Back"),
+    ):
+        screen = screen.replace("Question 1/1", f"Question {place}").replace(single, hint)
+        assert server._parse_runtime(screen)["act_state"] != "question", (place, hint)
+        # It can still be reported as a menu that is not known.
+        assert getattr(observed(screen, "agy"), "kind", None) != "question", (place, hint)
 
 
 def test_agy_question_with_a_wrapped_option_label_stays_a_question():

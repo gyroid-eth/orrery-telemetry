@@ -64,7 +64,7 @@ _AGY_MENU_CONTINUATION_RE = re.compile(
     r"|↑/↓ Navigate(?: · (?:tab Amend(?: · ctrl\+g edit/expand command)?"
     r"|enter Select(?: · tab Complete)?))?"
     r"|↑/↓ Navigate(?: · ← Back)?(?: · → Next)?(?: · space Toggle)?"
-    r" · enter (?:Select|Submit(?: All)?|Write-in) · esc (?:Skip|Later)(?: · .+)?",
+    r" · enter (?:Select|Submit(?: All)?|Write-in) · esc (?:Skip|Later)(?: · ctrl\+r .+)?",
     re.IGNORECASE)
 _AGY_RULE = re.compile(r"[─━]{8,}")
 _AGY_PROMPT = re.compile(r">(?:[ \t]+(.*))?")
