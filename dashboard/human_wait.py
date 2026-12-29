@@ -1,7 +1,7 @@
 """Observe a current human-blocking control and claim one parent Mail per episode."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 import logging
 import os
@@ -59,9 +59,11 @@ class Screen:
     kind: str
     # Only fixed product UI literals belong here. These are the entire Mail quote.
     lines: tuple[str, ...]
+    # The controls as this screen words them, when that can change within one wait.
+    shown: str = field(default="", compare=False)
 
     def message(self, name):
-        quote = "\n".join("> " + line for line in self.lines)
+        quote = "\n".join("> " + line for line in ((self.shown,) if self.shown else self.lines))
         if self.lines == ("cli.tui.picker_title_provider",):
             quote = "Hermes のプロバイダーを選択してください。"
         if not quote:
@@ -322,7 +324,7 @@ def observe(text, program, activity):
         return Screen("question", (footer,))
     if question := parse_question(text, program):
         # Controls are fixed native strings. Never include questions or drafts in Mail.
-        return Screen("question", (question["control"],))
+        return Screen("question", (question["control"],), question.get("shown", ""))
     if activity == "ask":
         if program == "dsh":
             title = ("⏳ 等待审批" if any("⏳ 等待审批" in row or "Esc 拒绝" in row for row in rows)

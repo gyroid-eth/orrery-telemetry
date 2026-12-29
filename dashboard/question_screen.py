@@ -1,6 +1,7 @@
 """Bounded views of live question panels and their answer editors."""
 
 import re
+from os.path import commonprefix
 
 
 SGR = re.compile(r'\x1b\[[0-9;:]*m')
@@ -339,9 +340,10 @@ def parse_agy_question(text):
         return None
     control = rows[-2].strip()
     # A narrow pane clips the tail of the control hint, not its leading words.
-    # An artifact adds the key to review it.
+    # An artifact adds the key to review it, which can be clipped as well.
     hints = [full for full in (*AGY_CHOICES, *AGY_EDITORS)
-             if len(control) >= 8 and full.startswith(control) or control.startswith(full + ' · ctrl+r ')]
+             if len(control) >= 8 and (full + ' · ctrl+r ').startswith(control)
+             or control.startswith(full + ' · ctrl+r ')]
     if not hints:
         return None
     mode = 'other' if hints[0] in AGY_EDITORS else 'choice'
@@ -395,10 +397,11 @@ def parse_agy_question(text):
         return None
     # The place of the question, its boxes and the focused row decide the hint.
     last = 1 < count == position
-    shown = {'Submit All': last} if mode == 'other' else {
+    expected = {'Submit All': last} if mode == 'other' else {
         '← Back': position > 1, '→ Next': position < count, 'space Toggle': multiple,
         'enter Write-in': writing, 'Submit All': last and not writing}
-    if not any(all((words in full) == wanted for words, wanted in shown.items()) for full in hints):
+    hints = [full for full in hints if all((words in full) == wanted for words, wanted in expected.items())]
+    if not hints:
         return None
     options[-1]['other'] = True
     if multiple:
@@ -408,7 +411,9 @@ def parse_agy_question(text):
         return None
     return dict(kind='question', harness='agy', mode=mode, body=prompt, choices=options,
                 selected=selected, position=position - 1, count=count, multiple=multiple,
-                draft=draft, control=AGY_EDITOR if mode == 'other' else AGY_MULTIPLE if multiple else AGY_SINGLE)
+                draft=draft, control=AGY_EDITOR if mode == 'other' else AGY_MULTIPLE if multiple else AGY_SINGLE,
+                # A clipped hint leaves open whether esc is Skip or Later.
+                shown=hints[0] if len(hints) == 1 else commonprefix(hints).rpartition(' · ')[0])
 
 def question_candidate(text):
     text = SGR.sub('', text)

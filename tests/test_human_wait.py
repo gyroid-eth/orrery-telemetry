@@ -395,6 +395,8 @@ def test_agy_question_hints_of_a_dialog_with_several_questions():
         ("2/2", text, "↑/↓ Navigate · ← Back · enter Submit All · esc Skip", single),
         ("1/1", text, "↑/↓ Navigate · enter Select · esc Later", single),
         ("1/1", text, "↑/↓ Navigate · enter Select · esc Skip · ctrl+r Review artifact", single),
+        # The same key clipped at the edge of an 80-column pane.
+        ("2/3", boxes, "↑/↓ Navigate · ← Back · → Next · space Toggle · enter Submit · esc Skip · ctrl", multiple),
         ("1/2", boxes, "↑/↓ Navigate · → Next · space Toggle · enter Submit · esc Skip", multiple),
         ("2/2", boxes, "↑/↓ Navigate · ← Back · space Toggle · enter Submit All · esc Skip", multiple),
         ("1/2", boxes, "↑/↓ Navigate · → Ne", multiple),
@@ -402,7 +404,12 @@ def test_agy_question_hints_of_a_dialog_with_several_questions():
     ):
         screen = screen.replace("Question 1/1", f"Question {place}").replace(single, hint)
         assert server._parse_runtime(screen)["act_state"] == "question", hint
-        assert observed(screen, "agy") == human_wait.Screen("question", (kind,)), hint
+        evidence = observed(screen, "agy")
+        assert evidence == human_wait.Screen("question", (kind,)), hint
+        # The parent reads the keys of this screen, without the words out of sight.
+        keys = {"↑/↓ Navigate · → Ne": "↑/↓ Navigate · → Next · space Toggle · enter Submit"}.get(
+            hint, hint.partition(" · ctrl")[0])
+        assert evidence.message("FixtureChild")[1].endswith(f"\n\n> {keys}"), hint
     # The hint must agree with the boxes, the place of the question and the focused row.
     for place, screen, hint in (
         ("1/2", boxes, "↑/↓ Navigate · → Next · enter Select · esc Skip"),
