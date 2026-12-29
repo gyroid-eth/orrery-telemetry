@@ -548,7 +548,7 @@ html[data-color-theme=light] .mobile #net .peer-cloud-pill{fill:rgba(252,250,245
 #spawn-mic[aria-busy=true]::after,.doc-comment-act[aria-busy=true]::after{content:"";width:14px;height:14px;border:2px solid;border-right-color:transparent;border-radius:50%;animation:spawn-transcribe 1s linear infinite}
 @keyframes spawn-transcribe{to{transform:rotate(360deg)}}
 .mobile #spawn-task{
-  display:block;width:100%;margin:0;padding:12px 50px 12px 12px;resize:vertical;
+  display:block;width:100%;margin:0;padding:12px 50px 12px 12px;resize:none;
   color:var(--ink);background:var(--bg);border:1px solid var(--hair);border-radius:9px;font:16px/1.55 system-ui,sans-serif
 }
 .mobile #spawn-task:focus{outline:2px solid var(--amber);outline-offset:-2px}
@@ -766,8 +766,11 @@ html[data-color-theme=light] #rail-logo:not([src$=".png"],[src$="dsh.svg"]){filt
 #spawn-editor .spawn-context{flex-wrap:wrap;gap:3px}
 .mobile #spawn-editor .spawn-model-chip{flex:1 0 100%;border:0;border-radius:0;border-bottom:1px solid var(--hair);background:transparent}
 .mobile #spawn-editor .spawn-folder,.mobile #spawn-editor #spawn-tools button{border:none;background:transparent}
-.launch-modes:not([hidden]){display:flex;align-items:center;margin-right:auto}
-.mobile .launch-modes button,#launch-menu button{display:flex;align-items:center;gap:4px;min-height:42px;padding:0 7px;border:0;border-radius:8px;background:transparent;color:var(--ink-dim);font-size:13px}
+#launch-speed[aria-pressed=true] svg{fill:currentColor}
+#launch-access[aria-pressed=true] .lock-link{display:none}
+#launch-access[aria-pressed=true]{box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--amber) 37%,transparent)}
+.launch-modes:not([hidden]){display:flex;gap:3px;align-items:center;margin-right:auto}
+.mobile .launch-modes button,#launch-menu button{display:flex;align-items:center;gap:4px;min-height:42px;padding:0 7px;border:0;border-radius:11px;background:transparent;color:var(--ink-dim);font-size:13px}
 .mobile .launch-modes button[aria-pressed=true]{color:var(--amber);background:color-mix(in srgb,var(--amber) 12%,transparent)}
 .mobile .launch-modes button:disabled{opacity:.55}
 #launch-menu{border:1px solid var(--hair);border-radius:12px;background:var(--panel);padding:6px}

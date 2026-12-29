@@ -28,8 +28,13 @@ def test_direct_launch_double_click_and_failure_retains_editor(phone):
     _, js, wait, state = phone
     open_local_editor(phone)
     state['spawn_receipt'] = {'state': 'failed'}
+    assert js("""getComputedStyle(document.getElementById('spawn-task')).resize === 'none' &&
+        document.querySelector('#launch-access .lock-link').getClientRects().length === 1""")
     js("""const byId = id => document.getElementById(id);
-        byId('launch-access').click();
+        byId('launch-access').click();""")
+    assert js("""!byId('launch-access').querySelector('.lock-link').getClientRects().length &&
+        byId('launch-speed').getBoundingClientRect().right < byId('launch-access').getBoundingClientRect().left""")
+    js("""
         byId('spawn-review-button').click();
         byId('spawn-review-button').click();""")
     wait("byId('spawn-notice').textContent.startsWith('Launch failed.')")
