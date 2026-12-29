@@ -746,6 +746,12 @@ def test_watcher_submits_matching_or_picker_free_slash_draft(monkeypatch, editor
 
 
 @pytest.mark.parametrize('styled,column,empty', [
+    ('\x1b[39m❯\xa0\x1b[38;5;240mrun tests\x1b[39m', 2, True),
+    ('\x1b[39m❯\xa0\x1b[38;5;240mrun tests\x1b[39m', 3, False),
+    ('\x1b[39m❯\xa0\x1b[38;5;240m/rename\x1b[39m', 2, False),
+    ('\x1b[39m❯\xa0run \x1b[38;5;240mtests\x1b[39m', 2, False),
+    ('\x1b[39m❯\xa0\x1b[38;5;240mrun\x1b[39m tests', 2, False),
+    ('\x1b[39m❯\xa0\x1b[38;5;63m/rename\x1b[39m \x1b[7m \x1b[0m\x1b[38;5;240m[name]\x1b[39m', 2, False),
     # Claude suggests a next prompt after a turn: dim text at the caret.
     ('\x1b[39m❯\xa0\x1b[2mrun the focused tests again\x1b[0m', 2, True),
     # A typed draft is never dim, wherever the caret is.
@@ -762,11 +768,13 @@ def test_watcher_treats_claude_prompt_suggestion_as_empty(styled, column, empty)
     assert submission['frame'](metadata, lines, '%1').empty is empty
 
 
-@pytest.mark.parametrize('preexisting_hint', [
-    pytest.param(True, id='protect-existing-draft'),
-    pytest.param(False, id='confirm-after-enter'),
+@pytest.mark.parametrize('initial,protected', [
+    ('Press up to edit queued messages', True),
+    ('', False),
+    ('\x1b[38;5;240mrun tests\x1b[39m', False),
+    ('run tests', True),
 ])
-def test_watcher_handles_colorless_claude_queue_hint(monkeypatch, preexisting_hint):
+def test_watcher_handles_claude_hints(monkeypatch, initial, protected):
     submission = runpy.run_path(str(ROOT / 'bin/lib/pane_submission.py'))
     submit = submission['submit']
     monkeypatch.setitem(submit.__globals__, 'try_lock', lambda view: os.open(os.devnull, os.O_RDONLY))
@@ -776,7 +784,7 @@ def test_watcher_handles_colorless_claude_queue_hint(monkeypatch, preexisting_hi
     notice = 'ORRERY Mail notification: message from FixtureSender [normal]: Ready.'
     hint = 'Press up to edit queued messages'
     border = '─' * 80
-    draft = hint if preexisting_hint else ''
+    draft = initial
     effects = []
     phases = []
     waits = []
@@ -785,7 +793,7 @@ def test_watcher_handles_colorless_claude_queue_hint(monkeypatch, preexisting_hi
         nonlocal draft
         operation = args[0]
         if operation == 'display-message':
-            column = len(draft) + 2 if draft != hint else 2
+            column = len(draft) + 2 if draft == notice else 2
             metadata = f'{FIXTURE_SOCKET}\t100\t%1\t200\t2\t0\t{column}\t1\tclaude'
             rows = ['✻ Working…', border, f'❯ {draft}', border, '  esc to interrupt']
             return subprocess.CompletedProcess(args, 0, capture_reply(args, metadata, rows), '')
@@ -801,8 +809,8 @@ def test_watcher_handles_colorless_claude_queue_hint(monkeypatch, preexisting_hi
 
     result = submit(tmux, lambda: True, '%1', notice, on_wait=waits.append,
                     on_trace=lambda *args: phases.append(args))
-    assert draft == hint
-    if preexisting_hint:
+    assert draft == (initial if protected else hint)
+    if protected:
         assert result == 'refused'
         assert not effects
         assert waits == ['editor_not_empty']
