@@ -404,7 +404,8 @@ def test_canonical_trust_screen_is_recognised_and_yes_is_confirmed(tmp_path, wor
 @pytest.mark.parametrize("screen,kind", [
     (TRUST_CANONICAL_YES, "folder_trust"),
     (CHROME_PROMPT, "claude_in_chrome"),
-    (INCOMPLETE_CHROME_PROMPT, "claude_in_chrome"),
+    (INCOMPLETE_CHROME_PROMPT, "unrecognised_choice"),
+    (CHROME_PROMPT.replace("❯ No", "  No"), "unrecognised_choice"),
     (ONBOARDING_THEME, "onboarding"),
     (ONBOARDING_LOGIN, "onboarding"),
     ("WARNING: Claude Code running in Bypass Permissions mode\n"

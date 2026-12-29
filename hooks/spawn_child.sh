@@ -2365,7 +2365,10 @@ wait_for_claude_ready() {
         fi
         if claude_user_prompt_present "$pane_text"; then
             if [[ "${FULL_ACCESS:-false}" == true ]]; then
-                STARTUP_CONFIRMATION=claude_in_chrome
+                STARTUP_CONFIRMATION=unrecognised_choice
+                if claude_chrome_question_current "$pane_text"; then
+                    STARTUP_CONFIRMATION=claude_in_chrome
+                fi
                 spawn_note "Awaiting confirmation ($session_name) cli=Claude question=$STARTUP_CONFIRMATION"
                 return 0
             fi
