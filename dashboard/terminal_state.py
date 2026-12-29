@@ -30,14 +30,14 @@ _CODEX_CARD_MODEL = r"gpt-[a-z0-9]+(?:[._-][a-z0-9]+)*"
 _CODEX_CARD_EFFORT = r"default|none|minimal|low|medium|high|xhigh|max|ultra|persistent"
 _CODEX_CARD_MODEL_RE = re.compile(
     rf"(?P<model>{_CODEX_CARD_MODEL}(?: [a-z0-9][a-z0-9_-]*)?)"
-    rf"\s+(?P<effort>{_CODEX_CARD_EFFORT})"
+    rf"\s+(?P<effort>{_CODEX_CARD_EFFORT})(?: fast)?"
     r"(?:\s+[·•]\s+\S[^\n]*)?", re.IGNORECASE)
 _CODEX_CARD_MODEL_ONLY_RE = re.compile(
     rf"(?P<model>{_CODEX_CARD_MODEL})(?:\s+[·•]\s+Context\s+\d+%\s+(?:left|used))?",
     re.IGNORECASE)
 CODEX_STATUS_MODEL_RE = re.compile(
     rf"^\s*(?P<model>{_CODEX_CARD_MODEL}(?: [a-z0-9][a-z0-9_-]*)?)"
-    rf"\s+(?P<effort>{_CODEX_CARD_EFFORT})\s+[·•]",
+    rf"\s+(?P<effort>{_CODEX_CARD_EFFORT})(?: fast)?\s+[·•]",
     re.IGNORECASE)
 CODEX_PROMPT_ROWS = 45
 _CODEX_WEEKLY = r"weekly[ \t]+(?:100|[1-9]?[0-9])%[ \t]+left"

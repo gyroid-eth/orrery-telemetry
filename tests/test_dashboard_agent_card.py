@@ -41,6 +41,13 @@ def _framed_codex_pane(footer, *, width=82):
     return f"{rule}\n› Ask Codex to do anything\n{rule}\n{footer}"
 
 
+def test_fast_codex_footer_keeps_the_persistent_effort():
+    pane = _framed_codex_pane(
+        "  GPT-6.3-Astra persistent fast · ~/workspace\n"
+        "  ← for agents · ? for shortcuts    ∞ Persistent · ⚠ 2 warnings · f2 to view")
+    assert terminal_state.codex_model_effort(pane) == ("GPT-6.3-Astra", "persistent")
+
+
 @pytest.mark.parametrize(("task", "width"), [
     pytest.param("確認して作業を進める", 82, id="single-row"),
     pytest.param("確認して作業を\n  進める", 66, id="wrapped-japanese"),

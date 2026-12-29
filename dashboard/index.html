@@ -6850,7 +6850,7 @@ async function changeLiveEffort(name,value,expected){
       body:JSON.stringify({session:name,effort:value,...(expected?{expected_start:expected}:{})})});
     const j=await r.json();
     if(!j.ok)throw Error(j.error||'Effort was not changed');
-    toast('▸ EFFORT','> '+name+'  ::  '+value+' sent; the next request applies it');
+    toast('▸ EFFORT','> '+name+'  ::  '+value+' requested. Not yet confirmed.');
   }catch(e){toast('✕ FAIL','> '+(e.message||e),true);}
 }
 // ── HISTORY (Task E + Task G+) ─────────────────────────────────
