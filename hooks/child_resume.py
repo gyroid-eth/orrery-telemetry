@@ -630,11 +630,44 @@ def _validate_identity(
         )
 
 
+def full_access_bound(runtime: Path, state: dict, sid: str, *, native=None) -> bool:
+    """Match the first self receipt of an explicit standalone launch, never a later session."""
+    saved = state.get("full_access")
+    if (not isinstance(saved, dict) or state.get("launch_origin") != "child"
+            or state.get("standalone") is not True or state.get("parent_agent")
+            or not isinstance(sid, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,255}", sid)
+            or any(not state.get(k) or saved.get(k) != state[k]
+                   for k in ("agent_name", "agent_id", "program", "project_key"))):
+        return False
+    generation = saved.get("generation")
+    if not isinstance(generation, str) or not re.fullmatch(r"[0-9a-f]{32}", generation):
+        return False
+    folder = runtime / "child-agents"
+    program = state["program"]
+    if program in HARNESS_PROGRAMS:
+        folder = folder / (state["agent_name"] + ".harness") / generation
+        if (not native or native.get("state_dir") != str(folder)
+                or native.get("resume_session_id") != sid
+                or native.get("backend_id") != state.get("harness_backend")
+                or native.get("dsh_approval_mode" if program == "dsh" else "hermes_permission")
+                != "danger-full-access"):
+            return False
+        proof = folder / "full-access.sid"
+    else:
+        if program in CODEX_PROGRAMS and state.get("codex_standalone") is not True:
+            return False
+        proof = folder / f"full-access-{generation}.sid"
+    try:
+        return _read_private(proof, "initial conversation", 256, single_link=True) == sid.encode()
+    except (OSError, ResumeStateError):
+        return False
+
+
 def prepare_active_state(
     runtime_dir: Path, agent_name: str, *, project_key: str, mcp_profile: str = "inherit",
     program: str | None = None, generation: str | None = None, parent_agent: str | None = None,
     codex_standalone: bool = False, gemini_launch: dict | None = None,
-    standalone: bool | None = None,
+    standalone: bool | None = None, full_access: bool = False,
 ) -> dict[str, Any]:
     """Mark the child active. ``parent_agent`` records the launcher's parent
     (``""`` for a standalone launch clears it; ``None`` leaves it as is) so a
@@ -698,6 +731,13 @@ def prepare_active_state(
         # rejects too, so inferring there would make a resume look standalone.
         if standalone is not None:
             state["standalone"] = bool(standalone)
+        if generation is not None:
+            state.pop("full_access", None)
+        if full_access:
+            if not generation or standalone is not True or state.get("parent_agent"):
+                raise ResumeStateError("identity_mismatch", "Full access requires a new standalone launch")
+            state["full_access"] = dict(generation=generation, **{
+                k: state[k] for k in ("agent_name", "agent_id", "program", "project_key")})
         if gemini_launch is not None:
             if state["provider"] != "antigravity":
                 raise ResumeStateError("identity_mismatch", "Invalid Antigravity launch state")
@@ -1260,7 +1300,15 @@ def native_resume_input(runtime_dir: Path, state: dict[str, Any], *, approval_si
         if harness != 'dsh' or session_id != approval_sid:
             raise ValueError('The dsh conversation changed')
         return original
-    return {**document, 'backend_kind': kind, 'resume_session_id': session_id}
+    document.update(backend_kind=kind, resume_session_id=session_id)
+    if state.get('full_access') and not full_access_bound(runtime_dir, state, session_id, native=document):
+        # Do not replay the explicit launch override against another native ID.
+        if document.get('dsh_approval_mode') == 'danger-full-access':
+            document['dsh_approval_mode'] = connections.DSH_DEFAULT_APPROVAL_MODE
+        if document.get('hermes_permission') == 'danger-full-access':
+            document.pop('hermes_permission')
+            document.pop('child_sandbox', None)
+    return document
 
 
 def permission_selection(runtime_dir: Path, state: dict, history_session_id: str, **launch_binding) -> dict | None:
@@ -3582,6 +3630,7 @@ def main() -> int:
     active.add_argument("--generation")
     active.add_argument("--parent-agent")
     active.add_argument("--standalone", choices=("0", "1"))
+    active.add_argument("--full-access", action="store_true")
     stage = sub.add_parser("stage-registration")
     stage.add_argument("--runtime-dir", required=True)
     stage.add_argument("--agent-name", required=True)
@@ -3592,6 +3641,7 @@ def main() -> int:
     stage.add_argument("--binding")
     stage.add_argument("--legacy-agent-id", type=int)
     stage.add_argument("--activate", action="store_true")
+    stage.add_argument("--full-access", action="store_true")
     stage.add_argument("--parent-agent")
     stage.add_argument("--standalone", choices=("0", "1"))
     stage.add_argument("--mcp-profile", choices=sorted(MCP_PROFILES), default="inherit")
@@ -3688,7 +3738,7 @@ def main() -> int:
                 program=args.program, generation=args.generation,
                 parent_agent=args.parent_agent,
                 codex_standalone=args.codex_standalone == "true",
-                standalone=None if args.standalone is None else args.standalone == "1",
+                standalone=None if args.standalone is None else args.standalone == "1", full_access=args.full_access,
             )
         elif args.command == "stage-registration":
             if args.activate and (args.standalone is None or args.parent_agent is None):
@@ -3706,7 +3756,7 @@ def main() -> int:
                         runtime, args.agent_name, project_key=args.project_key, program=args.program,
                         generation=args.generation, parent_agent=args.parent_agent,
                         mcp_profile=args.mcp_profile, codex_standalone=args.standalone == "1",
-                        standalone=args.standalone == "1")
+                        standalone=args.standalone == "1", full_access=args.full_access)
                 except BaseException:
                     finish_registration(runtime, args.agent_name, generation=args.generation, rollback=True)
                     raise

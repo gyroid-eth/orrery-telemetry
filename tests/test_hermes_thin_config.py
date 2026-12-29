@@ -668,6 +668,8 @@ try:
         entry.unlink()
         entry.write_text("raise RuntimeError('fixture guard import failed')\n")
     os.environ.update(plan['env'])
+    if os.environ.get('FIXTURE_FULL_ACCESS') == '1':
+        os.environ['AGENTSTACK_NATIVE_FULL_ACCESS'] = str(Path(plan['env']['AGENTSTACK_NATIVE_SESSION_FILE']).parent)
     os.environ.update(AGENTSTACK_HOME=str(fixture.base / 'fake-product'), AGENT_NAME='FixtureAgent')
     hooks = Path(os.environ['AGENTSTACK_HOME']) / 'hooks'
     hooks.mkdir(parents=True)
@@ -732,6 +734,11 @@ try:
         with delegated_child_context():
             plugins.invoke_hook('on_session_start', session_id='delegated-session')
         assert json.loads(native_session.read_text())['native_session_id'] == 'owned-native-session'
+        if os.environ.get('FIXTURE_FULL_ACCESS') == '1':
+            proof = native_session.parent / 'full-access.sid'
+            assert proof.read_text() == 'owned-native-session'
+            plugins.invoke_hook('on_session_start', session_id='second-session')
+            assert proof.read_text() == 'owned-native-session'
     target = fixture.base / 'allowed.txt'
     args = {'path': str(target), 'content': 'native-write-ok'}
     if not broken:

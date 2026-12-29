@@ -29,6 +29,7 @@ import json
 from pathlib import Path
 import runpy
 import os
+import re
 import sys
 import subprocess
 import time
@@ -253,6 +254,16 @@ def main():
         # the dashboard. It is now the identity the guards check, so a failure
         # has to reach the caller instead of leaving a flag with no binding.
         return EXIT_WRITE_FAILED
+    generation = os.environ.get("AGENTSTACK_ACCESS_GENERATION", "")
+    if (registered_by and registered_by == agent_name == os.environ.get("AGENT_NAME")
+            and re.fullmatch(r"[0-9a-f]{32}", generation) and isinstance(session_id, str)):
+        # Only the first self receipt may claim this launch. /clear cannot replace it.
+        proof = os.path.join(runtime_dir, "child-agents", f"full-access-{generation}.sid")
+        try:
+            with os.fdopen(os.open(proof, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb") as out:
+                out.write(session_id.encode())
+        except OSError:
+            pass
     return EXIT_BOUND
 
 

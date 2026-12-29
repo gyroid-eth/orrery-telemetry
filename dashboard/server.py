@@ -3768,7 +3768,11 @@ def _agent_card_fields(row, session, runtime, registration, codex_catalog, *, sc
             used = status.get("ctx_used")
             used = used if size is not None and type(used) is int and 0 <= used <= 100 else None
             levels = _live_effort_levels("antigravity", plan.get("model") or status.get("model_id"))
+            full = (row.get("running") and not reason and plan.get("standalone") is True
+                    and session.get("mail_disabled") != "1" and row.get("resume_mode") != "conversation_only"
+                    and _verified_full_access(state, row.get("history_session_id")))
             return {"cwd": agent_card.absolute_cwd(plan.get("cwd")),
+                    **({"access_mode": "full"} if full else {}),
                     "model_id": agent_card.native_model_id(status.get("model_id")) or plan.get("model"),
                     "effort": status.get("effort") or plan.get("effort"),
                     "efforts": levels,
@@ -3968,6 +3972,13 @@ def _agent_card_fields(row, session, runtime, registration, codex_catalog, *, sc
     if (permission_reason == _PERMISSION_SETTINGS_MISSING and computer is None and browser is None
             and row.get("running") is True and session.get("mail_disabled") != "1"):
         observed = _card_process_permissions(session, process_tree, program, kind)
+
+    if (state and row.get("running") and transcript and not parent and session.get("mail_disabled") != "1"
+            and row.get("resume_mode") != "conversation_only"
+            and (kind != "codex" or provenance.get("launch_origin") == "child")
+            and _verified_full_access(state, row.get("history_session_id"),
+                                      native=launch if kind in harness_runtime.HARNESSES else None)):
+        observed["access_mode"] = "full"
 
     if state.get("spawn_tools") and session.get("mail_disabled") != "1":
         launch = agent_card.launch_tool_permissions(state["spawn_tools"])
@@ -7769,6 +7780,8 @@ def do_resume(session: str, *, open_terminal: bool | None = None, replace_husk: 
     resume_started = False
     try:
         registration, token, child_state = _claude_resume_material(session)
+        if _verified_full_access(child_state, sid, transcript=path):
+            inner += " --dangerously-skip-permissions"
         if launch_model:
             registration = {**registration, "model": launch_model[1]}
         legacy = child_state is not None and "_legacy_sha256" in child_state
@@ -8100,16 +8113,36 @@ def _child_sandbox_mode() -> str:
     ) or "off"
 
 
+def _verified_full_access(state, sid, *, transcript=None, native=None):
+    """Only validated retained state and the original conversation can restore the override."""
+    if not state or not state.get("full_access") or state.get("permission_adoption"):
+        return False
+    try:
+        verify = getattr(_child_resume_module(), "full_access_bound", None)
+        if not verify or not verify(Path(RUNTIME_DIR), state, sid, native=native):
+            return False
+        if transcript is None:
+            return True  # Caller has already checked the live or native binding.
+        binding = (_codex_history_binding if state["program"] in _CODEX_PROGRAMS
+                   else _claude_history_binding)(state["agent_name"])
+        return (binding.get("history_binding") == "bound" and binding.get("history_session_id") == sid
+                and os.path.samefile(binding["transcript_path"], transcript))
+    except (OSError, KeyError, ValueError, TypeError, _ResumeCapabilityError):
+        return False
+
+
 def _codex_child_launch_flags(extra_dirs: list[str] | None = None, *,
                               standalone: bool = False, child: bool = True,
-                              cwd: str | None = None) -> str:
+                              cwd: str | None = None, full_access: bool = False) -> str:
     """Sandbox, approval, network and writable roots for Codex resume.
 
     Parented starts use the common child sandbox setting and the configured child
     approval policy. Other starts retain the standalone sandbox behavior."""
     approval = os.environ.get("AGENTSTACK_CODEX_CHILD_APPROVAL", "").strip() or "never"
     network = os.environ.get("AGENTSTACK_CODEX_NETWORK", "").strip().lower() or "on"
-    if child and not standalone:
+    if child and standalone and full_access:
+        sandbox, approval = "danger-full-access", "never"
+    elif child and not standalone:
         sandbox = "workspace-write" if _child_sandbox_mode() == "on" else "danger-full-access"
     else:
         legacy_value = codex_models.read_launcher_setting(
@@ -9290,7 +9323,9 @@ def _native_prepare_options(launcher, state, document, tools, *, child_sandbox, 
         check = getattr(launcher, 'check_ego_resume', None)
         if not options or check is None:
             raise ValueError('Update the installed hooks to resume a WSL2 ego lite launch.')
-        check({**document, 'parent_agent': state.get('parent_agent')}, tools, **options)
+        full = _verified_full_access(state, document.get('resume_session_id'), native=document)
+        check({**document, 'parent_agent': state.get('parent_agent')}, tools, **options,
+              **({'full_access': True} if full else {}))
     return options
 
 
@@ -9490,6 +9525,7 @@ def _do_resume_gemini(session, *, open_terminal=None, replace_husk=False, expect
             raise _ResumeCapabilityError("identity_mismatch", _PERMISSION_HISTORY_UNVERIFIED)
         plan = state["gemini_launch"]
         standalone = plan.get("standalone") is True
+        full = standalone and _verified_full_access(state, sid)
         tools = _child_tools_module()
         spec = None
         if _is_wsl() and tools.ego_on_wsl():
@@ -9498,7 +9534,7 @@ def _do_resume_gemini(session, *, open_terminal=None, replace_husk=False, expect
             spec = changed["selection"] if changed else interactive["_tool_selection"](plan)
             if spec["tools"].get("browser_mode") == "ego":
                 install_home = str(Path(HOOKS_DIR).parent) if standalone else None
-                sandbox = _ego_launch_sandboxes(standalone=standalone, install_home=install_home)["antigravity"]
+                sandbox = _ego_launch_sandboxes(standalone=standalone, install_home=install_home, full_access=full)["antigravity"]
                 try:
                     tools.check_ego_launch(spec, provider="antigravity", sandbox=sandbox,
                                            standalone=standalone, managed_resume=True)
@@ -9543,6 +9579,8 @@ def _do_resume_gemini(session, *, open_terminal=None, replace_husk=False, expect
             environment["AGENTSTACK_GEMINI_STANDALONE_SANDBOX"] = codex_models.read_launcher_setting(
                 "AGENTSTACK_GEMINI_STANDALONE_SANDBOX", install_home=install_home
             )
+            if full:
+                environment.update(AGENTSTACK_CHILD_SANDBOX="off", AGENTSTACK_GEMINI_STANDALONE_SANDBOX="off")
         else:
             environment["AGENTSTACK_CHILD_SANDBOX"] = _child_sandbox_mode()
         generation = module.tools_change_generation()
@@ -10058,7 +10096,8 @@ def _do_resume_codex(session: str, *, open_terminal: bool | None = None,
             )
             child_parent = str(child_state.get("parent_agent") or "")
             launch_flags = _codex_child_launch_flags(
-                [child_home], standalone=codex_standalone, cwd=cwd
+                [child_home], standalone=codex_standalone, cwd=cwd,
+                full_access=not adopting and _verified_full_access(child_state, sid, transcript=path)
             )
             selection = _resume_child_tools()
             read_record = getattr(selection, "read_codex_record", None)
@@ -16872,7 +16911,7 @@ def _spawn_argv(request: dict, spec: SpawnLaunchSpec,
     args = [spec.script, "--pre-registered", child_name, "--child-token-file", token_file]
     if request["standalone"]:
         args.append("--standalone")
-        if request.get("full_access") and spec.program != "dsh":
+        if request.get("full_access"):
             args.append("--full-access")
     if task_file is not None:
         args.extend(([] if request["standalone"] else ["--embed-task"]) + ["--task-file", task_file])

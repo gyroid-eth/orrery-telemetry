@@ -493,8 +493,8 @@ while [[ "${1:-}" == --* ]]; do
     esac
 done
 
-if [[ "$FULL_ACCESS" == true && ( "$STANDALONE" != true || "$HARNESS" == dsh ) ]]; then
-    echo "--full-access requires standalone Claude, Codex or Hermes" >&2
+if [[ "$FULL_ACCESS" == true && "$STANDALONE" != true ]]; then
+    echo "--full-access requires standalone" >&2
     exit 1
 fi
 
@@ -662,6 +662,7 @@ stage_child_registration() {
         source_args=(--legacy-agent-id "$legacy_agent_id")
     fi
     if [[ -z "$HARNESS" ]]; then
+        [[ "${FULL_ACCESS:-false}" != true ]] || source_args+=(--full-access)
         source_args+=(--activate --parent-agent "$(recordable_parent_name)" --mcp-profile "$CODEX_MCP_PROFILE"
             --standalone "$([[ "$STANDALONE" == true ]] && echo 1 || echo 0)")
     fi
@@ -3726,6 +3727,7 @@ prepare_harness_child_state() {
     if [[ -n "${CHILD_REGISTRATION_GENERATION:-}" ]]; then
         generation_args=(--generation "$CHILD_REGISTRATION_GENERATION")
     fi
+    [[ "${FULL_ACCESS:-false}" != true ]] || generation_args+=(--full-access)
     "${AGENTSTACK_PYTHON:-python3}" "${AGENTSTACK_CHILD_RESUME_HELPER:-$HOOKS_DIR/child_resume.py}" prepare-active \
         --runtime-dir "$RUNTIME_DIR" --agent-name "$CHILD_NAME" --project-key "$PROJECT_KEY" \
         --program "$HARNESS" --parent-agent "$(recordable_parent_name)" \
@@ -3758,7 +3760,7 @@ start_harness_child() {
     [[ -z "$HARNESS_HELPER_MODEL" ]] || native_args+=(--helper-model "$HARNESS_HELPER_MODEL")
     [[ -z "$HARNESS_WEB_SEARCH" ]] || native_args+=(--web-search "$HARNESS_WEB_SEARCH")
     [[ -z "$DSH_APPROVAL_MODE" ]] || native_args+=(--dsh-approval-mode "$DSH_APPROVAL_MODE")
-    [[ "$FULL_ACCESS" != true ]] || native_args+=(--full-access)
+    [[ "${FULL_ACCESS:-false}" != true ]] || native_args+=(--full-access)
     [[ -z "$HARNESS_URL_INDEX" ]] || native_args+=(--url-index "$HARNESS_URL_INDEX")
     [[ -z "$HARNESS_URL_KEY" ]] || native_args+=(--url-key "$HARNESS_URL_KEY")
     launch="$("${AGENTSTACK_PYTHON:-python3}" "$HARNESS_HELPER" launch \
@@ -4142,6 +4144,9 @@ PY
         TMUX_ENV_ARGS+=(-e "AGENTSTACK_CODEX_NETWORK_FLAGS=$(codex_network_flags)")
     fi
     append_child_workspace_environment
+    if [[ "$FULL_ACCESS" == true && -z "$HARNESS" ]]; then
+        TMUX_ENV_ARGS+=(-e "AGENTSTACK_ACCESS_GENERATION=$CHILD_REGISTRATION_GENERATION")
+    fi
     if [[ "$STANDALONE" != true ]]; then
         TMUX_ENV_ARGS+=(-e "PARENT_AGENT=$PARENT_NAME")
     fi

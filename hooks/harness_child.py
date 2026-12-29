@@ -348,10 +348,11 @@ def ego_sandbox(document, *, full_access=False):
     return 'local' if document.get('child_sandbox') is False else 'inherit'
 
 
-def check_ego_resume(document, tools, *, child_sandbox):
+def check_ego_resume(document, tools, *, child_sandbox, full_access=False):
     policy = dict(document)
     if policy['program'] == 'hermes':
-        permission = os.environ.get('AGENTSTACK_HERMES_PERMISSION') or policy.get('hermes_permission')
+        permission = ('danger-full-access' if full_access else
+                      os.environ.get('AGENTSTACK_HERMES_PERMISSION') or policy.get('hermes_permission'))
         if permission in ('workspace-write', 'danger-full-access'):
             policy['hermes_permission'] = permission
             policy['child_sandbox'] = permission == 'workspace-write'
@@ -360,7 +361,7 @@ def check_ego_resume(document, tools, *, child_sandbox):
     elif policy.get('parent_agent'):
         policy['child_sandbox'] = child_sandbox == 'on'
     return child_tools.check_ego_launch(tools, provider=policy['program'],
-                                       sandbox=ego_sandbox(policy), managed_resume=True)
+                                       sandbox=ego_sandbox(policy, full_access=full_access), managed_resume=True)
 
 
 def generate_plan(document, runner, *, tools=None, child_sandbox=None, full_access=False):
@@ -384,7 +385,8 @@ def generate_plan(document, runner, *, tools=None, child_sandbox=None, full_acce
     if document['program'] == 'hermes':
         # Persist the New Agent choice so a resume does not fall back to the
         # global child sandbox (which could widen Workspace to local).
-        permission = os.environ.get('AGENTSTACK_HERMES_PERMISSION') or document.get('hermes_permission')
+        permission = ('danger-full-access' if full_access else
+                      os.environ.get('AGENTSTACK_HERMES_PERMISSION') or document.get('hermes_permission'))
         if permission in ('workspace-write', 'danger-full-access'):
             document['hermes_permission'] = permission
             document['child_sandbox'] = permission == 'workspace-write'
@@ -513,7 +515,8 @@ def prepare_resume(runtime_dir, name, project_key=None, *, child_sandbox=None):
                     screen_generation=uuid.uuid4().hex,
                     resume_attempt_at=state['resume_in_progress_at'])
     prepare_dsh_history(document, state, publish=False)
-    generate_plan(document, runner, tools=tools, child_sandbox=child_sandbox)
+    full = child_resume.full_access_bound(runtime, state, document['resume_session_id'], native=document)
+    generate_plan(document, runner, tools=tools, child_sandbox=child_sandbox, full_access=full)
     (state_dir / 'native-exit.status').unlink(missing_ok=True)
     return state_dir
 
@@ -530,7 +533,8 @@ def resume_command(runtime_dir, name, project_key=None):
             or source.get('resume_attempt_at') != state['resume_in_progress_at']
             or source.get('resume_session_id') != document['resume_session_id']):
         raise ValueError('native_resume_not_prepared')
-    invocation = command(document['state_dir'], name,
+    full = child_resume.full_access_bound(runtime, state, document['resume_session_id'], native=document)
+    invocation = command(document['state_dir'], name, full_access=full,
                          tools=child_resume.native_tools_selection(runtime, state, document), runtime_dir=runtime_dir)
     child_resume.prepare_active_state(runtime, name, project_key=state['project_key'],
                                      program=state['program'])
@@ -700,12 +704,15 @@ def command(state_dir, name, *, tools=None, runtime_dir=None, prepared=False, fu
     validate_plan(plan, source['cwd'])
     env = dict(plan.get('env', {}))
     if full_access:
-        if (not prepared or source['program'] != 'hermes' or not source.get('standalone')
-                or source.get('parent_agent') or source.get('resume_session_id')
-                or source.get('hermes_permission') != 'danger-full-access'):
+        policy = 'dsh_approval_mode' if source['program'] == 'dsh' else 'hermes_permission'
+        if (not source.get('standalone') or source.get('parent_agent')
+                or source.get(policy) != 'danger-full-access'):
             raise ValueError('invalid_access_mode')
-        # Apply only to this invocation. Do not save the flag in launch.json.
-        plan['argv'].append('--yolo')
+        if prepared and not source.get('resume_session_id'):
+            env['AGENTSTACK_NATIVE_FULL_ACCESS'] = str(state_dir)
+        if source['program'] == 'hermes':
+            # Reconstruct from verified state, never a persisted argv.
+            plan['argv'].append('--yolo')
     # PATH stays in the pane's shell (ego_shell_environment), never in `env`:
     # an env PATH would overwrite the WSL ego shim and the pane's login PATH.
     invocation = shlex.join(['env', *[k+'='+v for k,v in env.items()], *plan['argv']])

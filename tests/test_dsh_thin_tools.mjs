@@ -386,6 +386,7 @@ ctx.get('appExit')(0);});}`);
       const offline = save('offline.mjs', "globalThis.fetch=()=>{throw new Error('NETWORK_FORBIDDEN')};");
       const result = spawnSync(nativeNode, ['--import', offline, path.join(nativeRuntime, 'node_modules/@deepseek-ai/dsh/lib/bin.js'), '--profile', 'probe', '--patch', patchFile], {
         cwd: workspace, env: {HOME: root, DSH_HOME: home, DSH_PERMISSION_MODE: approval, PATH: path.dirname(nativeNode) + ':/usr/bin:/bin', LANG: 'en_US.UTF-8', DSH_TELEMETRY_DISABLED: '1',
+          AGENTSTACK_NATIVE_FULL_ACCESS: approval ? root : undefined,
           AGENTSTACK_LLM_KEY_DEFINITIONS: definitions, AGENTSTACK_LLM_KEY_FILES: JSON.stringify([protectedFile])}, encoding: 'utf8', timeout: 45000});
       assert.equal(result.error, undefined, result.stdout + result.stderr);
       assert.equal(result.status, 0, result.stdout + result.stderr);
@@ -393,6 +394,9 @@ ctx.get('appExit')(0);});}`);
       const evidence = JSON.parse(fs.readFileSync(path.join(root, 'result.json')));
       assert.equal(evidence.error, undefined, JSON.stringify(evidence) + result.stdout + result.stderr);
       assert.ok(evidence.tools.includes('write'));
+      const proof = path.join(root, 'full-access.sid');
+      if (approval) assert.equal(fs.readFileSync(proof, 'utf8'), 'native-own-session');
+      else assert.equal(fs.existsSync(proof), false);
       for (const file of ['unreserved.txt', 'expired.txt', 'conflict.txt'])
         assert.equal(fs.existsSync(path.join(root, file)), mode === 'broken', JSON.stringify(evidence));
       assert.equal(fs.readFileSync(path.join(root, 'allowed.txt'), 'utf8'), 'native write');

@@ -933,11 +933,15 @@ For mobile and peer launches, require `full_access: true` in the destination's c
 
 | Harness | New launch | Managed restart or resume |
 | --- | --- | --- |
-| Claude | Skip CLI permission prompts | No replay of the skip flag |
-| Codex | Danger full access and approval never | Resolve the standalone sandbox setting again |
-| Antigravity | Sandbox off and skip CLI permission prompts | Resolve sandbox settings again without the skip flag |
-| dsh | Explicit danger full access | Keep the saved conversation mode |
-| Hermes | Local terminal and `--yolo` | Keep the saved terminal policy without replaying `--yolo` |
+| Claude | Skip CLI permission prompts | Repeat the skip flag for the verified conversation |
+| Codex | Danger full access and approval never | Restore both settings for the verified rollout |
+| Antigravity | Sandbox off and skip CLI permission prompts | Restore both settings for the verified conversation |
+| dsh | Explicit danger full access | Keep the latest saved mode, including a later Workspace or Auto review choice |
+| Hermes | Local terminal and `--yolo` | Restore both settings for the verified native session |
+
+A new Full access launch records its registration generation and owner in private child state. Its first conversation receipt fixes the eligible session ID. Managed resume and Reboot reuse the override only when the retained registration, program and verified conversation still match. Neither a new agent, a delegated child nor a different provider or harness inherits the override. Without proof, including conversation-only recovery, the normal resume policy applies. Machine defaults may independently grant broad access.
+
+`GET /api/agents` includes `access_mode: "full"` only for a running, verified conversation with this explicit override. Omission makes no claim about CLI defaults or manual changes. The field is informational and cannot authorize a launch.
 
 Reattaching a running terminal leaves its process intact. A switch uses the existing target policy and does not forward the override. CLI trust, authentication, OS restrictions, and ORRERY registration, reservation and tool guards can still block operations. Full access does not change macOS Full Disk Access.
 

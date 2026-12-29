@@ -264,6 +264,13 @@ def session_started(session_id, **_):
         _write_session_receipt(path, value)
         if launch_id:
             _bind_decode(path, session_id, launch_id)
+        if os.environ.get('AGENTSTACK_NATIVE_FULL_ACCESS') == str(path.parent):
+            try:
+                fd = os.open(path.parent / 'full-access.sid', os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+                with os.fdopen(fd, 'wb') as out:
+                    out.write(session_id.encode())
+            except FileExistsError:
+                pass
     except Exception:
         # Resume metadata is optional; failure must not prevent native startup.
         print('ORRERY could not save the native session reference', file=sys.stderr)

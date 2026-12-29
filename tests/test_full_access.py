@@ -1,5 +1,7 @@
 """Only an explicit standalone New agent request can select Full access."""
 import json
+import os
+import sys
 import subprocess
 import urllib.error
 import urllib.request
@@ -8,12 +10,17 @@ from pathlib import Path
 import pytest
 
 from dashboard import server
+from hooks import child_resume
+from test_claude_resume_mail import NAME, SID, resume
+from test_codex_resume_flags import policy_env
+from test_codex_session_binding import binding_env
 from dashboard.mobile_spawn import MobileSpawn, SpawnError
 from test_dsh_approval_mode import dsh_catalog, dsh_runtime
 from test_gemini_interactive import agy, managed
 from test_mobile_spawn import CATALOG, payload
 from test_spawn_child_harness import fixture as shell_fixture
 from test_spawn_dry_run import preview_env, spawn_http
+from test_switch_provider import closed
 
 
 @pytest.mark.parametrize('fields', [
@@ -46,7 +53,7 @@ def test_native_override(spawn_http, dsh_catalog, dsh_runtime, harness, monkeypa
                 provider='strata', model=dsh_runtime.doc['model'], harness=harness, access_mode='full')
     status, result = spawn_http(body)
     assert status == 200, result
-    assert ('--full-access' in result['argv']) == (harness == 'hermes')
+    assert '--full-access' in result['argv']
     if harness == 'dsh':
         assert result['argv'][result['argv'].index('--dsh-approval-mode') + 1] == 'danger-full-access'
         body['dsh_approval_mode'] = 'workspace-write'
@@ -135,7 +142,7 @@ def test_hermes_full_launch_keeps_proxy_and_saves_only_terminal_policy(tmp_path)
 
 
 @pytest.mark.parametrize('managed', [True], indirect=True)
-def test_antigravity_does_not_save_bypass(managed, monkeypatch):
+def test_antigravity_requires_standalone_for_bypass(managed, monkeypatch):
     _, cwd, state = managed
     plan = state['gemini_launch']
     monkeypatch.setenv('AGENTSTACK_GEMINI_STANDALONE_SANDBOX', 'on')
@@ -143,5 +150,174 @@ def test_antigravity_does_not_save_bypass(managed, monkeypatch):
     assert '--dangerously-skip-permissions' in argv and '--sandbox' not in argv
     assert '--settings' in argv
     assert '--sandbox' in agy.command(plan, cwd, conversation='fixture')
+    assert '--dangerously-skip-permissions' in agy.command(plan, cwd, conversation='fixture', full_access=True)
     with pytest.raises(ValueError):
-        agy.command(plan, cwd, conversation='fixture', full_access=True)
+        agy.command(dict(plan, standalone=False), cwd, conversation='fixture', full_access=True)
+
+
+GENERATION = 'a' * 32
+
+
+def mark_full(state):
+    state.update(standalone=True, full_access=dict(generation=GENERATION, **{
+        k: state[k] for k in ('agent_id', 'agent_name', 'program', 'project_key')}))
+
+
+@pytest.mark.parametrize('program', ['claude-code', 'codex-cli', 'antigravity', 'dsh', 'hermes'])
+def test_full_access_is_scoped_to_one_launch_and_conversation(tmp_path, program):
+    state = dict(agent_id=7, agent_name='FixtureAgent', program=program, project_key='fixture',
+                 launch_origin='child', codex_standalone=True, harness_backend='strata')
+    mark_full(state)
+    directory = tmp_path / 'child-agents'
+    native = None
+    proof = directory / f'full-access-{GENERATION}.sid'
+    if program in ('dsh', 'hermes'):
+        directory = directory / 'FixtureAgent.harness' / GENERATION
+        proof = directory / 'full-access.sid'
+        native = dict(state_dir=str(directory), backend_id='strata', resume_session_id=SID,
+                      dsh_approval_mode='danger-full-access', hermes_permission='danger-full-access')
+
+    def allowed(sid=SID, **changes):
+        return child_resume.full_access_bound(tmp_path, {**state, **changes}, sid, native=native)
+
+    assert not allowed()
+    child_resume._atomic_bytes(proof, SID.encode())
+    assert allowed()
+    assert not allowed('other-session')
+    for changes in (dict(parent_agent='FixtureParent'), dict(standalone=False), dict(agent_id=8),
+                    dict(program='other'), dict(project_key='another'), dict(full_access=None),
+                    dict(full_access=dict(state['full_access'], generation='b' * 32))):
+        assert not allowed(**changes)
+    proof.chmod(0o644)
+    assert not allowed()
+
+
+@pytest.mark.parametrize('verified', [True, False])
+def test_claude_reboot_after_initial_self_receipt(resume, monkeypatch, tmp_path, verified):
+    from test_child_resume_after_reboot import _active_child, _boot
+    runtime, registration, launches, _ = resume
+    path = _active_child(runtime, registration)
+    state = child_resume._load_state(path)
+    mark_full(state)
+    child_resume._atomic_json(path, state)
+    os.utime(path, (1, 1))
+    writer = Path(__file__).parents[1] / 'hooks/record-session-index.py'
+    env = dict(os.environ, AGENT_NAME=NAME, AGENTSTACK_RUNTIME_DIR=str(runtime),
+               AGENTSTACK_ACCESS_GENERATION=GENERATION, AGENTSTACK_REGISTERING_AGENT=NAME,
+               AGENTSTACK_REGISTERING_SOURCE='env')
+    for sid in (SID, 'other-session'):
+        event = dict(session_id=sid, tool_input=dict(project_key=str(tmp_path)),
+                     tool_response=dict(id=registration['agent_id'], name=NAME))
+        subprocess.run([sys.executable, str(writer)], input=json.dumps(event), env=env, text=True, check=True)
+    assert (path.parent / f'full-access-{GENERATION}.sid').read_text() == SID
+    assert child_resume.recover_after_reboot(runtime, is_live=lambda _: False, retention_days=30, boot=_boot())
+    monkeypatch.setattr(server, '_claude_history_binding', lambda _: dict(
+        history_binding='bound' if verified else 'unbound', history_session_id=SID,
+        transcript_path=str(tmp_path / f'{SID}.jsonl')))
+    assert server.do_resume(NAME)['ok']
+    assert ('--dangerously-skip-permissions' in launches[0][-1]) is verified
+    assert '--strict-mcp-config' in launches[0][-1]
+
+
+def test_codex_startup_receipt(binding_env, monkeypatch):
+    import test_codex_session_binding as fixture
+    directory = binding_env['runtime'] / 'child-agents'
+    directory.mkdir(parents=True)
+    monkeypatch.setenv('AGENT_NAME', fixture.AGENT)
+    monkeypatch.setenv('AGENTSTACK_ACCESS_GENERATION', GENERATION)
+    assert fixture._record(binding_env, *fixture._prepare_child(binding_env)) == 'bound'
+    assert (directory / f'full-access-{GENERATION}.sid').read_text() == fixture.SESSION_ID
+
+
+@pytest.mark.parametrize('verified', [True, False])
+def test_codex_managed_resume(policy_env, monkeypatch, verified):
+    import test_codex_resume_flags as fixture
+    root, project = policy_env
+    runtime = root / 'runtime'
+    home, _, _ = fixture._seed_child_identity(runtime, project, state_updates=dict(codex_standalone=True))
+    path = home.parent / f'{fixture.AGENT}.json'
+    state = child_resume._load_state(path)
+    mark_full(state)
+    child_resume._atomic_json(path, state)
+    child_resume._atomic_bytes(home.parent / f'full-access-{GENERATION}.sid', fixture.SESSION_ID.encode())
+    monkeypatch.setattr(server, '_codex_history_binding', lambda _: dict(
+        history_binding='bound' if verified else 'unconfirmed', history_session_id=fixture.SESSION_ID,
+        transcript_path=str(root / 'rollout-session.jsonl')))
+    result, launches = fixture._invoke_resume_entry(monkeypatch, root, project, runtime)
+    assert result['ok'], result
+    assert ('--sandbox danger-full-access --ask-for-approval never' in launches[0][-1]) is verified
+
+
+@pytest.mark.usefixtures('isolated_native_mcp_sources')
+@pytest.mark.parametrize('harness,mode', [('hermes', 'danger-full-access'), ('dsh', 'danger-full-access'),
+                                          ('dsh', 'auto-review'), ('dsh', 'workspace-write')])
+def test_native_restart_and_live_card(tmp_path, monkeypatch, harness, mode):
+    from test_native_child_resume import prepared_native, native
+    runtime, _, folder, _ = prepared_native(tmp_path, monkeypatch, harness)
+    path = runtime / 'child-agents/FirstAgent.json'
+    state = child_resume._load_state(path)
+    mark_full(state)
+    child_resume._atomic_json(path, state)
+    source = native.read(folder / 'input.json')
+    key = 'hermes_permission' if harness == 'hermes' else 'dsh_approval_mode'
+    source[key] = mode
+    child_resume._atomic_json(folder / 'input.json', source)
+    child_resume._atomic_bytes(folder / 'full-access.sid', b'owned-session')
+    native.prepare_resume(runtime, 'FirstAgent')
+    command = native.resume_command(runtime, 'FirstAgent')
+    assert ('--yolo' in command) == (harness == 'hermes')
+    assert native.read(folder / 'input.json')[key] == mode
+    monkeypatch.setattr(server, 'RUNTIME_DIR', str(runtime))
+    monkeypatch.setattr(server, '_child_resume_module', lambda: child_resume)
+    row = dict(name='FirstAgent', program=harness, running=True, history_binding='bound',
+               history_session_id='owned-session', transcript_path=str(tmp_path / 'fixture.jsonl'))
+    card = server._agent_card_fields(row, {}, {}, state, ())
+    assert (card.get('access_mode') == 'full') == (mode == 'danger-full-access')
+    for change in (dict(running=False), dict(history_binding='unbound'), dict(resume_mode='conversation_only')):
+        assert 'access_mode' not in server._agent_card_fields({**row, **change}, {}, {}, state, ())
+
+
+def test_antigravity_pins_only_the_first_top_level_status(tmp_path, monkeypatch):
+    import test_gemini_interactive as fixture
+    runtime, home, workspace, _ = fixture._agy_status_fixture(tmp_path, monkeypatch)
+    (runtime / 'child-agents').mkdir(exist_ok=True)
+    monkeypatch.setenv('AGENTSTACK_ACCESS_GENERATION', GENERATION)
+    for sid in (fixture.SID, SID):
+        transcript = home / '.gemini/antigravity-cli/brain' / sid / '.system_generated/logs/transcript.jsonl'
+        transcript.parent.mkdir(parents=True)
+        transcript.write_text('{}\n')
+        agy.status(runtime, fixture.NAME, dict(agent_state='idle', conversation_id=sid,
+                                               transcript_path=str(transcript), cwd=str(workspace)))
+    assert (runtime / 'child-agents' / f'full-access-{GENERATION}.sid').read_text() == fixture.SID
+
+
+def test_provider_switch_does_not_copy_access(closed):
+    from test_switch_provider import NAME as agent
+    closed.state.pop('parent_agent')
+    closed.state.update(agent_name=agent, project_key='/p', program=closed.program, launch_origin='child')
+    mark_full(closed.state)
+    child_resume._atomic_json(closed.runtime / 'child-agents' / f'{agent}.json', closed.state)
+    target = 'claude' if closed.program == 'codex-cli' else 'codex'
+    result = closed.switch(target)
+    assert result['ok'], result
+    launch, = closed.spawned
+    assert launch['standalone'] and not {'access_mode', 'full_access'} & launch.keys()
+
+
+@pytest.mark.parametrize('managed', [True], indirect=True)
+def test_antigravity_live_card_requires_bound_status(managed, monkeypatch):
+    import test_gemini_interactive as fixture
+    runtime, cwd, state = managed
+    mark_full(state)
+    directory = runtime / 'child-agents'
+    child_resume._atomic_json(directory / f'{fixture.NAME}.json', state)
+    child_resume._atomic_bytes(directory / f'full-access-{GENERATION}.sid', fixture.SID.encode())
+    monkeypatch.setattr(server, 'RUNTIME_DIR', str(runtime))
+    monkeypatch.setattr(server, '_child_resume_module', lambda: child_resume)
+    monkeypatch.setattr(server, '_gemini_interactive_module', lambda _: vars(agy))
+    row = dict(name=fixture.NAME, program='antigravity', running=True,
+               history_binding='bound', history_session_id=fixture.SID)
+    card = server._agent_card_fields(row, {}, {}, fixture.REGISTRATION, ())
+    assert card.get('access_mode') == 'full', card
+    row['history_session_id'] = SID
+    assert 'access_mode' not in server._agent_card_fields(row, {}, {}, fixture.REGISTRATION, ())

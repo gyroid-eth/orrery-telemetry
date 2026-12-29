@@ -615,6 +615,7 @@ if [[ "$INTERACTIVE" == 1 ]]; then
   interactive_args=(${GEMINI_TOOLS[@]+"${GEMINI_TOOLS[@]}"})
   if [[ "$STANDALONE" == true ]]; then
     interactive_args+=(--standalone)
+    [[ -z "$ACCESS_FLAG" ]] || interactive_args+=("$ACCESS_FLAG")
   elif [[ "$USE_WORKTREE" == false ]]; then
     interactive_args+=(--no-worktree)
   fi
