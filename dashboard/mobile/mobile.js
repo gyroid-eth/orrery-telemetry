@@ -4372,30 +4372,30 @@ function attachmentPicker(panel,row,available){
   input.oncancel=()=>{if(activePicker?.input===input)activePicker=null;choosing=false;show(false,true);};
   choices[kind]={input,label};label.append(input);sources.append(label);
  }
- let mic=null,voiceActive=false;
- panel.placeMic=()=>{
-  if(!mic)return;
-  // Keep voice reachable if attachments are unavailable or at capacity.
-  const move=!!draftText().trim()&&!voiceActive&&!add.hidden&&!add.disabled;
-  if(move===(mic.parentNode===sources))return;
-  add.title=move?'Attach or start voice':'Attach';
+ let mic,call;
+ panel.placeCall=()=>{
+  // Dictation stays beside Send. Only Call yields its spot to a draft.
+  const move=!!call&&!!draftText().trim()&&!add.hidden&&!add.disabled;
+  if(call&&move===(call.parentNode===sources))return;
+  add.title=move?'Attach or start call':'Attach';
   add.setAttribute('aria-label',add.title);
-  sources.setAttribute('aria-label',move?'Attachments and voice':'Choose an attachment source');
-  if(move)sources.append(mic);
-  else{
-   row.insertBefore(mic,row.querySelector('.terminal-send-options'));
-   if(voiceActive)show(false);
+  sources.setAttribute('aria-label',move?'Attachments and call':'Choose an attachment source');
+  if(call){
+   (move?sources:mic).append(call);
+   call.hidden=!move; // Only refreshPrimary may offer Call in the send slot.
   }
  };
  panel.voiceControl=(node,active)=>{
-  mic=node;voiceActive=active;
-  panel.placeMic();if(panel.isConnected)panel.refreshPrimary?.();
+  sources.querySelector('.voice-call')?.remove();
+  mic=node;call=mic.querySelector('.voice-call');
+  if(active&&!sources.hidden)show(false);
+  panel.placeCall();if(panel.isConnected)panel.refreshPrimary?.();
  };
  panel.refreshAttachmentPicker=()=>{
   const {image,file}=attachmentAccess;
   add.hidden=!image&&!file;
   add.disabled=!available||!previewOK||!!attachmentController||!!pendingAttachmentSelection||attachments.length>=MAX_ATTACHMENTS;
-  panel.placeMic();
+  panel.placeCall();
   if(add.hidden||add.disabled){sources.hidden=true;add.setAttribute('aria-expanded','false');}
   choices.photo.label.hidden=!image;choices.photo.input.accept=imageTypes.join(',');
   if(file)choices.file.input.removeAttribute('accept');
@@ -4574,7 +4574,7 @@ function readerInputBar(){
   panel.refreshInput=()=>{
    const value=inputText();count.textContent=new TextEncoder().encode(value).length+' / 4096 bytes';count.hidden=!value;
    refreshReference();
-   panel.refreshPrimary();panel.placeMic();layoutInputBar(panel);
+   panel.placeCall();panel.refreshPrimary();layoutInputBar(panel);
   };
   field.onfocus=()=>{composer=true;};field.onblur=()=>{composer=false;};
   field.oninput=()=>{
