@@ -92,8 +92,11 @@ def serve_reader(session=None, root=None):
     events = [dict(id='result', kind='text', role='assistant', text=RESULT, ts='2026-01-01T08:45:00Z'), dict(id='request', kind='text', role='user', text='Please check the large cache once more.', ts='2026-01-01T08:45:30Z'), dict(id='question', kind='text', role='assistant', text='Use the same inputs for the next run?', ts='2026-01-01T08:46:00Z')]
     state = dict(events=events, error=None, preview_error=False, calls=[], get_calls=[], mail=None, draft='', snapshot=snapshot)
     state.update(session or {})
-    agent.update(state.get('agent_fields', {}))
-    if session:
+    if 'live_row' in state:
+        agent.clear()
+        agent.update(state['live_row'])
+    elif session:
+        agent.update(state.get('agent_fields', {}))
         agent.update(browser_use=False, computer_use_reason='Screen relay mode could not be verified')
     choice = dict(choice='fixture-choice', name='SampleAgent', pane_label='Window 0 · pane 0', revision='fixture-revision')
     if state.get('resume'):
@@ -216,7 +219,7 @@ def serve_reader(session=None, root=None):
                 query=parse_qs(urlsplit(self.path).query)
                 agent=query.get('name',['SampleAgent'])[0]
                 if state['error']:
-                    return self.send(dict(ok=False, error=state['error']))
+                    return self.send(dict(ok=False, error=state['error']),status=state.get('error_status',200))
                 token=query.get('page',[None])[0]
                 if token and state.get('older_gate'):state['older_gate'].wait(20)
                 page=(state.get('conversation_pages',{}).get(token) if token else
@@ -340,6 +343,8 @@ def serve_reader(session=None, root=None):
             if self.path == '/view/spawn' and state.get('spawn_receipt'):
                 return self.send(state['spawn_receipt'])
             contract = terminal_contract()
+            if 'terminal_request' in state:
+                return self.send(state['terminal_request'](operation, payload))
             targets = state.get('targets', [choice])
             selected = next((t for t in targets if t['choice'] == payload.get('choice')), None)
             if state.get('reject_stale_terminal') and (payload.get('epoch') != contract['epoch']
@@ -541,8 +546,11 @@ def cdp_reader(cdp, origin, size, state):
 
         header = 'History enabled' if state.get('read_only') else 'History · Terminal'
         wait("typeof OrreryMobileTerminal!=='undefined'&&document.querySelector('body>header>span').textContent===" + repr(header), timeout=15)
-        js("OrreryMobileTerminal.open('SampleAgent')")
-        wait("document.querySelector('[data-id=question]')!==null")
+        if 'live_row' in state:
+            js("OrreryMobileTerminal.open("+json.dumps(state['live_row']['name'])+")")
+        else:
+            js("OrreryMobileTerminal.open('SampleAgent')")
+            wait("document.querySelector('[data-id=question]')!==null")
         js('document.fonts.ready')
         yield client, js, wait, state
     finally:

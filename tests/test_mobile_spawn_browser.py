@@ -52,6 +52,28 @@ def test_fast_disappears_without_moving_launch_or_leaking_speed(phone):
     assert not {'speed', 'fast', 'service_tier'} & posted.keys()
 
 
+@pytest.mark.parametrize("full", [False, True])
+def test_last_task_recovery_is_opt_in_and_never_overwrites(phone, full):
+    _, js, wait, state = phone
+    open_local_editor(phone)
+    state['spawn_receipt'] = {'state': 'ready', 'name': 'QuietCurie'}
+    initial = js("task.value")
+    if full:
+        js("document.querySelector('#launch-access').click()")
+    js("document.querySelector('#spawn-review-button').click()")
+    wait("document.querySelector('#spawn-result button:last-child')?.textContent==='Done'")
+    js("""document.querySelector('#spawn-result button:last-child').click();
+        document.querySelector('#mobile-new-agent').click()""")
+    wait("!document.querySelector('#spawn-editor').hidden")
+    js("document.querySelector('#launch-options').click()")
+    assert js("const restore=document.querySelector('#launch-restore'); !!restore.offsetWidth") == full
+    if full:
+        assert js("task.value='new';restore.click();task.value==='new'")
+        js("task.value='';task.dispatchEvent(new Event('input'));restore.click()")
+        assert js("task.value") == initial
+        assert js("document.querySelector('#launch-access').ariaPressed") == 'false'
+
+
 def test_direct_launch_double_click_and_failure_retains_editor(phone):
     _, js, wait, state = phone
     open_local_editor(phone)

@@ -3529,6 +3529,13 @@ _VERIFIED_LAUNCHES = _VersionedDisplayCache(512)
 def _card_session_env(name, session, key, candidate):
     if not candidate or not _valid(name):
         return ""
+    if key == "AGENTSTACK_PANE_LAUNCH_ID":
+        # Never reuse an earlier positive result for a replacement session.
+        target = session.get("session_id")
+        if not isinstance(target, str) or not re.fullmatch(r"\$[0-9]+", target):
+            return ""
+        value = _tmux(["show-environment", "-t", target, key]).rstrip("\n")
+        return candidate if value == f"{key}={candidate}" else ""
     observed = session.get("_display_environment", {})
     if key in observed:
         return candidate if observed[key] == f"{key}={candidate}" else ""
@@ -3562,11 +3569,44 @@ def _instance_pane_binding(row: dict, session: dict, mail_agent_id: int | None, 
     binding = _history_binding_fields(row, now=now, claude_index=claude_index,
                                       session_state=session, include_activity=row["running"],
                                       include_decode=include_decode and row["running"], cache_files=cache_files)
-    # A Codex launch marker identifies the pane even before a transcript is
-    # recorded. Other harnesses require their verified receipt for this pane.
     if codex or (binding.get("history_binding") == "bound" and binding.get("history_receipt_ts")):
         return binding
+    # Launch ownership allows live interaction only. Leave the history gate
+    # closed until the harness emits its own conversation receipt.
+    if (row["running"] and session.get("mail_disabled") in (None, "", "0")
+            and (binding.get("history_binding") == "unbound"
+                 or binding.get("history_binding_reason_code") == "receipt_predates_session")
+            and _pending_pane_matches(name, session, registration)):
+        return binding
     return None
+
+
+def _pending_pane_matches(name, session, registration):
+    if registration["program"] not in {"claude-code", "claude", "antigravity", "dsh", "hermes"} or not _valid(name):
+        return False
+    directory = Path(RUNTIME_DIR) / "child-agents"
+    try:
+        info = directory.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
+            return False
+        info = (directory / f"{name}.json").lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or stat.S_IMODE(info.st_mode) != 0o600:
+            return False
+    except OSError:
+        return False
+    state = _card_child_state(directory, name, registration)
+    launch = state.get("pane_launch")
+    if (state.get("schema_version") != 1 or state.get("program") != registration["program"]
+            or (state.get("retired_at") and not state.get("resume_in_progress_at"))
+            or state.get("binding_conflicted") or not isinstance(launch, dict)
+            or type(launch.get("schema_version")) is not int or launch["schema_version"] != 1
+            or launch.get("binding_conflicted") is not False or launch.get("agent_name") != name
+            or type(launch.get("agent_id")) is not int
+            or any(launch.get(k) != registration[k] for k in ("agent_id", "program", "project_key"))):
+        return False
+    marker = launch.get("launch_id")
+    return bool(isinstance(marker, str) and re.fullmatch(r"[a-f0-9]{32}", marker)
+                and _card_session_env(name, session, "AGENTSTACK_PANE_LAUNCH_ID", marker))
 
 
 def _codex_pane_launch_matches(name: str, session: dict, registration: dict) -> bool:
@@ -7778,6 +7818,7 @@ def do_resume(session: str, *, open_terminal: bool | None = None, replace_husk: 
     child_state = None
     legacy_generation = None
     resume_started = False
+    pane_marker = None
     try:
         registration, token, child_state = _claude_resume_material(session)
         if _verified_full_access(child_state, sid, transcript=path):
@@ -7791,13 +7832,14 @@ def do_resume(session: str, *, open_terminal: bool | None = None, replace_husk: 
             # Authenticate an existing owned row before any migration writes.
             mail_was_retired = _register_claude_resume(session, registration, token, legacy=True)
             legacy_generation = secrets.token_hex(16)
+            pane_marker = legacy_generation
             child_state = module.begin_legacy_claude_migration(
                 pathlib.Path(RUNTIME_DIR), session, registration=registration, legacy=child_state,
                 generation=legacy_generation, retention_days=_legacy_claude_retention_days(),
             )
             resume_started = True
         elif child_state is not None:
-            module.begin_resume(
+            pane_marker = module.begin_resume(
                 pathlib.Path(RUNTIME_DIR), session, agent_id=registration["agent_id"],
                 project_key=registration["project_key"], program=registration["program"],
             )
@@ -7858,6 +7900,7 @@ def do_resume(session: str, *, open_terminal: bool | None = None, replace_husk: 
         return result
     resume_environment = {
         "AGENT_NAME": session, "AGENTSTACK_RESERVED_IDENTITY": "1", "CLAUDECODE": "1",
+        "AGENTSTACK_PANE_LAUNCH_ID": pane_marker or "",
         "AGENTSTACK_MAIL_DISABLED": "0", "AGENTSTACK_MAIL_DISABLED_REASON": "",
         "AGENTSTACK_HOME": os.environ.get("AGENTSTACK_HOME") or os.path.dirname(HERE),
         "AGENTSTACK_RUNTIME_DIR": RUNTIME_DIR, "AGENTSTACK_HOOKS_DIR": HOOKS_DIR,
@@ -9350,8 +9393,9 @@ def _do_resume_native(session, program, *, open_terminal=None, replace_husk=Fals
                 launcher, state, document, tools, child_sandbox=child_sandbox, ego_resume=ego_resume)
         except (OSError, ValueError) as exc:
             raise _ResumeCapabilityError('config_unrestorable', str(exc)) from None
-        module.begin_resume(Path(RUNTIME_DIR), session, agent_id=registration['agent_id'],
-                            project_key=registration['project_key'], program=program)
+        pane_marker = module.begin_resume(
+            Path(RUNTIME_DIR), session, agent_id=registration['agent_id'],
+            project_key=registration['project_key'], program=program)
         started = True
         launcher.prepare_resume(Path(RUNTIME_DIR), session, **prepare_options)
         # Reuse existing-owner authentication; never create a replacement identity.
@@ -9367,6 +9411,7 @@ def _do_resume_native(session, program, *, open_terminal=None, replace_husk=Fals
             'AGENTSTACK_MAIL_ENV': MAIL_ENV_PATH, 'AGENTSTACK_MAIL_HTTP_BEARER_MODE': MAIL_HTTP_BEARER_MODE,
             'AGENT_NAME': session, 'AGENTSTACK_RESERVED_IDENTITY': '1',
             'AGENTSTACK_CHILD_SANDBOX': child_sandbox,
+            'AGENTSTACK_PANE_LAUNCH_ID': pane_marker or '',
         }
         if agent_card.parent_name(state.get('parent_agent'), session):
             environment['PARENT_AGENT'] = state['parent_agent']
@@ -9542,8 +9587,8 @@ def _do_resume_gemini(session, *, open_terminal=None, replace_husk=False, expect
                     raise _ResumeCapabilityError("config_unrestorable", str(exc)) from None
         owner_id = registration["agent_id"]
         project = registration["project_key"]
-        module.begin_resume(runtime, session, agent_id=owner_id, project_key=project,
-                            program="antigravity")
+        pane_marker = module.begin_resume(
+            runtime, session, agent_id=owner_id, project_key=project, program="antigravity")
         started = True
         auth = _mcp_call("register_agent", {
             "existing_agent_id": owner_id, "project_key": project, "name": session,
@@ -9583,6 +9628,7 @@ def _do_resume_gemini(session, *, open_terminal=None, replace_husk=False, expect
                 environment.update(AGENTSTACK_CHILD_SANDBOX="off", AGENTSTACK_GEMINI_STANDALONE_SANDBOX="off")
         else:
             environment["AGENTSTACK_CHILD_SANDBOX"] = _child_sandbox_mode()
+        environment["AGENTSTACK_PANE_LAUNCH_ID"] = pane_marker or ""
         generation = module.tools_change_generation()
         if generation:
             environment["AGENTSTACK_TOOLS_CHANGE_GENERATION"] = generation

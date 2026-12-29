@@ -577,6 +577,7 @@ def prepare(runtime, name, project, parent, *, source, cwd, binary, model, effor
         if path is not None:
             path.unlink(missing_ok=True)
         raise
+    return generation
 
 
 def _tool_selection(plan):
@@ -1949,9 +1950,10 @@ def main():
         return answer
     name = os.environ.get("AGENT_NAME")
     if args.action == "prepare":
-        prepare(runtime, name, os.environ["AGENTSTACK_PROJECT_KEY"], os.environ.get("PARENT_AGENT", ""),
+        generation = prepare(runtime, name, os.environ["AGENTSTACK_PROJECT_KEY"], os.environ.get("PARENT_AGENT", ""),
                 source=args.source, cwd=args.cwd, binary=args.binary, model=args.model, effort=args.effort,
                 standalone=args.standalone, worktree=not args.no_worktree, tools=args.tools, full_access=args.full_access)
+        print(generation)
     elif args.action == "run":
         return run(runtime, name, args.task_file, args.conversation, full_access=args.full_access)
     elif args.action == "status":

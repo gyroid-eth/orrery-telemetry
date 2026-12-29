@@ -1033,7 +1033,7 @@ prepare_claude_child_resume_state() {
     fi
     "${AGENTSTACK_PYTHON:-python3}" "$helper" prepare-active \
         --runtime-dir "$RUNTIME_DIR" --agent-name "$agent_name" \
-        --project-key "$PROJECT_KEY" --program claude-code --parent-agent "$(recordable_parent_name)" \
+        --project-key "$PROJECT_KEY" --program claude-code --parent-agent "$(recordable_parent_name)" --print-pane-launch-id \
         --standalone "$([[ "${STANDALONE:-false}" == true ]] && echo 1 || echo 0)" ${generation_args[@]+"${generation_args[@]}"}
 }
 
@@ -3806,6 +3806,7 @@ start_harness_child() {
     command="${launch#*$'\n'}"
     HARNESS_START_PENDING=true
     tmux new-session -d -s "$CHILD_NAME" -c "$WORK_DIR" \
+        -e "AGENTSTACK_PANE_LAUNCH_ID=$CHILD_REGISTRATION_GENERATION" \
         "${TMUX_ENV_ARGS[@]}" "unset NO_COLOR; unset AGENTSTACK_AUTO_OPEN_CHILD; $command" || return 1
     SPAWN_TRAP_SESSION="$CHILD_NAME"
     HARNESS_START_PENDING=false
@@ -4424,6 +4425,7 @@ ${TASK}"
             tmux new-session -d -s "$CHILD_NAME" \
                 -c "$WORK_DIR" \
                 "${TMUX_ENV_ARGS[@]}" \
+                -e "AGENTSTACK_PANE_LAUNCH_ID=$CHILD_REGISTRATION_GENERATION" \
                 -e "CLAUDE_CHILD_MODEL=$CHILD_MODEL" \
                 ${CLAUDE_CHILD_EFFORT:+-e "CLAUDE_CHILD_EFFORT=$CLAUDE_CHILD_EFFORT"} \
                 -e "CLAUDE_CHILD_BIN=$CLAUDE_CHILD_BIN" \
@@ -4929,7 +4931,7 @@ if [[ -n "$HARNESS" ]]; then
     PRE_REGISTERED_ADOPTION_PENDING=true
     prepare_harness_child_state || exit 1
 fi
-if [[ "$USE_CODEX" != true && -z "$HARNESS" ]] && ! prepare_claude_child_resume_state "$CHILD_NAME"; then
+if [[ "$USE_CODEX" != true && -z "$HARNESS" ]] && ! PANE_LAUNCH_ID="$(prepare_claude_child_resume_state "$CHILD_NAME")"; then
     echo "Error: could not prepare retained Claude child state for $CHILD_NAME" >&2
     exit 1
 fi
@@ -5273,6 +5275,7 @@ else
     tmux new-session -d -s "$CHILD_NAME" \
         -c "$WORK_DIR" \
         "${TMUX_ENV_ARGS[@]}" \
+        -e "AGENTSTACK_PANE_LAUNCH_ID=$PANE_LAUNCH_ID" \
         -e "CLAUDE_CHILD_MODEL=$CHILD_MODEL" \
                 ${CLAUDE_CHILD_EFFORT:+-e "CLAUDE_CHILD_EFFORT=$CLAUDE_CHILD_EFFORT"} \
         -e "CLAUDE_CHILD_BIN=$CLAUDE_CHILD_BIN" \

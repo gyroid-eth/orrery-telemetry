@@ -672,7 +672,18 @@
     return available;
   }
 
+  let previousTask = null;
+  const restoreTask = $('launch-restore');
+  restoreTask.onclick = () => {
+    if (!previousTask || previousTask.machine !== machineSlug || task.value || picking) return;
+    $('launch-menu').hidePopover();
+    task.value = previousTask.text;
+    previousTask = null;
+    task.dispatchEvent(new Event('input'));
+    task.focus();
+  };
   function canReview() {
+    restoreTask.hidden = !previousTask || previousTask.machine !== machineSlug || !!task.value || !!picking;
     const next = chosenRoute();
     const item = selectedModel();
     const name = item ? modelLabel(item) : 'Model';
@@ -1253,6 +1264,7 @@
     setAccess(false);
     const targetMachine = machineSlug;
     const id = [...crypto.getRandomValues(new Uint8Array(16))].map(byte => byte.toString(16).padStart(2, '0')).join('');
+    previousTask = selection.access_mode === 'full' ? {machine:targetMachine, text:task.value} : null;
     saveReceipt(id, targetMachine);
     paintResult({state:'submitting'});
     let state;

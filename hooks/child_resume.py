@@ -664,6 +664,13 @@ def full_access_bound(runtime: Path, state: dict, sid: str, *, native=None) -> b
         return False
 
 
+def _record_pane_launch(state, marker):
+    state["pane_launch"] = dict(
+        schema_version=1, launch_id=marker, binding_conflicted=False,
+        **{key: state[key] for key in ("agent_id", "agent_name", "program", "project_key")},
+    )
+
+
 def prepare_active_state(
     runtime_dir: Path, agent_name: str, *, project_key: str, mcp_profile: str = "inherit",
     program: str | None = None, generation: str | None = None, parent_agent: str | None = None,
@@ -734,6 +741,8 @@ def prepare_active_state(
             state["standalone"] = bool(standalone)
         if generation is not None:
             state.pop("full_access", None)
+        if state["program"] in CLAUDE_PROGRAMS or (generation and state["program"] in AGY_PROGRAMS | HARNESS_PROGRAMS):
+            _record_pane_launch(state, generation or secrets.token_hex(16))
         if full_access:
             if not generation or standalone is not True or state.get("parent_agent"):
                 raise ResumeStateError("identity_mismatch", "Full access requires a new standalone launch")
@@ -823,6 +832,7 @@ def begin_legacy_claude_migration(
                  "schema_version": SCHEMA_VERSION, "launch_origin": "child", "provider": "claude",
                  "retired_at": _timestamp(current), "resume_expires_at": _timestamp(expires),
                  "resume_in_progress_at": _timestamp(current), "legacy_migration_generation": generation}
+        _record_pane_launch(state, generation)
         if len(json.dumps(state).encode()) > MAX_STATE_BYTES:
             raise ResumeStateError("config_unrestorable", "Migrated child state is too large")
         _atomic_json(pending, snapshot)
@@ -1082,6 +1092,7 @@ def mark_retired(
                         state["codex_workspace_trust"] = trust
         retired = _utc_now(now)
         state["retired_at"] = _timestamp(retired)
+        state.pop("pane_launch", None)
         state["resume_expires_at"] = _timestamp(
             retired + timedelta(days=retention_days)
         )
@@ -1100,7 +1111,7 @@ def begin_resume(
     program: str,
     mcp_profile: str = "inherit",
     now: datetime | None = None,
-) -> None:
+) -> str | None:
     """Protect a validated retained credential from expiry while the resumed child runs."""
 
     state_path, token_path, _home, _mcp, lock_path = _paths(runtime_dir, agent_name)
@@ -1156,7 +1167,12 @@ def begin_resume(
                 "child state and credential are from different registrations",
             )
         state["resume_in_progress_at"] = _timestamp(current)
+        marker = None
+        if program in CLAUDE_PROGRAMS | AGY_PROGRAMS | HARNESS_PROGRAMS:
+            marker = secrets.token_hex(16)
+            _record_pane_launch(state, marker)
         _atomic_json(state_path, state)
+        return marker
 
 
 def cancel_resume(
@@ -1178,6 +1194,7 @@ def cancel_resume(
             project_key=project_key,
         )
         state.pop("resume_in_progress_at", None)
+        state.pop("pane_launch", None)
         _atomic_json(state_path, state)
 
 
@@ -1868,12 +1885,14 @@ def _recover_stopped_children(
                     continue
                 if state.get("retired_at") is None:
                     state["retired_at"] = _timestamp(now)
+                    state.pop("pane_launch", None)
                     state["resume_expires_at"] = _timestamp(now + timedelta(days=retention_days))
                     outcome = "retired"
                 else:
                     _parse_timestamp(state.get("retired_at"), "retired_at")
                     _parse_timestamp(state.get("resume_expires_at"), "resume_expires_at")
                     state.pop("resume_in_progress_at")
+                    state.pop("pane_launch", None)
                     outcome = "resume_cleared"
                 # A session may have started while this waited for the child's
                 # lock: look again (tmux and leases) before taking the lease lock.
@@ -3629,6 +3648,7 @@ def main() -> int:
     active.add_argument("--codex-standalone", choices=("true", "false"), default="false")
     active.add_argument("--program", choices=sorted(CODEX_PROGRAMS | CLAUDE_PROGRAMS | HARNESS_PROGRAMS))
     active.add_argument("--generation")
+    active.add_argument("--print-pane-launch-id", action="store_true")
     active.add_argument("--parent-agent")
     active.add_argument("--standalone", choices=("0", "1"))
     active.add_argument("--full-access", action="store_true")
@@ -3731,7 +3751,7 @@ def main() -> int:
             with tools_change_lock(Path(args.runtime_dir), args.agent_name):
                 finish_tools_change(Path(args.runtime_dir), args.agent_name, args.generation, commit=False)
         elif args.command == "prepare-active":
-            prepare_active_state(
+            state = prepare_active_state(
                 runtime,
                 args.agent_name,
                 project_key=args.project_key,
@@ -3741,6 +3761,8 @@ def main() -> int:
                 codex_standalone=args.codex_standalone == "true",
                 standalone=None if args.standalone is None else args.standalone == "1", full_access=args.full_access,
             )
+            if args.print_pane_launch_id:
+                print(state["pane_launch"]["launch_id"])
         elif args.command == "stage-registration":
             if args.activate and (args.standalone is None or args.parent_agent is None):
                 parser.error("activation requires standalone and parent-agent")

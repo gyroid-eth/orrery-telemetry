@@ -1375,17 +1375,72 @@ def test_stopped_legacy_claude_refreshes_mail_ownership_and_schema(mixed_roster,
     assert row()["resume_capability"] == "credential_missing"
 
 
-def enable_instance_scope(db, monkeypatch):
+def enable_instance_scope(db, monkeypatch, instance="synthetic-instance"):
     project = server._project_key()
     with sqlite3.connect(db) as con:
         con.executescript("""
                 CREATE TABLE mail_instances (id INTEGER PRIMARY KEY, instance_id TEXT);
-                INSERT INTO mail_instances VALUES (1, 'synthetic-instance');
                 CREATE TABLE namespace_metadata (key TEXT, value TEXT);
                 INSERT INTO namespace_metadata VALUES ('scope_mode', 'instance');
             """)
+        con.execute("INSERT INTO mail_instances VALUES (1, ?)", (instance,))
     monkeypatch.setattr(server, "_INSTANCE_SCOPE", server._SCOPE_API["InstanceScope"](
-        project, frozenset(), "synthetic-instance"))
+        project, frozenset(), instance))
+
+
+@pytest.mark.parametrize("program", ["claude-code", "antigravity", "dsh", "hermes"])
+def test_pending_launch_is_not_a_conversation(roster_world, http, monkeypatch, program):
+    db, runtime, _, sessions = roster_world(0, running=1)
+    enable_instance_scope(db, monkeypatch)
+    name, = sessions
+    with sqlite3.connect(db) as con:
+        con.execute("UPDATE agents SET program=?", (program,))
+    session = sessions[name]
+    session.update(session_id="$12", pane_pid=1234)
+    monkeypatch.setattr(server, "_agent_process_alive", lambda *_: True)
+    receipt = runtime / "session_index/1.json"
+    original = receipt.read_bytes()
+    receipt.unlink()
+    path = runtime / "child-agents" / f"{name}.json"
+    path.parent.chmod(0o700)
+    identity = dict(agent_name=name, agent_id=1, program=program, project_key=server._project_key())
+    marker = "a"*32
+    launch = dict(identity, schema_version=1, binding_conflicted=False, launch_id=marker)
+    state = dict(identity, launch_origin="child", schema_version=1)
+    key = "AGENTSTACK_PANE_LAUNCH_ID"
+    local = {key: marker}
+
+    def read(args):
+        if args == ["show-environment", "-t", "$12", key] and key in local:
+            return f"{key}={local[key]}\n"
+        return ""
+
+    monkeypatch.setattr(server, "_tmux", read)
+    def live():
+        _clear_roster_caches()
+        return named_rows(http("/api/agents?scope=live"))
+
+    assert name not in live()
+    for change in [dict(agent_id=2), dict(project_key="/elsewhere"), dict(program="codex-cli"),
+                   dict(agent_name="Other"), dict(launch_id="b"*32), dict(binding_conflicted=True),
+                   dict(schema_version=True), {}]:
+        path.write_text(json.dumps(dict(state, pane_launch={**launch, **change})))
+        path.chmod(0o600)
+        if change:
+            assert name not in live()
+    row = live()[name]
+    assert row["category"] == "agent" and row["running"] and row["mail_agent_id"] == 1
+    assert row["history_binding"] == "unbound" and not row.get("transcript_path")
+    assert row.get("access_mode") != "full"
+    session["pane_launch_id"] = marker  # tmux formats alone can see a global value
+    local.clear()
+    assert name not in live()
+    if program == "claude-code":
+        monkeypatch.setattr(server, "_tmux_run", lambda *a, **kw: SimpleNamespace(
+            returncode=1, stderr="unknown variable: AGENTSTACK_CLAUDE_LAUNCH_ID"))
+        assert server._claude_live_default_tools(session, state)["base"] == "default"
+        receipt.write_bytes(original)
+        assert live()[name]["history_binding"] == "bound"
 
 
 def test_live_formats_only_visible_models_and_preserves_response_bytes(roster_world):
