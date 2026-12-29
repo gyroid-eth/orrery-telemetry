@@ -1616,6 +1616,9 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError('input_header_invalid')
             timeout=None if operation in mobile_input.ATTACHMENT_JSON_LIMITS else 5
             payload=self._request_json(mobile_input.ATTACHMENT_JSON_LIMITS.get(operation,mobile_input.MAX_JSON_BYTES),timeout)
+            sends = isinstance(payload, dict) and (operation == 'commit' or operation == 'queue' and payload.get('action') == 'queue')
+            ink = payload.pop('inkTicket', None) if sends else None
+            if ink is not None and (not isinstance(ink,str) or not re.fullmatch('[0-9a-f]{48}',ink)):raise ValueError
             if not mobile_input.request_fields(operation,payload,steer=bool(steer),instance_identity=bool(instance_identity)):raise ValueError('input_json_invalid')
         except (ValueError,OSError):
             self._send(400,{'error':'input_request_invalid'});return
@@ -1625,9 +1628,9 @@ class Handler(BaseHTTPRequestHandler):
             if instance_identity:options['instance_identity']=True
             # Stamp on the destination relay, before dispatch. History can
             # already contain the prompt when the adapter returns.
-            sends=operation=='commit' or operation=='queue' and payload.get('action')=='queue'
             if sends:
                 received_ms=time.time_ns()//1_000_000
+                if ink:options['ink_ticket']=ink
             result=self.server.mobile_input.call(operation,payload,**options)
             if sends and result.get('state')=='accepted':
                 result=dict(result,commit_received_ms=received_ms)
