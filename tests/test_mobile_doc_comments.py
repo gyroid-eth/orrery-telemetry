@@ -185,7 +185,7 @@ def test_static_assets_architecture_and_demo_mode_invariants():
     assert 'getPageMarksHost' in conv_js
     assert "view.querySelector('.pdf-viewer-scroll')" in conv_js
     assert 'if (!numPages || framing) return;' in pdf_js
-    assert 'entry.renderedZoom <= 0' in pdf_js
+    assert pdf_js.count('entry.renderedWidth !== renderWidth || entry.cssWidth !== renderWidth') == 2
     # No duplicate unused handle CSS
     assert '.doc-comment-handle' not in comments_css
     # Voice end propagates back to comment popover
