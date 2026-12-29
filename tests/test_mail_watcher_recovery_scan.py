@@ -33,8 +33,8 @@ from dashboard import mail_signals
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 WATCHER = ROOT / "hooks" / "watch_agent_mail_signals.sh"
 # A 2-second scan delivers in 2-3 seconds; the old 30-second scan took ~30.
-# The bound leaves room for a loaded runner (each scan starts several python
-# processes) while still failing the old behaviour by a wide margin.
+# The bound leaves room for a loaded runner while still failing the old
+# behaviour by a wide margin.
 FAST_ENOUGH = 8.0
 
 
@@ -307,6 +307,64 @@ def _function(source: str, name: str) -> str:
     match = re.search(rf"^{re.escape(name)}\(\) \{{\n.*?^\}}\n", source, re.M | re.S)
     assert match, name
     return match.group(0)
+
+
+def _recovery_pass(root, state, paths):
+    """Record interpreter starts and decisions before any delivery worker runs."""
+    source = WATCHER.read_text(encoding="utf-8")
+    functions = "".join(_function(source, name) for name in (
+        "bound_watcher_log", "write_heartbeat", "read_signal_meta", "state_should_attempt",
+        "importance_rank", "importance_at_least", "handle_signal_file", "process_existing_signals"))
+    (root / "notify-state.json").write_text(json.dumps(state))
+    script = "set -euo pipefail\n" + functions + r'''
+STATE_DIR=$1 STATE_FILE=$1/notify-state.json SIGNALS_DIR=$1/signals
+WATCHER_HEARTBEAT_DIR=$1 WATCHER_HEARTBEAT=$1/heartbeat
+NOTIFICATION_KEY_HELPER=$2 RETRY_COOLDOWN=30 MAX_WORKERS=2 NOTIFY_MIN_IMPORTANCE=normal
+shift 2
+python3() { echo python >> "$STATE_DIR/calls"; command python3 "$@"; }
+state_mark_result() { echo "$1:$2:$3" >> "$STATE_DIR/calls"; }
+acquire_delivery_lease() { echo "$1:$2:ready" >> "$STATE_DIR/calls"; return 1; }
+printf '%s\0' "$@" > "$STATE_DIR/paths"
+find() { cat "$STATE_DIR/paths"; }
+process_existing_signals
+'''
+    calls = root / "calls"
+    calls.write_text("")
+    subprocess.run(["/bin/bash", "-c", script, "fixture", root, WATCHER.with_name("notification_key.py"), *paths],
+                   check=True, capture_output=True, timeout=15)
+    return calls.read_text().splitlines()
+
+
+def test_recovery_starts_one_python_for_waiting_signals(tmp_path):
+    agents = tmp_path / "signals" / "space\nand newline" / "agents"
+    recipient = agents / "CopperFixture"
+    recipient.mkdir(parents=True)
+    paths = [recipient / "1.signal", recipient / "2.signal", agents / "LegacyFixture.signal"]
+    for number, path in enumerate(paths, 1):
+        path.write_text(json.dumps({"message": {"id": number}}))
+    state = {"CopperFixture:1": {"last_attempt_epoch": int(time.time())},
+             "CopperFixture:2": {"terminal": True}, "LegacyFixture:3": {"last_result": "success"}}
+    assert _recovery_pass(tmp_path, state, paths) == ["python"]
+    assert all(path.is_file() for path in paths)
+    assert (tmp_path / "heartbeat").exists()
+
+
+def test_recovery_keeps_find_order_and_retries_partial_files(tmp_path):
+    agents = tmp_path / "signals" / "project" / "agents"
+    recipient = agents / "CopperFixture"
+    recipient.mkdir(parents=True)
+    paths = [recipient / "9.signal", agents / "LegacyFixture.signal", recipient / "2.signal"]
+    paths[0].write_text('{"message":{"id":9}}')
+    paths[1].write_text('{"message":{"id":')
+    paths[2].write_text('{"message":{"id":2,"importance":"low"}}')
+    state = {"CopperFixture:9": {"last_attempt_epoch": int(time.time()) - 30}}
+
+    def decisions():
+        return [line for line in _recovery_pass(tmp_path, state, paths) if line != "python"]
+
+    assert decisions() == ["CopperFixture:9:ready", "CopperFixture:2:below_min_importance"]
+    paths[1].write_text('{"message":{"id":4}}')
+    assert decisions() == ["CopperFixture:9:ready", "LegacyFixture:4:ready", "CopperFixture:2:below_min_importance"]
 
 
 @pytest.mark.parametrize("length,server_truncated", [(2000, False), (2000, True), (2001, False)])

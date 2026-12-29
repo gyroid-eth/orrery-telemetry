@@ -644,14 +644,18 @@ def instrument_python(args):
     argv = args.arguments[1:] if args.arguments[:1] == ['--'] else args.arguments
     state = root / 'runtime/notify-state.json'
     target = Path(argv[1]).absolute() if len(argv) > 1 and argv[0] == '-' else None
-    state_call = target == state
+    # A recovery scan checks many notices in one run. It is not one check, so it runs unmeasured.
+    state_call = target == state and len(argv) != 5
     metadata = target is not None and target.is_relative_to(root / 'signals') and target.suffix == '.signal'
     if not (state_call or metadata):
         os.execv(args.python, [args.python, *argv])
+    # A state check takes the cooldown and the key helper before the agent and the message key.
+    # The signal path may follow.
+    state_check = state_call and len(argv) in (6, 7)
     if state_call:
-        # A state check may include the signal path after the retry cooldown.
-        operation = 'state_check' if len(argv) in (5, 6) else 'state_result'
-        key_tag = tag(argv[2] + ':' + argv[3])
+        operation = 'state_check' if state_check else 'state_result'
+        key = ':'.join(argv[4:6] if state_check else argv[2:4])
+        key_tag = tag(key)
     else:
         operation, key_tag = 'metadata', tag(target.parent.name + ':' + target.stem)
     observation_id = str(uuid.uuid4())
@@ -672,7 +676,7 @@ def instrument_python(args):
         raise
     finally:
         sys.argv = previous
-        entry = namespace.get('entry') or {}
+        entry = (namespace.get('data') or {}).get(key) or {} if state_check else {}
         reason = ('success' if entry.get('last_result') == 'success' else 'cooldown') if code == 1 else 'eligible' if code == 0 else 'error'
         append_probe(root, args.phase, dict(event=operation, observation_id=observation_id,
             key_tag=key_tag, at_ns=started,
