@@ -319,6 +319,34 @@ def test_antigravity_model_without_a_number_and_a_waiting_message(status, under)
     assert server._runtime_activity("\n".join(["  Interrupted", *under, *box])) == ("wait", "")
 
 
+@pytest.mark.parametrize("footer", [
+    "  Press up to edit queued messages\t\taccept-edits · Gemini Helium · low",
+    "  Press up to edit queued messages     accept-edits · Gemini Helium · low · 1 task(s) · /tasks",
+    "  Press up to edit queued messages",  # a narrow pane has no room for the mode
+], ids=["tabs", "task", "narrow"])
+@pytest.mark.parametrize("waiting", [1, 2, 6])
+def test_antigravity_works_while_messages_wait_for_the_turn(footer, waiting):
+    rows = [*["▸ a waiting message."] * (waiting - 1), AGY_WAITING]
+    screen = "\n".join(["⣷ Working...", *rows, RULE, ">", RULE, footer])
+    assert server._runtime_activity(screen) == ("work", "⣷ Working...")
+
+
+def test_antigravity_waits_when_a_stopped_turn_returns_the_messages():
+    screen = "\n".join(["  ⎿  Interrupted · What should Antigravity CLI do instead?", RULE,
+                        "> a waiting message.", "  another waiting message.", RULE, AGY_STATUS])
+    assert server._runtime_activity(screen) == ("wait", "")
+
+
+@pytest.mark.parametrize("listed", [[], [AGY_NOTICE]])
+def test_antigravity_command_under_the_input_is_work_only_behind_a_spinner(listed):
+    box = [RULE, ">", RULE, "  ● [12:34:56] sleep 40 running", *listed, RULE]
+    footer = "accept-edits · Gemini Helium · low · 1 task(s) · /tasks"
+    spinner = "⣷ Running command... 13s"
+    assert server._runtime_activity("\n".join([spinner, *box, "esc to cancel     " + footer])) == ("work", spinner)
+    # The turn is over, and the command goes on in the background.
+    assert server._runtime_activity("\n".join(["Started.", *box, "? for shortcuts   " + footer])) == ("wait", "")
+
+
 @pytest.mark.parametrize("above", [["⣻  Managing tasks..."], ["Noted (direct note three)."], []])
 def test_antigravity_tip_row_between_spinner_and_prompt(above):
     screen = "\n".join([*above, AGY_TIP, RULE, ">", RULE, AGY_STATUS])

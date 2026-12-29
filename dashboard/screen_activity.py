@@ -53,11 +53,13 @@ _CLIPPED_CTX_STATUS_RE = re.compile(
     re.IGNORECASE)
 _AGY_MODEL_EFFORT = r"low|medium|high|xhigh|max"
 _AGY_MODEL_ID = r"gemini[- ](?:\d+(?:\.\d+)?|[a-z][a-z0-9]{0,30})(?:[- ][a-z][a-z0-9]{0,30}){0,4}"
+_AGY_QUEUE_HINT = "Press up to edit queued messages"
 _AGY_MODEL_FOOTER = re.compile(
-    r"(?:(?:\? for shortcuts|esc to (?:cancel|interrupt))\s{2,})?"
+    rf"(?:(?:\? for shortcuts|esc to (?:cancel|interrupt)|{_AGY_QUEUE_HINT})\s{{2,}})?"
     r"(?:(?P<mode>auto|plan|accept[- ]edits)\s+·\s+)?"
     rf"(?P<model>{_AGY_MODEL_ID})(?: \((?P<label_effort>{_AGY_MODEL_EFFORT})\))?"
-    rf"(?:\s+·\s+(?P<effort>{_AGY_MODEL_EFFORT}))?", re.IGNORECASE)
+    rf"(?:\s+·\s+(?P<effort>{_AGY_MODEL_EFFORT}))?"
+    r"(?:\s+·\s+[1-9]\d* task\(s\)(?:\s+·\s+/tasks)?)?", re.IGNORECASE)
 _AGY_CONTROL_HINTS = {"? for shortcuts", "esc to cancel", "esc to interrupt"}
 _AGY_MENU_CONTINUATION_RE = re.compile(
     r"(?:[2-9]|[1-9]\d+)[.)](?:\s.*)?|esc to cancel|enter to (?:select|confirm|submit)"
@@ -66,8 +68,8 @@ _AGY_MENU_CONTINUATION_RE = re.compile(
     re.IGNORECASE)
 _AGY_RULE = re.compile(r"[─━]{8,}")
 _AGY_PROMPT = re.compile(r">(?:[ \t]+(.*))?")
-_AGY_TIMER = re.compile(
-    r" *● \[(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d\] (?:\d+[hms](?: \d+[ms]){0,2}) timer running")
+# agy lists its timers under the input box and, after some seconds, a running command too.
+_AGY_TASK = re.compile(r" *● \[(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d\] \S.* running")
 # agy draws two spaces after the spinner glyph and names the current step: a
 # fixed label, the running tool, or the model's thought title cut at the pane
 # width. After the first second it appends the elapsed time. The cockpit bridge
@@ -233,17 +235,21 @@ def _agy_runtime_activity(lines, fenced_rows):
     if not rows:
         return None
     footer_index, footer = rows.pop()
-    status = _AGY_MODEL_FOOTER.fullmatch(footer.strip())
-    if not status or not status["mode"]:
+    footer = footer.strip()
+    # Messages wait only while a turn runs: stopping it puts them back into the draft.
+    # A narrow pane shows the hint without the mode.
+    queued = footer.startswith(_AGY_QUEUE_HINT)
+    status = _AGY_MODEL_FOOTER.fullmatch(footer)
+    if (not status or not status["mode"]) and footer != _AGY_QUEUE_HINT:
         return None
     if rows and rows[-1][1].strip() in _AGY_CONTROL_HINTS:
         rows.pop()
     if not rows or not _AGY_RULE.fullmatch(rows[-1][1].strip()):
         return None
     _, lower_rule = rows.pop()
-    timers = _notice_rows(lines, fenced_rows, start, _AGY_TIMER, limit=3, marker="●")
-    if rows and rows[-1][0] in timers:
-        while rows and rows[-1][0] in timers:
+    tasks = _notice_rows(lines, fenced_rows, start, _AGY_TASK, limit=3, marker="●")
+    if rows and rows[-1][0] in tasks:
+        while rows and rows[-1][0] in tasks:
             rows.pop()
         if not rows or not _AGY_RULE.fullmatch(rows[-1][1].strip()):
             return None
@@ -280,21 +286,22 @@ def _agy_runtime_activity(lines, fenced_rows):
         value = draft.strip()
         if quote := _AGY_PROMPT.fullmatch(value):
             value = quote[1] or ""
-        if (_AGY_RULE.fullmatch(value) or index in timers
+        if (_AGY_RULE.fullmatch(value) or index in tasks
                 or _AGY_WORK.fullmatch(value) or _activity_boundary(value)):
             return None
     del rows[offset:]
-    # A top border, a native timer, and agy's own rows can sit between the
+    # A top border, a listed task, and agy's own rows can sit between the
     # spinner and prompt.
-    for index, row in reversed(rows[-5:]):
+    for index, row in reversed(rows if queued else rows[-5:]):
         if index in fenced_rows:
             break
-        if _AGY_RULE.fullmatch(row.strip()) or index in timers or _AGY_UNDER_WORK.fullmatch(row):
+        if (_AGY_RULE.fullmatch(row.strip()) or index in tasks or _AGY_UNDER_WORK.fullmatch(row)
+                or queued and row.startswith("▸ ")):
             continue
         if _AGY_WORK.fullmatch(row):
             return "work", row
         break
-    return "wait", ""
+    return ("work" if queued else "wait"), ""
 
 
 def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
