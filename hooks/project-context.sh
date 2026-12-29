@@ -100,6 +100,41 @@ for line in raw.splitlines():
 PY
 }
 
+# FILE NAME...: the same literal lookup for many ordinary settings in one
+# reader process. Prints the value that agentstack_installed_env_value returns
+# for each name, one line per name, in the given order.
+agentstack_installed_env_batch() {
+    local env_file="$1"; shift
+    local reader="${AGENTSTACK_PYTHON:-python3}"
+    command -v "$reader" >/dev/null 2>&1 || reader=python3
+    "$reader" - "$env_file" "$@" <<'PY' 2>/dev/null
+import pathlib
+import re
+import shlex
+import sys
+
+try:
+    lines = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8").splitlines()
+except (OSError, UnicodeError):
+    lines = []
+for name in sys.argv[2:]:
+    pattern = re.compile(r"^\s*export\s+" + re.escape(name) + r"=(.*)$")
+    value = ""
+    for line in lines:
+        match = pattern.match(line)
+        if match is None:
+            continue
+        try:
+            values = shlex.split(match.group(1), comments=True, posix=True)
+        except ValueError:
+            values = []
+        if len(values) == 1:
+            value = values[0]
+        break
+    print(value)
+PY
+}
+
 # Settings a person chooses at install time, by the name env.sh records them
 # under. Each one takes its value in this order, and only this order:
 #
