@@ -224,6 +224,25 @@ def test_cli_timeout_is_bounded(monkeypatch, tmp_path):
     assert gemini._gemini_models(BASE) == (FALLBACK, "")
 
 
+@pytest.mark.skipif(os.name != "posix", reason="Requires POSIX process-group handling")
+def test_cli_timeout_keeps_fallback_when_group_cleanup_is_denied(monkeypatch, tmp_path):
+    from unittest.mock import MagicMock, Mock
+
+    _fake_cli(monkeypatch, tmp_path, "pass")
+    process = Mock()
+    selector = MagicMock()
+    selector.__enter__.return_value.select.return_value = []
+    monkeypatch.setattr(gemini.selectors, "DefaultSelector", lambda: selector)
+    monkeypatch.setattr(gemini.subprocess, "Popen", Mock(return_value=process))
+    denied = Mock(side_effect=PermissionError())
+    monkeypatch.setattr(gemini.os, "killpg", denied)
+
+    assert gemini._gemini_models_with_source(BASE) == (FALLBACK, "", "bundled")
+    denied.assert_called_once_with(process.pid, signal.SIGKILL)
+    process.wait.assert_called_once_with(timeout=1)
+    process.stdout.close.assert_called_once_with()
+
+
 def test_explicit_allow_list_spawn_does_not_query_cli(monkeypatch, tmp_path):
     def unexpected():
         pytest.fail("An explicit Gemini allow-list started model discovery")
