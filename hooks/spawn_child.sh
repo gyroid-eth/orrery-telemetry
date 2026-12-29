@@ -3575,7 +3575,7 @@ child_tools_prompt_block() {
         printf '\n\n%s' "$CHILD_DEFAULT_TOOLS_NOTICE"
     fi
     [[ "$CHILD_TOOLS_RESTRICTIVE" == true || "$CHILD_TOOLS_SPEC" == *'"efficient_file_io":true'* ]] || return 0
-    # Defaults can replace the parsed selection. Ego also asks for a tools-only variant.
+    # Defaults can replace the parsed selection.
     if [[ -n "$CHILD_TOOLS_PROMPT" && "$CHILD_TOOLS_FROM_DEFAULTS" != true && $# == 0 ]]; then
         printf '\n\n%s' "$CHILD_TOOLS_PROMPT"
         return
@@ -3614,7 +3614,6 @@ prepare_codex_ego() {
     local single_quote="'" quote_escape="'\"'\"'"
     prefix="$(child_ego_environment_prefix "${CHILD_TOOLS_SPEC:-}")"
     CODEX_EGO_SHELL_PREFIX="${prefix//$single_quote/$quote_escape}"
-    CODEX_EGO_ENABLED=false
     [[ "${CHILD_TOOLS_SPEC:-}" == *'"browser_mode":"ego"'* ]] || return 0
     sandbox="$1"
     sandbox="${sandbox#--sandbox }"
@@ -3626,7 +3625,6 @@ prepare_codex_ego() {
     [[ -n "$shim" ]] || return 0
     prefix+=" $shim"
     CODEX_EGO_SHELL_PREFIX="${prefix//$single_quote/$quote_escape}"
-    CODEX_EGO_ENABLED=true
 }
 
 # Prepares the launch record a resume needs (hooks/claude_chrome_policy.py has
@@ -4186,10 +4184,6 @@ ${TASK}"
             CODEX_PROMPT="$(build_mail_task_prompt "$CHILD_NAME" "$PARENT_NAME")"
         fi
         CODEX_PROMPT="$(append_codex_mcp_profile_notice "$CODEX_PROMPT")"
-        if [[ "$CODEX_EGO_ENABLED" == true ]]; then
-            CODEX_EGO_PROMPT="$(child_tools_prompt_block --tools-only)" || exit 1
-            CODEX_PROMPT+="$CODEX_EGO_PROMPT"
-        fi
         if ! CODEX_PROMPT_FILE="$(write_codex_prompt_file "$CHILD_NAME" "$CODEX_PROMPT")"; then
             echo "Error: could not prepare the Codex task for $CHILD_NAME" >&2
             exit 1
@@ -5104,10 +5098,6 @@ elif [[ "$USE_CODEX" == true ]]; then
     # Codex startup: inject a bootstrap prompt that points the child to inbox.
     CODEX_PROMPT="$(build_mail_task_prompt "$CHILD_NAME" "$PARENT_NAME")"
     CODEX_PROMPT="$(append_codex_mcp_profile_notice "$CODEX_PROMPT")"
-    if [[ "$CODEX_EGO_ENABLED" == true ]]; then
-        CODEX_EGO_PROMPT="$(child_tools_prompt_block --tools-only)" || exit 1
-        CODEX_PROMPT+="$CODEX_EGO_PROMPT"
-    fi
     if ! CODEX_PROMPT_FILE="$(write_codex_prompt_file "$CHILD_NAME" "$CODEX_PROMPT")"; then
         echo "Error: could not prepare the Codex task for $CHILD_NAME" >&2
         exit 1

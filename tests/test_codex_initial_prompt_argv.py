@@ -457,6 +457,29 @@ def test_the_launcher_never_pastes_or_submits_a_cold_codex_task():
     assert text.count('TMUX_ENV_ARGS+=(-e "AGENTSTACK_CODEX_PROMPT_FILE=$CODEX_PROMPT_FILE")') == 2
 
 
+@pytest.mark.parametrize("launch", [0, 1], ids=["pre-registered", "legacy"])
+def test_codex_ego_tool_instructions_are_sent_once(tmp_path, launch):
+    # Run both prompt builders from the point where the WSL shim is ready.
+    builders = re.findall(
+        r'CODEX_PROMPT="\$\(append_codex_mcp_profile_notice .*?(?=if ! CODEX_PROMPT_FILE=)',
+        SPAWN.read_text(encoding="utf-8"), re.S,
+    )
+    assert len(builders) == 2
+    script = (_extract("child_tools_prompt_block") + _extract("append_codex_mcp_profile_notice")
+              + builders[launch] + 'printf "%s" "$CODEX_PROMPT"')
+    spec = {"base": "default", "tools": {"browser_mode": "ego", "browser_profile": "Profile 5",
+                                         "efficient_file_io": True}}
+    env = {"HOME": str(tmp_path), "PATH": os.defpath, "AGENTSTACK_PYTHON": sys.executable,
+           "HOOKS_DIR": str(SPAWN.parent), "USE_CODEX": "true", "CODEX_EGO_ENABLED": "true",
+           "CHILD_TOOLS_SPEC": json.dumps(spec), "CHILD_TOOLS_RESTRICTIVE": "true",
+           "CHILD_DEFAULT_TOOLS_NOTICE": "Fixture notice", "CODEX_PROMPT": "Fixture task"}
+    prompt = subprocess.check_output(["/bin/bash", "-c", script], env=env, text=True, timeout=10)
+    assert prompt.startswith("Fixture task\n\nFixture notice\n\n")
+    assert prompt.count("The Browser setting is ego lite, profile id Profile 5.") == 1
+    assert prompt.count("Fixture notice") == 1
+    assert prompt.count("Hold a file reservation for every edit.") == 1
+
+
 def test_prompt_file_is_private_and_oversized_tasks_fail_visibly(tmp_path):
     body = (
         f"CHILD_STATE_DIR={shlex.quote(str(tmp_path / 'state'))}\n"
