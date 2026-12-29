@@ -120,6 +120,8 @@ def _cli_models(binary: str) -> tuple[str, ...]:
                     os.killpg(process.pid, signal.SIGKILL)
                 except ProcessLookupError:
                     pass
+                except PermissionError:
+                    _log.warning("Permission denied stopping the Antigravity model catalog process group")
             elif os.name != "posix" and process.poll() is None:
                 try:
                     process.kill()
