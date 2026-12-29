@@ -216,6 +216,66 @@ def test_provider_monitor_reads_one_fresh_inventory_per_sample(endpoint, monkeyp
     assert set(sample()) == {"Alpha"}
 
 
+def test_provider_checks_session_parents_with_pane_captures(endpoint, monkeypatch):
+    tmux = endpoint["tmux"]
+    tmux("new-session", "-d", "-s", "Beta", "sleep 600")
+    tmux("set-environment", "-g", "PARENT_AGENT", "GlobalFixture")
+    tmux("set-environment", "-t", "=Beta", "PARENT_AGENT", "CopperFixture")
+    agents = {name: {"program": "codex"} for name in ("Alpha", "Beta")}
+    monkeypatch.setattr(server, "agentmail_state", lambda **kwargs: (agents, {}))
+    monkeypatch.setattr(server, "_process_tree_snapshot", lambda: None)
+    monkeypatch.setattr(server, "_tmux_row_state", lambda *_: ("codex", "agent", True, None))
+    monkeypatch.setattr(server, "_codex_registration", lambda name: dict(agent_id=1, project_key="/fixture"))
+    for key in ("_rt_cache", "_provider_captures", "_human_wait_captures", "_parent_env_memo"):
+        monkeypatch.setattr(server, key, {})
+    consumer = server._legacy_tmux_consumer()
+    original = consumer.transport.run
+    commands = []
+
+    def run(argv, **kwargs):
+        commands.append(argv[3])
+        return original(argv, **kwargs)
+
+    def parents():
+        commands.clear()
+        return {row["name"]: row["parent"] for row in server._provider_stall_samples()}
+
+    monkeypatch.setattr(consumer.transport, "run", run)
+    assert parents() == {"Alpha": "", "Beta": "CopperFixture"}
+    assert commands.count("list-panes") == 2
+    assert commands.count("if-shell") == commands.count("capture-pane") == 1
+    assert not endpoint["admitted"]
+
+    # A missing local parent is sampled again even with a cached screen.
+    tmux("set-environment", "-t", "=Alpha", "PARENT_AGENT", "LateFixture")
+    assert parents() == {"Alpha": "LateFixture", "Beta": "CopperFixture"}
+    assert commands.count("show-environment") == 1
+    assert "capture-pane" not in commands
+    assert not endpoint["admitted"]
+
+
+@pytest.mark.parametrize("failure", ["unknown", "changed"])
+def test_provider_does_not_treat_a_failed_parent_read_as_absence(endpoint, monkeypatch, failure):
+    consumer = server._legacy_tmux_consumer()
+    original = consumer.transport.run
+
+    def run(argv, **kwargs):
+        result = original(argv, **kwargs)
+        if argv[3] == "show-environment":
+            if failure == "unknown":
+                return subprocess.CompletedProcess(argv, 1, "", "no such session")
+            endpoint["tmux"]("split-window", "-t", "=Alpha:", "sleep 600")
+        return result
+
+    monkeypatch.setattr(consumer.transport, "run", run)
+    monkeypatch.setattr(server, "agentmail_state", lambda **kwargs: ({"Alpha": {"program": "codex"}}, {}))
+    monkeypatch.setattr(server, "_process_tree_snapshot", lambda: None)
+    monkeypatch.setattr(server, "_tmux_row_state", lambda *_: ("codex", "agent", True, None))
+    monkeypatch.setattr(server, "_codex_registration", lambda name: dict(agent_id=1, project_key="/fixture"))
+    monkeypatch.setattr(server, "_parent_env_memo", {})
+    assert server._provider_stall_samples() == []
+
+
 def test_turn_monitor_uses_two_fresh_inventories(isolated_provider_stall_runtime, endpoint, monkeypatch):
     tmux = endpoint["tmux"]
     consumer = server._legacy_tmux_consumer()
