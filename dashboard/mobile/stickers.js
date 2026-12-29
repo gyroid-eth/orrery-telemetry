@@ -46,7 +46,13 @@ const total=()=>Array.from(sources.values()).reduce((n,s)=>n+s.count+s.rows.filt
 const stale=()=>Array.from(sources.values()).some(s=>s.stale&&s.count);
 const title=()=>String(total())+(stale()?' · Stale':'');
 function mount(){
- const head=reader.open&&!pill.hidden&&reader.querySelector('.conversation-preview-head');
+ const head=reader.open&&!pill.hidden?reader.querySelector('.conversation-preview-head'):null;
+ if(head!==preview){
+  if(preview)resized?.unobserve(preview);
+  preview=head;
+  spot=preview?previewSpot:readerSpot;
+  if(preview)resized?.observe(preview);
+ }
  const host=head||(reader.open?reader:document.body);
  if(pill.parentNode!==host){
   if(head)head.insertBefore(pill,head.querySelector('.conversation-preview-close'));
@@ -59,11 +65,15 @@ function mount(){
 new MutationObserver(mount).observe(reader,{attributes:true,attributeFilter:['open'],childList:true});
 /* A dock can borrow space from the saved position without changing it. */
 const SPOT='orrery.mobile.sticker-spot';
-let spot=null,drag=null,dragged=false,composer=null,comment=null;
-try{
- const saved=JSON.parse(localStorage.getItem(SPOT));
- if(['left','right'].includes(saved?.side)&&Number.isFinite(saved.gap)&&Number.isFinite(saved.top))spot=saved;
-}catch{}
+function savedSpot(key){
+ try{
+  const s=JSON.parse(localStorage.getItem(key));
+  if(['left','right'].includes(s?.side)&&Number.isFinite(s.gap)&&Number.isFinite(s.top))return s;
+ }catch{}
+ return null;
+}
+let readerSpot=savedSpot(SPOT),previewSpot=savedSpot(SPOT+'.preview'),preview=null;
+let spot=readerSpot,drag=null,dragged=false,composer=null,comment=null;
 const clamp=(value,low,high)=>Math.max(low,Math.min(value,high));
 function room(){
  const v=window.visualViewport,root=document.documentElement,css=getComputedStyle(pill);
@@ -96,19 +106,22 @@ function watchDrop(left,top,width,height){
  for(const el of draftCard.querySelectorAll('button,textarea'))overlap.observe(el);
 }
 function place(){
- // The preview toolbar reserves its own space. Leave the saved drop untouched.
- if(pill.parentElement?.classList.contains('conversation-preview-head')){
-  overlap?.disconnect();overlap=null;pill.style.visibility='';return;
+ // Stay in the toolbar until the first drag. Keep the touch target mounted.
+ pill.classList.toggle('floating',!!(preview&&spot));
+ if(preview&&!spot){
+  overlap?.disconnect();overlap=null;pill.classList.remove('clear-pins');
+  pill.style.left=pill.style.right=pill.style.top=pill.style.bottom=pill.style.visibility='';return;
  }
  if(!pill.offsetWidth){overlap?.disconnect();overlap=null;return;}
  const area=room(),s=pill.style;
+ if(preview)area.top=Math.max(area.top,preview.getBoundingClientRect().bottom+6);
  // In ordinary conversation an intentional drop on the composer wins.
  const dock=(!spot||draftCard)&&composer?.isConnected?composer:null;
  const menu=dock?.querySelector('.terminal-send-menu:not([hidden])');
  const width=pill.offsetWidth;
  const left=spot?clamp(spot.side==='left'?spot.gap:document.documentElement.clientWidth-width-spot.gap,
   area.left,area.right):draftCard?area.left:pill.getBoundingClientRect().left;
- s.visibility='';
+ s.visibility=preview&&area.top>area.bottom?'hidden':'';
  let bottom=area.bottom;
  for(const el of [dock,menu,comment]){
   if(!el?.offsetWidth)continue;
@@ -144,13 +157,13 @@ function watch(){
  if(!resized||next===composer)return;
  resized.disconnect();menuObserver?.disconnect();composer=next;
  if(comment?.isConnected)resized.observe(comment);
+ if(preview)resized.observe(preview);
  if(next){
   resized.observe(next);resized.observe(reader);
   menuObserver?.observe(next,{attributes:true,attributeFilter:['class']});
  }else place();
 }
 pill.addEventListener('pointerdown',event=>{
- if(pill.parentElement?.classList.contains('conversation-preview-head')){dragged=false;return;}
  if(!event.isPrimary||event.button)return;  // A second finger does not end the drag.
  dragged=false;drag=null;
  const box=pill.getBoundingClientRect();
@@ -159,7 +172,10 @@ pill.addEventListener('pointerdown',event=>{
 // A Reader redraw may move the pill in the page, so follow the finger from the window.
 function drop(cancelled){
  if(dragged&&cancelled){spot=drag.before;place();}
- else if(dragged)try{localStorage.setItem(SPOT,JSON.stringify(spot));}catch{}
+ else if(dragged){
+  if(preview)previewSpot=spot;else readerSpot=spot;
+  try{localStorage.setItem(preview?SPOT+'.preview':SPOT,JSON.stringify(spot));}catch{}
+ }
  drag=null;
  if(dragged&&draftCard)place();
 }

@@ -1789,12 +1789,15 @@ html[data-color-theme=light] .mobile .conversation-preview{border-color:var(--th
 }
 @media(max-width:439px){
  .conversation-preview-head:has(>.sticker-pill:not([hidden])):has(>button:nth-of-type(5))>strong{flex-basis:100%}
- /* Six Markdown actions need the full second row alongside a collapsed sticker. */
+ /* Keep Markdown actions together, with the badge beside the filename. */
  .mobile .conversation-preview-head:has(>button:nth-of-type(6)){position:relative;padding-right:0;flex-wrap:wrap}
  .conversation-preview-head:has(>button:nth-of-type(6))>.conversation-preview-close{position:absolute;right:0;top:0}
  .conversation-preview-head:has(>button:nth-of-type(6))>strong{flex-basis:100%;min-height:44px;align-content:center;padding-right:48px;box-sizing:border-box}
+ .mobile .conversation-preview-head:has(>button:nth-of-type(6))>.sticker-pill:not([hidden],.floating){position:absolute;inset:0 48px auto auto;max-width:52%}
+ .mobile .conversation-preview-head:has(>button:nth-of-type(6)):has(>.sticker-pill:not([hidden],.floating))>strong{padding-right:calc(52% + 54px)}
 }
-.mobile .conversation-preview-head>.sticker-pill:not([hidden]){position:static;margin-block:-4px;flex-direction:row;width:max-content;max-width:100%;animation:none}
+.mobile .conversation-preview-head>.sticker-pill.floating{animation:none}
+.mobile .conversation-preview-head>.sticker-pill:not([hidden],.floating){position:static;margin-block:-4px;flex-direction:row;width:max-content;max-width:100%;animation:none}
 .mobile .sticker-pill[hidden],.mobile .sticker-action[hidden]{display:none}
 .mobile .sticker-deck{position:fixed;inset:auto 0 0;margin:auto;width:min(100%,520px);max-width:none;
  max-height:85dvh;overflow:hidden auto;overscroll-behavior:contain;border-radius:24px 24px 0 0;

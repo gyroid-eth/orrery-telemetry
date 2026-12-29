@@ -106,6 +106,59 @@ def inside(box, size, top=0):
     return box['left'] >= 0 and box['right'] <= size[0] and box['top'] >= top and box['bottom'] <= size[1]
 
 
+@pytest.mark.parametrize('size', [PHONE, (834, 1112)])
+def test_preview_pill(size):
+    name = 'Field notes.md'
+    events = [
+        dict(id='shown', role='assistant', kind='tool', text='show_files', shown=True, ts='',
+             files=[dict(label=name, kind='file', ref='b'*32)]),
+        dict(id='question', role='assistant', kind='text', text='Ready', ts='')]
+    text = '# Field notes\n\n## Riverside walk\n\n| Stop | Time |\n| --- | --- |\n| North gate | 09:30 |\n| Garden | 10:15 |\n\n## Packing list\n\n- Sketchbook\n- Water bottle'
+    file = dict(ok=True, kind='text', label=name, document='d'*32, document_path='/work/'+name,
+                text=text, previous={'text':text.replace('North','South')})
+    with open_page(size, events=events, file_preview=file) as view:
+        page = view.page
+        if view.page.locator('.sticker-pill [title="Collapse"]').count():
+            view.page.locator('.sticker-pill [title="Collapse"]').tap()
+            view.settle()
+        rest = view.box()
+        def preview():
+            page.locator('.conversation-chip').tap()
+            page.locator('.conversation-preview-markdown td').first.wait_for()
+            view.settle()
+        preview()
+        before = view.box()
+        assert before['top'] < 180 and before['bottom']-before['top'] >= 44
+        assert view.js("""()=>{const head=document.querySelector('.conversation-preview-head');
+          const buttons=[...head.querySelectorAll('button')].filter(b=>b.offsetWidth);
+          return head.offsetHeight<=100 && buttons.every(b=>{
+            const r=b.getBoundingClientRect();
+            return b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))
+          })}""")
+        dx = size[0]-110-before['left']
+        view.drag(dx, 340)
+        moved = view.box()
+        assert not view.opened()
+        assert abs(moved['left']-before['left']-dx)<2 and abs(moved['top']-before['top']-340)<2
+        page.locator('.conversation-preview-close').tap()
+        view.settle()
+        assert view.box()==rest
+        preview()
+        assert view.box()==moved
+        shot = os.getenv('ORRERY_SHOT_DIR')
+        if shot:
+            page.screenshot(path=str(Path(shot)/f'pill{size[0]}.png'))
+        page.set_viewport_size(dict(width=size[1],height=size[0]))
+        view.settle()
+        assert inside(view.box(),size[::-1])
+        assert view.box()['top']>=view.box('.conversation-preview-head')['bottom']
+        page.set_viewport_size(dict(width=size[0],height=size[1]))
+        view.settle()
+        assert view.box()==moved
+        view.drag(0,0)
+        assert view.opened()
+
+
 def test_drag_leaves_it_where_released_and_remembers():
     with open_page() as view:
         before = view.box()
