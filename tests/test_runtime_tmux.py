@@ -305,6 +305,31 @@ def test_output_schema_fault_is_a_helper_failure_not_a_target_refusal(monkeypatc
         'allowed':False,'reason':'TMUX_HELPER_FAILED','failure_kind':'helper'}
 
 
+@pytest.mark.parametrize("mode", ["running", "gone", "unsupported", "custom"])
+def test_linux_target_checks_only_the_selected_pid(monkeypatch, mode):
+    observation = runpy.run_path(str(ROOT / "bin/lib/process_observation.py"))
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(shutil, "which", lambda _: "/fixture/ps" if mode == "custom" else "/usr/bin/ps")
+    calls = []
+
+    def ps(argv, **kwargs):
+        assert argv[0] == "ps" and argv[2:] == ["41", "-o", "lstart="]
+        assert kwargs["env"]["LC_ALL"] == "C"
+        calls.append(argv[1])
+        if mode == "unsupported" and argv[1] == "--quick-pid":
+            return subprocess.CompletedProcess(argv, 1, "", "unknown option")
+        if mode == "gone":
+            return subprocess.CompletedProcess(argv, 1, "", "")
+        return subprocess.CompletedProcess(argv, 0, "fixture birth\n", "")
+
+    monkeypatch.setattr(subprocess, "run", ps)
+    assert observation["process_start"](41) == ("absent" if mode == "gone" else "fixture birth")
+    if mode == "unsupported":
+        assert calls == ["--quick-pid", "-p"]
+    else:
+        assert calls == (["-p"] if mode == "custom" else ["--quick-pid"])
+
+
 def test_actual_cli_target_uses_os_process_start(cli_fixture):
     start_cli_server(cli_fixture)
     cli_fixture['env']['PATH']=cli_fixture['env']['PATH'].split(os.pathsep,1)[1]

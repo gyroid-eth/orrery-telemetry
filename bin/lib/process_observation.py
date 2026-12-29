@@ -3,6 +3,8 @@ import subprocess
 import time
 import signal
 import os
+import shutil
+import sys
 
 
 def request_provider_exit(*, send, interrupt, delegated_antigravity=False,
@@ -48,8 +50,18 @@ def process_start(pid, *, deadline=None):
     if not integer(pid,1):
         return None
     try:
-        result = subprocess.run(['ps','-p',str(pid),'-o','lstart='], capture_output=True, text=True,
-                                env=dict(os.environ, LC_ALL='C'), timeout=remaining(deadline, 3))
+        # procps -p visits the entire process table. Keep lstart formatting
+        # and the original selector for custom ps and older implementations.
+        def read(selector):
+            return subprocess.run(['ps', selector, str(pid), '-o', 'lstart='], capture_output=True, text=True,
+                                  env=dict(os.environ, LC_ALL='C'), timeout=remaining(deadline, 3))
+
+        if sys.platform == 'linux' and shutil.which('ps') in ('/usr/bin/ps', '/bin/ps'):
+            result = read('--quick-pid')
+            if result.returncode and result.stderr:
+                result = read('-p')
+        else:
+            result = read('-p')
         if result.returncode == 1 and not result.stderr:
             return 'absent'
         return result.stdout.strip() if result.returncode == 0 and result.stdout.strip() else None
