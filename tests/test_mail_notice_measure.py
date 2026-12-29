@@ -265,7 +265,7 @@ def test_real_inline_state_helper_is_counted_without_changing_return(tmp_path):
     block = source[start:source.index('\nPY\n', start)]
     result = subprocess.run([sys.executable, '-I', '-B', str(SCRIPT), 'instrument-python',
         '--root', str(root), '--phase', 'first', '--python', sys.executable, '--', '-',
-        str(root / 'runtime/notify-state.json'), 'MeasureSuccess', '36', '30',
+        str(root / 'runtime/notify-state.json'), '30', '', 'MeasureSuccess', '36',
         str(root / 'signals/agents/MeasureSuccess/36.signal')],
         input=block, text=True, capture_output=True, timeout=5)
     assert result.returncode == 1, result.stderr
@@ -278,6 +278,17 @@ def test_real_inline_state_helper_is_counted_without_changing_return(tmp_path):
     assert 'MeasureSuccess' not in (root / 'io-first.jsonl').read_text()
 
 
+def test_recovery_scan_runs_without_being_counted_as_one_notice(tmp_path):
+    root = tmp_path / 'seed'
+    m.seed_fixture(root, epoch=1_700_000_000, empty=True)
+    result = subprocess.run([sys.executable, '-I', '-B', str(SCRIPT), 'instrument-python',
+        '--root', str(root), '--phase', 'next', '--python', sys.executable, '--', '-',
+        str(root / 'runtime/notify-state.json'), '30', '', 'first.signal'],
+        input='import sys\nprint(sys.argv[2:])\n', text=True, capture_output=True, timeout=5)
+    assert (result.returncode, result.stdout) == (0, "['30', '', 'first.signal']\n"), result.stderr
+    assert not (root / 'io-next.jsonl').exists()
+
+
 def test_interrupted_inline_probe_remains_unfinished_after_phase_end(tmp_path):
     root = tmp_path / 'seed'
     m.seed_fixture(root, epoch=1_700_000_000, empty=True)
@@ -287,7 +298,7 @@ def test_interrupted_inline_probe_remains_unfinished_after_phase_end(tmp_path):
     with source.open() as stdin:
         process = subprocess.Popen([sys.executable, '-I', '-B', str(SCRIPT), 'instrument-python',
             '--root', str(root), '--phase', 'next', '--python', sys.executable, '--', '-',
-            str(root / 'runtime/notify-state.json'), 'MeasureSuccess', '36', '30'],
+            str(root / 'runtime/notify-state.json'), '30', '', 'MeasureSuccess', '36'],
             stdin=stdin, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         deadline = time.monotonic() + 5
