@@ -18050,14 +18050,30 @@ def _do_exit(session: str, *, sessions=None, verified_program=None, expected_sta
     if interrupt and verified_program in harness_runtime.HARNESSES:
         interrupt_key = "C-c" if program == "hermes" else "Escape"
     tmux_api = _runtime_tmux_api()
+    missing_input = None
+
+    def on_refusal(reason, frame):
+        nonlocal missing_input
+        if reason == "input_not_found" and frame:
+            missing_input = frame["ansi"]
+        _write_exit_refusal_frame(session, reason, frame, harness=program)
+
     error, interrupted = tmux_api['submit_terminal_exit'](
         lambda *args, **kwargs: _tmux_run(list(args), timeout=3, capture_output=True, text=True, **kwargs),
         lambda: observed_target() == observed and same_launch(), pane, interrupt_key=interrupt_key,
-        activity=_exit_activity(program), own_draft=own_draft, on_typed=on_typed,
-        on_refusal=lambda reason, frame: _write_exit_refusal_frame(
-            session, reason, frame, harness=program))
-    if error and error == tmux_api.get("EXIT_INPUT_UNCONFIRMED") and _pending_exit_gone(session):
-        return {"ok": True, "session": session, "actions": [*actions, "exit-sent"]}
+        activity=_exit_activity(program), own_draft=own_draft, on_typed=on_typed, on_refusal=on_refusal)
+    if error and error == tmux_api.get("EXIT_INPUT_UNCONFIRMED"):
+        if _pending_exit_gone(session):
+            return {"ok": True, "session": session, "actions": [*actions, "exit-sent"]}
+        # A choice can hide the editor. Use the refused frame before treating a missing
+        # input as temporary: after the person chooses Stay the prompt is empty again.
+        if missing_input and (native := human_wait.PROGRAMS.get(program)):
+            text = terminal_state.normalize(missing_input)
+            state = (harness_activity.parse_activity(text, native) if native in harness_runtime.HARNESSES
+                     else _runtime_activity(text, unknown=None)[0])
+            wait = human_wait.observe(text, native, state)
+            if isinstance(wait, human_wait.Screen) and wait.kind in ("choice", "question", "approval"):
+                error = tmux_api["EXIT_VIEW_OPEN" if wait.kind == "choice" else "EXIT_APPROVAL_WAITING"]
     limit_menu = (terminal_state.claude_limit_menu if program in {"claude", "claude-code"}
                   else terminal_state.codex_limit_menu if program in _CODEX_PROGRAMS else None)
     if menu and limit_menu and error in tmux_api.get('EXIT_INPUT_REFUSALS', ()):
