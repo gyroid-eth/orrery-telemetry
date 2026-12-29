@@ -3870,9 +3870,13 @@ ensure_native_mail_candidate() {
 # Scope cleanup and the temporary venv path to this build. Entry points must
 # still find their interpreter after the directory is renamed.
 build_native_mail_candidate() (
-  local uv_bin="$1" destination="$2" NATIVE_MAIL_VENV
-  NATIVE_MAIL_VENV="$(mktemp -d "$destination.tmp.XXXXXXXX")" || exit 1
-  trap 'rm -rf -- "$NATIVE_MAIL_VENV"' EXIT
+  # Bash 3.2 can unwind function locals before EXIT. Keep the cleanup
+  # path in this subshell and never derive it from the final venv path at exit.
+  uv_bin="$1"
+  destination="$2"
+  staging_venv="$(mktemp -d "$destination.tmp.XXXXXXXX")" || exit 1
+  trap '[[ -z "$staging_venv" ]] || rm -rf -- "$staging_venv"' EXIT
+  NATIVE_MAIL_VENV="$staging_venv"
   trap 'exit 1' HUP INT TERM
   if ! "$uv_bin" venv --relocatable --python "$PYTHON_BIN" "$NATIVE_MAIL_VENV"; then
     die "failed to create ORRERY Mail candidate venv: $NATIVE_MAIL_VENV"
@@ -3918,6 +3922,7 @@ if os.path.lexists(destination):
     raise SystemExit(f"candidate already exists: {destination}")
 os.rename(source, destination)
 PY
+  staging_venv=""
   trap - EXIT
 )
 
