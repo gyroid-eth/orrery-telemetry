@@ -446,6 +446,35 @@ def test_symlinked_protected_root_cannot_skip_guard(sandbox):
     assert result.returncode == 2 and 'FILE RESERVATION REQUIRED' in result.stderr
 
 
+@pytest.mark.parametrize('elapsed', [24.46, 25], ids=['during-check', 'between-checks'])
+def test_timeout_explains_shared_limit_and_reservation_retry(tmp_path, monkeypatch, capsys, elapsed):
+    from io import StringIO
+    from types import SimpleNamespace
+
+    main = runpy.run_path(str(ADAPTER))['main']
+    ticks = iter([0, 0, elapsed])
+    timeouts = []
+
+    def check(guard, document, cwd, timeout):
+        timeouts.append(timeout)
+        if len(timeouts) == 1:
+            return subprocess.CompletedProcess([], 0, '', '')
+        raise subprocess.TimeoutExpired(['guard'], timeout)
+
+    monkeypatch.setitem(main.__globals__, 'time', SimpleNamespace(monotonic=lambda: next(ticks)))
+    monkeypatch.setitem(main.__globals__, 'run_shared_guard', check)
+    payload = {'cwd': str(tmp_path), 'tool_name': 'apply_patch',
+               'tool_input': {'command': patch('first', 'second', 'third')}}
+    monkeypatch.setattr(sys, 'stdin', StringIO(json.dumps(payload)))
+    assert main() == 2
+    assert timeouts == pytest.approx([25, 25 - elapsed] if elapsed < 25 else [25])
+    out, err = capsys.readouterr()
+    assert not out and 'target 2 of 3' in err
+    assert '25-second limit for the whole edit' in err
+    assert 'renew or reacquire' in err and 'retry' in err
+    assert 'If it times out again, split the edit into fewer files.' in err
+
+
 def test_check_deadline_stops_owned_descendants_that_keep_output_open(tmp_path):
     import importlib.util
     import time
