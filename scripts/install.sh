@@ -745,7 +745,12 @@ setting_previously_chosen() {
 resolve_setting() {
   local var="$1" name="$2" default="${3:-}" mode="${4:-chosen}" env_name="${5:-$2}"
   local value="${!1:-}" saved given=""
-  saved="$(agentstack_installed_env_value "$name" "$SETTINGS_ENV_FILE")"
+  local batched="_ags_saved_$name"
+  if setting_listed "$name" "${BATCHED_SETTINGS:-}"; then
+    saved="${!batched}"
+  else
+    saved="$(agentstack_installed_env_value "$name" "$SETTINGS_ENV_FILE")"
+  fi
   if setting_listed "$env_name" "$OPTION_GIVEN"; then
     given=option
   elif [[ -n "${!env_name+x}" ]]; then
@@ -784,6 +789,25 @@ resolve_setting() {
   printf -v "$var" '%s' "$value"
 }
 # --- end setting resolution ---
+
+# Read the saved values once: one reader process instead of one per setting.
+# Protected roots keep their strict reader. Unless the reader succeeded with
+# exactly one line per name, resolve_setting reads the settings one at a time.
+BATCHED_SETTINGS=""
+if [[ -f "$SETTINGS_ENV_FILE" ]]; then
+  batch_names=()
+  for name in $AGENTSTACK_INHERITED_SETTINGS; do
+    case "$name" in *PROTECTED_ROOTS) ;; *) batch_names+=("$name") ;; esac
+  done
+  batch="$(agentstack_installed_env_batch "$SETTINGS_ENV_FILE" "${batch_names[@]}" && echo end)" || batch=""
+  {
+    for name in "${batch_names[@]}"; do IFS= read -r "_ags_saved_$name" || break; done
+    if IFS= read -r line && [[ "$line" == end ]] && ! IFS= read -r line; then
+      BATCHED_SETTINGS="${batch_names[*]}"
+    fi
+  } <<<"$batch"
+  unset batch_names batch name line
+fi
 
 resolve_setting PORT AGENTSTACK_PORT 8770
 resolve_setting DSH_NODE AGENTSTACK_DSH_NODE "" kept
