@@ -49,7 +49,8 @@ def test_birth_record_and_snapshot_share_c_locale(monkeypatch, locale):
         # Same process observed on macOS with C and ja_JP.UTF-8, including
         # differing trailing padding. The original probe is kept privately.
         birth = 'Wed Oct 21 22:30:25 2026    ' if kwargs.get('env', {}).get('LC_ALL') == 'C' else '水 10/21 22:30:25 2026     '
-        return SimpleNamespace(returncode=0, stderr='', stdout=birth if '-p' in argv else '    1     0     0 ' + birth)
+        one_pid = argv[1] in ('-p', '--quick-pid')
+        return SimpleNamespace(returncode=0, stderr='', stdout=birth if one_pid else '    1     0     0 ' + birth)
     monkeypatch.setattr(api['subprocess'], 'run', ps)
     assert api['process_start'](1) == 'Wed Oct 21 22:30:25 2026'
     assert api['process_snapshot']()[1] == (0, 0, 'Wed Oct 21 22:30:25 2026')
