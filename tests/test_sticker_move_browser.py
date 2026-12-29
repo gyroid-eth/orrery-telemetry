@@ -15,7 +15,7 @@ VOICE = """
   window.AudioContext=class{audioWorklet={addModule:async()=>{}};resume(){} async close(){}
     createMediaStreamSource(){return {connect(){},disconnect(){}}}};
   window.AudioWorkletNode=class{constructor(context){this.context=context} port={postMessage(){}};connect(){} disconnect(){}};
-  window.WebSocket=class{constructor(){window.lastVoice=this;setTimeout(()=>this.emit({ready:true}),0)}
+  window.WebSocket=class{constructor(){window.lastVoice=this;setTimeout(()=>{this.emit({ready:true});this.ready=true},0)}
     emit(data){this.onmessage({data:JSON.stringify(data)})}
     send(value){if(value==='tts:on')setTimeout(()=>this.emit({tts:'ready'}),0)} close(){}};
 """
@@ -307,7 +307,7 @@ def test_sticker_reply_voice(size):
         assert v.js("""() => {const buttons=[...document.querySelectorAll('.sticker-field button')];
             return buttons.length===3 && buttons.every(b=>b.offsetTop===buttons[0].offsetTop&&b.getBoundingClientRect().right<=innerWidth)}""")
         mic.tap()
-        wait_until(v.page, "!!window.lastVoice")
+        wait_until(v.page, "window.lastVoice?.ready")
         v.js("lastVoice.emit({text:'First words',generation:0})")
         field = v.page.locator('.sticker-field input')
         wait_until(v.page, "document.querySelector('.sticker-field input').value==='First words'")
@@ -330,6 +330,26 @@ def test_sticker_reply_voice(size):
         v.js("window.answered=true")
         v.js("OrreryStickers.observe({revision:4,count:1,origin_instance:'f'.repeat(32)})")
         wait_until(v.page, "!readerVoiceBusy()")
+
+
+def test_home_sticker_voice_stops_when_hidden():
+    with open_page() as v:
+        v.js("OrreryMobileTerminal.close()")
+        wait_until(v.page, "!OrreryMobileTerminal.current()")
+        v.page.locator('.sticker-pill [title="Open stickers"]').tap()
+        v.page.get_by_role('button', name='Dictate reply').tap()
+        wait_until(v.page, "window.lastVoice?.ready")
+        assert v.js("readerVoiceBusy()")
+        v.js("lastVoice.emit({text:'Keep these words',generation:0})")
+        wait_until(v.page, "document.querySelector('.sticker-field input').value==='Keep these words'")
+        assert v.js("readerVoiceBusy()")
+        for hidden in (True, False):
+            v.js("""hidden=>{
+                Object.defineProperty(document,'hidden',{configurable:true,value:hidden});
+                document.dispatchEvent(new Event('visibilitychange'));
+            }""", hidden)
+            assert not v.js("readerVoiceBusy()")
+        assert v.page.locator('.sticker-field input').input_value() == 'Keep these words'
 
 
 def test_new_question_grows_inward_and_folds_back():

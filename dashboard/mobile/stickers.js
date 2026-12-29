@@ -421,7 +421,7 @@ function unpack(uid,only){
 }
 /* Without files this only asks whether the sender can take any. A choice made meanwhile goes ahead. */
 document.addEventListener('visibilitychange',()=>{
- if(document.hidden)for(const p of parcels.values())p.busy?.pause();
+ if(document.hidden){stopReplyVoice();for(const p of parcels.values())p.busy?.pause();}
  else files.get(selected)?.view.resumeBook?.();
 });
 async function pack(r,chosen,source){
