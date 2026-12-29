@@ -536,7 +536,7 @@ def launch_parent(state):
 
 
 def prepare(runtime, name, project, parent, *, source, cwd, binary, model, effort,
-            standalone=False, worktree=True, tools=()):
+            standalone=False, worktree=True, tools=(), full_access=False):
     cwd = cwd.resolve(strict=True)
     binary = shutil.which(binary)
     if not binary or not history_helper().is_file():
@@ -568,7 +568,7 @@ def prepare(runtime, name, project, parent, *, source, cwd, binary, model, effor
     try:
         child_resume.prepare_active_state(runtime, name, project_key=project, program=PROGRAM,
                                           parent_agent=parent, generation=generation,
-                                          gemini_launch=plan)
+                                          gemini_launch=plan, standalone=standalone, full_access=full_access)
         if path is not None:
             child_resume._atomic_json(path, hooks)
         child_resume.finish_registration(runtime, name, generation=generation, rollback=False)
@@ -577,6 +577,7 @@ def prepare(runtime, name, project, parent, *, source, cwd, binary, model, effor
         if path is not None:
             path.unlink(missing_ok=True)
         raise
+    return generation
 
 
 def _tool_selection(plan):
@@ -855,11 +856,13 @@ def _git_metadata_read_rules(cwd, explicit):
 
 
 def command(plan, cwd, *, prompt=None, conversation=None, config_dir=None, screen_mode=None, parent=None,
-            selection=None, steer_mode=None):
+            selection=None, steer_mode=None, full_access=False):
     if (prompt is None) == (conversation is None):
         raise ValueError("Provide the first task or an existing conversation")
     standalone = plan.get("standalone") is True
-    sandbox = _terminal_sandbox(standalone)
+    if full_access and (not standalone or parent):
+        raise ValueError("Full access requires standalone")
+    sandbox = False if full_access else _terminal_sandbox(standalone)
     home = Path.home()
     if selection is None:
         selection = _tool_selection(plan)
@@ -907,7 +910,8 @@ def command(plan, cwd, *, prompt=None, conversation=None, config_dir=None, scree
         extra = ["--add-dir", str(config_dir)]
     model = ["--model", plan["model"]] if plan.get("model") else []
     effort = ["--effort", plan["effort"]] if plan.get("effort") else []
-    return [plan["binary"], *terminal_mode(sandbox), *extra, "--settings",
+    mode = ["--dangerously-skip-permissions"] if full_access else terminal_mode(sandbox)
+    return [plan["binary"], *mode, *extra, "--settings",
             json.dumps(settings, separators=(",", ":")), *model, *effort,
             *(["--conversation", conversation] if conversation else ["-i", prompt])]
 
@@ -1226,7 +1230,7 @@ def _ego_shim(spec, runtime, *, standalone, managed_resume):
             signal.pthread_sigmask(signal.SIG_SETMASK, mask)
 
 
-def run(runtime, name, task_file=None, conversation=None):
+def run(runtime, name, task_file=None, conversation=None, *, full_access=False):
     path, token, _child_home, _mcp, _lock = child_resume._paths(runtime, name)
     state = child_resume._load_state(path)
     project = os.environ["AGENTSTACK_PROJECT_KEY"]
@@ -1255,12 +1259,17 @@ def run(runtime, name, task_file=None, conversation=None):
             raise ValueError("The saved Antigravity conversation ID is invalid")
         if not state.get("resume_in_progress_at"):
             raise ValueError("Antigravity resume was not prepared")
+        # Never trust a CLI override on resume. Recover only the original status receipt.
+        full_access = child_resume.full_access_bound(runtime, state, conversation)
 
     env = dict(child_tools.ego_launch_environment(os.environ, keep_interop=True),
                AGENT_NAME=name, AGENTSTACK_RESERVED_IDENTITY="1",
                AGENTSTACK_GEMINI_TMUX_IDENTITY=identity, AGENTSTACK_GEMINI_TMUX_PANE_OWNER=pane_owner,
                AGENTSTACK_GEMINI_DECODE_MODE="managed")
     env.pop("AGENTSTACK_GEMINI_STEER_READY", None)
+    env.pop("AGENTSTACK_ACCESS_GENERATION", None)
+    if full_access and not conversation and state.get("full_access"):
+        env["AGENTSTACK_ACCESS_GENERATION"] = state["full_access"]["generation"]
     _withdraw_steer_proof(env)
     parent = launch_parent(state)
     if parent:
@@ -1351,7 +1360,7 @@ def run(runtime, name, task_file=None, conversation=None):
             if observation_dir:
                 env["AGENTSTACK_GEMINI_STEER_READY"] = str(Path(observation_dir) / "ready")
             argv = command(plan, cwd, prompt=prompt, conversation=conversation, config_dir=config_dir,
-                           screen_mode=screen_mode, parent=parent, selection=spec,
+                           screen_mode=screen_mode, parent=parent, selection=spec, full_access=full_access,
                            steer_mode=steer_settings[2] if steer_settings else None)
             if prompt is not None:
                 return _run_first_task(argv, env=env, runtime=runtime, name=name, identity=identity,
@@ -1481,6 +1490,14 @@ def status(runtime, name, payload):
             if saved is not None and saved.returncode == 0:
                 record["conversation"] = sid
                 record["conversation_source"] = "status"
+                generation = os.environ.get("AGENTSTACK_ACCESS_GENERATION", "")
+                if re.fullmatch(r"[0-9a-f]{32}", generation):
+                    proof = runtime / "child-agents" / f"full-access-{generation}.sid"
+                    try:
+                        with os.fdopen(os.open(proof, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb") as out:
+                            out.write(sid.encode())
+                    except OSError:
+                        pass
                 record["conversation_transcript"] = (
                     transcript if transcript
                     else old.get("conversation_transcript") if sid == old.get("conversation")
@@ -1855,9 +1872,11 @@ def main():
     setup.add_argument("model")
     setup.add_argument("effort")
     setup.add_argument("--standalone", action="store_true")
+    setup.add_argument("--full-access", action="store_true")
     setup.add_argument("--no-worktree", action="store_true")
     setup.add_argument("--tools", action="append", default=[])
     launch = actions.add_parser("run")
+    launch.add_argument("--full-access", action="store_true")
     group = launch.add_mutually_exclusive_group(required=True)
     group.add_argument("--task-file", type=Path)
     group.add_argument("--conversation")
@@ -1931,11 +1950,12 @@ def main():
         return answer
     name = os.environ.get("AGENT_NAME")
     if args.action == "prepare":
-        prepare(runtime, name, os.environ["AGENTSTACK_PROJECT_KEY"], os.environ.get("PARENT_AGENT", ""),
+        generation = prepare(runtime, name, os.environ["AGENTSTACK_PROJECT_KEY"], os.environ.get("PARENT_AGENT", ""),
                 source=args.source, cwd=args.cwd, binary=args.binary, model=args.model, effort=args.effort,
-                standalone=args.standalone, worktree=not args.no_worktree, tools=args.tools)
+                standalone=args.standalone, worktree=not args.no_worktree, tools=args.tools, full_access=args.full_access)
+        print(generation)
     elif args.action == "run":
-        return run(runtime, name, args.task_file, args.conversation)
+        return run(runtime, name, args.task_file, args.conversation, full_access=args.full_access)
     elif args.action == "status":
         try:
             payload = json.loads(sys.stdin.buffer.read(256 * 1024))

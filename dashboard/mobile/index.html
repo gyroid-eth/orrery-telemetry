@@ -253,18 +253,19 @@
   <p id="spawn-notice" role="status" hidden></p>
   <form id="spawn-editor" class="spawn-body" hidden>
     <div class="spawn-input">
-      <textarea id="spawn-task" rows="4" maxlength="4000" aria-label="Agent task" placeholder="What should this agent do?"></textarea>
+      <textarea id="spawn-task" rows="2" maxlength="4000" aria-label="Agent task" placeholder="What should this agent do?"></textarea>
       <button class="icon-button" id="spawn-mic" type="button" title="Dictate task" aria-label="Dictate task" aria-pressed="false"><svg class="mobile-icon" aria-hidden="true"><use href="#icon-mic"/></svg></button>
     </div>
     <div id="spawn-voice-warning" role="alert" hidden></div>
-    <div id="spawn-machines" class="spawn-machines" role="radiogroup" aria-label="Machine" hidden></div>
     <div class="spawn-folder-area">
       <div class="spawn-context">
         <button class="spawn-model-chip" id="spawn-model-chip" type="button" aria-controls="spawn-settings" aria-expanded="false" aria-haspopup="dialog" aria-label="Model settings">
-          <svg class="mobile-icon" aria-hidden="true"><use href="#icon-launch-model"/></svg>
+          <img id="rail-logo" alt="" width="20" height="20" hidden><strong id="rail-harness"></strong>
           <span id="spawn-model-name"></span>
           <span id="spawn-model-effort" aria-hidden="true" hidden><i></i><i></i><i></i><i></i><i></i></span>
         </button>
+        <button type="button" id="rail-machine" popovertarget="spawn-machines" hidden></button>
+        <div id="spawn-machines" class="spawn-machines" role="radiogroup" aria-label="Machine" popover></div>
         <button class="spawn-field spawn-folder" id="spawn-folder-chip" type="button" aria-controls="spawn-folder-picker" aria-expanded="false">
           <svg class="mobile-icon" aria-hidden="true"><use href="#icon-launch-folder"/></svg><span id="spawn-folder-name">Folder</span>
           <svg class="mobile-icon spawn-folder-chevron" aria-hidden="true"><use href="#icon-chevron"/></svg>
@@ -303,13 +304,26 @@
         </div>
       </section>
     </div>
+    <p id="spawn-browser-note" class="spawn-browser-note" role="status" hidden></p>
     <p id="spawn-ego-reason" class="spawn-ego-reason" role="status" hidden></p>
     <div class="spawn-actions">
       <button id="spawn-folder-use" class="spawn-folder-commit" type="button" hidden disabled>
         <svg class="mobile-icon" aria-hidden="true"><use href="#icon-finished"/></svg>Use this folder
       </button>
-      <button class="spawn-primary" id="spawn-review-button" type="submit" disabled>Review launch</button>
+      <div class="launch-modes" id="launch-modes">
+        <button id="launch-speed" type="button" aria-pressed="false"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2 4 14h7l-1 8 10-13h-7z"/></svg> Fast</button>
+        <button id="launch-access" type="button" aria-pressed="false"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V6a4 4 0 0 1 8 0M12 15v2"/><path class="lock-link" d="M16 6v4"/></svg> Full access</button>
+        <button id="launch-options" type="button" aria-label="Launch options" popovertarget="launch-menu">···</button>
+      </div>
+      <div id="launch-menu" popover>
+        <button type="button" id="launch-review">Review launch</button>
+        <button type="button" id="launch-reset">Reset settings</button>
+        <button type="button" id="launch-restore" hidden>Restore last task</button>
+        <button type="button" id="launch-discard">Discard draft</button>
+      </div>
+      <button class="spawn-primary" id="spawn-review-button" type="submit" disabled>Launch</button>
     </div>
+    <small id="launch-consent" hidden>Review startup questions in the conversation. Open Terminal if no choices appear.</small>
   </form>
   <section class="spawn-body" id="spawn-review" hidden>
     <div id="spawn-summary" class="spawn-summary"></div>

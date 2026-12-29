@@ -9,6 +9,12 @@ This guide moved to the ORRERY documentation. [Read this guide in ORRERY](https:
 <a id="enable-manually"></a><a id="verify-on-real-devices"></a><a id="inspect-a-pane-and-send-input-from-your-phone"></a><a id="follow-an-agents-work-in-reader"></a>
 <a id="disable-and-restore"></a><a id="explicit-fresh-use"></a><a id="read-an-agents-conversation-history-on-your-phone"></a>
 
+## Full access in New agent
+
+Tap **New agent** on the rail. **Full access** lets the agent run commands and edit files without asking each time. The switch starts off for every new launch. Turning it on applies only to the standalone agent you start here. Child agents and switches to another provider do not inherit it. Reopening the same verified conversation can retain it.
+
+Claude may show a warning on first use. Read it and answer it yourself in the conversation. ORRERY never answers automatically. If the full warning or choices are missing, open Terminal.
+
 ## Stickers on your phone
 
 Tap the count near the bottom of Reader to open the latest sticker. Swipe left or right (outside the 24 px screen edges) or use the arrows to move between cards, or open the list and tap a summary; drafts and attachments stay intact as you move. The book opens the sender’s Reader. Use the back arrow to return. Incoming stickers leave the current input focused. The down arrow folds the deck and keeps the question pending.

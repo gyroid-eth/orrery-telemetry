@@ -340,6 +340,15 @@ const PERMISSION_MODES={off:'Off',view:'View',control:'Control'};
 const PERMISSION_SOURCES={launch:'ORRERY launch selection',relay:'Current screen relay'};
 const PERMISSION_UNVERIFIED='Current permission could not be verified.';
 const offHelp='This status covers only tools provided by ORRERY. It excludes programs run directly from the shell.';
+function accessMark(){
+ const mark=document.createElement('span');
+ mark.className='access-mark';
+ mark.title='Full access · Kept on resume and Reboot';
+ mark.setAttribute('role','img');
+ mark.setAttribute('aria-label',mark.title);
+ mark.innerHTML='<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="4" y="10" width="16" height="12" rx="3"/><path d="M7 10V7a5 5 0 0 1 10 0M12 14v4"/></svg>';
+ return mark;
+}
 function paintPermissions(box){
  const actual=findAgentEntry(box.dataset.agent)?.agent||{};
  const a=window.OrreryMobileTerminal?.permissionRow?.(box.dataset.agent,actual)||actual;
@@ -353,8 +362,9 @@ function paintPermissions(box){
     browser?PERMISSION_SOURCES[a.browser_use_source]:a.browser_use_reason||PERMISSION_UNVERIFIED]);
  }
  if(a!==actual)for(const mark of marks)mark[3]='Checking roster…';
- const signature=JSON.stringify([marks,a.browser_mode]);if(box.dataset.signature===signature)return;box.dataset.signature=signature;
+ const signature=JSON.stringify([marks,a.browser_mode,actual.access_mode]);if(box.dataset.signature===signature)return;box.dataset.signature=signature;
  box.refreshDetail?.();
+ const full=actual.running===true&&actual.access_mode==='full';
  const labelFor=kind=>kind==='computer'?'Computer use':'Browser use';
  const hasOff=marks.some(mark=>mark[1]==='off');
  const describe=([kind,,value,reason])=>labelFor(kind)+': '+value+(reason?'. '+reason:'');
@@ -376,6 +386,7 @@ function paintPermissions(box){
   entry.title=marks.map(describe).join('. ')+scope;
   entry.setAttribute('aria-label',entry.dataset.label+(entry.title?'. '+entry.title:''));
   entry.replaceChildren(...icons);
+  if(full)entry.append(accessMark());
   if(unresolved.length)entry.append(node('span','reader-permission-unknown','Unknown'));
   if(entry.parentNode!==box)box.replaceChildren(entry);
   box.hidden=false;
@@ -384,6 +395,7 @@ function paintPermissions(box){
  // Without session controls, the crossed-out icons open the same disclosure as Unknown.
  const disclosed=marks.filter(mark=>mark[1]==='unknown'||mark[1]==='off');
  const elements=marks.filter(mark=>!disclosed.includes(mark)).map(permissionMark);
+ if(full)elements.push(accessMark());
  if(disclosed.length){
   const details=node('details','reader-permission-details'),summary=node('summary','reader-permission-summary');
   const icons=disclosed.map(permissionMark);
@@ -982,7 +994,7 @@ function renderGraphCounts(data,observed,fresh){
    counts.multiMachine,
    groupedItems.map(({mg,agents})=>[
     mg.machineId,mg.machineName,mg.glyph,mg.emoji||'',mg.color,mg.tone_token,mg.isLocal?1:0,
-    agents.map(a=>[a.name,a.displayName||'',a.provider,a.model,a.locality,a.act_state]),
+    agents.map(a=>[a.name,a.displayName||'',a.provider,a.model,a.locality,a.act_state,a.access_mode]),
    ]),
   ]);
   // Context remaining moves on almost every poll. Building the rows again for
@@ -1002,6 +1014,7 @@ function renderGraphCounts(data,observed,fresh){
    const button=node('button','graph-status-agent');button.type='button';button.dataset.name=a.name;
    const portrait=face(a);portrait.setAttribute('aria-hidden','true');
    button.append(portrait,node('span','graph-status-name',displayLabel));
+   if(a.running===true&&a.access_mode==='full')button.querySelector('.graph-status-name').append(accessMark());
    const meter=contextMeter(a);
    if(meter){
     button.setAttribute('aria-description',meter.title);
@@ -1647,7 +1660,9 @@ let dialogs=[],leaving=false,last=history.state;  // open dialogs, in the order 
 const later=[];
 const terminal=()=>window.OrreryMobileTerminal,depth=()=>history.state?.orreryLayer||0;
 const open=()=>dialogs.filter(d=>d.open&&d.isConnected);
-const count=()=>open().filter(d=>d!==reader).length+window.OrreryMobileMenus().length+(reader.open?terminal().layers():0);
+const menuLayers=new WeakMap();
+const menusFor=dialog=>menuLayers.get(dialog)?.()||[];
+const count=()=>open().reduce((n,d)=>n+Number(d!==reader)+menusFor(d).length,0)+window.OrreryMobileMenus().length+(reader.open?terminal().layers():0);
 const graph=()=>document.documentElement.classList.contains('graph-fullscreen');
 const linked=()=>/^#(stickers$|notify=)/.test(location.hash);
 const put=(state,how='pushState')=>{history[how](state,'');last=state;};
@@ -1671,6 +1686,8 @@ function dismiss(){
  const voices=document.querySelector(':is(.reading-menu:popover-open)');
  if(voices){voices.hidePopover();return;}
  const top=open().at(-1);
+ const menu=menusFor(top)[0];
+ if(menu){menu();return;}
  if(top&&top!==reader){if(top.dispatchEvent(new Event('cancel',{cancelable:true})))top.close();}
  else if(top)terminal().dismissLayer();
  else window.OrreryMobileMenus()[0]?.();
@@ -1695,7 +1712,7 @@ window.addEventListener('popstate',event=>{
  if(count()>depth())event.stopImmediatePropagation();
  for(let n;(n=count())>depth();){dismiss();if(count()===n)break;}
 },true);
-window.OrreryMobileBack={enter,leave,topDialog:()=>open().at(-1),sync:()=>queueMicrotask(sync)};
+window.OrreryMobileBack={enter,leave,registerMenus:(dialog,menus)=>menuLayers.set(dialog,menus),topDialog:()=>open().at(-1),sync:()=>queueMicrotask(sync)};
 sync();
 })();
 
@@ -2953,16 +2970,21 @@ function refreshApproval(host,approval){
 function refreshQuestion(){
  const host=q('.reader-question');if(!host)return;
  const question=previewOK?preview?.question:null;
+ const consent=!!question&&!preview.approval&&question.choices.some(c=>
+  ['Yes, I accept','Yes, I trust this folder','Trust and continue','Yes, use my browser'].includes(c.label));
+ if(consent)host.setAttribute('data-startup','');
+ else host.removeAttribute?.('data-startup');
  if(previewOK&&question?.token!==questionSelection.token){
   questionSelection={token:question?.token,choices:new Set((question?.choices||[]).filter(item=>item.checked&&item.input!==true).map(item=>item.id))};
  }
  if(previewOK&&preview?.approval){refreshApproval(host,preview.approval);return;}
- host.dataset.approval='';host.classList.remove('reader-question-approval');
  const signature=JSON.stringify([question?.token,phase,[...questionSelection.choices]]);
  if(host.dataset.question===signature)return;
+ host.dataset.approval='';host.classList.remove('reader-question-approval');
  host.dataset.question=signature;host.replaceChildren();host.hidden=!question||!canSubmit();
  if(host.hidden)return;
- host.append(make('strong','','Waiting for your answer'),make('p','reader-question-prompt',question.body));
+ host.classList.toggle('reader-question-approval',consent);
+ host.append(make('strong','',consent?'Awaiting confirmation':'Waiting for your answer'),make('p','reader-question-prompt',question.body));
  if(question.mode==='other'){
   host.append(make('p','',question.draft_empty?'Write your answer in the message field.':'The terminal already contains an answer draft.'));
   return;

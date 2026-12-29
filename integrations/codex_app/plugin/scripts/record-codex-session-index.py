@@ -409,6 +409,16 @@ def record_payload(
             # hint is secondary and must not turn a committed receipt into an
             # apparent recorder failure.
             pass
+        generation = os.environ.get("AGENTSTACK_ACCESS_GENERATION", "")
+        if (launch["launch_kind"] == "startup" and launch.get("launch_origin") == "child"
+                and launch["agent_name"] == os.environ.get("AGENT_NAME")
+                and re.fullmatch(r"[0-9a-f]{32}", generation)):
+            proof = runtime_dir / "child-agents" / f"full-access-{generation}.sid"
+            try:
+                with os.fdopen(os.open(proof, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb") as out:
+                    out.write(session_id.encode())
+            except OSError:
+                pass
         return "bound"
     except (OSError, ValueError, json.JSONDecodeError) as exc:
         if trace is not None:

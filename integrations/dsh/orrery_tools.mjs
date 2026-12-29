@@ -142,6 +142,9 @@ export async function saveSession(agent, config, runHook = callHook) {
     fs.writeFileSync(path.join(config.state_dir, 'native-session.json'), JSON.stringify({
       harness: 'dsh', native_session_id: id, created_at: new Date().toISOString(),
     }) + '\n', {mode: 0o600});
+    if (process.env.AGENTSTACK_NATIVE_FULL_ACCESS === config.state_dir) {
+      fs.writeFileSync(path.join(config.state_dir, 'full-access.sid'), id, {flag: 'wx', mode: 0o600});
+    }
   } catch (error) {
     return; // Legacy native resume metadata remains optional.
   }

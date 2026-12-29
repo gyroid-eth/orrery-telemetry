@@ -294,6 +294,7 @@ UNSAFE_NO_RESOURCES=false
 PRE_REGISTERED=""
 CHILD_TOKEN_FILE=""
 STANDALONE=false
+FULL_ACCESS=false
 EMBED_TASK=false
 TASK_FILE=""
 USE_WORKTREE=false
@@ -441,6 +442,10 @@ while [[ "${1:-}" == --* ]]; do
             CHILD_TOKEN_FILE="$2"
             shift 2
             ;;
+        --full-access)
+            FULL_ACCESS=true
+            shift
+            ;;
         --standalone)
             STANDALONE=true
             shift
@@ -487,6 +492,11 @@ while [[ "${1:-}" == --* ]]; do
             ;;
     esac
 done
+
+if [[ "$FULL_ACCESS" == true && "$STANDALONE" != true ]]; then
+    echo "--full-access requires standalone" >&2
+    exit 1
+fi
 
 if [[ -n "$CODEX_SPEED" && "$USE_CODEX" != true ]]; then
     echo "[launch-failure] code=speed_unsupported_provider" >&2
@@ -652,6 +662,7 @@ stage_child_registration() {
         source_args=(--legacy-agent-id "$legacy_agent_id")
     fi
     if [[ -z "$HARNESS" ]]; then
+        [[ "${FULL_ACCESS:-false}" != true ]] || source_args+=(--full-access)
         source_args+=(--activate --parent-agent "$(recordable_parent_name)" --mcp-profile "$CODEX_MCP_PROFILE"
             --standalone "$([[ "$STANDALONE" == true ]] && echo 1 || echo 0)")
     fi
@@ -1022,7 +1033,7 @@ prepare_claude_child_resume_state() {
     fi
     "${AGENTSTACK_PYTHON:-python3}" "$helper" prepare-active \
         --runtime-dir "$RUNTIME_DIR" --agent-name "$agent_name" \
-        --project-key "$PROJECT_KEY" --program claude-code --parent-agent "$(recordable_parent_name)" \
+        --project-key "$PROJECT_KEY" --program claude-code --parent-agent "$(recordable_parent_name)" --print-pane-launch-id \
         --standalone "$([[ "${STANDALONE:-false}" == true ]] && echo 1 || echo 0)" ${generation_args[@]+"${generation_args[@]}"}
 }
 
@@ -1615,6 +1626,10 @@ codex_permission_flags() {
         sandbox=workspace-write
         [[ "${AGENTSTACK_CHILD_SANDBOX:-off}" != off ]] || sandbox=danger-full-access
         printf '%s\n' "--sandbox $sandbox${approval:+ $approval}"
+        return
+    fi
+    if [[ "${FULL_ACCESS:-false}" == true ]]; then
+        echo '--sandbox danger-full-access --ask-for-approval never'
         return
     fi
     sandbox="$(agentstack_resolve_setting AGENTSTACK_CODEX_SANDBOX \
@@ -2331,7 +2346,32 @@ wait_for_claude_ready() {
             fi
             return 0
         fi
+        # The launch argument already holds the task. Leave the CLI in
+        # control of its consent sequence and its ordinary exit cleanup.
+        if [[ "${FULL_ACCESS:-false}" == true ]]; then
+            local startup_question=""
+            if [[ "$choice_kind" == trust-* ]]; then
+                startup_question=folder_trust
+            elif [[ "$pane_text" == *"Bypass Permissions mode"* && "$pane_text" == *"Yes, I accept"* ]]; then
+                startup_question=bypass_permissions
+            elif [[ -n "$notice_title" ]]; then
+                startup_question=unrecognised_choice
+            fi
+            if [[ -n "$startup_question" ]]; then
+                STARTUP_CONFIRMATION="$startup_question"
+                spawn_note "Awaiting confirmation ($session_name) cli=Claude question=$startup_question"
+                return 0
+            fi
+        fi
         if claude_user_prompt_present "$pane_text"; then
+            if [[ "${FULL_ACCESS:-false}" == true ]]; then
+                STARTUP_CONFIRMATION=unrecognised_choice
+                if claude_chrome_question_current "$pane_text"; then
+                    STARTUP_CONFIRMATION=claude_in_chrome
+                fi
+                spawn_note "Awaiting confirmation ($session_name) cli=Claude question=$STARTUP_CONFIRMATION"
+                return 0
+            fi
             if claude_chrome_question_current "$pane_text"; then
                 CLAUDE_WAITING_FOR_CHROME=true
                 echo "[$log_prefix] Waiting for your Claude in Chrome choice. Answer it in the child's terminal. No key was sent." >&2
@@ -2343,6 +2383,11 @@ wait_for_claude_ready() {
             return 1
         fi
         if claude_onboarding_present "$pane_text"; then
+            if [[ "${FULL_ACCESS:-false}" == true ]]; then
+                STARTUP_CONFIRMATION=onboarding
+                spawn_note "Awaiting setup in Terminal ($session_name) cli=Claude question=$STARTUP_CONFIRMATION"
+                return 0
+            fi
             claude_record_failure "$session_name" "Claude Code's first-run setup is not finished; not answered by the launcher" "$last_seen"
             echo "[$log_prefix] Aborting: Claude Code is showing its first-run setup (text style, login or Security notes). No key was sent: the choices are your settings, so ORRERY leaves them to you." >&2
             spawn_reason "Claude Code's first-run setup is not finished on this machine. Run 'claude' once in a terminal and go through text style, login, Security notes and trusting the folder until the normal input prompt appears, then /exit (if a 'claude' window is still on those screens, finish it there). Then launch the child again."
@@ -2386,6 +2431,11 @@ wait_for_claude_ready() {
             state=choice
             [[ $choice_since -lt 0 ]] && choice_since=$ticks
             if (( ticks - choice_since >= 4 * CLAUDE_CHOICE_WAIT_MAX )); then
+                if [[ "${FULL_ACCESS:-false}" == true ]]; then
+                    STARTUP_CONFIRMATION=unrecognised_choice
+                    spawn_note "Awaiting confirmation ($session_name) cli=Claude question=$STARTUP_CONFIRMATION"
+                    return 0
+                fi
                 claude_record_failure "$session_name" "Claude showed an unrecognised choice screen; not answered by the launcher" "$last_seen"
                 echo "[$log_prefix] Aborting: Claude has shown a choice screen ORRERY does not recognise for ${CLAUDE_CHOICE_WAIT_MAX}s. No key was sent. If it is expected, answer it once in a normal 'claude' session, then launch the child again." >&2
                 return 1
@@ -2863,6 +2913,11 @@ codex_watch_initial_task() {
         # A trust screen on the current screen comes first, whatever was seen
         # before: it is answered and the early end starts over.
         if codex_trust_screen_up "$pane_text"; then
+            if [[ "${FULL_ACCESS:-false}" == true ]]; then
+                STARTUP_CONFIRMATION=folder_trust
+                spawn_note "Awaiting confirmation ($session_name) cli=Codex question=$STARTUP_CONFIRMATION"
+                return 3
+            fi
             # Only maybe_create_worktree sets WORKTREE_DIR after a successful
             # checkout. Workspace preparation can resolve symlinks in WORK_DIR.
             if [[ -z "${WORKTREE_DIR:-}" || ! "${WORK_DIR:-}" -ef "$WORKTREE_DIR" ]]; then
@@ -3301,6 +3356,7 @@ CLAUDE_CHILD_ARGV_PROMPT=false
 CLAUDE_CHILD_PROMPT_FILE=""
 CLAUDE_START_CHECK=false
 CLAUDE_WAITING_FOR_CHROME=false
+STARTUP_CONFIRMATION=""
 # Taken just before the child is started (or its warm session gets the task):
 # the transcript of this launch begins after it.
 CLAUDE_LAUNCH_EPOCH=""
@@ -3461,6 +3517,9 @@ claude_child_launch_command() {
         inner+=' export AGENTSTACK_EGO_SHIM_DIR="$ego_bin_dir" PATH="$ego_bin_dir:$PATH";'
     fi
     inner+=' MCP_ARGS=(); [[ -n "$CLAUDE_CHILD_MCP_CONFIG" ]] && MCP_ARGS=(--mcp-config "$CLAUDE_CHILD_MCP_CONFIG" --strict-mcp-config); "${CLAUDE_CHILD_BIN:-claude}" --model "$CLAUDE_CHILD_MODEL" "${MCP_ARGS[@]}"'
+    if [[ "${FULL_ACCESS:-false}" == true && "${STANDALONE:-false}" == true ]]; then
+        inner+=' --dangerously-skip-permissions'
+    fi
     if [[ -n "${CLAUDE_CHILD_TOOL_FLAGS:-}" ]]; then
         inner+=" $CLAUDE_CHILD_TOOL_FLAGS"
     fi
@@ -3508,6 +3567,8 @@ claude_tools_plan() {
     CLAUDE_CHILD_EGO_RECEIPT=""
     local flags spec
     local sandbox_args=() ego_args=()
+    local ego_sandbox="$AGENTSTACK_CHILD_SANDBOX"
+    [[ "${FULL_ACCESS:-false}" != true ]] || ego_sandbox=off
     if [[ "$STANDALONE" != true ]]; then
         sandbox_args=(--child-sandbox "$AGENTSTACK_CHILD_SANDBOX")
     fi
@@ -3518,7 +3579,7 @@ claude_tools_plan() {
     if [[ "$spec" == *'"browser_mode":"ego"'* ]]; then
         [[ "$STANDALONE" != true ]] || ego_args=(--standalone)
         CLAUDE_CHILD_EGO_RECEIPT="$("${AGENTSTACK_PYTHON:-python3}" "$HOOKS_DIR/child_tools.py" ego-prepare --receipt \
-            --spec "$spec" --runtime-dir "$RUNTIME_DIR" --sandbox "$AGENTSTACK_CHILD_SANDBOX" \
+            --spec "$spec" --runtime-dir "$RUNTIME_DIR" --sandbox "$ego_sandbox" \
             ${ego_args[@]+"${ego_args[@]}"})" || return 1
         ego_args=()
         if [[ -n "$CLAUDE_CHILD_EGO_RECEIPT" ]]; then
@@ -3697,6 +3758,7 @@ prepare_harness_child_state() {
     if [[ -n "${CHILD_REGISTRATION_GENERATION:-}" ]]; then
         generation_args=(--generation "$CHILD_REGISTRATION_GENERATION")
     fi
+    [[ "${FULL_ACCESS:-false}" != true ]] || generation_args+=(--full-access)
     "${AGENTSTACK_PYTHON:-python3}" "${AGENTSTACK_CHILD_RESUME_HELPER:-$HOOKS_DIR/child_resume.py}" prepare-active \
         --runtime-dir "$RUNTIME_DIR" --agent-name "$CHILD_NAME" --project-key "$PROJECT_KEY" \
         --program "$HARNESS" --parent-agent "$(recordable_parent_name)" \
@@ -3729,6 +3791,7 @@ start_harness_child() {
     [[ -z "$HARNESS_HELPER_MODEL" ]] || native_args+=(--helper-model "$HARNESS_HELPER_MODEL")
     [[ -z "$HARNESS_WEB_SEARCH" ]] || native_args+=(--web-search "$HARNESS_WEB_SEARCH")
     [[ -z "$DSH_APPROVAL_MODE" ]] || native_args+=(--dsh-approval-mode "$DSH_APPROVAL_MODE")
+    [[ "${FULL_ACCESS:-false}" != true ]] || native_args+=(--full-access)
     [[ -z "$HARNESS_URL_INDEX" ]] || native_args+=(--url-index "$HARNESS_URL_INDEX")
     [[ -z "$HARNESS_URL_KEY" ]] || native_args+=(--url-key "$HARNESS_URL_KEY")
     launch="$("${AGENTSTACK_PYTHON:-python3}" "$HARNESS_HELPER" launch \
@@ -3743,6 +3806,7 @@ start_harness_child() {
     command="${launch#*$'\n'}"
     HARNESS_START_PENDING=true
     tmux new-session -d -s "$CHILD_NAME" -c "$WORK_DIR" \
+        -e "AGENTSTACK_PANE_LAUNCH_ID=$CHILD_REGISTRATION_GENERATION" \
         "${TMUX_ENV_ARGS[@]}" "unset NO_COLOR; unset AGENTSTACK_AUTO_OPEN_CHILD; $command" || return 1
     SPAWN_TRAP_SESSION="$CHILD_NAME"
     HARNESS_START_PENDING=false
@@ -4112,6 +4176,9 @@ PY
         TMUX_ENV_ARGS+=(-e "AGENTSTACK_CODEX_NETWORK_FLAGS=$(codex_network_flags)")
     fi
     append_child_workspace_environment
+    if [[ "$FULL_ACCESS" == true && -z "$HARNESS" ]]; then
+        TMUX_ENV_ARGS+=(-e "AGENTSTACK_ACCESS_GENERATION=$CHILD_REGISTRATION_GENERATION")
+    fi
     if [[ "$STANDALONE" != true ]]; then
         TMUX_ENV_ARGS+=(-e "PARENT_AGENT=$PARENT_NAME")
     fi
@@ -4358,6 +4425,7 @@ ${TASK}"
             tmux new-session -d -s "$CHILD_NAME" \
                 -c "$WORK_DIR" \
                 "${TMUX_ENV_ARGS[@]}" \
+                -e "AGENTSTACK_PANE_LAUNCH_ID=$CHILD_REGISTRATION_GENERATION" \
                 -e "CLAUDE_CHILD_MODEL=$CHILD_MODEL" \
                 ${CLAUDE_CHILD_EFFORT:+-e "CLAUDE_CHILD_EFFORT=$CLAUDE_CHILD_EFFORT"} \
                 -e "CLAUDE_CHILD_BIN=$CLAUDE_CHILD_BIN" \
@@ -4392,7 +4460,7 @@ ${TASK}"
             sleep 2
             flush_queued_prompt "$CHILD_NAME" || true
             verify_injection "$CHILD_NAME" "$CHILD_PROMPT" || true
-        elif [[ "$CLAUDE_WAITING_FOR_CHROME" != true ]]; then
+        elif [[ "$CLAUDE_WAITING_FOR_CHROME" != true && -z "$STARTUP_CONFIRMATION" ]]; then
             # The prompt was the launch argument; the start check below says
             # whether the child acted on it.
             INJECTION_VERIFIED=true
@@ -4433,7 +4501,7 @@ ${TASK}"
     if [[ "${CLAUDE_START_CHECK:-false}" == true ]]; then
         claude_watch_initial_task "$CHILD_NAME" "$PARENT_NAME" "$CHILD_TOKEN_FILE" "$CHILD_PROMPT"
     fi
-    if [[ "$USE_CODEX" == true && "$INJECTION_VERIFIED" != true ]]; then
+    if [[ "$USE_CODEX" == true && "$INJECTION_VERIFIED" != true && -z "$STARTUP_CONFIRMATION" ]]; then
         spawn_note "start_unconfirmed: $CHILD_NAME; registration retained, first-task start and readiness are not confirmed. Await its normal Mail report or verified launch receipt; do not spawn a replacement."
     fi
     echo "$CHILD_NAME"
@@ -4863,7 +4931,7 @@ if [[ -n "$HARNESS" ]]; then
     PRE_REGISTERED_ADOPTION_PENDING=true
     prepare_harness_child_state || exit 1
 fi
-if [[ "$USE_CODEX" != true && -z "$HARNESS" ]] && ! prepare_claude_child_resume_state "$CHILD_NAME"; then
+if [[ "$USE_CODEX" != true && -z "$HARNESS" ]] && ! PANE_LAUNCH_ID="$(prepare_claude_child_resume_state "$CHILD_NAME")"; then
     echo "Error: could not prepare retained Claude child state for $CHILD_NAME" >&2
     exit 1
 fi
@@ -5207,6 +5275,7 @@ else
     tmux new-session -d -s "$CHILD_NAME" \
         -c "$WORK_DIR" \
         "${TMUX_ENV_ARGS[@]}" \
+        -e "AGENTSTACK_PANE_LAUNCH_ID=$PANE_LAUNCH_ID" \
         -e "CLAUDE_CHILD_MODEL=$CHILD_MODEL" \
                 ${CLAUDE_CHILD_EFFORT:+-e "CLAUDE_CHILD_EFFORT=$CLAUDE_CHILD_EFFORT"} \
         -e "CLAUDE_CHILD_BIN=$CLAUDE_CHILD_BIN" \
@@ -5225,7 +5294,7 @@ else
     fi
     # The prompt was the launch argument; the start check says whether the
     # child acted on it.
-    if [[ "$CLAUDE_WAITING_FOR_CHROME" != true ]]; then
+    if [[ "$CLAUDE_WAITING_FOR_CHROME" != true && -z "$STARTUP_CONFIRMATION" ]]; then
         INJECTION_VERIFIED=true
         echo "[spawn_child] Claude started after ${CLAUDE_READY_WAITED}s with its first prompt" >&2
     fi
@@ -5240,7 +5309,7 @@ if [[ "${CLAUDE_START_CHECK:-false}" == true ]]; then
 fi
 
 # --- Complete: stdout contains only child agent name ---
-if [[ "$USE_CODEX" == true && "$INJECTION_VERIFIED" != true ]]; then
+if [[ "$USE_CODEX" == true && "$INJECTION_VERIFIED" != true && -z "$STARTUP_CONFIRMATION" ]]; then
     spawn_note "start_unconfirmed: $CHILD_NAME; registration retained, first-task start and readiness are not confirmed. Await its normal Mail report or verified launch receipt; do not spawn a replacement."
 fi
 echo "$CHILD_NAME"

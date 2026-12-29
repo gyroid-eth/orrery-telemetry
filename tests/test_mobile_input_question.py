@@ -85,6 +85,41 @@ def test_multiple_selection_survives_failed_prepare_for_same_question(phone):
     assert js("document.querySelector('.reader-question-submit').disabled")
 
 
+@pytest.mark.parametrize('phone', [
+    dict(block_quota=True, agent_fields=dict(provider='anthropic', act_state='ask'),
+         events=[dict(id='question', kind='text', role='user', text='Review the project and summarize its tests.')],
+         demo=dict(version=1,supported=True,on=demo,words=['PrivateLabel'],
+                   identity=dict(users=['fixture'],hosts=['fixture-host'])))
+    for demo in (False, True)
+], indirect=True)
+def test_phone_startup_confirmation(phone):
+    client, js, wait, state = phone
+    if state.get('demo', {}).get('on'):
+        wait("document.documentElement.dataset.demoSync==='ready' && window.OrreryDemo?.on", 12)
+    question = claude_question(dict(id=1, label='No, exit'), dict(id=2, label='Yes, I accept'))
+    question['body'] = """WARNING: Claude Code running in Bypass Permissions mode
+In Bypass Permissions mode, Claude Code will not ask for your approval before running potentially dangerous commands.
+This mode should only be used in a sandboxed container/VM that has restricted internet access and can easily be restored if damaged.
+By proceeding, you accept all responsibility for actions taken while running in Bypass Permissions mode."""
+    state['question'] = question
+    wait("document.querySelector('.reader-question strong')?.textContent==='Awaiting confirmation'")
+    wait("document.querySelector('.reader-question-choice:enabled')?.checkVisibility({visibilityProperty:true,opacityProperty:true})")
+    assert 'all responsibility' in js("document.querySelector('.reader-question-prompt').textContent")
+    wait("""[...document.querySelectorAll('.reader-question-choice')].every(b=>{
+      const r=b.getBoundingClientRect();
+      return r.height>=44 && document.elementFromPoint(r.x+12,r.y+r.height/2)?.closest('button')===b;
+    })""")
+    assert js("[...document.querySelectorAll('.reader-question-choice')].map(b=>b.textContent)") == [
+        'No, exit', 'Yes, I accept']
+    if (folder := os.environ.get('ORRERY_SHOT_DIR')) and not state.get('demo', {}).get('on'):
+        js("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))")
+        shot = client.call('Page.captureScreenshot', format='png', captureBeyondViewport=False)
+        (Path(folder)/'phone.png').write_bytes(base64.b64decode(shot['data']))
+    js("document.querySelectorAll('.reader-question-choice')[1].click()")
+    wait("!!document.querySelector('.reader-receipt.accepted')")
+    assert state['draft'] == 'Yes, I accept'
+
+
 def test_choice_preserves_unsent_message(phone):
     client, js, wait, state = phone
     wait("document.querySelector('#terminal-text')?.disabled===false")

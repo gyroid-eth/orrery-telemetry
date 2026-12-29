@@ -13,3 +13,9 @@ This guide moved to the ORRERY documentation. [Read this guide in ORRERY](https:
 <a id="demo-no-server-required"></a><a id="related-documentation"></a><a id="mail-in-isolated-global-mode"></a><a id="activity-in-the-global-network"></a>
 <a id="checking-supported-capabilities"></a><a id="global-mail-view"></a><a id="global-runtime-observation"></a><a id="global-runtime-proof"></a>
 <a id="native-models-and-harnesses"></a>
+
+## Full access in New agent
+
+**Full access** lets the agent run commands and edit files without asking each time. The switch starts off for every new launch. Turning it on applies only to the standalone agent you start here. Child agents and switches to another provider do not inherit it. Reopening the same verified conversation can retain it.
+
+Claude may show a warning on first use. Read it and answer it yourself in the conversation. ORRERY never answers automatically. If the full warning or choices are missing, open Terminal.

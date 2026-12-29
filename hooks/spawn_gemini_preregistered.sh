@@ -34,6 +34,7 @@ WORKTREE_ROOT="${AGENTSTACK_WORKTREE_ROOT:-${AGENTSTACK_HOME_DIR:-$HOME/.agentst
 WORKTREE_BASE_REV=""
 USE_WORKTREE=""
 STANDALONE=false
+ACCESS_FLAG=""
 CHILD_NAME=""
 CHILD_TOKEN_FILE=""
 MODEL="${AGENTSTACK_GEMINI_MODEL:-gemini-4-neon-high}"
@@ -67,6 +68,7 @@ while [[ "${1:-}" == --* ]]; do
     --no-worktree) USE_WORKTREE=false; shift ;;
     --worktree-base) WORKTREE_BASE_REV="${2:-}"; shift 2 ;;
     --standalone) STANDALONE=true; shift ;;
+    --full-access) ACCESS_FLAG=--full-access; shift ;;
     *) echo "$PROG: unknown option: $1" >&2; usage; exit 2 ;;
   esac
 done
@@ -81,9 +83,14 @@ if [[ "$STANDALONE" == true ]]; then
   [[ -z "$RESOURCES" ]] || { echo "$PROG: declared resources require a parent" >&2; exit 2; }
   GEMINI_STANDALONE_SANDBOX="$(agentstack_resolve_setting AGENTSTACK_GEMINI_STANDALONE_SANDBOX \
     "${AGENTSTACK_GEMINI_STANDALONE_SANDBOX:-}" "" "$AGENTSTACK_HOME_DIR/env.sh")"
+  if [[ -n "$ACCESS_FLAG" ]]; then
+    CHILD_SANDBOX=off
+    GEMINI_STANDALONE_SANDBOX=off
+  fi
   export PARENT_AGENT=""
   USE_WORKTREE="${USE_WORKTREE:-false}"
 else
+  [[ -z "$ACCESS_FLAG" ]] || { echo "$PROG: --full-access requires standalone" >&2; exit 2; }
   [[ -n "${PARENT_AGENT:-}" ]] || { echo "$PROG: PARENT_AGENT is required" >&2; exit 2; }
   [[ -n "$RESOURCES" || -n "${AGENTSTACK_GEMINI_SWITCH:-}" ]] || { echo "$PROG: Gemini dashboard launch requires declared resources" >&2; exit 2; }
   USE_WORKTREE="${USE_WORKTREE:-true}"
@@ -608,12 +615,13 @@ if [[ "$INTERACTIVE" == 1 ]]; then
   interactive_args=(${GEMINI_TOOLS[@]+"${GEMINI_TOOLS[@]}"})
   if [[ "$STANDALONE" == true ]]; then
     interactive_args+=(--standalone)
+    [[ -z "$ACCESS_FLAG" ]] || interactive_args+=("$ACCESS_FLAG")
   elif [[ "$USE_WORKTREE" == false ]]; then
     interactive_args+=(--no-worktree)
   fi
-  AGENT_NAME="$CHILD_NAME" AGENTSTACK_PROJECT_KEY="$PROJECT_KEY" AGENTSTACK_RUNTIME_DIR="$RUNTIME_DIR" \
+  PANE_LAUNCH_ID=$(AGENT_NAME="$CHILD_NAME" AGENTSTACK_PROJECT_KEY="$PROJECT_KEY" AGENTSTACK_RUNTIME_DIR="$RUNTIME_DIR" \
     AGENTSTACK_CHILD_SANDBOX="$CHILD_SANDBOX" AGENTSTACK_GEMINI_STANDALONE_SANDBOX="${GEMINI_STANDALONE_SANDBOX:-}" \
-    "$PYTHON_BIN" "$INTERACTIVE_HELPER" prepare "$CHILD_TOKEN_FILE" "$WORKSPACE_DIR" "$GEMINI_BIN" "$MODEL" "$EFFORT" ${interactive_args[@]+"${interactive_args[@]}"}
+    "$PYTHON_BIN" "$INTERACTIVE_HELPER" prepare "$CHILD_TOKEN_FILE" "$WORKSPACE_DIR" "$GEMINI_BIN" "$MODEL" "$EFFORT" ${interactive_args[@]+"${interactive_args[@]}"})
   if [[ -e "$RUNTIME_DIR/child-agents/$CHILD_NAME.agy-config" || -L "$RUNTIME_DIR/child-agents/$CHILD_NAME.agy-config" ]]; then
     AGY_CONFIG_PREEXISTED=true
   fi
@@ -676,7 +684,7 @@ fi
 if [[ $(printf '%q' "$INTERACTIVE") == 1 ]]; then
   rm -f -- "\$0"
   exec $(printf '%q' "$PYTHON_BIN") $(printf '%q' "$INTERACTIVE_HELPER") run \
-    --task-file $(printf '%q' "$TASK_EVENT_FILE")
+    $ACCESS_FLAG --task-file $(printf '%q' "$TASK_EVENT_FILE")
 fi
 
 set +e
@@ -727,6 +735,7 @@ chmod 700 "$RUNNER_FILE"
 
 unset NO_COLOR
 tmux new-session -d -s "$CHILD_NAME" -c "$WORKSPACE_DIR" \
+  -e "AGENTSTACK_PANE_LAUNCH_ID=${PANE_LAUNCH_ID:-}" \
   -e "AGENT_NAME=$CHILD_NAME" -e "PARENT_AGENT=$PARENT_AGENT" \
   -e "AGENTSTACK_RESERVED_IDENTITY=1" \
   -e "AGENTSTACK_AGY_HEADLESS_DECODE_LAUNCH=$DECODE_LAUNCH_ID" \

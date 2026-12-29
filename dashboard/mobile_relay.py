@@ -734,6 +734,8 @@ def static_assets(root=HERE):
         fixed['/assets/'+logo]=(root/'assets'/logo,'image/svg+xml')
     # Byte-identical canonical icon, bundled for the manual mobile reader even
     # when ordinary dashboard DeepSeek presentation is not opted in.
+    fixed['/assets/dsh.svg']=(root/'mobile/assets/dsh.svg','image/svg+xml')
+    fixed['/assets/hermes.png']=(root/'mobile/assets/hermes.png','image/png')
     fixed['/assets/deepseek.svg']=(root/'mobile/assets/deepseek.svg','image/svg+xml')
     # Names come from a fixed product-owned directory, never operator overlays.
     # The allowlist is fixed at server construction; traversal/query is rejected.

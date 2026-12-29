@@ -577,6 +577,15 @@ def approval_menu(current):
     """Return the harness and any fixed lines safe to quote in a notification."""
     tail = (row.rstrip() for row in reversed(current) if row.strip())
     footer = next(tail, "").strip()
+    if re.fullmatch(r"enter (?:to )?(?:confirm|continue) · esc (?:to )?(?:cancel|exit|close)", footer.casefold()):
+        rows = [row.strip() for row in current[-40:] if row.strip()]
+        options = rows[-3:-1]
+        if (len(rows) >= 4 and sum(row.startswith("❯ ") for row in options) == 1
+                and len(current) - 1 not in pane_fenced_rows(current)):
+            labels = {re.sub(r"^(?:❯ )?(?:[12]\. )?", "", row) for row in options}
+            if labels == {"No, exit", "Yes, I accept"} and any(
+                    "WARNING: Claude Code running in Bypass Permissions mode" in row for row in rows[:-3]):
+                return "claude", ("Bypass Permissions mode",)
     if footer.endswith("esc to cancel") and any("ctrl+g to edit in " in row for row in current[-32:]):
         panel = " ".join(" ".join(current[-32:]).split()).rpartition("Would you like to proceed? ")[2]
         if (panel.count("❯ ") == 1 and len(current) - 1 not in pane_fenced_rows(current)

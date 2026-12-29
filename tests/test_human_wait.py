@@ -16,6 +16,19 @@ NATIVE_WAITS = json.loads((FIXTURES / "native_activity/human-wait-captures.json"
 TRUST = (FIXTURES / "codex-0.158-trust-frame.txt").read_text()
 
 
+def test_bypass_confirmation_is_an_approval_without_exposing_screen_text():
+    text = """WARNING: Claude Code running in Bypass Permissions mode
+In Bypass Permissions mode, Claude Code will not ask for your approval before running potentially dangerous commands.
+This mode should only be used in a sandboxed container/VM that has restricted internet access and can easily be restored if damaged.
+By proceeding, you accept all responsibility for actions taken while running in Bypass Permissions mode.
+ ❯ No, exit
+   Yes, I accept
+ Enter to confirm · Esc to cancel"""
+    assert server._runtime_activity(text, unknown=None)[0] == "ask"
+    assert observed(text, "claude") == human_wait.Screen("approval", ("Bypass Permissions mode",))
+    assert observed(text + "\n❯ ", "claude") != human_wait.Screen("approval", ("Bypass Permissions mode",))
+
+
 def observed(text, program):
     activity = (harness_activity.parse_activity(text, program) if program in {"dsh", "hermes"}
                 else server._runtime_activity(text, unknown=None)[0])

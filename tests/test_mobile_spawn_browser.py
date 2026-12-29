@@ -24,6 +24,122 @@ def open_local_editor(phone, source=local_catalog):
         task.dispatchEvent(new Event('input'));""")
 
 
+def test_fast_disappears_without_moving_launch_or_leaking_speed(phone):
+    _, js, wait, state = phone
+    source = local_catalog()
+    source['providers'] = [dict(id='codex', label='Codex',
+        models=[dict(id='quick', default=True), dict(id='regular')],
+        harnesses=[dict(id='codex-cli', available=True)],
+        model_speeds={'quick':['standard','fast']}, model_speed_defaults={'quick':'standard'})]
+    state['spawn_catalog'] = MobileSpawn(lambda: source, None, None).catalog('fixture', configurable=True)
+    js("OrreryMobileTerminal.close();document.querySelector('#mobile-new-agent').click()")
+    wait("!document.querySelector('#spawn-editor').hidden")
+    js("""const el=id=>document.getElementById(id);
+        const positions=()=>['launch-access','spawn-review-button'].map(id=>el(id).getBoundingClientRect().x);
+        const before=positions();
+        el('launch-speed').click()""")
+    assert js("el('launch-speed').offsetWidth>0 && el('launch-speed').ariaPressed==='true'")
+    js("""el('spawn-model-chip').click();
+        document.querySelector('#spawn-model-list [title="regular"] input').click();
+        el('spawn-settings-close').click()""")
+    assert js("!el('launch-speed').offsetWidth && JSON.stringify(before)===JSON.stringify(positions())")
+    state['spawn_receipt'] = {'state': 'failed'}
+    js("""el('spawn-task').value='Check the fixture.';
+        el('spawn-task').dispatchEvent(new Event('input'));el('spawn-review-button').click()""")
+    wait("el('spawn-notice').textContent.startsWith('Launch failed.')")
+    posted, = [body for operation, body in state['calls'] if operation == 'spawn']
+    assert state['spawn_catalog']['models'][posted['model']]['model'] == 'regular'
+    assert not {'speed', 'fast', 'service_tier'} & posted.keys()
+
+
+@pytest.mark.parametrize("full", [False, True])
+def test_last_task_recovery_is_opt_in_and_never_overwrites(phone, full):
+    _, js, wait, state = phone
+    open_local_editor(phone)
+    state['spawn_receipt'] = {'state': 'ready', 'name': 'QuietCurie'}
+    initial = js("task.value")
+    if full:
+        js("document.querySelector('#launch-access').click()")
+    js("document.querySelector('#spawn-review-button').click()")
+    wait("document.querySelector('#spawn-result button:last-child')?.textContent==='Done'")
+    js("""document.querySelector('#spawn-result button:last-child').click();
+        document.querySelector('#mobile-new-agent').click()""")
+    wait("!document.querySelector('#spawn-editor').hidden")
+    js("document.querySelector('#launch-options').click()")
+    assert js("const restore=document.querySelector('#launch-restore'); !!restore.offsetWidth") == full
+    if full:
+        js("document.querySelector('#launch-menu').hidePopover()")
+        state['spawn_receipt'] = {'state': 'failed'}
+        js("""task.value='Another request';task.dispatchEvent(new Event('input'));
+            document.querySelector('#spawn-review-button').click()""")
+        wait("document.querySelector('#spawn-notice').textContent.startsWith('Launch failed.')")
+        js("document.querySelector('#spawn-result button').click()")
+        assert js("task.value='new';restore.click();task.value==='new'")
+        js("task.value='';task.dispatchEvent(new Event('input'));restore.click()")
+        assert js("task.value") == initial
+        assert js("document.querySelector('#launch-access').ariaPressed") == 'false'
+
+
+def test_direct_launch_double_click_and_failure_retains_editor(phone):
+    _, js, wait, state = phone
+    open_local_editor(phone)
+    state['spawn_receipt'] = {'state': 'failed'}
+    assert js("""getComputedStyle(document.getElementById('spawn-task')).resize === 'none' &&
+        document.querySelector('#launch-access .lock-link').getClientRects().length === 1""")
+    js("""const byId = id => document.getElementById(id);
+        byId('launch-access').click();""")
+    assert js("""!byId('launch-access').querySelector('.lock-link').getClientRects().length &&
+        byId('launch-speed').getBoundingClientRect().right < byId('launch-access').getBoundingClientRect().left""")
+    js("""
+        byId('spawn-review-button').click();
+        byId('spawn-review-button').click();""")
+    wait("byId('spawn-notice').textContent.startsWith('Launch failed.')")
+    posted, = [body for operation, body in state['calls'] if operation == 'spawn']
+    assert posted['access_mode'] == 'full'
+    js("byId('spawn-result').querySelector('button').click()")
+    assert js("byId('spawn-task').value") == posted['task']
+    assert js("byId('spawn-harness').value") == posted['harness']
+    assert js("byId('launch-access').getAttribute('aria-pressed')") == 'false'
+
+
+@pytest.mark.parametrize('phone', [(844, 390)], indirect=True)
+def test_landscape_keyboard_keeps_launch_reachable(phone):
+    _, js, _, _ = phone
+    open_local_editor(phone)
+    js("""const launchSheet=document.querySelector('#spawn-sheet');
+        launchSheet.style.setProperty('--spawn-visible-height','184px');
+        launchSheet.style.setProperty('--spawn-visible-bottom','206px');
+        document.querySelector('#spawn-task').focus();
+        launchSheet.scrollTop=launchSheet.scrollHeight;""")
+    assert js("""launchSheet.scrollWidth <= launchSheet.clientWidth &&
+        document.querySelector('#spawn-review-button').getBoundingClientRect().bottom <= 184""")
+    js("document.querySelector('#launch-access').click();document.querySelector('#launch-review').click()")
+    assert js("!document.querySelector('#spawn-review').hidden")
+    assert js("document.querySelector('#spawn-summary').textContent.includes('Full access')")
+
+
+def test_back_dismisses_only_the_top_launch_menu(phone):
+    _, js, wait, _ = phone
+    open_local_editor(phone, lambda: {**local_catalog(), 'computer_modes':['off','view','control'],
+                                      'browser_modes':{'hermes':['off','temporary','personal']}})
+    js("const panel = id => document.getElementById(id)")
+    wait("history.state?.orreryLayer===1")
+    for trigger, opened in [
+        ('spawn-browser', "panel('spawn-browser-menu').matches(':popover-open')"),
+        ('spawn-computer', "panel('spawn-computer-menu').matches(':popover-open')"),
+        ('launch-options', "panel('launch-menu').matches(':popover-open')"),
+        ('spawn-folder-chip', "panel('spawn-folder-chip').ariaExpanded==='true'"),
+        ('spawn-model-chip', "panel('spawn-settings').open"),
+    ]:
+        js(f"panel('{trigger}').click()")
+        wait(f"history.state?.orreryLayer===2 && {opened}")
+        js("history.back()")
+        wait(f"history.state?.orreryLayer===1 && !({opened})")
+        assert js("panel('spawn-sheet').open && !!panel('spawn-task').value")
+    js("history.back()")
+    wait("!panel('spawn-sheet').open")
+
+
 def browser_choice(label):
     return ("[...document.querySelectorAll('#spawn-browser-menu > button:not([hidden])')]"
             f".find(button => button.textContent === {json.dumps(label)})")
@@ -403,7 +519,7 @@ def test_legacy_my_browser_diagnosis_controls_default_and_manual_choice(phone, m
     open_local_editor(phone, lambda: {**local_catalog(), 'browser_modes':{'hermes':modes},
         'personal_browser_status':{'hermes':{'reason':reason, 'unavailable':unavailable}}})
     assert js("document.querySelector('#spawn-browser').dataset.browserMode") == fallback
-    assert js("document.querySelector('#spawn-notice').textContent") == 'My Browser: ' + reason
+    assert js("document.querySelector('#spawn-notice').hidden && document.querySelector('#spawn-browser-note').hidden")
     js("document.querySelector('#spawn-browser').click()")
     wait("document.querySelector('#spawn-browser-menu').matches(':popover-open')")
     personal = browser_choice('My Browser')
@@ -412,7 +528,7 @@ def test_legacy_my_browser_diagnosis_controls_default_and_manual_choice(phone, m
         js(f"{personal}.click()")
         assert js("document.querySelector('#spawn-browser').dataset.browserMode") == 'personal'
     js("document.querySelector('#spawn-editor').requestSubmit()")
-    assert js("document.querySelector('#spawn-notice').textContent") == 'My Browser: ' + reason
+    assert js("document.querySelector('#spawn-summary').textContent.includes('My Browser: ')") is not unavailable
 
 
 @pytest.mark.parametrize('unavailable', [False, True])
@@ -427,13 +543,14 @@ def test_my_browser_displays_the_settings_choice_and_its_status(phone, unavailab
     open_local_editor(phone, lambda: source)
     label = 'My Browser · Brave Browser'
     assert js("document.querySelector('#spawn-browser').dataset.browserMode") == 'temporary'
-    assert js("document.querySelector('#spawn-notice').textContent") == label + ': ' + reason
+    assert js("document.querySelector('#spawn-notice').hidden && document.querySelector('#spawn-browser-note').hidden")
     js("document.querySelector('#spawn-browser').click()")
     wait("document.querySelector('#spawn-browser-menu').matches(':popover-open')")
     personal = browser_choice(label)
     assert js(f"{personal}.disabled") is unavailable
     if not unavailable:
         js(f"{personal}.click()")
+        assert js("document.querySelector('#spawn-browser-note').textContent") == label + ': ' + reason
         js("document.querySelector('#spawn-editor').requestSubmit()")
         assert label in js("document.querySelector('#spawn-summary').textContent")
 
@@ -573,6 +690,9 @@ def test_five_harnesses_offer_the_three_computer_use_modes(phone, provider, harn
         'dirs':[{'path':'/workspace','label':'Workspace'}],
         'computer_modes':['off','view','control'],
         'browser_modes':{'codex' if harness=='codex-cli' else harness:['off','temporary','personal']},
+        'browser':{'personal':{'id':'chrome','status_by_harness':{
+            'codex' if harness=='codex-cli' else harness:
+                dict(state='approval', reason='Choose Allow in Google Chrome.', unavailable=False)}}},
         'providers':[{'id':provider,'label':provider,'capabilities':{'standalone':True},
                       'models':[{'id':'fixture-model','default':True}],
                       'harnesses':[{'id':harness,'available':True,'default':True}]}],
@@ -581,6 +701,23 @@ def test_five_harnesses_offer_the_three_computer_use_modes(phone, provider, harn
     js("OrreryMobileTerminal.close();document.querySelector('#mobile-new-agent').click()")
     wait("!document.querySelector('#spawn-editor').hidden")
     assert js("document.querySelector('#spawn-harness').value") == harness
+    assert js("document.querySelector('#spawn-browser').dataset.browserMode === 'temporary'")
+    assert js("document.querySelector('#spawn-browser-note').hidden && document.querySelector('#spawn-notice').hidden")
+    assert js("""(() => {
+        const button=document.querySelector('#spawn-browser'), dot=getComputedStyle(button,'::after');
+        const icon=button.querySelector('svg').getBoundingClientRect(), box=button.getBoundingClientRect();
+        return dot.content !== 'none' && Math.abs(box.x+parseFloat(dot.left)+2.5-icon.right)<2 &&
+            Math.abs(box.y+parseFloat(dot.top)+2.5-icon.top)<2;
+    })()""")
+    js("document.querySelector('#spawn-model-chip').click()")
+    assert js("document.querySelector('#spawn-model-notice').hidden")
+    js("document.querySelector('#spawn-settings-close').click();document.querySelector('#spawn-browser').click()")
+    js(browser_choice('My Browser · Google Chrome') + '.click()')
+    assert js("document.querySelector('#spawn-browser-note').innerText.includes('Choose Allow')")
+    assert js("document.querySelector('#launch-speed').disabled && !document.querySelector('#launch-speed').offsetWidth")
+    assert js("document.querySelector('#rail-logo').getAttribute('src')") == '/assets/' + {
+        'claude-code':'anthropic.svg', 'codex-cli':'openai.svg', 'dsh':'dsh.svg',
+        'hermes':'hermes.png', 'antigravity':'google.svg'}[harness]
     for mode, label in [('off','Off'), ('control','Control'), ('view','View')]:
         js("document.querySelector('#spawn-computer').click()")
         wait("document.querySelector('#spawn-computer-menu').matches(':popover-open')")
@@ -613,6 +750,7 @@ def test_machine_choice_moves_the_spawn_family_to_that_machine(phone):
     }
     remote = dict(MobileSpawn(lambda: remote_source, None, None).catalog('fixture', configurable=True),
                   folder_picker=True)
+    remote.pop('full_access')
     root = dict(index=0, path='/remote/work', label='Remote work')
     child = dict(index=1, path='/remote/work/projects', label='projects')
     state['spawn_catalog'] = local
@@ -655,8 +793,11 @@ def test_machine_choice_moves_the_spawn_family_to_that_machine(phone):
               ".some(button => ['◆','▲','●','■','⬢'].some(glyph => button.textContent.includes(glyph)))") is False
     assert js("document.querySelector('#spawn-machines .spawn-machine[data-machine-slug=gamma]').textContent.includes('⚙')") is True
 
+    js("document.querySelector('#launch-access').click()")
     js("document.querySelector('#spawn-machines .spawn-machine[data-machine-slug=beta]').click()")
     wait("document.querySelector('#spawn-model-name').textContent === 'remote-mini (URL 1)'")
+    assert js("document.querySelector('#launch-access').disabled && !!document.querySelector('#launch-access').title")
+    assert js("document.querySelector('#launch-access').getAttribute('aria-pressed')") == 'false'
     wait("document.querySelector('#spawn-folder-name').textContent === 'work'")
     assert js("document.querySelector('#spawn-machines .spawn-machine[data-machine-slug=beta]').getAttribute('aria-checked')") == 'true'
     shot = os.environ.get('ORRERY_SPAWN_SHOT')

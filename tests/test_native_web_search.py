@@ -164,7 +164,11 @@ def test_spawn_api_and_saved_native_selection(preview, monkeypatch, tmp_path, ha
     args.web_search = provider
     captured = {}
     monkeypatch.setattr(harness_child.child, 'selection', lambda *a: {})
-    monkeypatch.setattr(harness_child.child, 'generate_plan', lambda document, runner: captured.update(document))
+    def capture_plan(document, runner, *, full_access=False):
+        assert full_access is False
+        captured.update(document)
+
+    monkeypatch.setattr(harness_child.child, 'generate_plan', capture_plan)
     harness_child.child.prepare(args)
     assert captured['web_search'] == provider
 

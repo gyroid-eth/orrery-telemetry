@@ -131,7 +131,7 @@ def _executable(path: pathlib.Path, text: str) -> None:
     path.chmod(path.stat().st_mode | stat.S_IEXEC)
 
 
-def _launch(tmp_path, screens, *, die_after=0, unknown=False, worktree=False):
+def _launch(tmp_path, screens, *, die_after=0, unknown=False, worktree=False, full_access=False):
     """Run a pre-registered Claude launch against a fake tmux.
 
     ``screens`` are shown on successive polls (capture-pane without -S); the
@@ -235,6 +235,7 @@ esac
     pathlib.Path(env["HOME"]).mkdir()
     result = subprocess.run(
         ["/bin/bash", str(SPAWN), "--pre-registered", "Probe-Curie",
+         *(["--standalone", "--full-access"] if full_access else []),
          *(["--worktree"] if worktree else []), "--child-token-file", str(handoff), "task", str(workdir)],
         cwd=ROOT, env=env, text=True, capture_output=True, timeout=60, check=False,
     )
@@ -398,6 +399,25 @@ def test_canonical_trust_screen_is_recognised_and_yes_is_confirmed(tmp_path, wor
     ]
     assert "selecting 'Yes, I trust this folder'" in result.stderr
     assert "unrecognised choice screen" not in incidents
+
+
+@pytest.mark.parametrize("screen,kind", [
+    (TRUST_CANONICAL_YES, "folder_trust"),
+    (CHROME_PROMPT, "claude_in_chrome"),
+    (INCOMPLETE_CHROME_PROMPT, "unrecognised_choice"),
+    (CHROME_PROMPT.replace("❯ No", "  No"), "unrecognised_choice"),
+    (ONBOARDING_THEME, "onboarding"),
+    (ONBOARDING_LOGIN, "onboarding"),
+    ("WARNING: Claude Code running in Bypass Permissions mode\n"
+     " ❯ No, exit\n   Yes, I accept\n Enter to confirm · Esc to cancel", "bypass_permissions"),
+    ("Review settings\n ❯ Later\n   Continue\n Enter to confirm · Esc to cancel", "unrecognised_choice"),
+])
+def test_full_access_leaves_initial_question_open(tmp_path, screen, kind):
+    result, calls, _, incidents = _launch(tmp_path, [screen], full_access=True)
+    assert result.returncode == 0, result.stderr
+    assert "question=" + kind in incidents and "cli_question" not in result.stderr
+    assert not any("kill-session" in call for call in calls)
+    assert not _keys(calls)
 
 
 def test_canonical_trust_screen_never_confirms_no_exit(tmp_path):

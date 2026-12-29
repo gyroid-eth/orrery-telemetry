@@ -2440,7 +2440,9 @@ function restore(){
  if(!replyMotion()?.keepReplyInView())list.scrollTop=following?list.scrollHeight:savedTop;
  loadThumbnails();
 }
-function setStatus(text){if(!status)return;status.textContent=text;
+function setStatus(text,unconfirmed=false){if(!status)return;status.textContent=text;
+ if(unconfirmed)status.setAttribute('data-unconfirmed','');
+ else status.removeAttribute('data-unconfirmed');
  // Routine explanations live in Information; failures remain on the surface.
  status.hidden=/^(?:Read-only record · updating|Latest record · updating|New messages below · paused while you read)$/.test(text);
 }
@@ -2834,7 +2836,7 @@ function showError(v){
  const code=typeof v?.error==='string'?v.error:'history_unavailable';
  if(code==='history_slow'){slow(true);return;}
  const reason=typeof v?.reason_code==='string'&&/^[a-z0-9_]{1,64}$/.test(v.reason_code)?' ('+v.reason_code+')':'';
- setStatus((messages[code]||'History is unavailable right now.')+reason);
+ setStatus((messages[code]||'History is unavailable right now.')+reason,code==='history_unconfirmed');
 }
 // All workspace panes share the shell's connection and snapshot. A snapshot
 // recovery also wakes a stalled GET when the browser sent no online event.

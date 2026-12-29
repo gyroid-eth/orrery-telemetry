@@ -923,6 +923,28 @@ With `model`, a stopped child resumes the same conversation under the same name 
 
 `POST /api/switch` is only the start step. It takes `session`, `history_session_id`, the target (`provider`, `harness`, `model`, `effort`, `url_index`, `url_key` and `dsh_approval_mode`, as in `/api/spawn`), `task` and `past` (the messages to carry, as an array). With `url_index` alone, the matching `url_key` is filled in. `whole:true` reopens the same conversation, sends `task` as a message and returns `arrived`. `check_only:true` starts nothing and returns `{ok, changes, past, request, window, same, held}`: `request` is the first Mail that the parent addressed to the agent (`sender`, `subject`, `body`) or `null`, `same` says that the conversation itself can be reopened, and `held` is the window of the model passed as `held`. An agent that is still open is refused.
 
+### New agent Full access
+
+Only a new standalone launch may request `access_mode: "full"`. The server rejects parented requests, registration IDs, switch and jump requests, and peer child handoffs with HTTP 400. The local API trusts callers at the OS boundary. It cannot prove a human clicked the control. Mail text never supplies approval.
+
+Send `standalone: true` with an absent or null parent to `POST /api/spawn`. Omit `access_mode` for the existing defaults. Do not combine it with `dsh_approval_mode` or `hermes_permission`. Those fields retain their existing semantics when used alone. This request overrides machine defaults for one launch. Never copy it into another form, draft or retry with different settings.
+
+For mobile and peer launches, require `full_access: true` in the destination's current catalog before sending `access_mode: "full"`. Refuse an unsupported destination and explain that it needs an update. Never retry by dropping the field. Receipts include a `consent_hint` for Full access. The hint is static. When Claude or Codex asks for confirmation, the launcher leaves the task with the CLI. Reader and mobile show the current supported choices. If the menu is incomplete or unfamiliar, review it in Terminal. Each answer applies to one screen. The launcher never answers a first-run consent screen.
+
+| Harness | New launch | Managed restart or resume |
+| --- | --- | --- |
+| Claude | Skip CLI permission prompts | Repeat the skip flag for the verified conversation |
+| Codex | Danger full access and approval never | Restore both settings for the verified rollout |
+| Antigravity | Sandbox off and skip CLI permission prompts | Restore both settings for the verified conversation |
+| dsh | Explicit danger full access | Keep the latest saved mode, including a later Workspace or Auto review choice |
+| Hermes | Local terminal and `--yolo` | Restore both settings for the verified native session |
+
+A new Full access launch records its registration generation and owner in private child state. Its first conversation receipt fixes the eligible session ID. Managed resume and Reboot reuse the override only when the retained registration, program and verified conversation still match. Neither a new agent, a delegated child nor a different provider or harness inherits the override. Without proof, including conversation-only recovery, the normal resume policy applies. Machine defaults may independently grant broad access.
+
+`GET /api/agents` includes `access_mode: "full"` only for a running, verified conversation with this explicit override. Omission makes no claim about CLI defaults or manual changes. The field is informational and cannot authorize a launch.
+
+Reattaching a running terminal leaves its process intact. A switch uses the existing target policy and does not forward the override. CLI trust, authentication, OS restrictions, and ORRERY registration, reservation and tool guards can still block operations. Full access does not change macOS Full Disk Access.
+
 ### Approval settings in API 83
 
 **New dsh agents default to Full access when no mode is configured.** Tools can write outside the workspace with your operating system permissions. Choose Workspace in New Agent or set `AGENTSTACK_DSH_APPROVAL_MODE=workspace-write` in env.sh to restrict writes. Existing conversations keep their saved mode. Older records without a mode resume in Workspace. Hermes defaults are unchanged.

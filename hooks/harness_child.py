@@ -336,24 +336,23 @@ def personal_skill_home(program):
     return (None, 'unreadable_skill: ' + problem) if problem else (str(home), None)
 
 
-def ego_sandbox(document):
+def ego_sandbox(document, *, full_access=False):
     """The effective terminal policy used for the ego lite launch check.
 
-    Hermes needs the managed local terminal backend, which the picker offers
-    only to a parented launch.  Requiring the parent here keeps the API from
-    accepting a parentless Hermes + ego lite combination.
+    Standalone Hermes needs an explicit local terminal policy for ego lite.
     """
     if document['program'] == 'dsh':
         return document.get('dsh_approval_mode') or native_connections.DSH_DEFAULT_APPROVAL_MODE
     if document['program'] == 'hermes' and not document.get('parent_agent'):
-        return 'inherit'
+        return 'local' if full_access and document.get('hermes_permission') == 'danger-full-access' else 'inherit'
     return 'local' if document.get('child_sandbox') is False else 'inherit'
 
 
-def check_ego_resume(document, tools, *, child_sandbox):
+def check_ego_resume(document, tools, *, child_sandbox, full_access=False):
     policy = dict(document)
     if policy['program'] == 'hermes':
-        permission = os.environ.get('AGENTSTACK_HERMES_PERMISSION') or policy.get('hermes_permission')
+        permission = ('danger-full-access' if full_access else
+                      os.environ.get('AGENTSTACK_HERMES_PERMISSION') or policy.get('hermes_permission'))
         if permission in ('workspace-write', 'danger-full-access'):
             policy['hermes_permission'] = permission
             policy['child_sandbox'] = permission == 'workspace-write'
@@ -362,10 +361,10 @@ def check_ego_resume(document, tools, *, child_sandbox):
     elif policy.get('parent_agent'):
         policy['child_sandbox'] = child_sandbox == 'on'
     return child_tools.check_ego_launch(tools, provider=policy['program'],
-                                       sandbox=ego_sandbox(policy), managed_resume=True)
+                                       sandbox=ego_sandbox(policy, full_access=full_access), managed_resume=True)
 
 
-def generate_plan(document, runner, *, tools=None, child_sandbox=None):
+def generate_plan(document, runner, *, tools=None, child_sandbox=None, full_access=False):
     """One generator path for initial launch and exact-ID resume."""
     if runner.get('workspace_restricted'):
         native_connections.require_workspace(native_connections.read_manifest(document['manifest_file']),
@@ -386,7 +385,8 @@ def generate_plan(document, runner, *, tools=None, child_sandbox=None):
     if document['program'] == 'hermes':
         # Persist the New Agent choice so a resume does not fall back to the
         # global child sandbox (which could widen Workspace to local).
-        permission = os.environ.get('AGENTSTACK_HERMES_PERMISSION') or document.get('hermes_permission')
+        permission = ('danger-full-access' if full_access else
+                      os.environ.get('AGENTSTACK_HERMES_PERMISSION') or document.get('hermes_permission'))
         if permission in ('workspace-write', 'danger-full-access'):
             document['hermes_permission'] = permission
             document['child_sandbox'] = permission == 'workspace-write'
@@ -394,7 +394,8 @@ def generate_plan(document, runner, *, tools=None, child_sandbox=None):
     ego = managed_ego and tools['tools'].get('browser_mode') == 'ego'
     if ego and child_tools.ego_on_wsl():
         managed_resume = bool(document.get('resume_session_id'))
-        reason = child_tools.ego_harness_reason(document['program'], sandbox=ego_sandbox(document),
+        reason = child_tools.ego_harness_reason(document['program'],
+                                               sandbox=ego_sandbox(document, full_access=full_access),
                                                legacy_new_spawn=not managed_resume,
                                                managed_resume=managed_resume)
         if reason:
@@ -514,7 +515,8 @@ def prepare_resume(runtime_dir, name, project_key=None, *, child_sandbox=None):
                     screen_generation=uuid.uuid4().hex,
                     resume_attempt_at=state['resume_in_progress_at'])
     prepare_dsh_history(document, state, publish=False)
-    generate_plan(document, runner, tools=tools, child_sandbox=child_sandbox)
+    full = child_resume.full_access_bound(runtime, state, document['resume_session_id'], native=document)
+    generate_plan(document, runner, tools=tools, child_sandbox=child_sandbox, full_access=full)
     (state_dir / 'native-exit.status').unlink(missing_ok=True)
     return state_dir
 
@@ -531,7 +533,8 @@ def resume_command(runtime_dir, name, project_key=None):
             or source.get('resume_attempt_at') != state['resume_in_progress_at']
             or source.get('resume_session_id') != document['resume_session_id']):
         raise ValueError('native_resume_not_prepared')
-    invocation = command(document['state_dir'], name,
+    full = child_resume.full_access_bound(runtime, state, document['resume_session_id'], native=document)
+    invocation = command(document['state_dir'], name, full_access=full,
                          tools=child_resume.native_tools_selection(runtime, state, document), runtime_dir=runtime_dir)
     child_resume.prepare_active_state(runtime, name, project_key=state['project_key'],
                                      program=state['program'])
@@ -606,7 +609,7 @@ def prepare(args, *, launching=False):
     prepare_dsh_history(document, state)
     if launching:  # The selection above has just checked this CLI and this connection.
         dynamic_prelaunch(document, runner)
-    generate_plan(document, runner)
+    generate_plan(document, runner, full_access=launching and getattr(args, 'full_access', False))
     state.update(harness=args.harness, harness_backend=args.backend,
                  harness_backend_kind=kind, harness_state_dir=str(state_dir),
                  standalone=getattr(args, "standalone", None) == "1")
@@ -680,7 +683,7 @@ def dynamic_prelaunch(source, runner=None):
     return None
 
 
-def command(state_dir, name, *, tools=None, runtime_dir=None, prepared=False):
+def command(state_dir, name, *, tools=None, runtime_dir=None, prepared=False, full_access=False):
     import shlex
     source = read(Path(state_dir) / 'input.json')
     if source['agent_name'] != name:
@@ -700,6 +703,16 @@ def command(state_dir, name, *, tools=None, runtime_dir=None, prepared=False):
     plan = read(Path(state_dir) / 'launch.json')
     validate_plan(plan, source['cwd'])
     env = dict(plan.get('env', {}))
+    if full_access:
+        policy = 'dsh_approval_mode' if source['program'] == 'dsh' else 'hermes_permission'
+        if (not source.get('standalone') or source.get('parent_agent')
+                or source.get(policy) != 'danger-full-access'):
+            raise ValueError('invalid_access_mode')
+        if prepared and not source.get('resume_session_id'):
+            env['AGENTSTACK_NATIVE_FULL_ACCESS'] = str(state_dir)
+        if source['program'] == 'hermes':
+            # Reconstruct from verified state, never a persisted argv.
+            plan['argv'].append('--yolo')
     # PATH stays in the pane's shell (ego_shell_environment), never in `env`:
     # an env PATH would overwrite the WSL ego shim and the pane's login PATH.
     invocation = shlex.join(['env', *[k+'='+v for k,v in env.items()], *plan['argv']])
@@ -718,7 +731,8 @@ def command(state_dir, name, *, tools=None, runtime_dir=None, prepared=False):
     environment = child_tools.ego_shell_environment(selected_tools)
     if selected_tools and selected_tools['tools'].get('browser_mode') == 'ego' and child_tools.ego_on_wsl():
         ego_prefix = child_tools.ego_shell_prefix(selected_tools, runtime_dir or source['runtime_dir'],
-                                                 provider=source['program'], sandbox=ego_sandbox(source),
+                                                 provider=source['program'],
+                                                 sandbox=ego_sandbox(source, full_access=full_access),
                                                  managed_resume=bool(source.get('resume_session_id')))
         invocation = f"({ego_prefix}{invocation})"
     # A tmux server started in a deleted worktree can ignore new-session -c.
@@ -740,6 +754,7 @@ def main():
     parser.add_argument('--url-index', type=int)
     parser.add_argument('--web-search', choices=('exa', 'searxng'))
     parser.add_argument('--dsh-approval-mode', choices=native_connections.DSH_APPROVAL_MODES)
+    parser.add_argument('--full-access', action='store_true')
     args = parser.parse_args()
     try:
         if args.action == 'validate':
@@ -749,7 +764,8 @@ def main():
             print(prepare(args))
         elif args.action == 'launch':  # Both steps of a new child in one process: its folder, then its command.
             state_dir = prepare(args, launching=True)
-            invocation = command(state_dir, args.agent_name, runtime_dir=args.runtime_dir, prepared=True)
+            invocation = command(state_dir, args.agent_name, runtime_dir=args.runtime_dir,
+                                 prepared=True, full_access=args.full_access)
             print(state_dir, invocation, sep='\n')
         elif args.action == 'resume-prepare':
             print(prepare_resume(args.runtime_dir, args.agent_name, args.project_key))
