@@ -112,13 +112,18 @@ mkdir -p "$STATE_DIR" "$LEASE_DIR"
 log() { echo "[mail-watcher $(date '+%H:%M:%S')] $*"; }
 
 bound_watcher_log() {
-    python3 - "$STATE_DIR/mail-watcher.log" <<'PY'
+    # Keep the full descriptor and ownership checks for actual rotations.
+    local logfile="$STATE_DIR/mail-watcher.log" limit=$((5 * 1024 * 1024)) bytes
+    [[ -f "$logfile" && ! -L "$logfile" && -O "$logfile" && -s "$logfile" ]] || return 0
+    bytes=$(wc -c 2>/dev/null < "$logfile") || return 0
+    (( bytes > limit )) || return 0
+    python3 - "$logfile" "$limit" <<'PY'
 import os
 from pathlib import Path
 import stat
 import sys
 path = Path(sys.argv[1])
-limit = 5 * 1024 * 1024
+limit = int(sys.argv[2])
 try:
     info = path.lstat()
     output = os.fstat(1)
@@ -292,32 +297,36 @@ PY
 }
 
 state_should_attempt() {
-    python3 - "$STATE_FILE" "$1" "$2" "$RETRY_COOLDOWN" "${3:-}" <<'PY'
-import json, re, stat, sys, time
+    # One argument starts a recovery scan (first path, then find -print0 on fd 4).
+    # Two or three arguments check one delivery against the latest state.
+    python3 - "$STATE_FILE" "$RETRY_COOLDOWN" "${NOTIFICATION_KEY_HELPER:-}" "$@" <<'PY'
+import json, os, re, stat, sys, time
 from pathlib import Path
 
-path, agent, msg_key, seconds, signal_file = sys.argv[1:]
+path, seconds, helper, *args = sys.argv[1:]
 cooldown = int(seconds)
-compound = f"{agent}:{msg_key}"
 try:
     with open(path, encoding="utf-8") as fh:
         data = json.load(fh)
 except Exception:
     data = {}
-entry = data.get(compound) or {}
-if entry.get("last_result") == "success" or entry.get("terminal") is True:
-    sys.exit(1)
-now = int(time.time())
-last_attempt = int(entry.get("last_attempt_epoch", 0) or 0)
-if now - last_attempt < cooldown:
-    sys.exit(1)
-
-# The oldest notice with a queued Codex paste or a verified draft probes
-# on the normal schedule. Later notices wait while the evidence is current.
-signal = Path(signal_file)
 message_id = re.compile(r"[1-9][0-9]{0,18}")
-if (signal.name == f"{msg_key}.signal" and message_id.fullmatch(msg_key)
-        and signal.parent.name == agent and signal.parent.parent.name == "agents"):
+
+
+def should_attempt(agent, msg_key, signal_file=""):
+    entry = data.get(f"{agent}:{msg_key}") or {}
+    if entry.get("last_result") == "success" or entry.get("terminal") is True:
+        return False
+    now = int(time.time())
+    if now - int(entry.get("last_attempt_epoch", 0) or 0) < cooldown:
+        return False
+
+    # The oldest notice with a queued Codex paste or a verified draft probes
+    # on the normal schedule. Later notices wait while the evidence is current.
+    signal = Path(signal_file)
+    if not (signal.name == f"{msg_key}.signal" and message_id.fullmatch(msg_key)
+            and signal.parent.name == agent and signal.parent.parent.name == "agents"):
+        return True
     for previous in data.values():
         if (not isinstance(previous, dict) or previous.get("agent") != agent
                 or previous.get("terminal") or previous.get("last_result") == "success"
@@ -343,8 +352,45 @@ if (signal.name == f"{msg_key}.signal" and message_id.fullmatch(msg_key)
             observed = episode.get("observed", observed)
             ttl = episode.get("observation_ttl", 120)
             if type(observed) is int and type(ttl) is int and 0 <= now - observed <= ttl:
-                sys.exit(1)
-sys.exit(0)
+                return False
+    return True
+
+
+if len(args) != 1:
+    sys.exit(0 if should_attempt(*args) else 1)
+
+for directory in ((Path(helper).parent if helper else None),
+                  Path.cwd() / "hooks", Path.cwd() / "bin/lib"):
+    if directory is not None and (directory / "notification_key.py").is_file():
+        sys.path.insert(0, str(directory))
+        break
+from notification_key import notification_key, read_signal
+
+
+def paths(first):
+    yield os.fsencode(first)
+    pending = b""
+    with os.fdopen(4, "rb") as stream:
+        for chunk in iter(lambda: stream.read1(65536), b""):
+            *complete, pending = (pending + chunk).split(b"\0")
+            yield from complete
+
+
+for raw in paths(args[0]):
+    signal = Path(os.fsdecode(raw))
+    agent = signal.name[:-7] if signal.parent.name == "agents" else signal.parent.name
+    try:
+        due = False
+        if agent and signal.is_file():
+            message, info = read_signal(signal)
+            due = should_attempt(agent, notification_key(message, info), signal)
+    except Exception:
+        # Missing or half-written signals are reconsidered on the next scan.
+        due = False
+    # Keep the heartbeat even for a skipped file. Never queue its metadata:
+    # a worker can replace the signal or update state while the scan is running.
+    sys.stdout.buffer.write((raw if due else b"") + b"\0")
+    sys.stdout.buffer.flush()
 PY
 }
 
@@ -1248,13 +1294,14 @@ deliver_worker() {
 
 process_existing_signals() {
     bound_watcher_log
-    # Match both legacy (agents/{name}.signal) and per-message
-    # (agents/{name}/{msg_id}.signal) layouts. find -name globs file names so
-    # both layouts surface here; handle_signal_file disambiguates by parent dir.
+    # Preserve find order and NUL framing. Empty scans need no interpreter.
     while IFS= read -r -d '' signal_file; do
         write_heartbeat
-        handle_signal_file "$signal_file"
-    done < <(find "$SIGNALS_DIR" -name "*.signal" -type f -print0 2>/dev/null)
+        if [[ -n "$signal_file" ]]; then handle_signal_file "$signal_file"; fi
+    done < <(
+        find "$SIGNALS_DIR" -name "*.signal" -type f -print0 2>/dev/null |
+        if IFS= read -r -d '' first; then state_should_attempt "$first" 4<&0; fi
+    )
 }
 
 watch_backend=""
