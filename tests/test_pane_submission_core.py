@@ -38,6 +38,20 @@ def test_agy_queue_footer_preserves_the_editor(footer):
     assert view.editor == "agy" and view.empty
 
 
+@pytest.mark.parametrize("footer, running", [
+    ("  Press up to edit queued messages     accept-edits · Gemini Helium · low", True),
+    # tmux returns the tabs that agy draws at some widths, such as 80 columns.
+    ("  Press up to edit queued messages\t\taccept-edits · Gemini Helium · low", True),
+    ("? for shortcuts                        accept-edits · Gemini Helium · low", False),
+])
+def test_agy_turn_goes_on_behind_several_queued_messages(footer, running):
+    # Each waiting message pushes the spinner one row further from the editor.
+    lines = [SPINNER, "▸ first", "▸ second", "▸ third (alt+m to send immediately)", RULE, "> ", RULE, footer]
+    meta = "/tmp/test.sock\t100\t%1\t200\t5\t0\t2\t1\tagy"
+    view = submission["frame"](meta, lines, "%1")
+    assert view.editor == "agy" and view.empty and view.running is running
+
+
 def test_codex_astra_startup_stars_are_not_a_draft():
     hint = "\x1b[2m\x1b[38;2;218;218;218mAsk Codex to do anything\x1b[0m"
     dot = "\x1b[38;2;103;103;103m⠁"
@@ -382,6 +396,8 @@ def test_hermes_status_excludes_busy_prompt(row, expected):
     (["● [12:34:56] shell running"], ["─" * 10, "plan"], False, False),
     ([], ["─" * 10, "esc to cancel   auto · model"], False, True),
     ([], ["─" * 10, "esc to cancel   auto · model"], True, False),
+    ([], ["─" * 10, "● [12:34:56] shell running", "─" * 10, "esc to cancel   auto · model"], False, True),
+    ([], ["─" * 10, "● [12:34:56] shell running", "─" * 10, "? for shortcuts   auto · model"], False, False),
 ])
 def test_agy_running_matches_spinners_tool_rows_and_footer(above, tail, menu, expected):
     assert core.agy_running(above, tail, menu=menu) is expected
