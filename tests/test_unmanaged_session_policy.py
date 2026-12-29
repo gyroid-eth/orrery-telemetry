@@ -93,6 +93,10 @@ def registration_field_probe(tmp_path: Path):
         encoding="utf-8",
     )
     python.chmod(0o700)
+    dirname = tmp_path / "dirname"
+    dirname.write_text('#!/bin/sh\ntouch "$FIXTURE_PARSE_CALLS.dirname"\nexec /usr/bin/dirname "$@"\n')
+    dirname.chmod(0o700)
+
     def probe(payload, encoding="utf-8"):
         result = _run(
             REGISTRATION_GUARD, payload, tmp_path,
@@ -107,6 +111,12 @@ def registration_field_probe(tmp_path: Path):
         return result.returncode, bytes.fromhex(result.stderr)
 
     return probe
+
+
+def test_registration_guard_needs_no_external_dirname(registration_field_probe, tmp_path):
+    status, _ = registration_field_probe('{"session_id":"fixture"}')
+    assert status == 2
+    assert not (tmp_path / "parse-calls.dirname").exists()
 
 
 @pytest.mark.parametrize(("payload", "session", "project"), [

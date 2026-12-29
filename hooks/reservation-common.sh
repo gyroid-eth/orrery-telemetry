@@ -7,9 +7,13 @@ fi
 # Shared identity, path, project, endpoint, and authentication rules for the
 # file-reservation hooks. Keep this file compatible with macOS /bin/bash 3.2.
 
-HOOKS_DIR="${AGENTSTACK_HOOKS_DIR:-${HOOKS_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}}"
+case "${BASH_SOURCE[0]}" in
+    */*) PROJECT_CONTEXT_LIB="${BASH_SOURCE[0]%/*}" ;;
+    *) PROJECT_CONTEXT_LIB=. ;;
+esac
+PROJECT_CONTEXT_LIB="$(CDPATH= cd -- "${PROJECT_CONTEXT_LIB:-/}" && pwd)/project-context.sh"
+HOOKS_DIR="${AGENTSTACK_HOOKS_DIR:-${HOOKS_DIR:-${PROJECT_CONTEXT_LIB%/*}}}"
 RUNTIME_DIR="${AGENTSTACK_RUNTIME_DIR:-${RUNTIME_DIR:-$HOME/.agentstack/runtime}}"
-PROJECT_CONTEXT_LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/project-context.sh"
 # shellcheck disable=SC1090
 . "$PROJECT_CONTEXT_LIB"
 LIVE_PROJECT_KEY="${AGENTSTACK_PROJECT_KEY:-${PROJECT_KEY:-}}"
@@ -27,26 +31,18 @@ else
     MCP_URL="${AGENTSTACK_MCP_URL:-${MCP_URL:-http://127.0.0.1:18765/api/}}"
 fi
 
+MAIL_ENV="${AGENTSTACK_MAIL_ENV:-}"
+HTTP_BEARER_MODE="${AGENTSTACK_MAIL_HTTP_BEARER_MODE:-}"
 if command -v agentstack_installed_env_value >/dev/null 2>&1; then
-    RESERVATION_INSTALLED_MAIL_ENV="$(agentstack_installed_env_value AGENTSTACK_MAIL_ENV 2>/dev/null)"
-    RESERVATION_INSTALLED_BEARER_MODE="$(agentstack_installed_env_value AGENTSTACK_MAIL_HTTP_BEARER_MODE 2>/dev/null)"
-else
-    RESERVATION_INSTALLED_MAIL_ENV=""
-    RESERVATION_INSTALLED_BEARER_MODE=""
-fi
-MAIL_ENV="${AGENTSTACK_MAIL_ENV:-$RESERVATION_INSTALLED_MAIL_ENV}"
-MAIL_ENV="${MAIL_ENV:-$HOME/orrery/mail/.env}"
-HTTP_BEARER_MODE="${AGENTSTACK_MAIL_HTTP_BEARER_MODE:-$RESERVATION_INSTALLED_BEARER_MODE}"
-HTTP_BEARER_MODE="${HTTP_BEARER_MODE:-auto}"
-
-expand_path() {
-    local p="$1"
-    if [[ "$p" == "~/"* ]]; then
-        printf '%s\n' "$HOME/${p:2}"
-    else
-        printf '%s\n' "$p"
+    if [[ -z "$MAIL_ENV" ]]; then
+        MAIL_ENV="$(agentstack_installed_env_value AGENTSTACK_MAIL_ENV 2>/dev/null)"
     fi
-}
+    if [[ -z "$HTTP_BEARER_MODE" ]]; then
+        HTTP_BEARER_MODE="$(agentstack_installed_env_value AGENTSTACK_MAIL_HTTP_BEARER_MODE 2>/dev/null)"
+    fi
+fi
+MAIL_ENV="${MAIL_ENV:-$HOME/orrery/mail/.env}"
+HTTP_BEARER_MODE="${HTTP_BEARER_MODE:-auto}"
 
 # Returns "<source>|<name>". Keeping the source distinguishes unresolved from
 # an identity conflict, which must remain fail-closed in the reservation guard.
@@ -117,7 +113,7 @@ reservation_resolve_tool_context() {
     RESERVATION_INSTANCE_ID=""
     RESERVATION_LEASE_IDS=""
     install="${AGENTSTACK_HOME:-$HOME/.agentstack}"
-    INSTANCE_RESERVATION_HELPER="$(dirname "$PROJECT_CONTEXT_LIB")/instance-reservation.py"
+    INSTANCE_RESERVATION_HELPER="${PROJECT_CONTEXT_LIB%/*}/instance-reservation.py"
     if [ -e "$install/connections/local.json" ] || [ -L "$install/connections/local.json" ]; then
         context=$(printf '%s' "$tool_document" | "${AGENTSTACK_PYTHON:-python3}" \
             "$INSTANCE_RESERVATION_HELPER" "$phase" "$install" "$RUNTIME_DIR" "$LIVE_PROJECT_KEY") && status=0 || status=$?
@@ -134,8 +130,34 @@ reservation_resolve_tool_context() {
         esac
     fi
     context=$(printf '%s' "$tool_document" | "${AGENTSTACK_PYTHON:-python3}" -c '
-import json, sys
+import json, os, sys
 from pathlib import Path
+
+def match_root(target, root):
+    try:
+        suffix = target.relative_to(root)
+    except ValueError:
+        # POSIX realpath preserves spelling on case-insensitive volumes. Match
+        # the existing directory identity even when the target is a new file.
+        try:
+            root_stat = root.stat()
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+        ancestors = target.parents if target.is_symlink() else (target, *target.parents)
+        for ancestor in ancestors:
+            try:
+                if os.path.samestat(ancestor.stat(), root_stat):
+                    suffix = target.relative_to(ancestor)
+                    break
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+        else:
+            return None
+    # Match the instance resolver without following the final directory entry.
+    sys.path.insert(0, sys.argv[2])
+    from protected_roots import physical_spelling
+    return physical_spelling(root, suffix.parts).relative_to(root)
+
 try:
     data = json.load(sys.stdin)
     session = data.get("session_id", "")
@@ -153,75 +175,39 @@ try:
         candidate = candidate.parent.resolve() / candidate.name
     else:
         candidate = candidate.resolve()
-    print(session)
-    print(candidate)
+    # Split only at the protocol delimiter. Literal glob characters in roots
+    # stay literal, and the first physical match still takes precedence.
+    for raw in sys.argv[1].split(":"):
+        # The original shell expanded each entry in a command substitution,
+        # which removed trailing line feeds before resolving the root.
+        raw = (sys.argv[3] + raw[1:] if raw.startswith("~/") else raw).rstrip("\n")
+        if not raw:
+            continue
+        root = Path(raw).resolve()
+        suffix = match_root(candidate, root)
+        if suffix is not None:
+            # Resolving an alias can introduce a delimiter absent from the input.
+            if any(c in str(root) or c in str(suffix) for c in ("\n", "\r")):
+                raise ValueError("unsupported line break in resolved reservation path")
+            print(session)
+            print(root)
+            print(suffix)
+            break
+    else:
+        print("__AGENTSTACK_NO_TARGET__")
 except (ValueError, TypeError, AttributeError, OSError, RuntimeError) as exc:
     print("RESERVATION PATH INVALID: " + str(exc), file=sys.stderr)
     sys.exit(2)
-') || {
-        echo "RESERVATION CONTEXT INVALID: cannot decode edit target" >&2
+' "$PROTECTED_ROOTS" "${PROJECT_CONTEXT_LIB%/*}/../bin/lib" "$HOME") || {
+        echo "RESERVATION CONTEXT INVALID: cannot decode edit target or compare protected root" >&2
         return 2
     }
     [ "$context" = "__AGENTSTACK_NO_TARGET__" ] && return 1
     SESSION_ID="${context%%$'\n'*}"
-    FILE_PATH="${context#*$'\n'}"
     export AGENTSTACK_SESSION_ID="$SESSION_ID"
-    MATCHED_ROOT=""
-    if [[ -n "$PROTECTED_ROOTS" ]]; then
-        local remaining="$PROTECTED_ROOTS" root match suffix
-        # Split only on the protocol delimiter. An unquoted shell word would
-        # expand literal [, *, or ? in a physical workspace into sibling paths.
-        # This leaves the caller's IFS and pathname-expansion options untouched.
-        while [[ -n "$remaining" ]]; do
-            root="${remaining%%:*}"
-            case "$remaining" in
-                *:*) remaining="${remaining#*:}" ;;
-                *) remaining="" ;;
-            esac
-            root="$(expand_path "$root")"
-            [[ -z "$root" ]] && continue
-            match=$("${AGENTSTACK_PYTHON:-python3}" -c '
-import os, sys
-from pathlib import Path
-
-root = Path(sys.argv[1]).resolve()
-target = Path(sys.argv[2])
-try:
-    suffix = target.relative_to(root)
-except ValueError:
-    # POSIX realpath preserves spelling on case-insensitive volumes. Match
-    # the existing directory identity even when the target is a new file.
-    try:
-        root_stat = root.stat()
-    except (FileNotFoundError, NotADirectoryError):
-        sys.exit(0)
-    ancestors = target.parents if target.is_symlink() else (target, *target.parents)
-    for ancestor in ancestors:
-        try:
-            if os.path.samestat(ancestor.stat(), root_stat):
-                suffix = target.relative_to(ancestor)
-                break
-        except (FileNotFoundError, NotADirectoryError):
-            continue
-    else:
-        sys.exit(0)
-# Reuse the same no-follow directory-entry spelling as the instance
-# resolver. Existing entries use stored spelling, missing tails stay literal.
-sys.path.insert(0, sys.argv[3])
-from protected_roots import physical_spelling
-print(root)
-print(physical_spelling(root, suffix.parts).relative_to(root))
-' "$root" "$FILE_PATH" "$(dirname "$PROJECT_CONTEXT_LIB")/../bin/lib") || {
-                echo "RESERVATION PATH INVALID: cannot compare protected root" >&2
-                return 2
-            }
-            if [[ -n "$match" ]]; then
-                MATCHED_ROOT="${match%%$'\n'*}"
-                suffix="${match#*$'\n'}"
-                break
-            fi
-        done
-    fi
+    local match="${context#*$'\n'}" suffix
+    MATCHED_ROOT="${match%%$'\n'*}"
+    suffix="${match#*$'\n'}"
     [ -n "$MATCHED_ROOT" ] || return 1
 
     if [[ "$suffix" == "." ]]; then
@@ -283,7 +269,7 @@ reservation_release_request() {
     QUERY_PROJECT_KEY="$project_key" QUERY_AGENT="$agent" \
         QUERY_PATHS_JSON="$paths_json" QUERY_TOKEN="$token" QUERY_URL="$MCP_URL" \
         QUERY_RELEASE_IDS="$lease_ids" QUERY_INSTANCE="$instance" \
-        QUERY_INSTANCE_HELPER="$(dirname "$PROJECT_CONTEXT_LIB")/instance-reservation.py" \
+        QUERY_INSTANCE_HELPER="${PROJECT_CONTEXT_LIB%/*}/instance-reservation.py" \
         QUERY_FAILURE_LOG="$RUNTIME_DIR/release-failures.log" "${AGENTSTACK_PYTHON:-python3}" - <<'PY'
 import datetime
 import json

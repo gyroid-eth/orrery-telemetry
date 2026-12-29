@@ -143,6 +143,35 @@ def _mcp_result(renewed: Any) -> bytes:
 
 
 class ReservationHookTests(unittest.TestCase):
+    def test_last_protected_root_uses_one_python_for_the_whole_target(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory).resolve()
+            workspace = home / "project [x]*"
+            workspace.mkdir()
+            (home / "alias").symlink_to(workspace, target_is_directory=True)
+            probe = home / "python"
+            probe.write_text(
+                '#!/bin/sh\nprintf "start\\n" >> "$HOME/starts"\n'
+                'exec "$INTERPRETER" "$@"\n', encoding="utf-8",
+            )
+            probe.chmod(0o700)
+            target = workspace / "new file.md"
+            result = subprocess.run(
+                ["/bin/bash", "-c",
+                 '. "$1"; reservation_resolve_tool_context "$2" || exit $?; '
+                 'printf "%s\\n" "$SESSION_ID" "$MATCHED_ROOT" "$REL_PATH"',
+                 "probe", str(HOOK.with_name("reservation-common.sh")),
+                 json.dumps({"session_id": "fixture", "tool_input": {"path": str(target)}})],
+                cwd=home, capture_output=True, text=True, timeout=10,
+                env={"PATH": "/usr/bin:/bin", "HOME": str(home),
+                     "AGENTSTACK_PROJECT_KEY": str(home), "AGENTSTACK_PROTECTION_CONTEXT": "workspace-v1",
+                     "AGENTSTACK_PROTECTED_ROOTS": "~/missing::~/elsewhere:~/alias",
+                     "AGENTSTACK_PYTHON": str(probe), "INTERPRETER": os.sys.executable},
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.splitlines(), ["fixture", str(workspace), str(target)])
+            self.assertEqual((home / "starts").read_text().splitlines(), ["start"])
+
     def run_hook_with_unconfigured_product_environment(
         self, root: Path
     ) -> subprocess.CompletedProcess[str]:
@@ -212,6 +241,7 @@ class ReservationHookTests(unittest.TestCase):
         resolver_bytes: bytes | None = None,
         tmux_session_agent: str | None = None,
         file_path: Path | None = None,
+        protected_roots: str | None = None,
     ) -> subprocess.CompletedProcess[str]:
         runtime = root / "runtime"
         hooks = root / "isolated-hooks"
@@ -231,7 +261,7 @@ class ReservationHookTests(unittest.TestCase):
         env.update(
             {
                 "AGENTSTACK_PROJECT_KEY": str(root),
-                "AGENTSTACK_PROTECTED_ROOTS": str(root),
+                "AGENTSTACK_PROTECTED_ROOTS": protected_roots or str(root),
                 "AGENTSTACK_HOOKS_DIR": str(hooks),
                 "AGENTSTACK_RUNTIME_DIR": str(runtime),
                 "AGENTSTACK_MCP_URL": url,
@@ -322,6 +352,45 @@ class ReservationHookTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(len(server.requests), 1)
         self.assertEqual(server.requests[0]["headers"]["authorization"], "Bearer fixture-bearer")
+
+    def test_newlines_at_end_of_each_root_do_not_bypass_a_missing_reservation(self) -> None:
+        with tempfile.TemporaryDirectory() as directory, _Server(
+            lambda _count: (200, _mcp_result(0))
+        ) as server:
+            root = Path(directory)
+            # The following entry keeps these newlines inside the setting.
+            result = self.run_hook(server.url, root, protected_roots=f"{root}\n\n:{root}/other")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("FILE RESERVATION REQUIRED", result.stderr)
+        self.assertEqual(len(server.requests), 2)
+
+    def test_newline_in_physical_root_blocks_before_renewal(self) -> None:
+        with tempfile.TemporaryDirectory() as directory, _Server(
+            lambda _count: (200, _mcp_result(1))
+        ) as server:
+            root = Path(directory)
+            actual = root / "line\nbreak"
+            actual.mkdir()
+            alias = root / "folder"
+            alias.symlink_to(actual, target_is_directory=True)
+            result = self.run_hook(server.url, root, protected_roots=str(alias), file_path=alias / "a.md")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("RESERVATION PATH INVALID", result.stderr)
+        self.assertEqual(server.requests, [])
+
+    def test_newline_in_physical_suffix_blocks_before_renewal(self) -> None:
+        with tempfile.TemporaryDirectory() as directory, _Server(
+            lambda _count: (200, _mcp_result(1))
+        ) as server:
+            root = Path(directory)
+            actual = root / "line\nbreak.md"
+            actual.touch()
+            alias = root / "file.md"
+            alias.symlink_to(actual)
+            result = self.run_hook(server.url, root, file_path=alias)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("RESERVATION PATH INVALID", result.stderr)
+        self.assertEqual(server.requests, [])
 
     def test_missing_reservation_blocks_and_never_auto_acquires(self) -> None:
         with tempfile.TemporaryDirectory() as directory, _Server(
