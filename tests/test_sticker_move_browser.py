@@ -15,7 +15,7 @@ VOICE = """
   window.AudioContext=class{audioWorklet={addModule:async()=>{}};resume(){} async close(){}
     createMediaStreamSource(){return {connect(){},disconnect(){}}}};
   window.AudioWorkletNode=class{constructor(context){this.context=context} port={postMessage(){}};connect(){} disconnect(){}};
-  window.WebSocket=class{constructor(){setTimeout(()=>this.emit({ready:true}),0)}
+  window.WebSocket=class{constructor(){window.lastVoice=this;setTimeout(()=>this.emit({ready:true}),0)}
     emit(data){this.onmessage({data:JSON.stringify(data)})}
     send(value){if(value==='tts:on')setTimeout(()=>this.emit({tts:'ready'}),0)} close(){}};
 """
@@ -284,6 +284,52 @@ def test_keyboard_only_lends_it_a_place():
         view.js(shrink, 0)
         view.settle()
         assert view.box() == chosen
+
+
+@pytest.mark.parametrize('size', [PHONE, (834, 1112)])
+def test_sticker_reply_voice(size):
+    with open_page(size) as v:
+        v.js("""() => {
+          const fetch=window.fetch;
+          window.fetch=async (url,...args)=>{
+            const res=await fetch(url,...args);
+            if(!String(url).startsWith('/view/stickers'))return res;
+            const list=await res.json();
+            list.items.push({...list.items[0],key:'b'.repeat(32),question:'Second question'});
+            if(window.answered)list.items.shift();
+            return new Response(JSON.stringify({...list,count:list.items.length,revision:window.answered?4:3}));
+          };
+          OrreryStickers.observe({revision:3,count:2,origin_instance:'f'.repeat(32)});
+        }""")
+        v.page.locator('.sticker-pill [title="Open stickers"]').tap()
+        mic = v.page.locator('section:not([inert]) > .sticker-answer .sticker-field [aria-pressed=false]')
+        mic.wait_for()
+        assert v.js("""() => {const buttons=[...document.querySelectorAll('.sticker-field button')];
+            return buttons.length===3 && buttons.every(b=>b.offsetTop===buttons[0].offsetTop&&b.getBoundingClientRect().right<=innerWidth)}""")
+        mic.tap()
+        wait_until(v.page, "!!window.lastVoice")
+        v.js("lastVoice.emit({text:'First words',generation:0})")
+        field = v.page.locator('.sticker-field input')
+        wait_until(v.page, "document.querySelector('.sticker-field input').value==='First words'")
+        v.page.locator('.sticker-field [aria-pressed=true]').tap()
+        v.js("lastVoice.emit({finished:true,generation:0})")
+        field.fill('Revised')
+        mic.tap()
+        assert v.js("readerVoiceBusy()")
+        v.page.locator('[title="Next"]').tap()
+        wait_until(v.page, "!readerVoiceBusy()")
+        v.page.locator('[title="Previous"]').tap()
+        wait_until(v.page, "document.querySelector('.sticker-field input').value==='Revised'")
+        mic.tap()
+        assert v.js("readerVoiceBusy()")
+        v.page.locator('[title="Back to Reader"]').tap()
+        wait_until(v.page, "!readerVoiceBusy()")
+        v.page.locator('.sticker-pill [title="Open stickers"]').tap()
+        mic.tap()
+        assert v.js("readerVoiceBusy()")
+        v.js("window.answered=true")
+        v.js("OrreryStickers.observe({revision:4,count:1,origin_instance:'f'.repeat(32)})")
+        wait_until(v.page, "!readerVoiceBusy()")
 
 
 def test_new_question_grows_inward_and_folds_back():

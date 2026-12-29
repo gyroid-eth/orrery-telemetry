@@ -1855,7 +1855,7 @@ html[data-color-theme=light] .mobile .conversation-preview{border-color:var(--th
 .sticker-parcel:not(:empty){margin-bottom:8px}
 .sticker-parcel .reader-image{padding-inline:0}
 .mobile .sticker-field:has(>:nth-child(3)){padding-left:0}
-.mobile .sticker-field [title=Attach]{background:none;color:var(--ink-dim)}
+.mobile .sticker-field button[aria-pressed=false],.mobile .sticker-field [title=Attach]{background:none;color:var(--ink-dim)}
 .sticker-answer{display:flex;align-items:stretch;gap:8px}
 .sticker-answer .sticker-field{flex:1;min-width:0}
 .mobile .sticker-ok{width:56px;height:auto;border:1px solid var(--note);border-radius:15px;background:color-mix(in srgb,var(--note) 16%,var(--bg));font:600 16px var(--sticker-font)}
