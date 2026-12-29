@@ -499,7 +499,7 @@ def test_deck_origin_isolation():
     script=Path(__file__).parents[1]/'dashboard/mobile/stickers.js'
     subprocess.run(['node','-e',"""
 const assert=require('assert'),fs=require('fs');
-const element=()=>({setAttribute(){},append(){},replaceChildren(){},querySelector(){},addEventListener(){}});
+const element=()=>({classList:{toggle(){}},setAttribute(){},append(){},replaceChildren(){},querySelector(){},addEventListener(){}});
 global.document={body:element(),createElement:element,createElementNS:element,getElementById:element,addEventListener(){}};
 global.location={pathname:'/'};
 global.window={addEventListener(){}};
@@ -678,7 +678,7 @@ eval(fs.readFileSync(process.argv[1],'utf8').replace('window.OrreryStickers={',
  openReaderBtn.onclick();
  assert.deepStrictEqual(visited,['OrchidAgent@demo-host']);
  await open();
- deck.querySelector('.sticker-field').children[2].onclick();
+ deck.querySelector('.sticker-field').children.find(b=>b.getAttribute('aria-label')==='Send reply').onclick();
  await new Promise(r=>setTimeout(r,20));
  assert.equal(posted[0][0],'/view/peer-relay/demo-host/view/stickers/reply');
  assert.equal(posted[0][1].text,'Reply with /Users/demo-user');
@@ -698,7 +698,7 @@ eval(fs.readFileSync(process.argv[1],'utf8').replace('window.OrreryStickers={',
  const dots=deck.querySelector('.sticker-card');
  assert.equal(dots.querySelector('.sticker-face'),null);
  const reply=dots.querySelector('.sticker-field').children[1];
- reply.value='Yes';reply.oninput();dots.querySelector('.sticker-field').children[2].onclick();
+ reply.value='Yes';reply.oninput();dots.querySelector('.sticker-field').children.find(b=>b.getAttribute('aria-label')==='Send reply').onclick();
  await new Promise(r=>setTimeout(r,20));
  assert.equal(posted[2][1].text,'Yes');
 })().catch(e=>{console.error(e);process.exit(1);});
@@ -727,7 +727,10 @@ eval(fs.readFileSync(process.argv[1],'utf8').replace('window.OrreryStickers={',
  'window.OrreryStickers={open,pill,deck,drafts,'));
 (async()=>{
  const {observe,open,pill,deck,drafts}=window.OrreryStickers;
- const wait=()=>new Promise(r=>setTimeout(r,20)),$=c=>deck.querySelector('.'+c),field=()=>$('sticker-field').children.filter(e=>e.title!=='Attach');
+ const wait=()=>new Promise(r=>setTimeout(r,20)),$=c=>deck.querySelector('.'+c),field=()=>{
+  const children=$('sticker-field').children;
+  return [children.find(e=>label(e)==='Reply'),children.find(e=>['Send reply','Copy reply'].includes(label(e)))];
+ };
  const show=async rows=>{open_=rows;observe({origin_instance:origin,revision:++revision,count:rows.length},peer);await wait();};
  const write=text=>{field()[0].value=text;field()[0].oninput();};
  const label=b=>b.attrs['aria-label'];
