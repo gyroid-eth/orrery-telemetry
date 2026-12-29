@@ -335,8 +335,10 @@ class _CommitQueue:
                 batch = [first]
                 self._refill_queue()
 
-                # Collect more requests if available (non-blocking)
+                # Allow one short collection window, even when several
+                # bursts arrive. Never wait again after draining it.
                 deadline = time.monotonic() + (self._max_wait_ms / 1000.0)
+                waited = False
 
                 while len(batch) < self._max_batch_size and time.monotonic() < deadline:
                     try:
@@ -344,9 +346,10 @@ class _CommitQueue:
                         batch.append(request)
                         self._refill_queue()
                     except asyncio.QueueEmpty:
-                        # Brief wait to allow more requests to arrive
+                        if waited:
+                            break
+                        waited = True
                         await asyncio.sleep(0.005)
-                        break
 
                 # Process the batch
                 await self._process_batch(batch)
