@@ -12,6 +12,10 @@ import sys
 import time
 
 
+# Finish before the outer 30-second hook timeout.
+CHECK_BUDGET_SECONDS = 25
+
+
 # Match Codex rust-v0.159.2 streaming_parser.rs whitespace and state rules.
 # In particular Add/Delete headers trim both ends; Update context keeps its
 # leading space, and a filename's leading spaces belong to the filename.
@@ -124,9 +128,9 @@ def main() -> int:
         guard = Path(__file__).with_name('check-file-reservation.sh')
         if not guard.is_file():
             raise ValueError('shared reservation guard unavailable')
-        deadline = time.monotonic() + 25
+        deadline = time.monotonic() + CHECK_BUDGET_SECONDS
         messages = []
-        for path, operation in targets:
+        for index, (path, operation) in enumerate(targets, 1):
             # Resolve symlink aliases and .. before the shared protected-root check.
             candidate = Path(path)
             if not candidate.is_absolute():
@@ -139,9 +143,17 @@ def main() -> int:
                 candidate = candidate.resolve()
             document = dict(payload, tool_name=operation, tool_input={'file_path': str(candidate)})
             remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise ValueError('reservation checks exceeded their time budget')
-            result = run_shared_guard(guard, document, cwd, remaining)
+            result = None
+            if remaining > 0:
+                with suppress(subprocess.TimeoutExpired):
+                    result = run_shared_guard(guard, document, cwd, remaining)
+            if result is None:
+                raise ValueError(
+                    f'reservation check timed out at target {index} of {len(targets)} '
+                    f'({CHECK_BUDGET_SECONDS}-second limit for the whole edit). '
+                    'Check all reservations, renew or reacquire them as needed, then retry the edit. '
+                    'If it times out again, split the edit into fewer files.'
+                )
             if result.stderr:
                 print(result.stderr, file=sys.stderr, end='')
             if result.returncode:
