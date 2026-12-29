@@ -5,9 +5,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shlex
 import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 
@@ -108,6 +110,26 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def _listing_with_entry(marketplace: Path, name: str, entry: dict) -> dict:
+    """Return the marketplace listing with only this plugin's row replaced."""
+    try:
+        listing = json.loads(marketplace.read_text(encoding="utf-8"))
+        rows = listing["plugins"]
+        names = [row.get("name") for row in rows]
+    except FileNotFoundError:
+        listing, rows, names = {}, [], []
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+        raise SystemExit(f"could not read the marketplace listing; left unchanged: {marketplace}: {exc}")
+    kept = [row for row in rows if row.get("name") != PLUGIN_NAME]
+    kept.insert(names.index(PLUGIN_NAME) if PLUGIN_NAME in names else len(kept), entry)
+    return {
+        **listing,
+        "name": name,
+        "interface": {"displayName": "AgentStack Local"},
+        "plugins": kept,
+    }
+
+
 def build(
     integration_root: Path,
     destination: Path,
@@ -147,48 +169,53 @@ def build(
         raise SystemExit("plugin manifest name does not match bundle directory")
     manifest.pop("skills", None)
 
-    if destination.exists():
-        shutil.rmtree(destination)
     plugin_destination = destination / "plugins" / PLUGIN_NAME
-    (plugin_destination / ".codex-plugin").mkdir(parents=True, exist_ok=True)
-    (plugin_destination / ".codex-plugin" / "plugin.json").write_text(
-        json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
-    )
-    shutil.copyfile(plugin_source / ".mcp.json", plugin_destination / ".mcp.json")
-    (plugin_destination / "hooks").mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(
-        plugin_source / "hooks" / "hooks.json",
-        plugin_destination / "hooks" / "hooks.json",
-    )
-    write_thin_launchers(plugin_destination, integration_root)
-
     marketplace = destination / ".agents" / "plugins" / "marketplace.json"
-    marketplace.parent.mkdir(parents=True, exist_ok=True)
-    marketplace.write_text(
-        json.dumps(
-            {
-                "name": marketplace_name,
-                "interface": {"displayName": "AgentStack Local"},
-                "plugins": [
-                    {
-                        "name": PLUGIN_NAME,
-                        "source": {
-                            "source": "local",
-                            "path": f"./plugins/{PLUGIN_NAME}",
-                        },
-                        "policy": {
-                            "installation": "AVAILABLE",
-                            "authentication": "ON_INSTALL",
-                        },
-                        "category": "Productivity",
-                    }
-                ],
-            },
-            indent=2,
+    for path in (plugin_destination.parent, destination / ".agents", marketplace.parent, marketplace):
+        if path.is_symlink():
+            raise SymlinkPathError(str(path))
+    entry = {
+        "name": PLUGIN_NAME,
+        "source": {"source": "local", "path": f"./plugins/{PLUGIN_NAME}"},
+        "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"},
+        "category": "Productivity",
+    }
+    listing = _listing_with_entry(marketplace, marketplace_name, entry)
+
+    # Other plugins can share this marketplace: replace only ours, and build it
+    # beside the marketplace so a failure leaves the previous one in place.
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix=".marketplace-build-", dir=destination.parent))
+    staged_plugin, previous = staging / "new", staging / "previous"
+    try:
+        (staged_plugin / ".codex-plugin").mkdir(parents=True)
+        (staged_plugin / ".codex-plugin" / "plugin.json").write_text(
+            json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
         )
-        + "\n",
-        encoding="utf-8",
-    )
+        shutil.copyfile(plugin_source / ".mcp.json", staged_plugin / ".mcp.json")
+        (staged_plugin / "hooks").mkdir()
+        shutil.copyfile(
+            plugin_source / "hooks" / "hooks.json",
+            staged_plugin / "hooks" / "hooks.json",
+        )
+        write_thin_launchers(staged_plugin, integration_root)
+        staged_listing = staging / "marketplace.json"
+        staged_listing.write_text(json.dumps(listing, indent=2) + "\n", encoding="utf-8")
+
+        plugin_destination.parent.mkdir(parents=True, exist_ok=True)
+        marketplace.parent.mkdir(parents=True, exist_ok=True)
+        if os.path.lexists(plugin_destination):
+            os.replace(plugin_destination, previous)
+        os.replace(staged_plugin, plugin_destination)
+        os.replace(staged_listing, marketplace)
+    except BaseException:
+        if os.path.lexists(previous):
+            if os.path.lexists(plugin_destination):
+                os.replace(plugin_destination, staged_plugin)
+            os.replace(previous, plugin_destination)
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+    shutil.rmtree(staging, ignore_errors=True)
     return marketplace
 
 

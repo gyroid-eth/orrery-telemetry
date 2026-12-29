@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import runpy
 import shutil
 import signal
 import subprocess
@@ -292,6 +293,107 @@ def test_plugin_only_leaves_existing_bridge_files_untouched(fixture):
     assert manifest.read_text(encoding="utf-8") == "sentinel manifest\n"
     assert launchd.read_text(encoding="utf-8") == "sentinel plist\n"
     assert read_state()["installed"][0]["pluginId"] == PLUGIN_ID
+
+
+OTHER_PLUGIN = {"name": "another-plugin", "source": {"source": "local", "path": "./plugins/another-plugin"}}
+
+
+def _add_another_plugin(marketplace: Path) -> tuple[Path, Path]:
+    kept = marketplace / "plugins/another-plugin/keep.txt"
+    kept.parent.mkdir(parents=True)
+    kept.write_text("another plugin's data\n", encoding="utf-8")
+    listing = marketplace / ".agents/plugins/marketplace.json"
+    listing.parent.mkdir(parents=True, exist_ok=True)
+    data = (json.loads(listing.read_text(encoding="utf-8")) if listing.exists()
+            else {"name": "agentstack-local", "plugins": []})
+    data["plugins"].insert(0, OTHER_PLUGIN)
+    listing.write_text(json.dumps(data), encoding="utf-8")
+    return kept, listing
+
+
+@pytest.mark.parametrize("orrery", ["never-installed", "removed", "installed"])
+def test_update_keeps_another_plugin_in_the_same_marketplace(fixture, tmp_path, orrery):
+    run, read_state, write_state, _, integration, codex_home = fixture
+    marketplace = integration / "marketplace"
+    if orrery != "never-installed":
+        assert run().returncode == 0
+    kept, listing = _add_another_plugin(marketplace)
+    if orrery != "installed":
+        write_state({"installed": [], "marketplaces": [{
+            "name": "agentstack-local", "root": str(marketplace),
+            "marketplaceSource": {"sourceType": "local", "source": str(marketplace)},
+        }]})
+    stale = marketplace / "plugins/agentstack-codex-app/stale.txt"
+    stale.parent.mkdir(parents=True, exist_ok=True)
+    stale.write_text("from an older build", encoding="utf-8")
+
+    result = subprocess.run(
+        ["/bin/bash", "-c", _install_function_bash()],
+        env=dict(os.environ, HOME=str(codex_home.parent), CODEX_HOME=str(codex_home),
+                 PYTHON_BIN=sys.executable, SCRIPT_DIR=str(INSTALL.parent), DRY_RUN="false",
+                 INSTALL_DIR=str(integration.parents[1]), CODEX_BIN_SETTING=str(tmp_path / "bin/codex"),
+                 ORRERY_TEST_STATE=str(tmp_path / "state.json"), ORRERY_TEST_LOG=str(tmp_path / "codex.log")),
+        capture_output=True, text=True, timeout=30, check=False,
+    )
+
+    assert result.returncode == 0 and "warning" not in result.stderr, result.stderr
+    assert kept.read_text(encoding="utf-8") == "another plugin's data\n"
+    plugins = json.loads(listing.read_text(encoding="utf-8"))["plugins"]
+    assert plugins[0] == OTHER_PLUGIN
+    assert [item["name"] for item in plugins] == ["another-plugin", "agentstack-codex-app"]
+    assert not stale.exists()
+    assert [item["pluginId"] for item in read_state()["installed"]] == [PLUGIN_ID]
+
+
+@pytest.mark.parametrize("failure", ["write", "swap", "listing", "unreadable-listing"])
+def test_a_failed_marketplace_build_leaves_the_previous_one(fixture, monkeypatch, failure):
+    run, _, _, _, integration, _ = fixture
+    marketplace = integration / "marketplace"
+    assert run().returncode == 0
+    _, listing = _add_another_plugin(marketplace)
+    if failure == "unreadable-listing":
+        listing.write_text("{", encoding="utf-8")
+
+    def tree():
+        return {str(path.relative_to(integration)): path.read_bytes()
+                for path in integration.rglob("*") if path.is_file()}
+
+    before = tree()
+    builder = runpy.run_path(str(ROOT / "scripts/build-codex-app-marketplace.py"))
+    if failure == "write":
+        def fail(*_args):
+            raise OSError("disk full")
+        monkeypatch.setitem(builder["build"].__globals__, "write_thin_launchers", fail)
+    elif failure != "unreadable-listing":
+        target = "marketplace.json" if failure == "listing" else "agentstack-codex-app"
+        real, armed = os.replace, [True]
+
+        def replace(source, destination):
+            if armed and str(destination).startswith(str(marketplace)) and Path(destination).name == target:
+                armed.clear()
+                raise OSError("disk full")
+            return real(source, destination)
+        monkeypatch.setattr(os, "replace", replace)
+
+    with pytest.raises((OSError, SystemExit)):
+        builder["build"](integration, marketplace, "agentstack-local")
+
+    assert tree() == before
+
+
+def test_a_linked_marketplace_listing_is_left_unchanged(fixture):
+    run, _, _, _, integration, _ = fixture
+    marketplace = integration / "marketplace"
+    assert run().returncode == 0
+    listing = marketplace / ".agents/plugins/marketplace.json"
+    listing.unlink()
+    listing.symlink_to(integration / "moved-away.json")
+    builder = runpy.run_path(str(ROOT / "scripts/build-codex-app-marketplace.py"))
+
+    with pytest.raises(builder["SymlinkPathError"]):
+        builder["build"](integration, marketplace, "agentstack-local")
+
+    assert listing.is_symlink()
 
 
 def test_plugin_only_does_not_reenable_or_refresh_a_disabled_plugin(fixture):
