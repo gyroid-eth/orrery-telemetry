@@ -4,6 +4,7 @@ import os
 import runpy
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -61,6 +62,18 @@ def test_submit_terminal_text_refuses_a_draft(monkeypatch):
     assert pane.mutations == []
 
 
+def test_persistent_effort_leaves_working_codex_alone(monkeypatch):
+    rule = "─" * 80
+    screen = (f"• Working (2s • esc to interrupt)\n{rule}\n› \n{rule}\n"
+              "  GPT-6.3-Astra max · ~/workspace\n  ← for agents · ? for shortcuts\n")
+    runtime, pane = _pane(monkeypatch, editor="codex", screen=(screen, 2, 2))
+    error = runtime["submit_terminal_text"](
+        _command(pane), lambda: True, "%41", "/model --reasoning=persistent",
+        activity=lambda text: server.harness_activity.parse_activity(text, "codex"))
+    assert error == "The agent is busy. Wait for its input prompt and try again."
+    assert pane.mutations == []
+
+
 def _live_server(monkeypatch, *, program, model, expected="a" * 64):
     sent = []
 
@@ -69,9 +82,18 @@ def _live_server(monkeypatch, *, program, model, expected="a" * 64):
         sent.append((command, admit, pane, text))
         return None
 
+    # A live terminal lookup has no model. Only the roster reads the card.
+    row = {"name": "Worker", "running": True, "program": program}
+
+    def roster(*, only):
+        assert only == "Worker"
+        runtime = {"codex_card_model": model, "codex_card_effort": "max"}
+        card = server._agent_card_fields(dict(row, model=model), {}, runtime, None, (model,))
+        return [{**row, **card}]
+
     monkeypatch.setattr(server, "_has_session", lambda _: True)
-    monkeypatch.setattr(server, "lookup_agent", lambda _: {
-        "name": "Worker", "running": True, "program": program, "model": model})
+    monkeypatch.setattr(server, "lookup_agent", lambda _: row)
+    monkeypatch.setattr(server, "build_agents", roster)
     monkeypatch.setattr(server, "_expected_action_launch",
                         lambda session, value, program: value == expected)
     monkeypatch.setattr(server, "tmux_state", lambda: {
@@ -96,6 +118,35 @@ def test_apply_live_effort_change_types_the_harness_command(monkeypatch, program
     assert result["ok"] is True and result["pending"] is True
     assert len(sent) == 1
     assert sent[0][2:] == ("%41", command)
+
+
+def test_live_effort_follows_the_codex_card_catalog(monkeypatch):
+    model = "gpt-6.3-astra"
+    policy = server.codex_models.EffortPolicy(("max", "persistent"), "max")
+    monkeypatch.setattr(server.codex_models, "resolve_catalog",
+                        lambda **_: SimpleNamespace(efforts={model: policy}))
+    sent = _live_server(monkeypatch, program="codex", model=model)
+
+    assert server.build_agents(only="Worker")[0]["efforts"] == ["max", "persistent"]
+    result = server.apply_effort_change("Worker", "persistent", "a" * 64)
+    assert result["ok"] and result["pending"]
+    assert sent[0][2:] == ("%41", "/model --reasoning=persistent")
+    assert server.apply_effort_change("Worker", "ultra", "a" * 64)["error_code"] == "effort_not_declared"
+    assert not server.apply_effort_change("Worker", "persistent", "b" * 64)["ok"]
+    assert len(sent) == 1
+
+
+@pytest.mark.parametrize(("program", "model"), [
+    ("claude-code", "claude-sonnet-4-6"), ("antigravity", "gemini-3.8-flash"),
+])
+def test_live_effort_excludes_levels_absent_from_the_model_card(monkeypatch, program, model):
+    if program == "antigravity":
+        monkeypatch.setattr(server, "_gemini_catalog_module", lambda: SimpleNamespace(
+            model_efforts_for=lambda name: ("low", "high") if name == model else ("low", "high", "xhigh")))
+    sent = _live_server(monkeypatch, program=program, model=model)
+    result = server.apply_effort_change("Worker", "xhigh", "a" * 64)
+    assert result["error_code"] == "effort_not_declared"
+    assert not sent
 
 
 def test_apply_live_effort_change_only_uses_declared_levels(monkeypatch):

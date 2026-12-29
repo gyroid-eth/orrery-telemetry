@@ -13295,14 +13295,18 @@ def apply_effort_change(session: str, value, expected=None) -> dict:
             except (OSError, ValueError):
                 return {"ok": False, "error": "Could not save the effort change"}
         return _apply_native_effort(session, kind, value, expected)
-    declared = row.get("efforts")
-    levels = (tuple(level for level in declared if isinstance(level, str))
-              if isinstance(declared, list) and declared
-              else _live_effort_levels(kind, row.get("model")))
+    # lookup_agent checks process liveness, but has no live model. Rebuild
+    # just this card so the command and slider use the same harness evidence.
+    with _fresh_roster_observation_scope(), _registration_batch(snapshot=_RegistrationIndex(session)):
+        card = next((a for a in build_agents(only=session) if a["name"] == session), {})
+    if (card.get("program") != program or card.get("running") is not True
+            or card.get("effort_live") is not True):
+        return {"ok": False, "error_code": "effort_not_live",
+                "error": "Live effort is unavailable. Refresh to continue"}
     if value is None:
         return {"ok": False, "error_code": "effort_not_declared",
                 "error": "Choose a specific effort level"}
-    if value not in levels:
+    if value not in card["efforts"]:
         return {"ok": False, "error_code": "effort_not_declared",
                 "error": "effort not supported for model"}
     return _apply_live_effort_text(session, kind, program, value, expected)
