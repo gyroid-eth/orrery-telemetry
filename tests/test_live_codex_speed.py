@@ -28,7 +28,7 @@ APPROVAL = ("• Working (12s • esc to interrupt)\n\nWould you like to run the
 @pytest.mark.parametrize(("label", "speed"), [
     ("persistent fast · ~/workspace", "fast"), ("max · ~/fast", "standard"), ("· Context 80% left", None),
 ])
-def test_the_card_offers_speed_only_with_the_running_cli_and_its_model_list(tmp_path, monkeypatch, label, speed):
+def test_the_card_offers_speed_with_a_compatible_cli_and_fresh_model_list(tmp_path, monkeypatch, label, speed):
     model = "gpt-6.3-astra"
     pane = _framed_codex_pane(f"  GPT-6.3-Astra {label}\n  ← for agents · ? for shortcuts")
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))
@@ -51,6 +51,16 @@ def test_the_card_offers_speed_only_with_the_running_cli_and_its_model_list(tmp_
     assert not card(running=False).get("speed_live")
     assert not card(history_binding="unbound").get("speed_live")
     assert not card(program="claude-code").get("speed_live")
+    cache(tmp_path, row(model), client_version="0.180.0")
+    assert card("0.179.0").get("speed_live") is True
+    assert card("0.175.0").get("speed_live") is True
+    assert not card("0.174.9").get("speed_live")
+    cache(tmp_path, row(model), client_version="0.175.0")
+    assert card("0.180.0").get("speed_live") is True
+    cache(tmp_path, row(model), client_version="0.174.9")
+    assert not card().get("speed_live")
+    cache(tmp_path, row(model))
+    assert not card().get("speed_live")
     cache(tmp_path, row(model, service_tiers=[]), client_version="0.179.0")
     assert not card().get("speed_live")
     cache(tmp_path, row(model), age=301, client_version="0.179.0")
