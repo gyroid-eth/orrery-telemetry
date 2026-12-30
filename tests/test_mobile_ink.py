@@ -96,7 +96,7 @@ def dials_take_a_finger(client, js, wait, tap):
         assert js(held) == tool and js(middle) == home
 
 
-@pytest.mark.parametrize('kind,width', [('image',374), ('pdf',820), ('refresh',820), ('slides',390), ('legacy',820), ('html',390), ('md',390)])
+@pytest.mark.parametrize('kind,width', [('image',374), ('pdf',820), ('refresh',820), ('slides',390), ('legacy',820), ('old-cockpit',390), ('html',390), ('md',390)])
 def test_annotated_page(kind, width):
     cdp = os.getenv('ORRERY_CDP_URL')
     if not cdp or not os.getenv('VISUAL_BRIDGE'):
@@ -229,6 +229,22 @@ def test_annotated_page(kind, width):
                 return
             expected = 2 if kind in ('refresh', 'slides') else 1
             wait(f"document.querySelectorAll('.pin-line').length==={expected}")
+            if kind == 'old-cockpit':
+                js("window.OrreryInk={...window.OrreryInk,claim:undefined}")
+
+                def set_uid(value):
+                    js("""(()=>{const key=OrreryMobileTerminal.pinKey(),batch=JSON.parse(localStorage.getItem(key))
+                        window.previousCard=document.querySelector('.pin-card')
+                        batch.notes[0].ink.items[0].uid="""+value+"""
+                        localStorage.setItem(key,JSON.stringify(batch))
+                        window.dispatchEvent(new StorageEvent('storage',{key}))})()""")
+                    wait("!previousCard.isConnected && !!document.querySelector('.pin-line')")
+
+                set_uid("'a'.repeat(32)")
+                tap('#terminal-review')
+                wait("document.body.innerText.includes('Update Cockpit to send shared ink.')")
+                assert not any(op in ('prepare','commit','queue') for op,_ in state['calls'])
+                set_uid("undefined")  # The same local draft now follows the normal send assertions below.
             if document:
                 saved="JSON.parse(localStorage.getItem(OrreryMobileTerminal.pinKey())).notes[0].ink.shot.png"
                 wait("document.querySelector('.pin-preview img')?.naturalWidth>0")

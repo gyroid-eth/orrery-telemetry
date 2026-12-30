@@ -2125,6 +2125,9 @@ async function sendDocNotes(notes,{agent,path,storageKey,unchanged,isCurrent,ima
    let cropped;
    if(note.ink){
     await import('/view/visual/conversation_ink.js');
+    if(typeof window.OrreryInk?.claim!=='function'&&note.ink.items?.some(item=>item.uid)){
+     onError?.('Update Cockpit to send shared ink. Drafts kept.');return false;
+    }
     if(note.ink.shot){
      cropped=await window.OrreryInk.compose(note.ink,note.ink.shot.png);
     }else if(note.visual){
@@ -2176,13 +2179,18 @@ async function sendDocNotes(notes,{agent,path,storageKey,unchanged,isCurrent,ima
    wire=['Document notes:',bundleMarker,...markers].join(' ');
   }
   if(inputError(candidate())||!stillOk()){onError?.(inputError(candidate())||'Draft changed. Try again.');return false;}
+  let inkTicket;
+  if(prepared.some(n=>n.ink)&&typeof window.OrreryInk?.claim==='function'){
+   inkTicket=await window.OrreryInk.claim(prepared.map(n=>n.ink),agent);
+   if(!stillOk())return false;
+  }
   if(pins){
    attachmentController=null;
    if(phase==='accepted'){phase='editing';receipt=null;}
-   await prepareInput(undefined,false,null,null,wire,{key:storageKey,batch:pins,isCurrent:()=>isCurrent()&&held===draftText()&&!!pinCard(),cropPreviews});
+   await prepareInput(undefined,false,null,null,wire,{inkTicket,key:storageKey,batch:pins,isCurrent:()=>isCurrent()&&held===draftText()&&!!pinCard(),cropPreviews});
    return phase==='accepted';
   }
-  const refValue={kind:'document-notes',agent,path,storageKey,sentIds,wire,bundleMarker,notes:prepared,isCurrent:isCurrent||(()=>true)};
+  const refValue={kind:'document-notes',agent,path,storageKey,sentIds,wire,inkTicket,bundleMarker,notes:prepared,isCurrent:isCurrent||(()=>true)};
   if(replyReference||unchanged&&!unchanged()){onError?.('Draft changed. Return to draft again.');return false;}
   const added=window.OrreryMobileTerminal.reference(refValue,()=>conversation()?.closePreview?.());
   if(!added){onError?.('Target changed before sending.');return false;}
@@ -3434,7 +3442,7 @@ function canQueueNatively(draft){
 }
 async function nativeQueueRequest(action,p,choice,controller){
  try{
-  const result=await request('queue',{epoch:p.epoch,action,choice,revision:p.target.revision,text:p.text},controller,6000);
+  const result=await request('queue',{epoch:p.epoch,action,choice,revision:p.target.revision,text:p.text,inkTicket:action==='queue'?p.inkTicket:undefined},controller,6000);
   if(action==='queue'&&result.state==='refused')p.error=result.error;
   if(action==='queue'&&(p.voiceSend||p.converse)&&p.pending)p.pending.commitMs=result.commit_received_ms;
   return ['accepted','refused'].includes(result.state)?result.state:'unknown';
@@ -3562,7 +3570,7 @@ async function send(voiceSend=false){
  const plain=lineEndings(text).replace(/\n+$/u,'');
  const display=pins?{direct:true,text:prepared.text,attachments:[...attachments,...pins.cropPreviews]}:{choice:prepared.target.choice,direct:true,text:steer||voiceSend===true?attachments.reduceRight((all,{marker})=>all.slice(0,-marker.length-1),prepared.text):inputText(plain,isNotesDraft()?plain:draftText()),attachments:attachments.map(({kind,label,file,marker})=>({kind,label,file,marker}))};
  const draft={text,reference:replyReference,attachments:attachments.map(({url,...attachment})=>attachment)};
- const p={pins,epoch:prepared.epoch,intent:prepared.intent,confirmation:prepared.confirmation,target:prepared.target,
+ const p={pins,inkTicket:pins?.inkTicket||preparedReference?.value?.inkTicket,epoch:prepared.epoch,intent:prepared.intent,confirmation:prepared.confirmation,target:prepared.target,
   text:prepared.text,mode:prepared.mode,voiceSend:voiceSend===true,converse:voiceSend!==true&&!!voice?.conversing(),nativeQueue:prepared.nativeQueue,origin,at:Date.now(),display,draft,pending:null,question:prepared.question,
   approvalTell:prepared.approvalTell};
  if(!prepared.keepText)dropDraft();
@@ -3582,7 +3590,7 @@ async function send(voiceSend=false){
    if(g!==generation||!sheet.open||document.hidden)return;
    phase=result;showSendReceipt(p);return;
   }
-  const result=await request('commit',{epoch:p.epoch,intent:p.intent,confirmation:p.confirmation},controller,7000,p.mode==='steer');
+  const result=await request('commit',{epoch:p.epoch,intent:p.intent,confirmation:p.confirmation,inkTicket:p.inkTicket},controller,7000,p.mode==='steer');
   if(g!==generation||!sheet.open||document.hidden)return;
   if(result.intent!==p.intent||result.mode!==p.mode||result.target?.revision!==p.target.revision)throw Error('unavailable');
   // A status lookup must never dispatch. Only the original, pre-paste
@@ -3639,6 +3647,7 @@ async function checkPins(key,pending,report){
 function showSendReceipt(p){
  if(p.pins)settlePins(p.pins.key,p.intent,phase);
  const accepted=phase==='accepted';
+ if(accepted&&p.inkTicket)window.dispatchEvent(new CustomEvent('ink-taken',{detail:p.inkTicket}));
  const rv=p.draft?.reference?.value;
  if(accepted&&rv?.storageKey){
   window.OrreryMobileDocComments?.removeStoredIds?.(rv.storageKey,rv.sentIds);

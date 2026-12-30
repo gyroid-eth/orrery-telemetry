@@ -1037,6 +1037,44 @@ def test_cross_site_pdf_denied_when_history_disabled():
             assert b'Go back to ORRERY' in body
 
 
+@pytest.mark.parametrize('operation', ['commit','queue'])
+def test_ink_ticket_only_reaches_actual_delivery(operation):
+    from dashboard.mobile_input import InputClient
+    calls=[]
+
+    class Adapter(BaseHTTPRequestHandler):
+        def log_message(self,*args):pass
+        def do_POST(self):
+            body=json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            calls.append((self.path,self.headers.get_all('X-ORRERY-Ink-Ticket'),body))
+            self.close_connection=True  # Simulate loss after receipt. Never retry.
+
+    owner='owner@example.test'
+    config=relay.Config(owner,'https://viewer.example.ts.net:9443',input_enabled=True,phone_policy_reviewed=True)
+    headers={'Host':'viewer.example.ts.net:9443','Tailscale-User-Login':owner,
+             'Origin':'https://viewer.example.ts.net:9443','Content-Type':'application/json'}
+    ticket='ab'*24
+    payload=(dict(intent='b'*64,confirmation='c'*64) if operation=='commit' else
+             dict(action='queue',choice='b'*64,revision='c'*64,text='Sample'))
+    with serving(ThreadingHTTPServer(('127.0.0.1',0),Adapter)) as upstream:
+        server=relay.make_server(config,store=Store(),input_client=InputClient(upstream,owner),test_port=0)
+        with serving(server) as port:
+            def post(op,**fields):
+                with closing(http.client.HTTPConnection('127.0.0.1',port,timeout=3)) as con:
+                    con.request('POST','/view/terminal/'+op,json.dumps(dict(epoch='a'*32,**fields)),headers)
+                    response=con.getresponse()
+                    response.read()
+                    return response.status
+            assert post(operation,inkTicket=ticket.upper(),**payload)==400
+            assert post('status',inkTicket=ticket,intent='b'*64)==400
+            if operation=='queue':
+                assert post(operation,inkTicket=ticket,**dict(payload,action='queue-status'))==400
+            assert post(operation,inkTicket=ticket,**payload)==503
+            (path,tickets,body),=calls
+            assert path=='/_mobile/terminal/'+operation and tickets==[ticket]
+            assert 'inkTicket' not in body
+
+
 @pytest.mark.parametrize('case',['valid','old_api','wrong_contract','duplicate_json','redirect',
                                  'wrong_mime','encoded','duplicate_length','oversize','lost_commit'])
 def test_input_client_checks_adapter_contract_and_never_retries_lost_commit(case):

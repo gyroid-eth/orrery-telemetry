@@ -1094,6 +1094,25 @@ class HistoryClient:
             raise HistoryUnavailable('preview_type_denied')
         return self._project_file(name, raw)
 
+    def ink(self, name, body):
+        if body.get('action') == 'join':
+            target = body['target']
+            if set(target) == {'ref', 'version'}:
+                target['ref'] = self._resolve_ref(name, target['ref'], 'preview')
+                if not isinstance(target['ref'], str):
+                    raise ValueError
+            elif set(target) == {'media', 'version'}:
+                token, kind, *extra = self._resolve_ref(name, target['media'], 'document-media')
+                if kind != 'pdf' or extra:
+                    raise ValueError
+                target['media'] = token
+            elif set(target) != {'path', 'version'} or not _image_path(target['path']):
+                raise ValueError
+        status, result = self._get('/telemetry/conversation/ink?mobile=1', body=body, limit=1000000)
+        if status != 200 or result.get('ok') is not True:
+            raise ValueError
+        return result
+
     def image_region(self, name, payload):
         """Proxy an image-region verify or crop request with strict PNG/allow-list checks."""
         upstream = dict(payload)
@@ -1363,4 +1382,6 @@ class HistoryClient:
             if timer is not None:
                 timer.cancel()
             con.close()
-            log_cockpit_read(path, started, reason)
+            # A quiet pen subscription intentionally spends 11 s waiting.
+            if path != '/telemetry/conversation/ink?mobile=1' or body.get('action') != 'wait':
+                log_cockpit_read(path, started, reason)
