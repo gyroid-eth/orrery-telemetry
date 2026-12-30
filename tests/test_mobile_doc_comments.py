@@ -454,6 +454,64 @@ if(scenario==='other_record'){
 """)
 
 
+@pytest.mark.parametrize('phone', [(390, 844), (820, 1180)], indirect=True)
+def test_sheet_tools_follow_the_editing_note(phone):
+    _, js, wait, _ = phone
+    js((MOBILE / 'conversation_doc_comments.js').read_text())
+    js("""(()=>{
+      const link=document.createElement('link');
+      link.rel='stylesheet';link.href='/conversation_doc_comments.css';document.head.append(link);
+      const host=document.createElement('dialog'),head=document.createElement('header');
+      document.body.append(host);host.append(head);host.showModal();
+      const key='orrery.mobile.pins.v1:sheet',path='/folder/'+ 'a'.repeat(100)+'.md';
+      const notes=['area','text','ink'].map(kind=>({id:kind,storagePath:path,kind,comment:kind,attachments:[]}));
+      localStorage.setItem(key,JSON.stringify({notes}));
+      window.savedNotes=()=>JSON.parse(localStorage.getItem(key)).notes;
+      OrreryMobileDocComments.createSession({agent:'SampleAgent',host,head,path,terminal:{
+        pinKey:()=>key,
+        startCommentDictation(write,end,status){
+          window.lastWord=()=>{write('spoken');status('Finished');end('')};return true;
+        },
+        finishCommentDictation(){if(!window.delayWord)lastWord();return true},
+        pickCommentAttachment(add,error,remaining,progress){
+          progress({rows(){},explain:()=>true,dismiss(){}});
+          window.addFile=()=>{add({kind:'file',label:'map.txt'});progress(null)};
+        }
+      }});
+      head.querySelector('.doc-comment-badge').click();
+      window.edits=host.querySelectorAll('.doc-comment-edit');
+      window.buttons=()=>[...host.querySelectorAll('.doc-comment-sheet .doc-comment-ico')].filter(b=>b.offsetWidth);
+    })()""")
+    wait("!!document.querySelector('link[href=\"/conversation_doc_comments.css\"]').sheet")
+    assert js("buttons().length") == 0
+    for i in range(3):
+        js(f"edits[{i}].focus()")
+        assert js(f"buttons().length===2 && buttons().every(b=>edits[{i}].parentNode.contains(b))")
+        js("buttons()[0].focus();buttons()[0].click();buttons()[1].click()")
+        js(f"edits[{(i+1)%3}].focus();addFile()")
+        assert js(f"savedNotes()[{i}].comment") == ['area spoken', 'text spoken', 'ink spoken'][i]
+        assert js(f"savedNotes()[{i}].attachments.map(a=>a.label)") == ['map.txt']
+    js("buttons()[0].click();buttons()[1].click();document.querySelector('.doc-comment-sheet-head button').click()")
+    before = js("savedNotes()")
+    js("lastWord();addFile()")
+    assert js("savedNotes()") == before
+
+    # Deleting a sibling rebuilds every editor. Protect pending work in the first one.
+    js("""document.querySelector('.doc-comment-badge').click();
+        window.edits=document.querySelectorAll('.doc-comment-edit');
+        window.removeSecond=()=>document.querySelector('[title="Remove note 2"]').click();
+        window.delayWord=true;
+        edits[0].focus();buttons()[0].click();edits[1].focus();removeSecond()""")
+    assert js("savedNotes().length") == 3
+    assert js("document.querySelector('.doc-comment-sheet > .doc-comment-status').textContent")
+    js("lastWord();edits[0].focus();buttons()[1].click();removeSecond()")
+    assert js("savedNotes().length") == 3
+    js("addFile();removeSecond()")
+    assert js("savedNotes().map(n=>n.id)") == ['area', 'ink']
+    assert js("savedNotes()[0].comment") == 'area spoken spoken'
+    assert js("savedNotes()[0].attachments.map(a=>a.label)") == ['map.txt', 'map.txt']
+
+
 @pytest.mark.parametrize('scenario', ['picker', 'late', 'agent', 'restart', 'slow', 'failure', 'stop', 'finish', 'save'])
 def test_comment_touch(phone, scenario):
     client, js, wait, state = phone

@@ -183,40 +183,18 @@
     try{const r=document.createRange();r.setStart(sn,so);r.setEnd(en,eo);return r;}catch(_){return null;}
   }
 
-  function mountPopover(host,callbacks){
-    const pop=make('section','doc-comment-popover');
-    pop.hidden=true;pop.setAttribute('role','dialog');pop.setAttribute('aria-label','Comment on selection');
-    const meta=make('div','doc-comment-pop-meta');
-    const headingEl=make('span','doc-comment-pop-title');
+  function commentTools(callbacks,input,change,saveBtn,afterAttach){
     const voicePill=make('span','doc-comment-voice-pill');voicePill.hidden=true;
     voicePill.append(make('span','doc-comment-voice-dot'),make('span','','Starting'));
-    const closeX=btn('doc-comment-close-x','close','Cancel');
-    meta.append(voicePill,headingEl,closeX);
-
-    const input=make('textarea','doc-comment-input');
-    input.rows=1;input.maxLength=4096;input.placeholder='Add a comment…';input.setAttribute('aria-label','Comment text');
     const attRow=make('div','doc-comment-att-row');attRow.hidden=true;
     const status=make('div','doc-comment-status');status.setAttribute('role','status');
-
-    const bar=make('div','doc-comment-pop-bar');
     const micBtn=btn('doc-comment-ico','mic','Dictation');
     const clipBtn=btn('doc-comment-ico','attachment','Attach photo or file');
-    const quoteBtn=btn('doc-comment-act','reply','Reply with quote');
-    const saveBtn=btn('doc-comment-act is-primary','pin','Save pin');
-    bar.append(micBtn,clipBtn,make('span','doc-comment-spacer'),quoteBtn,saveBtn);
-    pop.append(meta,input,attRow,status,bar);host.append(pop);
-
     let draft=null,dictating=false,uploads=null;
-    const autoGrow=()=>{input.style.height='auto';if(input.scrollHeight)input.style.height=Math.min(132,Math.max(36,input.scrollHeight))+'px';};
-    const syncSaveLabel=()=>{
-      if(draft?.editingId)decorate(saveBtn,'check','Save');
-      else if(input.value.trim())decorate(saveBtn,'plus','Add');
-      else decorate(saveBtn,'pin','Save pin');
-    };
     const setDictatingUI=on=>{
       dictating=Boolean(on);micBtn.classList.toggle('is-active',dictating);
       micBtn.disabled=false;
-      saveBtn.removeAttribute('aria-busy');
+      saveBtn?.removeAttribute('aria-busy');
       micBtn.setAttribute('aria-label',dictating?'End dictation':'Dictation');voicePill.hidden=!dictating;
     };
     const stopDictation=()=>{if(!dictating)return;setDictatingUI(false);callbacks.stopDictation?.();};
@@ -236,6 +214,80 @@
       clipBtn.disabled=!!uploads;
       if(uploads){attRow.hidden=false;uploads.rows(attRow);}
     };
+    micBtn.addEventListener('click',()=>{
+      if(!draft)return;
+      if(callbacks.isInCall?.()){status.textContent='End call to dictate into this comment.';return;}
+      if(finishDictation())return;
+      const owner=draft;
+      let complete=false;
+      const report=(state,note)=>{
+        if(draft!==owner)return;
+        if(state==='Finished')complete=true;
+        if(micBtn.disabled)return;
+        voicePill.lastChild.textContent=state==='Ready'?'Listening':state;
+        status.textContent=state==='Starting'?[note,'Wait for Listening before speaking.'].filter(Boolean).join(' · '):note||'';
+      };
+      let ended=false;
+      report('Starting');
+      const ok=callbacks.startDictation?.(value=>{
+        if(draft!==owner)return false;
+        input.value+=(input.value&&!/\s$/.test(input.value)?' ':'')+value;
+        input.dispatchEvent(new Event('input'));return true;
+      },reason=>{
+        if(draft!==owner)return;
+        ended=true;
+        const save=complete&&saveBtn?.hasAttribute('aria-busy');
+        status.textContent=complete?'':micBtn.disabled?'Dictation interrupted. Check the last words.':reason||'';
+        setDictatingUI(false);
+        if(save)saveBtn.click();
+      },report);
+      if(ok!==true){if(!ended)status.textContent='Dictation unavailable right now.';return;}
+      setDictatingUI(true);
+    });
+    clipBtn.addEventListener('click',()=>{
+      if(!draft)return;
+      const remaining=MAX_TOTAL_ATTACHMENTS-callbacks.totalAttachments(draft);
+      if(remaining<=0){status.textContent='Up to '+MAX_TOTAL_ATTACHMENTS+' attachments per batch.';return;}
+      status.textContent='';
+      const owner=draft;
+      callbacks.pickAttachment?.(att=>{
+        if(draft!==owner){revokeUrl(att);return;}
+        status.textContent='';draft.attachments.push(att);renderAtts();change();afterAttach?.();
+      },reason=>{if(draft===owner)status.textContent=reason||'Could not attach file.';},remaining,batch=>{
+        if(draft!==owner){batch?.dismiss();return;}
+        uploads=batch;renderAtts();
+      });
+    });
+    return {voicePill,attRow,status,micBtn,clipBtn,finishDictation,holdUploads:()=>uploads?.explain(),
+      bind(value){draft=value;renderAtts();},
+      close(){draft=null;stopDictation();uploads?.dismiss();uploads=null;}
+    };
+  }
+
+  function mountPopover(host,callbacks){
+    const pop=make('section','doc-comment-popover');
+    pop.hidden=true;pop.setAttribute('role','dialog');pop.setAttribute('aria-label','Comment on selection');
+    const meta=make('div','doc-comment-pop-meta');
+    const headingEl=make('span','doc-comment-pop-title');
+    const closeX=btn('doc-comment-close-x','close','Cancel');
+    const input=make('textarea','doc-comment-input');
+    input.rows=1;input.maxLength=4096;input.placeholder='Add a comment…';input.setAttribute('aria-label','Comment text');
+    const bar=make('div','doc-comment-pop-bar');
+    const quoteBtn=btn('doc-comment-act','reply','Reply with quote');
+    const saveBtn=btn('doc-comment-act is-primary','pin','Save pin');
+    let draft=null;
+    const tools=commentTools(callbacks,input,()=>change(),saveBtn,()=>ensureVisible(draft.getRect?.()||draft.rect));
+    const {voicePill,attRow,status,micBtn,clipBtn,finishDictation,holdUploads}=tools;
+    meta.append(voicePill,headingEl,closeX);
+    bar.append(micBtn,clipBtn,make('span','doc-comment-spacer'),quoteBtn,saveBtn);
+    pop.append(meta,input,attRow,status,bar);host.append(pop);
+
+    const autoGrow=()=>{input.style.height='auto';if(input.scrollHeight)input.style.height=Math.min(132,Math.max(36,input.scrollHeight))+'px';};
+    const syncSaveLabel=()=>{
+      if(draft?.editingId)decorate(saveBtn,'check','Save');
+      else if(input.value.trim())decorate(saveBtn,'plus','Add');
+      else decorate(saveBtn,'pin','Save pin');
+    };
     const setKbOffset=()=>{
       const vv=root.visualViewport;
       pop.style.setProperty('--doc-kb-offset',(vv?Math.max(0,Math.round(root.innerHeight-(vv.height+vv.offsetTop))):0)+'px');
@@ -254,72 +306,27 @@
     };
     input.addEventListener('input',()=>{syncSaveLabel();autoGrow();change();});
     for(const type of ['pointerdown','mousedown','touchstart'])pop.addEventListener(type,e=>e.stopPropagation());
-    micBtn.addEventListener('click',()=>{
-      if(!draft)return;
-      if(callbacks.isInCall?.()){status.textContent='End call to dictate into this comment.';return;}
-      if(finishDictation())return;
-      const owner=draft;
-      let complete=false;
-      const report=(state,note)=>{
-        if(draft!==owner)return;
-        if(state==='Finished')complete=true;
-        if(micBtn.disabled)return;
-        voicePill.lastChild.textContent=state==='Ready'?'Listening':state;
-        status.textContent=state==='Starting'?[note,'Wait for Listening before speaking.'].filter(Boolean).join(' · '):note||'';
-      };
-      let ended=false;
-      report('Starting');
-      const ok=callbacks.startDictation?.(value=>{
-        if(draft!==owner||pop.hidden)return false;
-        input.value+=(input.value&&!/\s$/.test(input.value)?' ':'')+value;
-        syncSaveLabel();autoGrow();change();return true;
-      },reason=>{
-        if(draft!==owner)return;
-        ended=true;
-        const save=complete&&saveBtn.hasAttribute('aria-busy');
-        status.textContent=complete?'':micBtn.disabled?'Dictation interrupted. Check the last words.':reason||'';
-        setDictatingUI(false);
-        if(save)saveBtn.click();
-      },report);
-      if(ok!==true){if(!ended)status.textContent='Dictation unavailable right now.';return;}
-      setDictatingUI(true);
-    });
-    clipBtn.addEventListener('click',()=>{
-      if(!draft)return;
-      const remaining=MAX_TOTAL_ATTACHMENTS-callbacks.totalAttachments(draft);
-      if(remaining<=0){status.textContent='Up to '+MAX_TOTAL_ATTACHMENTS+' attachments per batch.';return;}
-      status.textContent='';
-      const owner=draft;
-      callbacks.pickAttachment?.(att=>{
-        if(draft!==owner){revokeUrl(att);return;}
-        status.textContent='';draft.attachments.push(att);renderAtts();change();ensureVisible(draft.getRect?.()||draft.rect);
-      },reason=>{if(draft===owner)status.textContent=reason||'Could not attach file.';},remaining,batch=>{
-        if(draft!==owner){batch?.dismiss();return;}
-        uploads=batch;renderAtts();
-      });
-    });
     const close=()=>{
-      stopDictation();
-      uploads?.dismiss();uploads=null;
+      tools.close();
       const wasOpen=!pop.hidden;pop.hidden=true;draft=null;
       if(wasOpen){root.OrreryStickers?.avoidComment?.(null);syncBack();}
     };
     decorate(closeX,'close','Close');
-    closeX.onclick=()=>{if(!root.OrreryMobilePane?.sticker||!uploads?.explain())close();};
-    quoteBtn.onclick=()=>{if(!draft||uploads?.explain()||finishDictation())return;const chosen={...draft};close();callbacks.onQuote?.(chosen);};
+    closeX.onclick=()=>{if(!root.OrreryMobilePane?.sticker||!holdUploads())close();};
+    quoteBtn.onclick=()=>{if(!draft||holdUploads()||finishDictation())return;const chosen={...draft};close();callbacks.onQuote?.(chosen);};
     saveBtn.onclick=()=>{
-      if(!draft||uploads?.explain()||finishDictation(true))return;
+      if(!draft||holdUploads()||finishDictation(true))return;
       const saved={...draft,comment:input.value.trim(),attachments:[...draft.attachments]};
       close();callbacks.onSave?.(saved);
     };
     function open(next){
-      if(uploads?.explain())return;
+      if(holdUploads())return;
       if(draft)close();
       draft={...next,attachments:Array.isArray(next.attachments)?[...next.attachments]:[]};
       headingEl.textContent=next.selectionTitle||humanHeading(next);input.value=next.comment||'';status.textContent='';
       quoteBtn.hidden=!callbacks.canQuickQuote?.(next);
       if(next.box&&!next.editingId)change();
-      renderAtts();syncSaveLabel();pop.hidden=false;autoGrow();setKbOffset();
+      tools.bind(draft);syncSaveLabel();pop.hidden=false;autoGrow();setKbOffset();
       root.OrreryStickers?.avoidComment?.(pop);
       input.focus({preventScroll:true});
       ensureVisible(next.getRect?.()||next.rect);
@@ -330,10 +337,10 @@
     root.visualViewport?.addEventListener('scroll',reposition);
     function canResume(){
       if(pop.hidden)return true;
-      if(uploads?.explain()||finishDictation()||!draft.editingId)return false;
+      if(holdUploads()||finishDictation()||!draft.editingId)return false;
       close();return true;
     }
-    return {open,close,canResume,holdUploads:()=>uploads?.explain(),isOpen:()=>!pop.hidden,destroy:()=>{
+    return {open,close,canResume,holdUploads,isOpen:()=>!pop.hidden,destroy:()=>{
       close();
       root.visualViewport?.removeEventListener('resize',reposition);
       root.visualViewport?.removeEventListener('scroll',reposition);
@@ -515,7 +522,7 @@
       if(inkOptions)inkOptions.active=active;
       ink?.show(active);
     }
-    const popover=mountPopover(host,{
+    const commentCallbacks={
       getScrollHost,
       isInCall:()=>terminal?.isInCall?.()===true,
       startDictation:(...args)=>terminal?.startCommentDictation?.(...args)??false,
@@ -523,6 +530,9 @@
       finishDictation:()=>terminal?.finishCommentDictation?.(),
       pickAttachment:(...args)=>terminal?.pickCommentAttachment?.(...args),
       totalAttachments,
+    };
+    const popover=mountPopover(host,{
+      ...commentCallbacks,
       canQuickQuote:next=>!next.editingId&&typeof onQuote==='function',
       onQuote:chosen=>onQuote?.(chosen),
       onSave(saved){
@@ -609,8 +619,10 @@
       });
     }
 
+    let sheetTools=[];
     function openSheet(){
-      sheetEl?.remove();
+      if(sheetEl)closeSheet();
+      let active;
       const bd=make('div','doc-comment-sheet-backdrop'),sh=make('section','doc-comment-sheet');
       sh.setAttribute('role','dialog');sh.setAttribute('aria-label','Staged document notes');
       const headRow=make('div','doc-comment-sheet-head'),titleBox=make('div');
@@ -625,21 +637,35 @@
         top.append(make('span','doc-comment-num',String(idx+1)),make('span','doc-comment-meta',humanHeading(n)));
         if(onJump)top.append(btn('doc-comment-mini','forward','Jump to comment',()=>{closeSheet();onJump(n);}));
         top.append(btn('doc-comment-mini','trash','Remove note '+(idx+1),()=>{
+          // Rebuilding the sheet would cancel work in every surviving editor.
+          if(sheetTools.some(t=>t!==tools&&(t.holdUploads()||t.finishDictation()))){
+            sheetStatus.textContent='Finish dictation or uploads in other notes, then try removing this note again.';
+            return;
+          }
           const [gone]=notes.splice(notes.indexOf(n),1);for(const att of gone?.attachments||[])revokeUrl(att);persist();ink?.sync();openSheet();
         }));
         card.append(top,make('blockquote','doc-comment-quote',humanQuote(n)));
-        if(n.attachments?.length){
-          const ar=make('div','doc-comment-att-row');
-          renderAttChips(ar,n.attachments,ai=>{const [gone]=n.attachments.splice(ai,1);revokeUrl(gone);persist();openSheet();});
-          card.append(ar);
-        }
         const ed=make('textarea','doc-comment-edit');
         ed.rows=2;ed.value=n.comment||'';ed.placeholder='Optional instruction…';ed.setAttribute('aria-label','Instruction for note '+(idx+1));
         ed.oninput=()=>{n.comment=ed.value;store();terminal?.invalidateDocNotes?.(storageKey);};
-        card.append(ed);list.append(card);
+        const tools=commentTools(commentCallbacks,ed,ed.oninput);
+        sheetTools.push(tools);
+        tools.bind({editingId:n.id,attachments:n.attachments??=[]});
+        const bar=make('div','doc-comment-pop-bar');
+        bar.append(tools.micBtn,tools.clipBtn,tools.voicePill);bar.hidden=true;
+        // A tap can blur the textarea before the tool receives its click.
+        ed.onfocus=()=>{
+          if(active&&active.tools!==tools){
+            active.tools.finishDictation();
+            active.bar.hidden=true;
+          }
+          active={tools,bar};bar.hidden=false;
+        };
+        card.append(tools.attRow,ed,bar,tools.status);list.append(card);
       });
       const actions=make('div','doc-comment-sheet-actions');
       const rev=btn('doc-comment-act is-primary',notes.length?'forward':'check',durable(storageKey)||notes.length?'Return to draft':'Done',async()=>{
+        if(sheetTools.some(t=>t.holdUploads()||t.finishDictation()))return;
         if(durable(storageKey)){closeSheet();root.OrreryMobileConversation.closePreview();return;}
         if(!notes.length){closeSheet();return;}
         rev.disabled=true;sheetStatus.textContent='';
@@ -652,7 +678,11 @@
       host.append(bd);sheetEl=bd;syncBack();
     }
 
-    function closeSheet(){if(!sheetEl)return;sheetEl.remove();sheetEl=null;syncBack();}
+    function closeSheet(){
+      if(!sheetEl)return;
+      for(const tools of sheetTools)tools.close();
+      sheetTools=[];sheetEl.remove();sheetEl=null;syncBack();
+    }
     badge.onclick=()=>{if(popover.holdUploads())return;popover.close();openSheet();};
 
     function openForRange({range,heading,text,page}){
