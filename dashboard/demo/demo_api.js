@@ -653,7 +653,8 @@
       return { id: String(i + 1).padStart(32, '0'), branch: branch, folder: branch.split('/').pop(),
         head: ['af102aca', '77bf0124', '0cba8379', 'f652b03d'][i], not_on_base: i < 2,
         ahead: [3,1,0,0][i], behind: [2,0,4,0][i],
-        agents: a ? [{ name: a.name, state: a.act_state, harness_kind: a.harness_kind || a.program || a.cmd }] : [] };
+        agents: a ? [{ name: a.name, state: a.act_state, harness_kind: a.harness_kind || a.program || a.cmd,
+          program: a.program || a.cmd, provider: a.provider, model: a.model_raw || a.model, locality: a.locality || null }] : [] };
     });
     return { repos: [{ id: '0'.repeat(32), name: 'Atlas', base: 'main', trees: trees }] };
   }

@@ -243,17 +243,7 @@ def rows(raw, field, limit):
     return value
 
 
-def project_agent(row, *, retain_decode_at=False, codex_catalog=None):
-    retired = row.get('retired') is True or row.get('category') == 'retired'
-    running = False if retired else row.get('running') if type(row.get('running')) is bool else None
-    state = ('retired' if retired else row.get('state') if row.get('state') in STATES
-             else row.get('category') if row.get('category') in STATES
-             else 'run' if running is True else 'gone' if running is False else 'unknown')
-    # A stopped runtime cannot retain an old working/approval projection.
-    act = row.get('act_state') if running is True and row.get('act_state') in ACTS else ''
-    shown = row.get('act_disp') if running is True and row.get('act_disp') in ACTS else act
-    if state == 'run' and running is not True:
-        state = 'gone' if running is False else 'unknown'
+def provider_fields(row):
     provider = str(row.get('provider') or '').lower()
     aliases = {'claude': 'anthropic', 'claude-code': 'anthropic', 'codex': 'openai',
                'codex-cli': 'openai', 'dsh': 'deepseek', 'gemini': 'google',
@@ -268,6 +258,21 @@ def project_agent(row, *, retain_decode_at=False, codex_catalog=None):
     model = row.get('model_raw') or row.get('model') or ''
     if not isinstance(model, str) or len(model) > 120 or not MODEL.fullmatch(model):
         model = ''
+    return provider, model, locality
+
+
+def project_agent(row, *, retain_decode_at=False, codex_catalog=None):
+    retired = row.get('retired') is True or row.get('category') == 'retired'
+    running = False if retired else row.get('running') if type(row.get('running')) is bool else None
+    state = ('retired' if retired else row.get('state') if row.get('state') in STATES
+             else row.get('category') if row.get('category') in STATES
+             else 'run' if running is True else 'gone' if running is False else 'unknown')
+    # A stopped runtime cannot retain an old working/approval projection.
+    act = row.get('act_state') if running is True and row.get('act_state') in ACTS else ''
+    shown = row.get('act_disp') if running is True and row.get('act_disp') in ACTS else act
+    if state == 'run' and running is not True:
+        state = 'gone' if running is False else 'unknown'
+    provider, model, locality = provider_fields(row)
     result = {'name': name(row.get('name')), 'provider': provider, 'model': model,
             'locality': locality, 'running': running, 'retired': retired,
             'state': state, 'act_state': act, **({'act_disp': shown} if shown != act else {}),

@@ -34,11 +34,11 @@ window.OrreryWorktrees = (() => {
     parent.append(el);
     return el;
   }
-  function lane(drawing, y, center, small, ahead, state, active) {
-    const x = small ? 8 : 18, end = small ? 88 : 202;
-    const step = small ? 12 : 22, limit = small ? 3 : 5;
+  function lane(drawing, y, center, small, ahead, state, active, faces) {
+    const x = small ? 6 : 10, end = (small ? 96 : 196) - Math.max(0, faces-1) * (small ? 23 : 26);
+    const step = small ? 11 : 16, limit = small ? 3 : 5;
     const g = svg(drawing, 'g', {class:state});
-    const turn = small ? 40 : 80;
+    const turn = small ? 28 : 48;
     svg(g, 'path', {d:'M'+x+' '+center+' C'+turn+' '+center+' '+x+' '+y+' '+turn+' '+y+' H'+end,
       fill:'none', stroke:'currentColor', 'stroke-width':active ? 2.5 : 1.5,
       'stroke-dasharray':ahead == null ? '4 4' : 'none'});
@@ -48,7 +48,7 @@ window.OrreryWorktrees = (() => {
       if (extra) svg(g, 'path', {d:'M'+cx+' '+y+' m-3 0h6m-3 -3v6', stroke:'var(--bg)'});
     }
   }
-  function mount({host, toolbar, phone = false, visible = () => true, change, jump}) {
+  function mount({host, toolbar, phone = false, visible = () => true, change, jump, portrait, avatarKey}) {
     const url = phone ? '/view/worktrees' : '/api/worktrees';
     const toggle = node('div', 'wt-switch');
     const pane = node('section', 'wt-view');
@@ -86,6 +86,7 @@ window.OrreryWorktrees = (() => {
       const next = masker();
       if (masked === next) return;
       masked = next;
+      pane.classList.toggle('wt-masked', masked !== plain);
       search.value = '';
       render();
     }
@@ -94,6 +95,37 @@ window.OrreryWorktrees = (() => {
       if (root) observer.observe(root, {attributes:true, attributeFilter:['data-demo','data-demo-sync']});
     }
     const agentName = a => masked(a.name);
+    function face(a) {
+      const wrap = portrait ? portrait({...a,displayName:agentName(a)}) : node('span','');
+      wrap.classList.add('wt-face',stateClass(a));
+      wrap.setAttribute('aria-hidden','true');
+      if (!portrait) {
+        const {portURL, portraitFallback, providerMark} = window.OrreryNetworkNode;
+        const key = avatarKey(a.name);
+        if (key) {
+          const img = node('img','');
+          img.alt = '';
+          img.onerror = () => portraitFallback(img);
+          img.src = portURL(key,true);
+          wrap.append(img);
+        }
+        const mark = providerMark(a);
+        if (mark) wrap.append(mark);
+      }
+      const logo = logos.get(a.harness_kind);
+      if (logo && !wrap.querySelector('.badge')) {
+        const mark = node('img','badge');
+        mark.alt = '';
+        mark.src = (phone ? '/' : '') + 'assets/' + logo;
+        wrap.append(mark);
+      }
+      if (stateClass(a) === 'wt-ask') wrap.append(node('b','', '?'));
+      return wrap;
+    }
+    function stateClass(a) {
+      const label = status.get(a?.state);
+      return label === 'Needs you' ? 'wt-ask' : label === 'Working' ? 'wt-work' : 'wt-idle';
+    }
     const branch = t => masked(t.branch || 'Detached · ' + t.head);
     async function read(suffix, signal) {
       if (fictional) {
@@ -146,11 +178,14 @@ window.OrreryWorktrees = (() => {
         info.push(d.unpushed == null ? 'Push status unknown' : d.unpushed + ' unpushed');
         facts.textContent = info.join(' · ');
         if (jump && !fictional) for (const a of t.agents) {
-          if (matches(d, a)) box.append(button('wt-agent', agentName(a) + ' ↗', e => openAgent(t, a, e.currentTarget)));
+          if (!matches(d, a)) continue;
+          const link = button('wt-agent', '', e => openAgent(t, a, e.currentTarget));
+          link.append(face(a),node('span','',agentName(a) + ' ↗'));
+          box.append(link);
         }
       }).catch(() => { if (!signal.aborted) conclusion.textContent = "Couldn't verify changes"; });
     }
-    function pickRow(t, state, label, active) {
+    function pickRow(t, state, label, active, faces) {
       const pick = button('wt-pick ' + state, '', () => {
         selected = active ? null : t.id;
         detail?.abort();
@@ -161,19 +196,17 @@ window.OrreryWorktrees = (() => {
       });
       pick.dataset.wt = t.id;
       pick.setAttribute('aria-expanded', String(active));
-      const icon = node('span','wt-icon');
-      const lead = t.agents[0], logo = logos.get(lead?.harness_kind);
-      if (logo) {
-        const img = node('img','');
-        img.alt = lead.harness_kind;
-        img.src = (phone ? '/' : '') + 'assets/' + logo;
-        icon.append(img);
+      const icon = node('span','wt-faces');
+      for (const a of faces) {
+        const item = face(a);
+        item.title = agentName(a);
+        icon.append(item);
       }
-      if (label === 'Needs you') icon.append(node('b','', '?'));
+      if (!faces.length) icon.append(node('span','wt-empty'));
       const count = t.ahead == null ? '—' : '+' + t.ahead + ' −' + t.behind;
       const owners = node('span','wt-owner');
-      if (lead) owners.append(node('span','',agentName(lead)));
-      if (t.agents.length > 1) owners.append(node('span','wt-extra','+' + (t.agents.length - 1)));
+      if (faces.length) owners.append(node('span','',faces.map(agentName).join(', ')));
+      if (t.agents.length > faces.length) owners.append(node('span','wt-extra','+' + (t.agents.length - faces.length)));
       pick.append(icon, node('span','wt-branch',branch(t)), node('span','wt-count',count),
         owners, node('span','wt-state',label));
       return pick;
@@ -186,7 +219,7 @@ window.OrreryWorktrees = (() => {
       if (!data || !session) return;
       const query = search.value.trim().toLowerCase();
       small = list.clientWidth < 730;
-      const count = small ? 3 : 6, height = small ? 56 : 44;
+      const count = small ? 3 : 6, height = small ? 56 : 52;
       list.classList.toggle('wt-small', small);
       for (const repo of data.repos) {
         const rows = query ? repo.trees.filter(t => [branch(t), ...t.agents.map(agentName)]
@@ -203,15 +236,15 @@ window.OrreryWorktrees = (() => {
         if (chosen && !top.includes(chosen)) top.push(chosen);
         const above = Math.ceil(top.length / 2);
         const center = height * above + 16;
-        const drawing = svg(graph,'svg',{'aria-hidden':'true',width:small ? 104 : 220,height:height * top.length + 32});
+        const drawing = svg(graph,'svg',{'aria-hidden':'true',width:small ? 116 : 220,height:height * top.length + 32});
         const trunk = node('div','wt-base');
         trunk.append(node('span','',base));
         function pick(t, i) {
           const label = status.get(t.agents[0]?.state) || '';
-          const state = label === 'Needs you' ? 'wt-ask' : label === 'Working' ? 'wt-work' : 'wt-idle';
+          const state = stateClass(t.agents[0]), faces = t.agents.slice(0,small ? 2 : 3);
           const active = t.id === selected;
-          if (i != null) lane(drawing, (i + .5) * height + (i >= above ? 32 : 0), center, small, t.ahead, state, active);
-          return pickRow(t, state, label, active);
+          if (i != null) lane(drawing, (i + .5) * height + (i >= above ? 32 : 0), center, small, t.ahead, state, active, faces.length);
+          return pickRow(t, state, label, active, faces);
         }
         top.forEach((t,i) => {
           graph.append(pick(t,i));

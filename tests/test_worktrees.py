@@ -71,6 +71,8 @@ def test_read_only(repos, request_card, monkeypatch):
         assert len(trees) == 3
         assert trees[0]["not_on_base"] and [a["name"] for a in trees[0]["agents"]] == ["One","Two"]
         assert trees[0]["agents"][0]["harness_kind"] == "codex"
+        assert trees[0]["agents"][0]["provider"] == "openai"
+        assert trees[0]["agents"][0]["program"] == "codex"
         assert (trees[0]["ahead"], trees[0]["behind"]) == (2, 2)
         assert not any(t["agents"] for t in trees[1:])
         assert read()[2] == body
@@ -328,6 +330,7 @@ def test_network_overlay(demo_page):
        load('worktrees')""")
     assert js("!!inside('.wt-pick') && !inside('.wt-view').hidden && !inside('body>header').offsetHeight")
     assert js("inside('#net').offsetHeight===frame.contentWindow.innerHeight")
+    assert js("inside('.wt-face').offsetWidth===34 && inside('.wt-face > .badge').getBoundingClientRect().width===14")
     js("send({type:'orrery-color-theme',version:1,preference:'light',resolved:'light'})")
     assert js("inside('html').dataset.colorTheme==='light'")
     assert js("['agentstack-theme-axis-ready','orrery-color-theme-ready'].every(t=>events.includes(t))")
@@ -337,8 +340,12 @@ def test_network_overlay(demo_page):
     assert js("!inside('.wt-view').hidden")
     js("send({type:'net-pause'})")
     assert js("!inside('.wt-pick')")
+    assert js("inside('#net').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}))")
     js("send({type:'net-resume',view:'net'})")
     assert js("inside('.wt-view').hidden && !!inside('body>header').offsetHeight && !inside('body.net-paused')")
+    js("""inside('#edrawer').classList.add('on');
+       inside('#net').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}))""")
+    assert js("!inside('#edrawer').classList.contains('on')")
     js("send({type:'net-resume',view:'worktrees'})")
     assert js("!inside('.wt-view').hidden && !inside('body>header').offsetHeight && !!inside('body.net-paused')")
     js("""const search=inside('.wt-search');search.focus();search.value='test';
@@ -375,11 +382,13 @@ def test_large_graph(phone):
           folder:'PrivateFolder',head:'secret',branch:'PrivateBranch'+i+'x'.repeat(100),
           ahead:[9,0,null][i%3],behind:3,
           agents:[{name:'PrivateAgent'+i,state:['ask','work','wait'][i%3],harness_kind:'codex',revision:'first'}]}));
-        trees[615].agents.push({name:'PrivateGuest',revision:'guest'});
+        trees[615].agents.push({name:'PrivateGuest',revision:'guest',state:'work',harness_kind:'hermes',provider:'google'},
+          {name:'PrivateThird',revision:'third',state:'wait',harness_kind:'hermes'},
+          {name:'PrivateFourth',revision:'fourth',state:'wait',harness_kind:'codex'});
         if(url.includes('/detail')){
           window.detailReads++;
           return Promise.resolve(Response.json({ahead:9,behind:3,equivalent:7,distinct:1,dirty:true,...window.counts,
-            agents:[{name:'PrivateAgent615',revision:window.replacement?'second':'first'},trees[615].agents[1]]}));
+            agents:[{name:'PrivateAgent615',revision:window.replacement?'second':'first'},...trees[615].agents.slice(1)]}));
         }
         return Promise.resolve(Response.json({repos:[{name:'PrivateRepo',id:'abc',base:'PrivateBase',trees}]}));
       };
@@ -387,7 +396,7 @@ def test_large_graph(phone):
     wait("!!document.querySelector('.wt-pick')")
     n = 3 if js("document.querySelector('.wt-list').clientWidth") < 730 else 6
     wait(f"document.querySelectorAll('.wt-pick').length==={n}")
-    assert js("document.querySelectorAll('.wt-graph svg[aria-hidden=true] g:first-child circle').length") == (3 if n == 3 else 5)
+    assert js("document.querySelectorAll('.wt-graph > svg[aria-hidden=true] g:first-child circle').length") == (3 if n == 3 else 5)
     assert js("!!document.querySelector('.wt-graph g:nth-child(3) path[stroke-dasharray=\"4 4\"]')")
     assert js("Array.from(document.querySelectorAll('.wt-state'),s=>s.textContent).slice(0,3)") == ["Needs you","Working","Idle"]
     js("document.querySelector('.wt-more').click()")
@@ -399,13 +408,27 @@ def test_large_graph(phone):
        input.value='';input.dispatchEvent(new Event('input'))""")
     wait("document.querySelector('.wt-detail')?.textContent.includes('PrivateBranch615')")
     wait("document.querySelector('.wt-graph + .wt-detail strong')?.textContent.includes('Only 8 of 9 commits checked')")
-    assert js("document.querySelectorAll('.wt-agent').length===2 && !!document.querySelector('.wt-dirty')")
-    assert js("document.querySelector('.wt-extra').textContent") == "+1"
+    assert js("document.querySelectorAll('.wt-agent .wt-face').length===4 && !!document.querySelector('.wt-dirty')")
+    assert js("document.querySelector('.wt-extra').textContent") == ("+2" if n == 3 else "+1")
+    js("const picked=()=>document.querySelector('.wt-pick[aria-expanded=true]')")
+    assert js("picked().querySelectorAll('.wt-face').length") == (2 if n == 3 else 3)
+    assert js("picked().querySelector('.wt-face').offsetWidth") == (30 if n == 3 else 34)
+    assert js("picked().querySelector('.wt-work .provider-logo').dataset.provider") == "google"
+    assert js("picked().querySelector('.wt-face .badge').getBoundingClientRect().width") == (12 if n == 3 else 14)
+    assert js("document.querySelector('.wt-agent .wt-face').offsetWidth===24")
+    assert js("document.querySelector('.wt-agent .wt-face .badge').getBoundingClientRect().width===11")
     assert js("document.querySelectorAll('.wt-pick').length") == n + 1
     assert js("document.querySelector('.wt-view').scrollWidth<=document.querySelector('.wt-view').clientWidth")
     js("""window.OrreryDemo={on:true,mask:t=>t.replace(/Private|secret/g,'***')};
           document.documentElement.dataset.demo='on'""")
-    wait("!document.querySelector('.wt-view').outerHTML.match(/Private|secret/)")
+    # Portrait requests keep the local registration name, never a peer URL.
+    wait("""(()=>{const copy=document.querySelector('.wt-view').cloneNode(true);
+       for(const img of copy.querySelectorAll('.wt-face > img:not(.badge)')){
+         if(!img.getAttribute('src').startsWith('/view/portrait?'))return false;
+         img.removeAttribute('src');
+       }
+       return !/Private|secret/.test(copy.outerHTML);
+    })()""")
     js("input.value='Agent615';input.dispatchEvent(new Event('input'))")
     assert js("document.querySelectorAll('.wt-pick').length") == 1
     js("document.documentElement.dataset.demo='off'")

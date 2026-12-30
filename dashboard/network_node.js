@@ -560,5 +560,11 @@ function render(name,g,{selected=false,avatar=scientistOf,peerPortraitPrefix='/a
     }
     return grp;
 }
-window.OrreryNetworkNode={render,declaredWait,scientistOf,sameAgentName,portURL,portraitFallback,peerSlugFor,peerPortraitURL,providerKeyFor,providerBadge,assetURL,renderLiveStateBubble};
+function providerMark(a,size=18){
+  const provider=providerKeyFor(a);if(!provider)return null;
+  const badge=providerBadge(provider,0,0,size);if(!badge)return null;
+  const svg=svgEl('svg',{class:'badge node',viewBox:'-10 -10 20 20','aria-hidden':'true'});
+  svg.append(badge);return svg;
+}
+window.OrreryNetworkNode={render,declaredWait,scientistOf,sameAgentName,portURL,portraitFallback,peerSlugFor,peerPortraitURL,providerKeyFor,providerBadge,providerMark,assetURL,renderLiveStateBubble};
 })();

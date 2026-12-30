@@ -12,8 +12,10 @@ import time
 
 if __package__:
     from . import unpushed_work as work
+    from .mobile_projection import provider_fields, HARNESS_ALIASES
 else:
     import unpushed_work as work
+    from mobile_projection import provider_fields, HARNESS_ALIASES
 
 HEADER = "X-Orrery-Worktrees"
 _TTL = 15
@@ -174,9 +176,13 @@ def _occupied(roots, agents, deadline, managed=None):
             # A managed checkout can carry an agent, never introduce a repo.
             place, common = _locate(agent["cwd"], roots + (managed,))
         if place:
+            provider, model, locality = provider_fields(agent)
+            program = agent.get("program")
             active.setdefault((common, place), []).append(dict(
                 name=agent["name"], revision=agent["session_action_revision"],
-                harness_kind=agent.get("harness_kind") or agent.get("program"),
+                provider=provider, model=model, locality=locality,
+                program=program if program in HARNESS_ALIASES else "",
+                harness_kind=agent.get("harness_kind") or program,
                 state=agent.get("act_disp") or agent.get("act_state")))
     return sources, active
 

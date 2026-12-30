@@ -2427,6 +2427,7 @@ const networkEmbed=INITIAL_ROUTE.embed&&window.parent!==window;
 const startWorktrees=networkEmbed&&new URLSearchParams(location.search).get('view')==='worktrees';
 document.body.classList.toggle('worktrees-frame',startWorktrees);
 if(networkEmbed)window.addEventListener('keydown',e=>{
+  if(graphCovered||!treesView?.open)return;
   if(e.isComposing||e.keyCode===229||(e.key!=='Escape'&&e.keyCode!==27))return;
   e.preventDefault();
   e.stopImmediatePropagation();
@@ -5134,6 +5135,7 @@ let view='net';
 let graphCovered=false;
 const treesView=window.OrreryWorktrees?.mount({
   host:document.getElementById('net'), toolbar:document.querySelector('#net .nettool'),
+  avatarKey:avatarKeyOf,
   visible:()=>!graphCovered,
   change:on=>{if(on)netPause();else if(!graphCovered)netResume();},
   jump:parent===window?null:name=>parent.postMessage({type:'orrery-jump',name},location.origin)
