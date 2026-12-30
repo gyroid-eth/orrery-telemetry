@@ -26,6 +26,7 @@ else:
 
 
 _TIERS = {"standard": "default", "fast": "priority"}
+_LIVE_FAST_MIN_VERSION = (0, 175, 0)
 _REFRESH_LOCK = threading.Lock()
 _IN_FLIGHT: tuple[tuple, threading.Event] | None = None
 _REFRESH_SECONDS = 8
@@ -127,14 +128,15 @@ class LiveCatalogs:
             return models.ModelCatalog((), "unavailable", {})
 
     def supported(self, model, cli_version):
-        """Whether the list written by this running CLI's version offers Fast for the model."""
+        """Check the running CLI and the shared catalog writer independently."""
         if not isinstance(cli_version, str) or not cli_version.isascii():
             return False
         version = models._parse_version(b"codex-cli " + cli_version.encode())
         catalog = self.catalog()
         snapshot = catalog.snapshot
-        return bool(version and version >= (0, 175, 0) and snapshot and snapshot.fresh
-                    and snapshot.client_version == version and model in catalog.models
+        return bool(version and version >= _LIVE_FAST_MIN_VERSION and snapshot and snapshot.fresh
+                    and snapshot.client_version and snapshot.client_version >= _LIVE_FAST_MIN_VERSION
+                    and model in catalog.models
                     and model in (snapshot.speed_defaults or {}) and self.enabled())
 
 
