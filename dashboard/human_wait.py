@@ -7,6 +7,7 @@ import logging
 import os
 import re
 import secrets
+import time
 
 try:
     from .provider_stalls import locked_events, save_events
@@ -393,6 +394,7 @@ class Monitor:
         self.send = send
         self.sticker_send = sticker_send
         self.sticker_close = sticker_close
+        self._close_warnings = {}
         self.pending = {}
         # Check persisted open stickers on the first tick after a restart.
         self._check_open_stickers = sticker_close is not None
@@ -488,6 +490,8 @@ class Monitor:
                 logging.warning("Human-wait Mail for %s: %s", sample["name"], status)
 
         done = []
+        warnings = {}
+        now = time.monotonic()
         for key, project, agent_name, req_id in to_close:
             try:
                 status = self.sticker_close(project, agent_name, req_id)
@@ -496,7 +500,12 @@ class Monitor:
             if status in {"closed", "not_found", "sender_unavailable"}:
                 done.append((key, agent_name, req_id))
             else:
-                logging.warning("Human-wait sticker close for %s: %s", agent_name, status)
+                deadline = self._close_warnings.get((key, req_id), now)
+                if now >= deadline:
+                    logging.warning("Human-wait sticker close for %s: %s", agent_name, status)
+                    deadline = now + 900
+                warnings[key, req_id] = deadline
+        self._close_warnings = warnings
 
         for key, sample, req_id in claimed_stickers:
             try:

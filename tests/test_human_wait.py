@@ -1521,11 +1521,13 @@ def test_parentless_sticker_survives_dashboard_restart_without_duplicate_or_leak
     req_id_2 = opened[1]
     fourth = make()
     fourth.tick([], live_generations={})
+    assert req_id_2 not in journal.read_text()
+    fourth.tick([], live_generations={})
     assert closed == [("SoloAgent", req_id), ("SoloAgent", req_id_2)]
 
 
 @pytest.mark.parametrize("terminal_status", ["closed", "not_found", "sender_unavailable"])
-def test_parentless_sticker_close_retries_until_confirmed_or_sender_gone(tmp_path, terminal_status):
+def test_parentless_sticker_close_retries_until_confirmed_or_sender_gone(tmp_path, terminal_status, caplog):
     journal = tmp_path / "human-waits.json"
     evidence = observed(AGY_FILE_APPROVAL, "agy")
     responses = ["unconfirmed", "unconfirmed", "unconfirmed", "unconfirmed", terminal_status]
@@ -1543,6 +1545,7 @@ def test_parentless_sticker_close_retries_until_confirmed_or_sender_gone(tmp_pat
     for capture in range(wait + 30, wait + 80, 10):
         monitor.tick([sample(capture, "clear", name="SoloAgent", parent="", program="antigravity")])
     assert len(close_calls) == 5
+    assert caplog.text.count("Human-wait sticker close for SoloAgent") == 1
     # Once settled, later ticks stop calling sticker_close.
     monitor.tick([], live_generations={})
     assert len(close_calls) == 5
