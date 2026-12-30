@@ -1553,6 +1553,12 @@ html[data-color-theme=light] .conversation-avatar .provider-badge:has(.provider-
 .terminal-key:not(:disabled):active{background:color-mix(in srgb,var(--amber) 18%,var(--panel-2))}
 .mobile .reader-input-bar .terminal-keys{margin:2px 3px 6px}
 .reader-input-row{display:flex;align-items:center;gap:5px}
+@media(max-width:440px){
+ /* Give a draft the full line while keeping the 44px voice and send targets. */
+ .reader-input-bar:has(.reader-input-count:not([hidden])) .reader-input-row:has(>.voice-mic:not([hidden])){flex-wrap:wrap}
+ .mobile .reader-input-bar:has(.reader-input-count:not([hidden])) .reader-input-row:has(>.voice-mic:not([hidden]))>.terminal-text{order:-1;flex-basis:100%}
+ .reader-input-row>.voice-mic{margin-inline-start:auto}
+}
 .mobile .reader-image-add,.mobile .reader-image-remove{flex:none;min-width:44px;min-height:44px;padding:0;border:0;background:none;color:var(--ink-dim);font-size:24px}
 .mobile .reader-image-add[hidden]{display:none}
 .mobile .reader-image-add .mobile-icon{margin-inline:auto}
