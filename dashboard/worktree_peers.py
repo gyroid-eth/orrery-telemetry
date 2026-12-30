@@ -149,7 +149,7 @@ def project(data):
         else:
             active = [dict(t, repo=r["id"]) for r in repos for t in r["trees"] if t["agents"]]
             active.extend(dict(id=wt._id(a["revision"], a["name"]), agents=[a], source="role", title=a.get("subject") or a["role"] or a["name"])
-                          for a in data["unassigned"])
+                          for a in data["unassigned"] if wt._rank(a) < 2)
             active.sort(key=lambda t: min(map(wt._rank, t["agents"])))
             out["activities"] = [_checkout(dict(t,id=wt._id("activity",t["id"]))) for t in active[:128]]
             out["partial"] |= len(active) > 128

@@ -1417,6 +1417,10 @@ def _worktree_agents(*, version_only=False):
                 or not row.get("mail_linked") or row.get("retired_but_alive")
                 or not row.get("session_action_revision") or row.get("created") != session.get("created")):
             continue
+        # A live roster can outlast a project switch or a lost pane binding.
+        if (not row.get("project_key") or row["project_key"] != _project_key()
+                or (_INSTANCE_SCOPE is not None and not row.get("mail_agent_id"))):
+            row["instruction"] = None
         row["parent_agent"] = session.get("parent_agent") or row.get("parent_agent")
         if version_only:
             agents.append(dict(row, cwd=session.get("cwd"), role=(row.get("annot") or {}).get("role", "")))
@@ -2343,7 +2347,8 @@ def _instruction_chunks(names, limit):
     return tuple(names[start:start + size] for start in range(0, len(names), size))
 
 
-def agentmail_state(*, instruction_names=None, name: str | None = None, registration_names=None) -> tuple[dict, dict]:
+def agentmail_state(*, instruction_names=None, name: str | None = None, registration_names=None,
+                    instruction_project=None) -> tuple[dict, dict]:
     """Return registrations and latest instructions for requested session names.
 
     `name` limits the registrations to that agent. Its instruction does not go
@@ -2363,20 +2368,25 @@ def agentmail_state(*, instruction_names=None, name: str | None = None, registra
         con.row_factory = sqlite3.Row
         cur = con.cursor()
 
-        if registration_names is not None:
+        recipients = {}
+        if instruction_project is not None:
+            agents.update(_mail_registrations(con, name, registration_names, recipients=recipients))
+        elif registration_names is not None:
             agents.update(_mail_registrations(con, name, registration_names))
         else:
             agents.update(_mail_registrations(con, *(() if name is None else (name,))))
 
         names = None if instruction_names is None else tuple(sorted(set(instruction_names)))
-        if names == ():
+        if names == () or instruction_project == "":
             return agents, instr
+        # Re-registration can change the recipient without any new messages.
+        bindings = tuple((n, recipients.get(n)) for n in names or recipients)
         # The heaviest read of a live roster. Mail is never edited, so only new
         # or removed rows change the answer. Every agent's activity also writes
         # to this file, so a file version would almost never match.
         if name is None:
             info = os.stat(DB_PATH)
-            cache_key = (DB_PATH, info.st_dev, info.st_ino, names, *cur.execute(
+            cache_key = (DB_PATH, info.st_dev, info.st_ino, names, instruction_project, bindings, *cur.execute(
                 "SELECT (SELECT MAX(id) FROM messages), (SELECT COUNT(*) FROM messages),"
                 " (SELECT MAX(message_id) FROM message_recipients),"
                 " (SELECT COUNT(*) FROM message_recipients)").fetchone())
@@ -2394,6 +2404,7 @@ def agentmail_state(*, instruction_names=None, name: str | None = None, registra
         except (AttributeError, sqlite3.Error):
             limit = 999
         requested = None if names is None else set(names)
+        project = "JOIN projects p ON p.id = a.project_id" if instruction_project else ""
         for params in _instruction_chunks(names, limit):
             recipient_join = (
                 "JOIN agents a2 ON a2.id = mr2.agent_id" if params else ""
@@ -2403,10 +2414,12 @@ def agentmail_state(*, instruction_names=None, name: str | None = None, registra
             )
             cur.execute(
                 f"""
-                SELECT a.name AS aname, m.subject, m.created_ts, m.importance,
+                SELECT a.name AS aname, mr.agent_id, {"p.human_key," if project else ""}
+                       m.subject, m.created_ts, m.importance,
                        sn.name AS sender
                 FROM message_recipients mr
                 JOIN agents a   ON a.id  = mr.agent_id
+                {project}
                 JOIN messages m ON m.id  = mr.message_id
                 JOIN agents sn  ON sn.id = m.sender_id
                 JOIN (
@@ -2422,6 +2435,9 @@ def agentmail_state(*, instruction_names=None, name: str | None = None, registra
             )
             for r in cur:
                 if requested is not None and r["aname"] not in requested:
+                    continue
+                if project and (r["human_key"] != instruction_project
+                                or recipients.get(r["aname"]) != r["agent_id"]):
                     continue
                 instr[r["aname"]] = {
                     "subject": r["subject"],
@@ -3002,7 +3018,7 @@ def _apply_codex_app_runtime(row: dict, runtime: dict, *, now: int | None = None
         row.update(category="finished")
 
 
-def _mail_registrations(con, name: str | None = None, names=None) -> dict[str, dict]:
+def _mail_registrations(con, name: str | None = None, names=None, *, recipients=None) -> dict[str, dict]:
     """The registration each name stands for: its unretired row with the
     latest activity, and on a tie the one registered last (highest id).
 
@@ -3031,6 +3047,8 @@ def _mail_registrations(con, name: str | None = None, names=None) -> dict[str, d
             "task": r["task_description"] or "",
             "last_active": _iso_to_epoch(r["last_active_ts"]),
         }
+        if recipients is not None:
+            recipients[r["name"]] = r["id"]
         if _INSTANCE_SCOPE is not None:
             chosen[r["name"]]["mail_agent_id"] = r["id"]
     return chosen
@@ -4736,7 +4754,7 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
         selection = {"registration_names": panes} if defer_history else {}
         if only is not None:
             selection["name"] = only
-        mail_agents, mail_instr = agentmail_state(instruction_names=panes, **selection)
+        mail_agents, mail_instr = agentmail_state(instruction_names=panes, instruction_project=_project_key() or "", **selection)
     except TypeError:
         mail_agents, mail_instr = agentmail_state()
     checkpoint()

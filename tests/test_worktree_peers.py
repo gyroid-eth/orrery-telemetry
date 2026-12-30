@@ -1,6 +1,7 @@
 """Synthetic Git, Mail and loopback endpoints only."""
 from datetime import datetime, timezone
 import json
+import sqlite3
 from pathlib import Path, PureWindowsPath
 import time
 
@@ -189,6 +190,54 @@ def test_mail_grammar_and_headers(monkeypatch):
         assert not peer_mail.validate_relay_target("GET",peers.EXPORT+bad)
         assert peers.local_path(peers.EXPORT+bad) is None
     assert not peer_mail.validate_relay_target("GET", peers.PEERS)
+
+
+def test_subject_bound_to_current_recipient_and_project(tmp_path, monkeypatch):
+    db = tmp_path / "fixture.sqlite3"
+    with sqlite3.connect(db) as con:
+        con.executescript("""
+            CREATE TABLE projects(id INTEGER PRIMARY KEY, human_key TEXT);
+            CREATE TABLE agents(id INTEGER PRIMARY KEY, project_id INT, name TEXT,
+                program TEXT, model TEXT, task_description TEXT, last_active_ts TEXT);
+            CREATE TABLE messages(id INTEGER PRIMARY KEY, sender_id INT, subject TEXT,
+                created_ts TEXT, importance TEXT);
+            CREATE TABLE message_recipients(message_id INT, agent_id INT);
+            INSERT INTO projects VALUES (1,'current'), (2,'other');
+            INSERT INTO agents VALUES
+                (1,1,'Worker','codex','','','2026-01-02'),
+                (2,2,'Worker','codex','','','2026-01-01');
+            INSERT INTO messages VALUES (1,2,'Other task','2026-01-03','normal');
+            INSERT INTO message_recipients VALUES (1,2);
+        """)
+    monkeypatch.setattr(server, "DB_PATH", str(db))
+    monkeypatch.setattr(server, "_db", lambda: sqlite3.connect(db))
+    monkeypatch.setattr(server, "_has_retired_at", lambda: False)
+    monkeypatch.setattr(server, "_INSTRUCTION_MEMO", {})
+    monkeypatch.setattr(server, "_INSTANCE_SCOPE", object())
+
+    def read(project):
+        agents, mail = server.agentmail_state(instruction_names=["Worker"], instruction_project=project)
+        return agents["Worker"]["mail_agent_id"], mail.get("Worker")
+
+    assert read("current") == (1, None)
+    assert read("other") == (1, None)
+    # Change the winning registration without adding or deleting messages.
+    with sqlite3.connect(db) as con:
+        con.execute("UPDATE agents SET last_active_ts='2026-01-04' WHERE id=2")
+    uid, instruction = read("other")
+    assert uid == 2 and instruction["subject"] == "Other task"
+    assert read("current") == (2, None)
+    with sqlite3.connect(db) as con:
+        con.execute("UPDATE agents SET last_active_ts='2026-01-05' WHERE id=1")
+    uid, instruction = read("current")
+    assert uid == 1 and instruction is None
+    person = wt._person(dict(name="Worker", role="", act_state="work",
+                             session_action_revision="r", instruction=instruction))
+    idle = dict(person, name="Idle", state="wait", subject="Idle task")
+    wire = peers.project(dict(repos=[], unassigned=[person, idle]))
+    assert not person["subject"]
+    assert [row["title"] for row in wire["activities"]] == ["Worker"]
+    assert "Other task" not in json.dumps(wire) and "Idle task" not in json.dumps(wire)
 
 
 def test_projection():
