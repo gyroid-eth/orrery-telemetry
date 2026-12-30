@@ -7,6 +7,7 @@ import os
 import shlex
 import shutil
 import signal
+import socket
 import stat
 import subprocess
 import sys
@@ -784,6 +785,45 @@ def test_wsl_shim_refreshes_interop_on_exec_failure(wsl_ego, tmp_path, monkeypat
     assert invalidated == [str(stale)]
 
 
+@pytest.mark.parametrize("parent_link", [False, True])
+def test_relay_rejects_links_even_to_the_same_socket(wsl_ego, monkeypatch, parent_link):
+    binary, *_ = wsl_ego
+    with tempfile.TemporaryDirectory() as tmp, socket.socket(socket.AF_UNIX) as listener:
+        folder = Path(tmp) / "sockets"
+        folder.mkdir(mode=0o700)
+        monkeypatch.setattr(child_tools, "_INTEROP_DIR", str(folder))
+        path = folder / "2_interop"
+        listener.bind(str(path))
+        identity = child_tools._interop_id(str(path))
+        assert identity and child_tools._alternate_sockets(None, time.monotonic() + 2)
+        target = folder if parent_link else path
+        target.rename(target.with_name("real"))
+        target.symlink_to("real")
+        assert child_tools._interop_id(str(path)) is None
+        assert not child_tools._alternate_sockets(None, time.monotonic() + 2)
+        monkeypatch.setattr(os, "execve", lambda *_: pytest.fail("followed a link"))
+        with pytest.raises(child_tools.EgoError, match="ego_relay"):
+            child_tools._exec_ego_shim(str(binary), ["--version"], json.dumps([str(path), *identity]))
+
+
+@pytest.mark.parametrize("expire", [False, True])
+def test_relay_limits_enumeration_and_attempts(tmp_path, monkeypatch, expire):
+    monkeypatch.setattr(child_tools, "_INTEROP_DIR", str(tmp_path))
+    scanned = []
+
+    def entries():
+        for i in range(1000):
+            scanned.append(i)
+            yield SimpleNamespace(name=f"{i}_interop")
+
+    monkeypatch.setattr(child_tools.os, "scandir", lambda fd: closing(entries()))
+    monkeypatch.setattr(child_tools, "_interop_socket", lambda fd, name: (len(scanned), name))
+    monkeypatch.setattr(child_tools, "time", SimpleNamespace(monotonic=lambda: len(scanned)))
+    candidates = child_tools._alternate_sockets(None, 2 if expire else 1000)
+    assert len(scanned) == (2 if expire else 64)
+    assert [row[0] for row in candidates] == ([] if expire else [64, 63, 62, 61])
+
+
 @pytest.mark.parametrize("available", [True, False])
 def test_relay_fallback_binds_only_the_verified_desktop(wsl_ego, tmp_path, monkeypatch, available):
     binary, anchor, origin, invalidated = wsl_ego
@@ -791,7 +831,8 @@ def test_relay_fallback_binds_only_the_verified_desktop(wsl_ego, tmp_path, monke
     identities = {path: (1, i, 3) for i, path in enumerate(paths)}
     monkeypatch.setattr(child_tools, "_interop_id", identities.get)
     anchor["_powershell"] = lambda: "powershell"
-    anchor["_interop_sockets"] = lambda *_: [(-i, path, identities[path]) for i, path in enumerate(paths)]
+    monkeypatch.setattr(child_tools, "_alternate_sockets",
+                        lambda *_: [(-i, path, identities[path]) for i, path in enumerate(paths[1:])])
     calls = []
 
     def run(argv, *, env, timeout, **kw):

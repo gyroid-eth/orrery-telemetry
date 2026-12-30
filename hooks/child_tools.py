@@ -407,17 +407,56 @@ def browser_profiles(home=None, *, timeout: float = 3.0, strict=False) -> list[d
         return []
 
 
-def _interop_id(path):
-    if not re.fullmatch(r"/run/WSL/[0-9]+_interop", path):
+_INTEROP_DIR = "/run/WSL"
+_INTEROP_SCAN_LIMIT = 64
+_INTEROP_TRY_LIMIT = 4
+
+
+def _interop_socket(fd, name):
+    if not re.fullmatch(r"[0-9]+_interop", name):
         return None
     try:
-        info = os.stat(path)
-        directory = os.stat("/run/WSL")
+        info = os.lstat(name, dir_fd=fd)
+        directory = os.fstat(fd)
     except OSError:
         return None
     # In a user namespace the WSL service owner can be unmapped.
     if stat.S_ISSOCK(info.st_mode) and info.st_uid == directory.st_uid and not directory.st_mode & 0o022:
-        return info.st_dev, info.st_ino, info.st_ctime_ns
+        return info.st_mtime_ns, (info.st_dev, info.st_ino, info.st_ctime_ns)
+
+
+def _interop_id(path):
+    directory, name = os.path.split(path)
+    if directory != _INTEROP_DIR:
+        return None
+    with suppress(OSError):
+        fd = os.open(directory, _EGO_DIRECTORY_FLAGS)
+        try:
+            if found := _interop_socket(fd, name):
+                return found[1]
+        finally:
+            os.close(fd)
+
+
+def _alternate_sockets(origin, deadline):
+    """Bound even the directory walk, without changing normal WSL selection."""
+    candidates = []
+    with suppress(OSError):
+        fd = os.open(_INTEROP_DIR, _EGO_DIRECTORY_FLAGS)
+        try:
+            with os.scandir(fd) as entries:
+                for _ in range(_INTEROP_SCAN_LIMIT):
+                    if time.monotonic() >= deadline:
+                        return []
+                    entry = next(entries, None)
+                    if entry is None:
+                        break
+                    found = _interop_socket(fd, entry.name)
+                    if found and found[1] != origin:
+                        candidates.append((found[0], os.path.join(_INTEROP_DIR, entry.name), found[1]))
+        finally:
+            os.close(fd)
+    return sorted(candidates, reverse=True)[:_INTEROP_TRY_LIMIT]
 
 
 def _alternate_profiles(binary, script, origin, deadline):
@@ -451,7 +490,7 @@ def _alternate_profiles(binary, script, origin, deadline):
 
     owner = desktop(*origin)
     if owner:
-        for _, path, identity in sorted(anchor["_interop_sockets"]("/run/WSL", ""), reverse=True):
+        for _, path, identity in _alternate_sockets(origin[1], deadline):
             if time.monotonic() >= deadline or _interop_id(origin[0]) != origin[1]:
                 break
             if identity == origin[1] or desktop(path, identity) != owner:
