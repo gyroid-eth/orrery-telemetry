@@ -279,9 +279,20 @@ network=new window.OrreryMobileNetwork(null,(a,b)=>openPair(a,b),openGraphAgent,
  for(const box of document.querySelectorAll('.reader-permissions[data-agent]'))paintPermissions(box);
  for(const box of document.querySelectorAll('.reader-summary[data-agent]'))paintRuntime(box);
 });
+const treesView=window.OrreryWorktrees?.mount({
+ host:$('#graph-panel'),toolbar:$('#graph-panel .graph-toolbar'),phone:true,
+ jump:openGraphAgent,visible:()=>!network.covered,
+ change:on=>{
+  setGraphSearch(false);network.worktrees=on;
+  if(on)network.pause();else if(network.snapshot)network.update(network.snapshot);
+ }
+});
+window.addEventListener('toggle',e=>{
+ if(e.target.matches?.('#terminal-sheet,.sticker-deck'))treesView?.sync();
+},true);
 window.OrreryMobileGraph={
  agents:()=>[...(snapshot?.agents||[]),...(network?.agents||[]).filter(a=>a.isRemote)],
- show(){graphFullscreen?.exit();setGraphSearch(false);if(!$('#settings').hidden)settings(false);showView('graph',false);},
+ show(){treesView?.orbit();graphFullscreen?.exit();setGraphSearch(false);if(!$('#settings').hidden)settings(false);showView('graph',false);},
  pickWith(callback){network.pickNode=callback;},
  resize(){if(network.svg.clientHeight&&network.svg.clientWidth){if(network.userView)network.applyView();else network.fit();}},
 };
@@ -622,6 +633,7 @@ function syncView(){
   if(controls.contains(focus)&&!activity.hidden)focus.focus({preventScroll:true});
  }
  graphPanel.hidden=!showGraph;
+ treesView?.sync();
  $('[data-view="activity"]').hidden=split||readingView==='activity';
  $('[data-view="graph"]').hidden=split||readingView==='graph';
  if(!showGraph){

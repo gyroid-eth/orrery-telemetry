@@ -121,10 +121,7 @@ def _uncommitted(git):
     return bool(git("status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=all"))
 
 
-def _inspect(place, deadline):
-    row = {"folder": place.folder.name, "state": place.state, "unpushed": None, "uncommitted": None}
-    if place.git_dir is None:
-        return row
+def _git_reader(place, deadline):
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     env.update(GIT_OPTIONAL_LOCKS="0", GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="",
                GIT_TERMINAL_PROMPT="0", LC_ALL="C")
@@ -143,6 +140,14 @@ def _inspect(place, deadline):
             # an empty answer means unknown. Never pass on the path it names.
             raise OSError
         return done.stdout
+    return git
+
+
+def _inspect(place, deadline):
+    row = {"folder": place.folder.name, "state": place.state, "unpushed": None, "uncommitted": None}
+    if place.git_dir is None:
+        return row
+    git = _git_reader(place, deadline)
 
     try:
         if not git("remote").strip():

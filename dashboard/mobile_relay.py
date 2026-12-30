@@ -570,6 +570,8 @@ class Upstream:
             timer.start()
             types=(mime,) if isinstance(mime,str) else mime
             headers={'Host':f'127.0.0.1:{self.port}','Accept':', '.join(types),'Connection':'close'}
+            if path.partition('?')[0] in ('/api/worktrees','/api/worktrees/detail'):
+                headers['X-Orrery-Worktrees']='1'
             # Keep the signed path and response schema. Older dashboards
             # ignore this hint and return the ordinary roster.
             if path == '/api/agents':
@@ -721,6 +723,8 @@ def static_assets(root=HERE):
         '/reader_send_motion.css': (root/'mobile/reader_send_motion.css', 'text/css; charset=utf-8'),
         '/network_core.js': (root/'network_core.js', 'text/javascript; charset=utf-8'),
         '/network_graph.css': (root/'network_graph.css', 'text/css; charset=utf-8'),
+        '/worktrees.js': (root/'worktrees.js', 'text/javascript; charset=utf-8'),
+        '/worktrees.css': (root/'worktrees.css', 'text/css; charset=utf-8'),
         '/local_model_makers.js': (root/'local_model_makers.js', 'text/javascript; charset=utf-8'),
         '/network_node.js': (root/'network_node.js', 'text/javascript; charset=utf-8'),
     }
@@ -1034,6 +1038,18 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(403,{'ok':False,'error':'request_denied'})
             return
         parts=urlsplit(self.path)
+        if parts.path in ('/view/worktrees','/view/worktrees/detail'):
+            config=self.server.mobile_config
+            if not config.history_enabled:
+                self._send(403,{});return
+            if not re.fullmatch(r'/view/worktrees(?:/detail\?id=[0-9a-f]{32})?',self.path):
+                self._send(400,{});return
+            try:
+                data=Upstream(config.upstream_port)._read('/api'+self.path[5:],'application/json',
+                                                        MAX_UPSTREAM_BYTES,timeout=6)
+            except (OSError,ValueError):
+                self._send(503,{});return
+            self._send(200,data);return
         if self.path=='/view/conversation/html-host' and self.server.mobile_config.history_enabled:
             self._send(200,HTML_HOST,'text/html; charset=utf-8',page='html-host');return
         scripts={'/view/conversation/html.js':'/conversation_html.js',

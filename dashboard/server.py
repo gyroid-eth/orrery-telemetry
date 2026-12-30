@@ -99,7 +99,7 @@ try:
         _DisplayBusy, _DisplayReuse, _TimedReuse, _VersionedDisplayCache, directory_identity, file_version,
     )
     from dashboard.local_model_makers import LOCAL_MAKER_ASSETS
-    from dashboard import context_observation, context_rotation_evidence, declared_waits, unpushed_work
+    from dashboard import context_observation, context_rotation_evidence, declared_waits, unpushed_work, worktrees
 except ModuleNotFoundError:  # direct `python dashboard/server.py`
     import decode_rate
     from network_similarity import similarity
@@ -117,6 +117,7 @@ except ModuleNotFoundError:  # direct `python dashboard/server.py`
     import context_rotation_evidence
     import declared_waits
     import unpushed_work
+    import worktrees
     import harness_activity
     import exit_after_turn
     import dsh_history
@@ -239,6 +240,8 @@ BIND_HOST = _env_text("AGENTSTACK_BIND_HOST", "127.0.0.1")
 HERE = os.path.dirname(os.path.abspath(__file__))
 INDEX_HTML = os.path.join(HERE, "index.html")
 THEME_ASSETS = {
+    "/worktrees.js": (os.path.join(HERE, "worktrees.js"), "text/javascript; charset=utf-8"),
+    "/worktrees.css": (os.path.join(HERE, "worktrees.css"), "text/css; charset=utf-8"),
     **{"/"+name:(os.path.join(HERE,name),"text/javascript; charset=utf-8" if name.endswith(".js") else "text/css; charset=utf-8") for name in ("mail_flow.js","mail_flow.css","local_model_makers.js","network_node.js","network_core.js","network_graph.css")},
     **{"/assets/"+name: (os.path.join(HERE,"assets",name), "image/svg+xml") for name in ("anthropic.svg","openai.svg","google.svg","dot.svg","muse.svg","chatgpt.svg","orbit.svg","orbit-light.svg",*LOCAL_MAKER_ASSETS)},
     "/theme_core.js": (os.path.join(HERE, "theme_core.js"), "text/javascript; charset=utf-8"),
@@ -20849,11 +20852,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(403, "Untrusted dashboard authority")
             return False
 
-    def _unpushed_work(self):
-        """One local card only. Older cockpit relays do not forward the opt-in header."""
-        def reply(code, payload):
-            self._send(code, json.dumps(payload).encode(), "application/json; charset=utf-8")
-
+    def _local_git_request(self, header):
         headers = self.headers
         host = headers.get("Host", "").lower()
         local = {f"{address}:{self.server.server_port}" for address in ("localhost", "127.0.0.1", "[::1]")}
@@ -20863,7 +20862,27 @@ class Handler(BaseHTTPRequestHandler):
                 or len(headers.get_all("Referer", [])) > 1
                 or not headers.get("Referer", origin + "/").lower().startswith(origin + "/")
                 or any(key in headers for key in ("Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto"))
-                or headers.get_all(unpushed_work.HEADER) != ["1"]):
+                or headers.get_all(header) != ["1"]):
+            return False
+        return True
+
+    def _worktrees(self):
+        if not self._local_git_request(worktrees.HEADER):
+            return self._send(403, b'{}', "application/json")
+        def agents():
+            return json.loads(_roster_response_body(_AGENTS_REUSE, HISTORY_DAYS_DEFAULT, "live"))["agents"]
+        try:
+            code, payload = worktrees.read(self.path, _spawn_roots(), agents, _cached_display_tmux_state)
+        except (_DisplayBusy, TimeoutError, sqlite3.Error):
+            code, payload = 503, {}
+        self._send(code, json.dumps(payload).encode(), "application/json; charset=utf-8")
+
+    def _unpushed_work(self):
+        """One local card only. Older cockpit relays do not forward the opt-in header."""
+        def reply(code, payload):
+            self._send(code, json.dumps(payload).encode(), "application/json; charset=utf-8")
+
+        if not self._local_git_request(unpushed_work.HEADER):
             return reply(403, {"ok": False, "error": "local_browser_required"})
         try:
             query = parse_qs(urlparse(self.path).query, keep_blank_values=True, strict_parsing=True, max_num_fields=1)
@@ -20981,6 +21000,8 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self._send(200, json.dumps(model_load_payload()).encode(), "application/json")
             return
+        if path in ("/api/worktrees", "/api/worktrees/detail"):
+            return self._worktrees()
         if path == "/api/unpushed-work":
             return self._unpushed_work()
         if path == "/api/model-load":

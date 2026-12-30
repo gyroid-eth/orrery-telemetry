@@ -1710,11 +1710,13 @@
   #wsl-anchor[hidden]{display:none}
 </style>
 <link rel="stylesheet" href="network_graph.css">
+<link rel="stylesheet" href="worktrees.css">
 <link rel="stylesheet" href="theme_light.css">
 <link rel="stylesheet" href="mail_markdown.css">
 <link rel="stylesheet" href="help_map.css">
 <script src="local_model_makers.js"></script>
 <script src="network_node.js"></script>
+<script src="worktrees.js"></script>
 <script src="network_core.js"></script>
 <script src="theme_core.js"></script>
 <script src="theme_controller.js"></script>
@@ -3041,8 +3043,8 @@ window.addEventListener('message',e=>{
     }
     return;
   }
-  if(d.type==='net-pause'){netPause();return;}
-  if(d.type==='net-resume'){netResume();return;}
+  if(d.type==='net-pause'){graphCovered=true;treesView?.sync();netPause();return;}
+  if(d.type==='net-resume'){graphCovered=false;treesView?.sync();if(!treesView?.open)netResume();return;}
 });
 function notifyThemeBridgeReady(){
   if(!EMBED_MODE)return false;
@@ -5108,6 +5110,13 @@ initNetCtl();
    entry point for bookmarks/tests; a legacy ?view=deck or setView('deck')
    lands on NETWORK instead of a card grid that no longer exists. */
 let view='net';
+let graphCovered=false;
+const treesView=window.OrreryWorktrees?.mount({
+  host:document.getElementById('net'), toolbar:document.querySelector('#net .nettool'),
+  visible:()=>!graphCovered,
+  change:on=>{if(on)netPause();else if(!graphCovered)netResume();},
+  jump:parent===window?null:name=>parent.postMessage({type:'orrery-jump',name},location.origin)
+});
 function setView(){
   view='net';
   document.body.dataset.view='net';
