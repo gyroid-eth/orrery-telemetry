@@ -194,6 +194,11 @@ def validate_relay_target(method: str, raw_target: str) -> tuple[str, str] | Non
     ):
         return None
     path, sep, query = raw_target.partition("?")
+    if path == "/api/worktrees/export":
+        if method != "GET" or (sep and not re.fullmatch(
+                r"repo=[0-9a-f]{32}(?:&(?:before|page|entry)=[0-9a-f]{32})?", query)):
+            return None
+        return path, raw_target
     if path == "/view/stickers" and (method_upper != "GET" or
             (sep and not re.fullmatch(r"before=[1-9][0-9]{0,17}", query))):
         return None
@@ -1695,6 +1700,11 @@ class PeerMailRuntime:
                 headers["Content-Type"] = "application/json"
             machine_request = path in _MACHINE_RESOURCE_PATHS
             timeout = _MACHINE_RESOURCE_UPSTREAM_TIMEOUT if machine_request else _RELAY_UPSTREAM_TIMEOUT
+            exporting = path.partition("?")[0] == "/api/worktrees/export"
+            if exporting:
+                headers["X-Orrery-Worktrees-Export"] = "1"
+                timeout = 1.5
+            limit = 512 * 1024 if exporting else MAX_RELAY_RESPONSE_BYTES
             if path == "/api/peer-spawn":
                 timeout = _RELAY_SPAWN_TIMEOUT
 
@@ -1713,15 +1723,15 @@ class PeerMailRuntime:
                     # Older dashboards may send a plain-text 404 for an absent route.
                     if content_type != "application/json" and not (status == 404 and machine_request):
                         return unavailable[:3]
-                    return status, content_type, response.read(MAX_RELAY_RESPONSE_BYTES + 1)
+                    return status, content_type, response.read(limit + 1)
 
-            if machine_request:
+            if machine_request or exporting:
                 status, content_type, raw = _with_dashboard_relay_deadline(timeout, exchange)
             else:
                 status, content_type, raw = exchange()
         except (OSError, ValueError, http.client.HTTPException):
             return unavailable
-        if len(raw) > MAX_RELAY_RESPONSE_BYTES:
+        if len(raw) > limit or (exporting and status != 200):
             return unavailable
         if status == 200 and path == AGENT_ROLE_PATH:
             with self._roster_cache_lock:
@@ -1794,6 +1804,8 @@ class PeerMailRuntime:
                 [],
             )
         relay_path, target = validated
+        if relay_path == "/api/worktrees/export":
+            return self._relay_dashboard("GET", target, None)
         if relay_path == AGENT_ROLE_PATH or relay_path in _MACHINE_RESOURCE_PATHS:
             return self._relay_dashboard(method, relay_path, body_bytes)
         spawn = relay_path in RELAY_SPAWN_PATHS

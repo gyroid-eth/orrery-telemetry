@@ -128,7 +128,8 @@ def _people(rows):
 
 class Snapshot:
     def __init__(self, source):
-        self.scope, self.common, self.place, self.base, self.tip, self.owner = source
+        self.scope, self.common, self.place, self.base, self.tip, self.owner, *keys = source
+        self.repo_key = keys[0] if keys else None
         self.pages = OrderedDict()
         self.salt = secrets.token_hex(16)
         self.previous = None
@@ -137,10 +138,15 @@ class Snapshot:
     def uid(self, sha):
         return wt._id(self.salt, sha)
 
+    def identity(self, row):
+        key = self.repo_key or wt._id(self.common)
+        return dict(eventKey=wt.prs.digest(key, row["sha"]),
+                    parentKey=wt.prs.digest(key, row["parents"][0]) if row["parents"] else None)
+
     def event(self, row):
         n = len(row["parents"])
         return dict(id=self.uid(row["sha"]), kind="merge" if n >= 2 else "single" if n else "root",
-                    title=row["title"], **_stamp(row["ts"]))
+                    title=row["title"], **self.identity(row), **_stamp(row["ts"]))
 
     def listing(self, git, start, repo):
         if start in self.pages:
@@ -150,8 +156,10 @@ class Snapshot:
         if not rows or rows[0]["sha"] != start:
             raise ValueError
         day = datetime.fromtimestamp(rows[0]["ts"]).date()
+        if start == self.tip and 0 <= (datetime.now().date()-day).days < 7:
+            day = datetime.now().date()
         for i, row in enumerate(rows):
-            if i == 40 or (day - datetime.fromtimestamp(row["ts"]).date()).days >= 14:
+            if i == 40 or (day - datetime.fromtimestamp(row["ts"]).date()).days >= 7:
                 rows = rows[:i]
                 break
         events = [self.event(r) for r in rows]
@@ -211,14 +219,14 @@ class Snapshot:
                                     unique, base=base, single=len(p) < 2), external
 
     def supplement(self, git, row, context, expand):
-        result = dict(id=self.uid(row["sha"]), summary_complete=True, bundle_count=0)
+        result = dict(id=self.uid(row["sha"]), summary_complete=True, bundle_count=0, **self.identity(row))
         p = row["parents"]
         if len(p) != 2:
             matched, _ = self.evidence(git, row, context)
             return dict(result, actors=_people(matched))
         children = _log(git, p[0]+".."+p[1], 33, children=True, titles=expand)
         if len(children) > 32:
-            return dict(id=result["id"], summary_complete=False)
+            return dict(id=result["id"], summary_complete=False, **self.identity(row))
         if len(children) >= 2:
             evidence, inside = [], []
             for child in reversed(children):
@@ -242,7 +250,8 @@ class Snapshot:
         if len(forks) != 1 or not _SHA.fullmatch(forks[0]):
             return {}
         ts = int(git("show", "--no-patch", "--no-notes", "--format=%ct", forks[0], "--"))
-        return dict(base_event=self.uid(forks[0]), fork_at=ts, fork_day=_stamp(ts)["day"],
+        return dict(base_event=self.uid(forks[0]), baseKey=wt.prs.digest(self.repo_key or wt._id(self.common), forks[0]),
+                    fork_at=ts, fork_day=_stamp(ts)["day"],
                     fork_clock=_stamp(ts)["clock"], shared=forks[0])
 
     def supplement_child(self, git, row, context, detail):
@@ -281,7 +290,7 @@ class Snapshot:
                     extra = self.supplement(git, row, context, False)
                 except wt._errors:
                     extra = dict(id=self.uid(row["sha"]), summary_complete=False)
-                events.append(extra)
+                events.append(dict(extra, **self.identity(row)))
             return 200, dict(page=token, events=events, partial=any(not r["summary_complete"] for r in events))
         return 409, {}
 
@@ -298,7 +307,7 @@ def _serve(query, scope, runtime, issued, deadline):
         return 403, {}
     if not snap and (not source or action):
         return (409 if action or issued else 404), {}
-    if source and (not snap or (snap.base, snap.tip, snap.owner) != source[3:]):
+    if source and (not snap or (snap.base, snap.tip, snap.owner, snap.repo_key) != source[3:]):
         if action:
             return 409, {}
         snap = Snapshot(source)
@@ -314,6 +323,10 @@ def _serve(query, scope, runtime, issued, deadline):
 
     def current():
         try:
+            if snap.repo_key:
+                url = _git(place, deadline, "config", "--get-all", "remote.origin.url").removesuffix("\n")
+                if wt.prs.repository_key(url) != snap.repo_key:
+                    return False
             return _git(place, deadline, "rev-parse", "--verify", "--quiet", "--end-of-options", ref).strip() == snap.tip
         except subprocess.CalledProcessError:
             return False

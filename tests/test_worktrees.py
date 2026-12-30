@@ -97,7 +97,8 @@ def test_read_only(repos, request_card, monkeypatch):
         assert detail == dict(ahead=2, behind=2, equivalent=1, distinct=1, dirty=False, unpushed=2)
         assert read(path)[0] == 200
         detached = next(t for t in trees if t["branch"] is None)
-        assert json.loads(read("/detail?id=" + detached["id"])[2])["equivalent"] is None
+        merged = json.loads(read("/detail?id=" + detached["id"])[2])
+        assert merged["merge"] == "Merged" and "equivalent" not in merged and "distinct" not in merged
         assert sum("cherry" in cmd for cmd in commands) == 1
         assert [cmd for cmd in commands if "--left-right" in cmd] == walks
         assert any("status" in cmd for cmd in commands)
@@ -371,6 +372,19 @@ def test_missing_progress_and_pr_evidence(demo_page):
     assert js("field('lane').getAttribute('aria-pressed')==='true' && !/undefined|NaN/.test(field('view').outerHTML)")
     js("field('pick').click()")
     assert js("field('title').textContent==='Guide' && !field('proof').textContent")
+
+
+def test_active_on_base_and_stale_patch_evidence(demo_page):
+    _, js, _, open_page = demo_page
+    open_page("view=net")
+    js("""const job={id:'main',title:'Current',branch:'main',is_base:true,merge:'Merged',dirty:null,
+        agents:[{name:'Example',state:'work'}]}, q=s=>document.querySelector(s);
+      OrreryDemoWorktrees.list=()=>({repos:[{name:'Sample',id:'r',base:'main',trees:[job]}],
+        unassigned:[{name:'Unknown',role:'Reading',state:'work'}]});
+      OrreryDemoWorktrees.detail=()=>({...job,dirty:true,equivalent:0,distinct:5});
+      q('.wt-switch button:last-child').click()""")
+    assert js("q('.wt-lane').title==='Current' && q('.wt-proof').textContent==='Earlier version merged. Local edits.'")
+    assert js("q('.wt-view').textContent.includes('Reading') && !q('.wt-meta').textContent.includes('Merged')")
 
 
 @pytest.mark.parametrize("reader", [False, True])
@@ -810,9 +824,10 @@ def test_editor_visibility(phone):
       const q=s=>document.querySelector('.wt-'+s), original=window.fetch;
       const row={id:'a'.repeat(32),title:'Original',revision:'b'.repeat(32),short:'Job',
         branch:'task',merge:'Open',agents:[{name:'Example',state:'work'}]};
-      window.writes=[];window.reads=0;
+      window.writes=[];window.reads=0;window.peerReads=0;
       window.fetch=async (url,opts)=>{
         if(!url.startsWith('/view/worktrees'))return original(url,opts);
+        if(url.endsWith('/peers')){peerReads++;return Response.json({v:1,repos:[],activities:[]});}
         if(url.includes('/detail'))return Response.json(row);
         if(url.endsWith('/title')){
           writes.push(JSON.parse(opts.body));
@@ -833,13 +848,13 @@ def test_editor_visibility(phone):
     wait("!!q('title')")
     js("""q('title').click(); const field=q('input');
        field.value='Unsaved';field.setSelectionRange(1,4);hide(true);hide(false)""")
-    assert js("field===q('input') && field.selectionEnd===4 && field.value==='Unsaved' && reads===1")
+    assert js("field===q('input') && field.selectionEnd===4 && field.value==='Unsaved' && reads===1 && peerReads===1")
     js("""const write=()=>field.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter'}));write()""")
     wait("q('hint')?.textContent.includes('Another title')")
     js("hide(true);hide(false)")
     assert js("reads===2 && q('input')===field && q('hint').textContent.includes('Another title')")
     js("write();hide(true)")
-    assert js("q('input')===field && reads===2 && writes[1].revision==='c'.repeat(32)")
+    assert js("q('input')===field && reads===2 && peerReads===1 && writes[1].revision==='c'.repeat(32)")
     js("hide(false)")
     wait("q('title')?.textContent==='Unsaved'")
     assert js("reads===3 && writes.length===2")

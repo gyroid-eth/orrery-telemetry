@@ -571,7 +571,7 @@ class Upstream:
             timer.start()
             types=(mime,) if isinstance(mime,str) else mime
             headers={'Host':f'127.0.0.1:{self.port}','Accept':', '.join(types),'Connection':'close'}
-            if path.partition('?')[0] in ('/api/worktrees','/api/worktrees/detail','/api/worktrees/title','/api/worktrees/history'):
+            if path.partition('?')[0] in ('/api/worktrees','/api/worktrees/detail','/api/worktrees/title','/api/worktrees/history','/api/worktrees/peers'):
                 headers['X-Orrery-Worktrees']='1'
             # Keep the signed path and response schema. Older dashboards
             # ignore this hint and return the ordinary roster.
@@ -1041,11 +1041,12 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(403,{'ok':False,'error':'request_denied'})
             return
         parts=urlsplit(self.path)
-        if parts.path in ('/view/worktrees','/view/worktrees/detail','/view/worktrees/history'):
+        if parts.path in ('/view/worktrees','/view/worktrees/detail','/view/worktrees/history','/view/worktrees/peers'):
             config=self.server.mobile_config
             if not config.history_enabled:
                 self._send(403,{});return
-            history=re.fullmatch(r'/view/worktrees/history\?repo=[0-9a-f]{32}(?:&(?:before|page|entry)=[0-9a-f]{32})?',self.path)
+            history=self.path=='/view/worktrees/peers' or re.fullmatch(
+                r'/view/worktrees/(?:history|peers)\?repo=[0-9a-f]{32}(?:&(?:before|page|entry)=[0-9a-f]{32})?',self.path)
             if not history and not re.fullmatch(r'/view/worktrees(?:/detail\?id=[0-9a-f]{32})?',self.path):
                 self._send(400,{});return
             try:

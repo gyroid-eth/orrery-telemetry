@@ -1,0 +1,286 @@
+"""Synthetic Git, Mail and loopback endpoints only."""
+from datetime import datetime, timezone
+import json
+from pathlib import Path, PureWindowsPath
+import time
+
+import pytest
+
+from agentstack_mail import peer_mail, worktree_actors
+from dashboard import server, worktrees as wt, worktree_peers as peers, worktree_prs as prs, worktree_history
+from test_unpushed_work import world, request_card, git, commit  # noqa: F401
+from test_worktrees import repos, worktree_api  # noqa: F401
+from test_peer_mail import peer_dashboards, _start_pair  # noqa: F401
+from test_peer_mail_only import _request, _set
+from test_mobile_relay import serving
+from mobile_reader_browser import phone  # noqa: F401
+from _dashboard_http_fixture import dashboard_http_fixture
+from contextlib import contextmanager
+
+RID = "1"*32
+KEY = "f"*64
+TIP = "a"*64
+
+
+def test_origin_identity():
+    urls = ["https://github.com/Team/Repo.git/", "git@github.com:team/repo", "ssh://git@github.com/team/Repo"]
+    assert len({prs.repository_key(u) for u in urls}) == 1
+    assert prs.repository_key(urls[0])
+    other = "https://EXAMPLE.test/Org/Repo.git"
+    assert prs.repository_key(other) == prs.repository_key("git@example.test:Org/Repo")
+    assert prs.repository_key(other) != prs.repository_key(other.lower())
+    assert prs.repository_key(other) != prs.repository_key(other.replace(".test", ".test:8042"))
+    for url in ("local", "git@alias:a/b", other+"?x", other+"#tag", "https://a:b@example.test/a/b"):
+        assert prs.repository_key(url) is None
+
+
+def test_full_peer_loopback(repos, request_card, tmp_path_factory, peer_dashboards, monkeypatch):
+    with serving(dashboard_http_fixture(server)) as port:
+        services = (peer_dashboards[0], (f"http://127.0.0.1:{port}", []))
+        with contextmanager(_start_pair)(tmp_path_factory, services) as (src, dst):
+            monkeypatch.setenv("AGENTSTACK_MAIL_PEER_CONFIG", str(src.root / "peer-mail.json"))
+            def read(suffix):
+                code, cache, raw = request_card(peers.PEERS+suffix, headers=[(wt.HEADER,"1")])
+                assert code == 200 and "no-store" in cache
+                return json.loads(raw)
+            catalog = read("")
+            assert not catalog["status"] and len(catalog["activities"]) == 2
+            path = "?repo="+catalog["repos"][0]["id"]
+            events = read(path)
+            assert read(path+"&page="+events["page"])["events"]
+            assert read(path+"&entry="+events["events"][0]["id"])["summary_complete"]
+            _set(dst,"mail")
+            assert _request(src,dst,"GET","/v1/relay"+peers.EXPORT)[0] == 403
+
+
+def test_live_grants(repos, world, request_card):
+    root, repo, feature = repos
+    db = world[2]
+    db.executescript("""
+        ALTER TABLE agents ADD COLUMN model TEXT;
+        ALTER TABLE agents ADD COLUMN task_description TEXT;
+        ALTER TABLE agents ADD COLUMN last_active_ts TEXT;
+        ALTER TABLE agents ADD COLUMN inception_ts TEXT DEFAULT '2001-01-01';
+        ALTER TABLE file_reservations ADD COLUMN created_ts TEXT;
+        ALTER TABLE file_reservations ADD COLUMN expires_ts TEXT DEFAULT '2100-01-01';
+        UPDATE agents SET name='One' WHERE id=1;
+    """)
+    runtime = Path(server.RUNTIME_DIR)
+    runtime.mkdir(mode=0o700, exist_ok=True)
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    for i, path in enumerate([root/"other", repo, repo], 1):
+        raw = str(path/"file")
+        db.execute("INSERT INTO file_reservations(id,agent_id,project_id,path_pattern,created_ts) VALUES (?,1,1,?,?)",
+                   (i,raw,now))
+        worktree_actors.reservations(runtime,(root,),None,server.PROJECT_KEY,1,"One","codex","",[(i, raw)])
+    def locations():
+        listing = worktree_api(request_card)
+        return {r["name"]: (t["branch"],a.get("reservation")) for r in listing["repos"]
+                for t in r["trees"] for a in t["agents"] if a["name"]=="One"}
+    assert locations() == {"launch": ("main",1), "other": ("main",2)}
+    commit(repo, "advance")
+    assert locations()["launch"] == ("main",1)
+    db.execute("UPDATE file_reservations SET released_ts=created_ts WHERE id>1")
+    assert locations() == {"other": ("main",1)}
+    db.execute("UPDATE file_reservations SET expires_ts='2001-01-01'")
+    assert locations() == {"launch": ("feat/test",None)}
+    db.execute("UPDATE file_reservations SET expires_ts='2100-01-01', agent_id=2")
+    assert locations() == {"launch": ("feat/test",None)}
+    db.execute("UPDATE file_reservations SET agent_id=1")
+    git(root/"other", "switch", "-qc", "another")
+    assert locations() == {"launch": ("feat/test",None)}
+
+
+def test_outside_and_old(repos, request_card, monkeypatch):
+    root, main, _ = repos
+    agents = [dict(name=name, session_action_revision=name, role="Current", cwd=str(path), act_state="work")
+              for name,path in (("First",main),("Second",root.parent/"outside"))]
+    monkeypatch.setattr(server,"_worktree_agents",lambda:agents)
+    git(main, "update-ref", "refs/remotes/origin/main", "HEAD")
+    data = worktree_api(request_card)
+    assert [a["name"] for a in data["unassigned"]] == ["Second"]
+    assert str(root) not in json.dumps(data)
+    row = data["repos"][0]["trees"][0]
+    assert row["is_base"] and row["title"] == "Current" and row["agents"][0]["state"] == "work"
+
+
+def test_squash_and_edits(repos, request_card, monkeypatch):
+    _, _, feature = repos
+    row = next(t for r in worktree_api(request_card)["repos"] for t in r["trees"] if t["branch"]=="feat/test")
+    head = git(feature, "rev-parse", "HEAD").decode().strip()
+    monkeypatch.setattr(prs, "lookup", lambda key: ({head:[("MERGED","Past")]},True))
+    reader = wt.work._git_reader
+    def checked(*args):
+        git_read = reader(*args)
+        def read(*argv):
+            assert argv[0] != "cherry"
+            return git_read(*argv)
+        return read
+    monkeypatch.setattr(wt.work,"_git_reader",checked)
+    def detail():
+        d = worktree_api(request_card,row["id"])
+        assert d["merge"] == "Merged" and "equivalent" not in d and "distinct" not in d
+        return d["dirty"]
+    assert row["dirty"] is None and detail() is False
+    (feature/"new").touch()
+    assert detail() is True
+    monkeypatch.setattr(wt.work,"_uncommitted",lambda git: None)
+    assert detail() is None
+
+
+def test_export_scope(repos, request_card, monkeypatch):
+    root, main, _ = repos
+    git(main,"remote","set-url","origin","https://github.com/sample/project.git")
+    monkeypatch.setattr(prs,"snapshots",lambda *_: pytest.fail("remote PR update"))
+    assert request_card(peers.EXPORT,headers=[(wt.HEADER,"1")])[0] == 403
+    assert request_card(peers.EXPORT,headers=[(peers.HEADER,"1"),("Sec-Fetch-Site","same-origin")])[0] == 403
+    assert server._validate_peer_relay_target("GET",peers.EXPORT) is None
+    def read(suffix):
+        code, cache, data = request_card(peers.EXPORT+suffix,headers=[(peers.HEADER,"1")])
+        assert code == 200 and "no-store" in cache
+        assert all(s not in data.decode() for s in [str(root),"cwd","revision","github.com","path_pattern"])
+        value = json.loads(data)
+        assert peers.project(value) == value
+        return value
+    result = read("")
+    repo = next(r for r in result["repos"] if r["name"]=="launch")
+    suffix = "?repo="+repo["id"]
+    listing = read(suffix)
+    assert listing["events"][0]["eventKey"] == repo["tip"]
+    assert read(suffix+"&page="+listing["page"])["events"][0]["eventKey"] == repo["tip"]
+
+
+def test_mail_grammar_and_headers(monkeypatch):
+    runtime = object.__new__(peer_mail.PeerMailRuntime)
+    captured = []
+    monkeypatch.setattr(runtime,"_relay_dashboard",lambda *args: captured.append(args))
+    for suffix in ("", "?repo="+RID, *("?repo="+RID+"&"+k+"="+RID for k in ("entry","page","before"))):
+        target = peers.EXPORT+suffix
+        runtime._handle_relay("sample","GET",target,{"Cookie":"x"},None)
+        assert captured.pop() == ("GET",target,None)
+        assert not peer_mail.validate_relay_target("HEAD",target)
+        assert not peer_mail.validate_relay_target("POST",target)
+    for bad in ("?", "?repo=0", "?repo="+"A"*32, "?repo="+RID+"&repo="+RID, "?peer=x", "?repo=%31"+RID[1:]):
+        assert not peer_mail.validate_relay_target("GET",peers.EXPORT+bad)
+        assert peers.local_path(peers.EXPORT+bad) is None
+    assert not peer_mail.validate_relay_target("GET", peers.PEERS)
+
+
+def test_projection():
+    windows = str(PureWindowsPath("C:/example"))
+    for value in ("/private/example", "a '/root/file here'", windows, r"\\storage\item",
+                  "https://example.test", "token=secret", "foo\nbar", "a/b"):
+        assert peers._text(value) == ""
+    assert peers._branch("topic/name") == "topic/name"
+    assert not peers._branch("../escape")
+    with pytest.raises(ValueError):
+        peers.project(dict(page=RID,events=[{}]*41))
+
+
+def test_fanout_and_references(monkeypatch):
+    cfg = dict(peers={n:dict(mail_only=n=="mail") for n in ["first","second","third","mail"]})
+    called = []
+    def relay(cfg, peer, method, path, target, headers, body, timeout, **kwargs):
+        assert timeout <= 1.5 and target == peers.EXPORT and not headers and not body
+        name = next(k for k,v in cfg["peers"].items() if v is peer)
+        called.append(name)
+        assert name != "mail"
+        uid = str(["first","second","third"].index(name)+2)*32
+        tip = TIP if name != "third" else "d"*64
+        if "page=" in path:
+            assert path.endswith("&page="+uid)
+            result = dict(page=uid,events=[dict(id=uid,eventKey=tip,actors=[
+                dict(name="Sample",kind="visited",id=RID),dict(name="Sample",kind="reserved",id=RID)])])
+        elif "repo=" in path:
+            assert path.endswith("repo="+uid)
+            result = dict(repo=uid,events=[dict(id=uid,eventKey=tip,kind="single",at=100,title="Task")],page=uid)
+        else:
+            result = dict(repos=[dict(id=uid,repoKey=KEY,tracking="main",name="Project",tip=tip,history_available=True)],
+                          activities=[dict(id=uid,repo=uid,title="Task",agents=[dict(name="Sample",state="work")])])
+        return 200,"application/json",json.dumps(peers.project(result)),[],None
+    def read(suffix="", status=200):
+        code,data = peers.collect(peers.PEERS+suffix,lambda:cfg,(),server._with_peer_relay_deadline,relay)
+        assert code == status
+        return data
+    catalog = read()
+    assert len(catalog["repos"]) == 1 and len(catalog["activities"]) == 3 and "mail" not in called
+    suffix = "?repo="+catalog["repos"][0]["id"]
+    listing = read(suffix)
+    assert len(listing["events"]) == len(listing["tracks"]) == 2
+    page = read(suffix+"&page="+listing["page"])
+    assert [len(e["actors"]) for e in page["events"]] == [2,1]
+    assert all(a["kind"]=="reserved" for a in page["events"][0]["actors"])
+    read(suffix+"&entry="+listing["page"],409)
+    cfg["peers"]["first"]["mail_only"] = True
+    read(suffix,409)
+
+
+def test_slow_and_unavailable():
+    cfg = dict(peers={n:dict(mail_only=False,n=n) for n in ("ready","old","down","slow")})
+    def relay(cfg, peer, *args, **kwargs):
+        if peer["n"]=="slow":
+            time.sleep(2)
+        if peer["n"]=="down":
+            raise ConnectionRefusedError
+        return (404 if peer["n"]=="old" else 200),"application/json",json.dumps(
+            peers.project(dict(repos=[],activities=[]))),[],None
+    start = time.monotonic()
+    status, result = peers.collect(peers.PEERS,lambda:cfg,(),server._with_peer_relay_deadline,relay)
+    assert time.monotonic()-start < 1.95 and status == 200
+    assert result["status"] == dict(old="unsupported",down="offline",slow="unavailable")
+
+
+def test_long_history_gaps(monkeypatch):
+    from datetime import timedelta
+    today = datetime.now().replace(hour=10)
+    rows = [dict(sha=f"{i:040x}",parents=[f"{i+1:040x}"] if i<119 else [],
+                 ts=int((today-timedelta(days=i//4 if i<80 else 60+i//4)).timestamp()),title="Sample")
+            for i in range(120)]
+    monkeypatch.setattr(worktree_history,"_log",lambda git,start,n: rows[int(start,16):int(start,16)+n])
+    snap = worktree_history.Snapshot((None,"repo",None,"main",rows[0]["sha"],None,KEY))
+    page = snap.listing(None,rows[0]["sha"],RID)
+    assert len(page["events"]) == 28
+    seen = list(page["events"])
+    while page["next"]:
+        assert len(seen)<121
+        code, page = snap.request(RID,"before",page["next"],None,time.monotonic()+1)
+        assert code == 200
+        seen.extend(page["events"])
+    assert len(seen)==len({e["eventKey"] for e in seen})==120
+    assert all(a["parentKey"]==b["eventKey"] for a,b in zip(seen,seen[1:]))
+
+
+def test_peer_does_not_delay_local_or_expose_actions(phone):
+    _, js, wait, _ = phone
+    js("""OrreryMobileTerminal.close(); OrreryMobileGraph.show();
+      const q=s=>document.querySelector(s), orig=window.fetch, calls=[];
+      const repo={name:'Project',repoKey:'a'.repeat(64),tracking:'main',history_available:true};
+      const event={id:'entry',eventKey:'b'.repeat(64),at:1787000000,title:'Change',kind:'single'};
+      let finish;
+      window.fetch=async (url,opts)=>{
+        if(!url.startsWith('/view/worktrees'))return orig(url,opts);
+        calls.push(url);
+        if(url.endsWith('/peers'))return new Promise(resolve=>finish=()=>resolve(Response.json({
+          v:1,repos:[{...repo,id:'remote'}],activities:[{repo:'remote',id:'checkout',machine:'Desk',
+          title:'Remote job',agents:[{name:'TestBell',state:'work'}]}]})));
+        if(url.includes('?repo=')){
+          const remote=url.includes('repo=remote');
+          if(url.includes('page='))return Response.json({page:'page',events:[{id:'entry',eventKey:event.eventKey,
+            summary_complete:true,actors:[{id:remote?'b':'a',kind:'reserved',name:'TestBell',machine:remote?'Desk':''}]}]});
+          return Response.json({page:'page',repo:remote?'remote':'local',base:'main',events:[event]});
+        }
+        if(url.includes('detail'))return Response.json({});
+        return Response.json({repos:[{...repo,id:'local',trees:[{id:'a',title:'Local job',agents:[{name:'TestBell',state:'work'}]}]}]});
+      };q('.wt-switch button:last-child').click()""")
+    wait("q('.wt-detail')?.textContent.includes('Local job')")
+    js("finish()")
+    wait("q('.wt-view').textContent.includes('Remote job')")
+    assert js("document.querySelectorAll('.wt-repo').length") == 1
+    js("q('.wt-pick').click()")
+    assert js("!q('.wt-detail button') && q('.wt-detail').textContent.includes('Desk')")
+    js("q('.wt-history-link').click()")
+    wait("document.querySelectorAll('.wh-row .wt-face').length===2")
+    assert js("document.querySelectorAll('.wh-row').length") == 1
+    js("document.documentElement.dataset.demo='pending'")
+    wait("!q('.wt-view').innerHTML.includes('Desk')")
+    assert js("calls.filter(url=>url.includes('id=checkout')).length") == 0

@@ -77,8 +77,10 @@ def test_cursor_calendar_and_same_seconds(repos, request_card):
     a = read(request_card, path)
     b = read(request_card, path+"&before="+a["next"])
     c = read(request_card, path+"&before="+b["next"])
-    assert len(a["events"]) == 40 and len(b["events"]) == 2
-    all_rows = (a["events"]+b["events"]+c["events"])[:45]
+    assert [len(p["events"]) for p in (a,b,c)] == [40, 1, 1]
+    d = read(request_card, path+"&before="+c["next"])
+    all_rows = (a["events"]+b["events"]+c["events"]+d["events"])[:45]
+    assert all(x["parentKey"] == y["eventKey"] for x,y in zip(all_rows, all_rows[1:]))
     assert [r["title"] for r in all_rows] == [f"Item {i}" for i in reversed(range(45))]
     assert all(r["kind"] == "single" for r in all_rows)
     assert len({r["id"] for r in all_rows}) == 45
@@ -133,6 +135,11 @@ def test_mobile(repos, request_card, monkeypatch):
                                       upstream_port=upstream, history_enabled=enabled, phone_policy_reviewed=True)
             with serving(mobile_relay.make_server(cfg, store=Store(), test_port=0)) as port:
                 path = "/view/worktrees/history?repo="+listing(request_card)
+                peer_path = "/view/worktrees/peers"
+                assert request(port, peer_path, headers={})[0] == 403
+                assert request(port, peer_path)[0] == (200 if enabled else 403)
+                assert request(port, peer_path+"?repo=bad")[0] == (400 if enabled else 403)
+                assert request(port, "/view/worktrees/export")[0] != 200
                 assert request(port, path, headers={})[0] == 403
                 if not enabled:
                     assert request(port, path)[0] == 403

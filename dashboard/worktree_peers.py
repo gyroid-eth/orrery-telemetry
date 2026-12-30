@@ -1,0 +1,355 @@
+"""Read-only worktree projections. No remote reference is a local action token."""
+from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor, wait
+import json
+import re
+import threading
+import time
+
+if __package__:
+    from . import worktrees as wt
+else:
+    import worktrees as wt
+
+EXPORT = "/api/worktrees/export"
+PEERS = "/api/worktrees/peers"
+HEADER = "X-Orrery-Worktrees-Export"
+LIMIT = 512 * 1024
+_PARAMS = r"(?:\?repo=([a-f0-9]{32})(?:&(before|page|entry)=([a-f0-9]{32}))?)?"
+_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="worktree-peer")
+_lock = threading.Lock()
+_refs = OrderedDict()
+
+
+def local_path(path):
+    if re.fullmatch(EXPORT + _PARAMS, path):
+        return path.replace(EXPORT, "/api/worktrees/history") if "?" in path else "/api/worktrees"
+
+
+def _string(value, pattern):
+    if not isinstance(value, str) or not re.fullmatch(pattern, value):
+        raise ValueError
+    return value
+
+
+def _id(value):
+    return _string(value, "[0-9a-f]{32}")
+
+
+def _key(value):
+    return _string(value, "[0-9a-f]{64}")
+
+
+def _text(value):
+    if not value:
+        return ""
+    if not isinstance(value, str):
+        raise ValueError
+    if (not value.isprintable() or len(value) > 512 or
+            re.search(r"[/\\@]|[a-z]:|(?:key|token|secret|password|authorization|bearer)\b|"
+                      r"gh[pousr]_|github_pat_|\bsk-|[a-z0-9_+=.-]{40,}", value, re.I)):
+        return ""
+    return value
+
+
+def _branch(value):
+    if value and isinstance(value, str) and len(value) <= 160 and all(
+            re.fullmatch(r"[\w-][\w.-]*", part) and _text(part) and ".." not in part
+            for part in value.split("/")):
+        return value
+    return None
+
+
+def _rows(rows, maximum):
+    if not isinstance(rows, list) or len(rows) > maximum or any(not isinstance(r, dict) for r in rows):
+        raise ValueError
+    return rows
+
+
+def _person(row):
+    agent = dict(name=_string(row["name"], r"[A-Za-z0-9_-]{1,128}"))
+    for field in ("program", "provider", "locality", "harness_kind"):
+        value = row.get(field)
+        if value and _text(value) and re.fullmatch(r"[\w.-]{1,40}", value):
+            agent[field] = value
+    if "kind" in row:
+        agent.update(id=_id(row["id"]), kind=_string(row["kind"], "visited|reserved"))
+    else:
+        state = row.get("state")
+        agent.update(role=_text(row.get("role")), state=state if state in ("ask","question","work") else "wait")
+        if "reservation" in row:
+            if type(row["reservation"]) is not int or not 1 <= row["reservation"] <= 256:
+                raise ValueError
+            agent["reservation"] = row["reservation"]
+    return agent
+
+
+def _event(row, child=False):
+    result = dict(id=_id(row["id"]), eventKey=_key(row["eventKey"]))
+    for field in ("parentKey", "baseKey"):
+        if row.get(field):
+            result[field] = _key(row[field])
+    if "kind" in row:
+        result.update(kind=_string(row["kind"], "merge|single|root"), title=_text(row["title"]))
+    for field in ("at", "fork_at", "bundle_count"):
+        if field in row:
+            n = row[field]
+            if type(n) is not int or not 0 <= n <= (32 if field == "bundle_count" else 253402300799):
+                raise ValueError
+            result[field] = n
+    if "summary_complete" in row:
+        result["summary_complete"] = row["summary_complete"] is True
+    if row.get("external"):
+        result["external"] = _string(row["external"], "@[a-zA-Z0-9-]{1,39}")
+    if "actors" in row:
+        result["actors"] = [_person(p) for p in _rows(row["actors"], 128)]
+        if any("kind" not in a for a in result["actors"]):
+            raise ValueError
+    if not child and "children" in row:
+        result["children"] = [_event(c, True) for c in _rows(row["children"], 32)]
+    return result
+
+
+def _repo(row):
+    return dict(id=_id(row["id"]), repoKey=_key(row["repoKey"]) if row.get("repoKey") else None,
+                name=_text(row["name"]), tracking=_branch(row.get("tracking")),
+                tip=_key(row["tip"]) if row.get("tip") else None, history_available=row["history_available"] is True)
+
+
+def _checkout(row):
+    agents = [_person(a) for a in _rows(row["agents"], 128)]
+    if not agents or any("state" not in a for a in agents):
+        raise ValueError
+    return dict(id=_id(row["id"]), repo=_id(row["repo"]) if row.get("repo") else None,
+                title=_text(row["title"]), branch=_branch(row.get("branch")),
+                agents=agents)
+
+
+def project(data):
+    """Construct the wire schema by allowlist. Reapply it at the receiving edge."""
+    out = dict(v=1, partial=data.get("partial") is True)
+    if "repos" in data:
+        repos = _rows(data["repos"], 12)
+        out["repos"] = [_repo(r) for r in repos]
+        if "activities" in data:
+            out["activities"] = [_checkout(t) for t in _rows(data["activities"], 128)]
+        else:
+            active = [dict(t, repo=r["id"]) for r in repos for t in r["trees"] if t["agents"]]
+            active.extend(dict(id=wt._id(a["revision"], a["name"]), agents=[a], title=a["role"] or a["name"])
+                          for a in data["unassigned"])
+            active.sort(key=lambda t: min(map(wt._rank, t["agents"])))
+            out["activities"] = [_checkout(dict(t,id=wt._id("activity",t["id"]))) for t in active[:128]]
+            out["partial"] |= len(active) > 128
+    elif "events" in data:
+        out.update(page=_id(data["page"]), events=[_event(e) for e in _rows(data["events"], 40)])
+        if "repo" in data:
+            out.update(repo=_id(data["repo"]), next=_id(data["next"]) if data.get("next") else None)
+    else:
+        out.update(_event(data))
+    if len(json.dumps(out)) > LIMIT:
+        raise ValueError
+    return out
+
+
+def _fetch(cfg, name, suffix, deadline, timed, relay):
+    timeout = min(1.5, deadline-time.monotonic())
+    if timeout <= 0:
+        return "unavailable"
+    try:
+        status, mime, raw, *_ = timed(timeout, lambda connected: relay(
+            cfg, cfg["peers"][name], "GET", EXPORT+suffix, EXPORT, {}, None, timeout, connected=connected))
+        if status != 200 or len(raw) > LIMIT or mime.partition(";")[0] != "application/json":
+            return {403:"refused", 404:"unsupported", 409:"expired"}.get(status, "unavailable")
+        data = json.loads(raw)
+        if type(data.get("v")) is not int or data["v"] != 1 or project(data) != data:
+            return "unavailable"
+        if not suffix:
+            if "repos" not in data or any(r["repo"] and r["repo"] not in {x["id"] for x in data["repos"]}
+                                          for r in data["activities"]):
+                return "unavailable"
+        elif "&entry=" in suffix:
+            if data.get("id") != suffix.split("&entry=")[1]:
+                return "unavailable"
+        elif "&page=" in suffix:
+            if data.get("page") != suffix.split("&page=")[1] or "repo" in data:
+                return "unavailable"
+        else:
+            rows = data["events"]
+            if (data.get("repo") != suffix[6:38] or not rows or
+                    any("at" not in e or "kind" not in e for e in rows) or
+                    any(a.get("parentKey") != b["eventKey"] for a,b in zip(rows, rows[1:]))):
+                return "unavailable"
+        return data
+    except ConnectionRefusedError:
+        return "offline"
+    except Exception:
+        return "unavailable"
+
+
+def _issue(scope, kind, repo, targets):
+    if not targets:
+        return None
+    token = wt._id(scope, kind, repo, sorted(targets.items()))
+    with _lock:
+        _refs[token] = time.monotonic()+300, scope, kind, repo, targets
+        _refs.move_to_end(token)
+        if len(_refs) > 4096:
+            _refs.popitem(last=False)
+    return token
+
+
+def _catalog(scope, answers):
+    groups, activities = {}, []
+    partial = False
+    for name, data in answers.items():
+        ids = {}
+        for r in data["repos"]:
+            key = (r["repoKey"], r["tracking"]) if r["repoKey"] and r["tracking"] else (name, r["id"])
+            group = groups.setdefault(key, dict(r, sources={}))
+            group["history_available"] |= r["history_available"]
+            group["sources"][name] = (r["id"], r["tip"], None)
+            ids[r["id"]] = group
+        for t in data["activities"]:
+            activities.append(dict(t, machine=name, id=wt._id(name,t["id"]), repo=ids.get(t["repo"])))
+        partial |= data["partial"]
+    for group in groups.values():
+        sources = group.pop("sources")
+        group.update(id=_issue(scope, "repo", None, sources), machines=list(sources),
+                     tips={name:item[1] for name,item in sources.items()})
+    for t in activities:
+        t["repo"] = t["repo"]["id"] if t["repo"] else None
+    activities.sort(key=lambda t: min(map(wt._rank, t["agents"])))
+    return dict(repos=list(groups.values()), activities=activities[:128], partial=partial or len(activities)>128)
+
+
+def _union(rows):
+    result = {}
+    for machine, row in rows:
+        for actor in row.get("actors", []):
+            key = machine, actor["id"]
+            if key not in result or actor["kind"] == "reserved":
+                result[key] = dict(actor, machine=machine, id=wt._id(*key))
+    return list(result.values())
+
+
+def _history(scope, repo, action, targets, answers):
+    # Keep distinct lineages separate. Only extend a chain on a proven first-parent link.
+    chains, evidence, refs, pages, cursors = [], {}, {}, {}, {}
+    partial = False
+    for name, data in answers.items():
+        rid, tip, token = targets[name]
+        partial |= data["partial"]
+        if action == "entry":
+            if data["id"] != token:
+                raise ValueError
+            rows = [data]
+        else:
+            if action == "page" and data["page"] != token:
+                raise ValueError
+            rows = data["events"]
+            if action != "page":
+                if rid != data["repo"] or (not action and tip and (not rows or rows[0]["eventKey"] != tip)):
+                    raise ValueError
+                if any(a.get("parentKey") != b["eventKey"] for a,b in zip(rows, rows[1:])):
+                    raise ValueError
+                chains.append((name, [e["eventKey"] for e in rows]))
+                pages[name] = rid, tip, data["page"]
+                if data.get("next"):
+                    cursors[name] = rid, tip, data["next"]
+        for row in rows:
+            evidence.setdefault(row["eventKey"], []).append((name,row))
+            refs.setdefault(row["eventKey"], {})[name] = rid, tip, row["id"]
+    events = []
+    for key, rows in evidence.items():
+        event = dict(rows[0][1])
+        event["id"] = _issue(scope, "entry", repo, refs[key])
+        if "actors" in event or any("actors" in r for _,r in rows):
+            event["actors"] = _union(rows)
+        if action == "entry":
+            event.pop("v",None)
+            for child in event.get("children", []):
+                child["id"] = wt._id(repo, child["eventKey"])
+                child["actors"] = _union((n,c) for n,r in rows for c in r.get("children",[])
+                                         if c["eventKey"] == child["eventKey"])
+        events.append(event)
+    if action == "entry":
+        return events[0]
+    tracks = []
+    for name, keys in chains:
+        if keys and not any(keys[0] in other and (keys[0] != other[0] or n < name) for n,other in chains):
+            tracks.append(dict(machine=name, keys=keys, repo=_issue(scope,"repo",None,{
+                name:(targets[name][0],targets[name][1],None)})))
+    if tracks:
+        order = {key:i for i,key in enumerate(tracks[0]["keys"])}
+        events.sort(key=lambda e: order.get(e["eventKey"], 40))
+    return dict(repo=repo, events=events[:40], tracks=tracks, partial=partial or len(events)>40,
+                page=_issue(scope, "page", repo, pages), next=_issue(scope, "before", repo, cursors))
+
+
+def collect(path, config, scope, timed, relay):
+    query = re.fullmatch(PEERS+_PARAMS, path)
+    if not query:
+        return 400, {}
+    repo, action, token = query.groups()
+    cfg = config()
+    generation = wt._id(scope, cfg)
+    with _lock:
+        for key, item in list(_refs.items()):
+            if item[0] <= time.monotonic() or item[1] != generation:
+                del _refs[key]
+        if repo:
+            ref = _refs.get(token or repo)
+            if not ref or ref[2:4] != (action or "repo", repo if action else None):
+                return 409, {}
+            targets = ref[4]
+        else:
+            targets = {name: (None,None,None) for name,p in (cfg or {}).get("peers",{}).items()
+                       if p.get("mail_only") is False and _text(name)}
+    deadline = time.monotonic()+1.8
+    jobs = {}
+    for name, (rid, _, cursor) in targets.items():
+        suffix = "?repo="+rid if rid else ""
+        if action:
+            suffix += "&"+action+"="+cursor
+        jobs[name] = _pool.submit(_fetch, cfg, name, suffix, deadline, timed, relay)
+    wait(jobs.values(), timeout=max(0,deadline-time.monotonic()))
+    if jobs and cfg != config():
+        return 409, {}
+    answers, states = {}, {}
+    for name in sorted(jobs):
+        job = jobs[name]
+        if not job.done():
+            job.cancel()
+            states[name] = "unavailable"
+        else:
+            result = job.result()
+            if isinstance(result, dict):
+                answers[name] = result
+            else:
+                states[name] = result
+    if repo and not action:
+        for name, data in list(answers.items()):
+            tip = targets[name][1]
+            if tip and data["events"][0]["eventKey"] != tip:
+                del answers[name]
+                states[name] = "expired"
+    if repo and not answers and "expired" in states.values():
+        return 409, {}
+    if repo and not answers:
+        return 503, {}
+    try:
+        result = (_history(generation, repo, action, targets, answers) if repo and answers else
+                  _catalog(generation, answers))
+        result.update(v=1, status=states, partial=bool(states) or result.get("partial", False))
+        if len(json.dumps(result)) > LIMIT:
+            result["partial"] = True
+            for field in ("activities","actors","events","children","tracks","repos"):
+                if field not in result:
+                    continue
+                while result[field] and len(json.dumps(result)) > LIMIT:
+                    result[field] = result[field][:len(result[field])//2]
+            if len(json.dumps(result)) > LIMIT:
+                return 503, {}
+        return 200, result
+    except (KeyError, TypeError, ValueError):
+        return 503, {}

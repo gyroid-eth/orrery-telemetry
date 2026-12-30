@@ -71,14 +71,14 @@ window.OrreryWorktrees = (() => {
     for (const root of new Set([document.documentElement, parentRoot])) {
       if (root) observer.observe(root, {attributes:true, attributeFilter:['data-demo','data-demo-sync']});
     }
-    const agentName = a => masked(a.name);
+    const agentName = a => masked(a.name)+(a.machine?' · '+masked(a.machine):'');
     function face(a, historical=false) {
-      const wrap = portrait ? portrait({...a,displayName:agentName(a)}, historical) : node('span','');
+      const wrap = portrait ? portrait({...a,displayName:agentName(a)}, historical || !!a.machine) : node('span','');
       wrap.classList.add('wt-face',stateClass(a));
       wrap.setAttribute('aria-hidden','true');
       if (!portrait) {
         const {portURL, portraitFallback, providerMark} = window.OrreryNetworkNode;
-        const key = avatarKey(a.name);
+        const key = a.machine ? window.OrreryNetworkNode.scientistOf(a.name) : avatarKey(a.name);
         if (key) {
           const img = node('img','');
           img.alt = '';
@@ -417,13 +417,63 @@ window.OrreryWorktrees = (() => {
           tail.replaceChildren(button('','History changed · Refresh worktrees',()=>leave(true)));
         }
       }
-      const get=part=>read('/history?repo='+repo.id+part,signal);
+      const get=part=>read((repo.remote?'/peers':'/history')+'?repo='+repo.id+part,signal);
+      // Record peer evidence separately. Only the local first-parent walk sets the order.
+      const peerEvidence=new Map();
+      const peerRead=part=>read('/peers?repo='+repo.peer.id+part,signal);
+      let peerNext='', pendingPeer=Promise.resolve();
+      function mergePeople(ev, extra) {
+        if (!extra || ev.eventKey!==extra.eventKey) return;
+        const people=new Map((ev.actors||[]).map(a=>[a.id,a]));
+        for (const person of extra.actors||[]) {
+          if (!people.has(person.id) || person.kind==='reserved') people.set(person.id,person);
+        }
+        ev.actors=Array.from(people.values());
+      }
+      async function peerPage() {
+        if (peerNext==null || signal.aborted) return;
+        const page=await peerRead(peerNext?'&before='+peerNext:'');
+        peerNext=page.next;
+        const extra=await peerRead('&page='+page.page);
+        if (signal.aborted) return;
+        for (const row of extra.events) peerEvidence.set(row.eventKey,row);
+        for (const ev of events) mergePeople(ev,peerEvidence.get(ev.eventKey));
+        draw();
+      }
+      const viewerZone=Intl.DateTimeFormat().resolvedOptions().timeZone, eventIds=new Map();
+      const localDay = ts => {
+        const d=new Date(ts*1000), pad=n=>String(n).padStart(2,'0');
+        return {day:[d.getFullYear(),pad(d.getMonth()+1),pad(d.getDate())].join('-'),
+          clock:pad(d.getHours())+':'+pad(d.getMinutes()),zone:viewerZone};
+      };
+      function localize(ev) {
+        if (Number.isFinite(ev.at)) Object.assign(ev,localDay(ev.at));
+        if (Number.isFinite(ev.at) && Number.isFinite(ev.fork_at)) {
+          const fork=localDay(ev.fork_at);
+          ev.fork_day=fork.day;
+          ev.fork_clock=fork.clock;
+        }
+        if (ev.baseKey) ev.base_event=eventIds.get(ev.baseKey) || ev.base_event;
+        ev.children?.forEach(localize);
+      }
       async function expand(ev) {
         if (signal.aborted || ev.loading || ev.children || stale) return;
         ev.loading=true;
         try {
           const result=await get('&entry='+ev.id);
-          if (!signal.aborted && result.id===ev.id) Object.assign(ev,result,{error:!result.summary_complete});
+          if (!signal.aborted && result.id===ev.id) {
+            localize(Object.assign(ev,result,{error:!result.summary_complete}));
+            const peer=peerEvidence.get(ev.eventKey);
+            if (peer) {
+              mergePeople(ev,peer);
+              peerRead('&entry='+peer.id).then(remote=>{
+                if (signal.aborted || remote.eventKey!==ev.eventKey) return;
+                for (const child of ev.children||[])
+                  mergePeople(child,remote.children?.find(r=>r.eventKey===child.eventKey));
+                draw();
+              }).catch(()=>{});
+            }
+          }
         } catch(err) { problem(err); ev.error=true; }
         finally { ev.loading=false; draw(); }
       }
@@ -435,15 +485,30 @@ window.OrreryWorktrees = (() => {
         try {
           const page=await get(next?'&before='+next:'');
           if (signal.aborted || page.repo!==repo.id) return;
-          base=page.base; zone=page.zone; next=page.next;
+          base=page.base || repo.tracking; zone=page.zone; next=page.next;
+          if (repo.remote && page.tracks?.length) {
+            const track=page.tracks.find(t=>t.keys[0]===events.at(-1)?.parentKey) || (!events.length && page.tracks[0]);
+            if (!track) throw Error();
+            page.events=page.events.filter(e=>track.keys.includes(e.eventKey));
+          }
+          for (const ev of page.events) if (ev.eventKey) eventIds.set(ev.eventKey,ev.id);
+          page.events.forEach(localize);
+          zone=page.events[0]?.zone || zone;
           events.push(...page.events);
           draw();
+          if (repo.peer) pendingPeer=pendingPeer.then(peerPage).catch(()=>{});
           tail.textContent='';
           try {
             const extra=await get('&page='+page.page);
             if (signal.aborted || extra.page!==page.page) return;
-            const byId=new Map(extra.events.map(e=>[e.id,e]));
-            for (const ev of page.events) Object.assign(ev,byId.get(ev.id));
+            const byId=new Map(extra.events.map(e=>[e.eventKey||e.id,e]));
+            for (const ev of page.events) {
+              const more=byId.get(ev.eventKey||ev.id);
+              if (more) Object.assign(ev,more,{id:ev.id});
+              mergePeople(ev,peerEvidence.get(ev.eventKey));
+            }
+            page.events.forEach(localize);
+            for (const ev of events) if (ev.baseKey) ev.base_event=eventIds.get(ev.baseKey) || ev.base_event;
             const chosen=page.events.find(ev=>ev.id===active);
             if (chosen?.bundle_count) expand(chosen);
           } catch(err) {
@@ -563,16 +628,20 @@ window.OrreryWorktrees = (() => {
       if (!count || all || rows.length <= count) return rows;
       const result = rows.slice(0,count);
       const chosen = rows.find(t => t.id === selected);
-      if (chosen && !result.includes(chosen)) result[count-1] = chosen;
+      if (chosen && !result.includes(chosen)) {
+        if (result[count-1].agents.some(a=>stateClass(a)!=='wt-idle')) result.push(chosen);
+        else result[count-1] = chosen;
+      }
       return result;
     }
     function graph(group, rows, repo, cap) {
-      const candidates = rows.filter(t => !t.is_base && !t.base_branch &&
-        !['Merged','Closed'].includes(t.merge) && (t.branch || t.related === true));
+      const candidates = rows.filter(t => !t.unplaced && (t.is_base || t.base_branch ||
+        (!['Merged','Closed'].includes(t.merge) && (t.branch || t.related === true))));
       const visible = candidates.slice(0,cap);
       const focus = candidates.find(t => t.id === selected);
       if (!visible.length) return;
-      if (focus && !visible.includes(focus)) visible[cap-1] = focus;
+      if (focus && !visible.includes(focus) && stateClass(visible[cap-1].agents[0])==='wt-idle')
+        visible[cap-1] = focus;
       const chart = node('div','wt-graph');
       group.append(chart);
       const w = width, scale = w / (small ? 358 : 1128);
@@ -589,21 +658,27 @@ window.OrreryWorktrees = (() => {
       const base = node('span','wt-base',masked(repo.base?.replace(/^origin\//,'') || ''));
       base.style.top = (y0+10)+'px';
       chart.append(base);
+      let baseIndex=0;
       visible.forEach((t,i) => {
-        const y = lanes[i], a = t.agents[0], active = selected === t.id;
+        const onBase = t.is_base || t.base_branch;
+        if (onBase && baseIndex++) return; // A single trunk point represents this shared tip.
+        const y = onBase ? y0 : lanes[i], a = t.agents[0], active = selected === t.id;
         const count = Math.max(2,4-i), first = (small ? 112 : 342)*scale;
         const step = small ? Math.min(26,(w-first-121)/3) : 38;
         const x = first + (count-1)*step + 28;
         const g = svg(drawing,'g',{class:active?'wt-active-line':''});
         const path = small ? [80,88,108] : [222,232,328];
-        svg(g,'path',{d:'M'+trunk*scale+' '+y0+' C'+path[0]*scale+' '+y0+' '+path[1]*scale+' '+y+' '+path[2]*scale+' '+y+' H'+x});
-        for (let j=0;j<count;j++) dot(g,first+j*step,y);
+        if (!onBase) {
+          svg(g,'path',{d:'M'+trunk*scale+' '+y0+' C'+path[0]*scale+' '+y0+' '+path[1]*scale+' '+y+' '+path[2]*scale+' '+y+' H'+x});
+          for (let j=0;j<count;j++) dot(g,first+j*step,y);
+        } else dot(g,x-28,y);
         const pick = button('wt-lane','',() => choose(t));
         const stack = node('span','wt-stack');
-        const people = t.agents.slice(0,small?2:3);
+        const agents = onBase ? visible.filter(v=>v.is_base || v.base_branch).flatMap(v=>v.agents) : t.agents;
+        const people = agents.slice(0,small?2:3);
         for (const person of people) stack.append(face(person));
-        if (t.agents.length > people.length)
-          stack.append(node('span','wt-extra','+'+(t.agents.length-people.length)));
+        if (agents.length > people.length)
+          stack.append(node('span','wt-extra','+'+(agents.length-people.length)));
         Object.assign(pick.style,{left:first+'px',top:(y-34)+'px'});
         stack.style.marginLeft = (x-first)+'px';
         pick.setAttribute('aria-pressed',String(active));
@@ -615,11 +690,17 @@ window.OrreryWorktrees = (() => {
           stack.animate([{opacity:.65},{opacity:1}],{duration:180,easing:'ease-out'});
       });
     }
+    function checkoutState(t) {
+      if (t.dirty) return 'Local edits';
+      if (t.merge==='Merged' && t.dirty===null) return 'Edits unknown';
+      return t.merge || 'Merge unknown';
+    }
     function evidence(t, repo) {
       const base = masked(repo.comparison_base || repo.base?.replace(/^origin\//,'') || 'base');
       const {equivalent:n,distinct:d,ahead,behind} = t;
       const parts = [];
-      if (n != null && d != null && n+d) {
+      if (t.merge==='Merged' && t.dirty) parts.push('Earlier version merged.');
+      else if (t.merge!=='Merged' && n != null && d != null && n+d) {
         parts.push(n+' of '+(n+d)+(n+d===1?' change matches ':' changes match ')+base+'.');
         if (n+d<ahead) parts.push('Checked '+(n+d)+' of '+ahead+' commits.');
       } else if (ahead === 0 && behind === 0) parts.push('Same version as '+base+'.');
@@ -637,12 +718,12 @@ window.OrreryWorktrees = (() => {
       if (d.title_changed) title.title = 'Version changed since this title was saved.';
       else if (d.auto_title) title.title = masked(d.auto_title);
       left.append(title,node('div','wt-proof',evidence(d,repo)),
-        node('div','wt-meta',[branch(d),d.merge || 'Merge unknown'].filter(Boolean).join(' · ')));
+        node('div','wt-meta',[branch(d),checkoutState(d)].filter(Boolean).join(' · ')));
       box.append(left);
       if (t.agents.length) {
         const people = node('div','wt-people');
         for (const a of t.agents) {
-          const link = jump && !fictional;
+          const link = jump && !fictional && !t.unplaced;
           const person = link ? button('wt-agent','',() => openAgent(t,a,person)) : node('div','wt-agent');
           const name = node('span','',agentName(a)+(link?' ↗':''));
           if (!d.has_pr && a.role) name.append(node('small','',masked(a.role)));
@@ -681,6 +762,7 @@ window.OrreryWorktrees = (() => {
         return;
       }
       const label=node('h4','',name+' · '+rows.length);
+      if (name==='Merged' && rows.some(t=>t.dirty===null)) label.textContent='In history · '+rows.length;
       if (name==='Merged' && repo.history_available) label.append(historyLink(repo));
       area.append(label);
       if (focus) area.append(card(focus,repo));
@@ -688,25 +770,49 @@ window.OrreryWorktrees = (() => {
         if (t === focus) continue;
         const pick = button('wt-pick','',() => choose(t));
         pick.dataset.wt = t.id;
+        if (search.value.trim() && t.dirty===null && !t.checked) {
+          pick.checkout=t;
+          visibleChecks.observe(pick);
+        }
         const a = t.agents[0];
         if (a) pick.append(face(a));
         const info = node('span','wt-info');
         if (a) info.append(activity(a),' · ');
-        info.append(t.merge === 'Merged' ? node('span','wt-merged','✓ Merged') : t.merge || 'Merge unknown');
+        info.append(checkoutState(t)==='Merged' ? node('span','wt-merged','✓ Merged') : checkoutState(t));
         pick.append(node('span','wt-job',masked(titleOf(t))),info);
         area.append(pick);
       }
       if (rows.length > count && (count || !search.value.trim()))
         area.querySelector('h4').after(button('wt-more wt-expand',all?'Show less':'Show all '+rows.length,toggleRows));
     }
-    let width;
+    // Only inspect visible search hits, serially, against the current list revision.
+    const visibleChecks=new IntersectionObserver(entries=>{
+      for (const e of entries) {
+        if (!e.isIntersecting) continue;
+        const pick=e.target, t=pick.checkout, generation=data;
+        visibleChecks.unobserve(pick);
+        checks=checks.then(async()=>{
+          if (!session || generation!==data || historyView || edit || !pick.isConnected || t.checked) return;
+          const bounds=pick.getBoundingClientRect(), view=pane.getBoundingClientRect();
+          if (bounds.bottom<view.top || bounds.top>view.bottom) return visibleChecks.observe(pick);
+          t.checked=true;
+          const d=await read('/detail?id='+t.id,session.signal);
+          if (generation!==data || d.revision!==t.revision || !pick.isConnected || edit) return;
+          t.dirty=d.dirty ?? null;
+          if (t.dirty!==null) render();
+        }).catch(()=>{});
+      }
+    },{root:pane});
+    let width, checks=Promise.resolve();
     function render() {
       if (!data || edit) return;
+      visibleChecks.disconnect();
       const scroll = pane.scrollTop;
       width = list.clientWidth;
       small = width < 730;
       list.classList.toggle('wt-small',small);
       if (historyView) return historyView.draw();
+      const returnRepo=document.activeElement?.closest('.wt-history-link')?.dataset.repo;
       const cap = small ? 3 : 4;
       const query = search.value.trim().toLowerCase();
       const groups = data.repos.map(repo => {
@@ -714,12 +820,13 @@ window.OrreryWorktrees = (() => {
         for (const t of repo.trees) {
           if (query && ![masked(titleOf(t)),branch(t),...t.agents.map(agentName)]
               .some(value => value.toLowerCase().includes(query))) continue;
-          (t.agents.length ? active : t.merge==='Merged' ? merged : other).push(t);
+          (t.agents.length ? active : t.merge==='Merged' && !t.dirty &&
+            (!query || t.dirty===false) ? merged : other).push(t);
         }
         const rank = t => ({Open:0,Closed:1})[t.merge] ?? 2;
         other.sort((a,b) => rank(a)-rank(b));
         return {repo,active,merged,other,total:active.length+merged.length+other.length};
-      }).filter(g => g.total);
+      }).filter(g => g.total || (!query && g.repo.remote && g.repo.history_available));
       const choices = groups.flatMap(g => [...g.active,...g.merged,...(query || opened.has(g.repo.id+'Other worktrees')?g.other:[])]);
       const current = choices.find(t => t.id === selected) || groups.find(g => g.active.length)?.active[0] || choices[0];
       selected = current?.id;
@@ -741,7 +848,10 @@ window.OrreryWorktrees = (() => {
       message.textContent = !groups.length ? (query?'No matches':'No worktrees') :
         data.partial ? 'Some repositories unavailable' : data.titles_unavailable ? 'Title editing unavailable' : '';
       pane.scrollTop = scroll;
-      if (current && (loaded?.id !== selected || loaded.revision !== current.revision)) {
+      if (returnRepo) list.querySelectorAll('.wt-history-link').forEach(link=>{
+        if (link.dataset.repo===returnRepo) link.focus({preventScroll:true});
+      });
+      if (current && !current.unplaced && (loaded?.id !== selected || loaded.revision !== current.revision)) {
         detail?.abort();
         detail = new AbortController();
         const {signal} = detail;
@@ -749,6 +859,12 @@ window.OrreryWorktrees = (() => {
         read('/detail?id='+selected,signal).then(d => {
           if (signal.aborted || edit || selected !== current.id || d.revision !== current.revision) return;
           loaded = {...d,id:selected,agents:current.agents};
+          if ('dirty' in d) current.dirty = d.dirty;
+          if (current.dirty && current.merge==='Merged' && !current.agents.length) {
+            opened.add(groups.find(g=>g.repo.trees.includes(current)).repo.id+'Other worktrees');
+            render();
+            return;
+          }
           const repo = groups.find(g => g.repo.trees.includes(current)).repo;
           list.querySelector('.wt-detail')?.replaceWith(card(current,repo));
         }).catch(() => { if (!signal.aborted) message.textContent = 'Details unavailable'; });
@@ -757,15 +873,50 @@ window.OrreryWorktrees = (() => {
     new ResizeObserver(() => {
       if (session && data && width !== list.clientWidth) render();
     }).observe(list);
+    function addPeers(next, peers) {
+      if (peers?.v!==1) return;
+      const mapping=new Map();
+      for (const peer of peers.repos) {
+        let group=peer.repoKey && peer.tracking && next.repos.find(r=>
+          r.repoKey===peer.repoKey && r.tracking===peer.tracking);
+        if (!group) {
+          group={...peer,trees:[],remote:true};
+          next.repos.push(group);
+        } else group.peer=peer;
+        mapping.set(peer.id,group);
+      }
+      for (const row of peers.activities) {
+        let group=mapping.get(row.repo);
+        if (!group) {
+          group={id:'elsewhere',name:'Location unknown',trees:[]};
+          mapping.set(null,group);
+          next.repos.push(group);
+        }
+        group.trees.push({...row,unplaced:true,agents:row.agents.map(a=>({...a,machine:row.machine}))});
+      }
+      const rank=t=>({ask:0,question:0,work:1,wait:2})[t.agents[0]?.state] ?? 3;
+      for (const repo of mapping.values()) repo.trees.sort((a,b)=>rank(a)-rank(b));
+      next.peerStatus=peers.status;
+    }
     async function refresh(signal) {
       const version = epoch;
       try {
         if (edit) return;
-        const next = await read('',signal);
+        const local = read('',signal);
+        const remote = fictional ? null : read('/peers',signal).catch(()=>null);
+        const next = await local;
         if (signal.aborted || version !== epoch) return;
+        if (next.unassigned?.length) next.repos.push({id:'unplaced',name:next.machine || 'Local',
+          trees:next.unassigned.map(a=>({id:'unplaced-'+a.name,unplaced:true,agents:[a],
+            title:a.role || a.name, merge:'Location unknown'}))});
         data = next;
         loaded = null;
         render();
+        if (remote) remote.then(peers=>{
+          if (signal.aborted || version!==epoch || edit || next!==data || peers?.v!==1) return;
+          addPeers(next,peers);
+          if (peers.repos.length || peers.activities.length) render();
+        });
       } catch {
         if (!signal.aborted && version === epoch) message.textContent = 'Worktrees unavailable';
       } finally {
@@ -774,6 +925,7 @@ window.OrreryWorktrees = (() => {
     }
     function sync() {
       if (pane.hidden || host.hidden || document.hidden || away || !visible()) {
+        visibleChecks.disconnect();
         clearTimeout(timer);
         historyView?.dispose();
         session?.abort();
