@@ -1373,21 +1373,23 @@ window.addEventListener('pagehide',()=>{clearDetail();clearPair();cancelMail();a
 
 function mailButton(event,period,stamp=null,relay=''){
  const route=node('button','mail-route'+(stamp?' activity-mail':''));route.type='button';route.dataset.event=event.key;
- const fromName=event._from||event.source,toName=event._to||event.target;
+ const masked=OrreryPeople.masked();
+ const fromName=masked?'Agent':event._from||event.source,toName=masked?'Agent':event._to||event.target;
+ const fromMachine=masked?'':event._fromMachine,toMachine=masked?'':event._toMachine;
  const from=person(fromName),to=person(toName),recipient=event.kind==='cc'?'Cc':'To';
  const paint=(el,nm,color)=>{
   const target=el.querySelector?.('.name')||el,resolved=color||(machineForAgentName(nm)?.color||'');
   if(resolved)target.style.setProperty('color',String(resolved));
  };
  paint(from,fromName,event._fromColor);paint(to,toName,event._toColor);
- for(const [el,nm,machine] of [[from,fromName,event._fromMachine],[to,toName,event._toMachine]]){
+ for(const [el,nm,machine] of [[from,fromName,fromMachine],[to,toName,toMachine]]){
   if(machine){el.title=nm+' · '+machine;el.setAttribute('aria-label',nm+' ('+machine+')');}
  }
  const routeName=(nm,machine)=>machine?nm+' · '+machine:nm;
  to.classList.add('route-to');
  if(stamp){
-  route.title=routeName(fromName,event._fromMachine)+' → '+routeName(toName,event._toMachine)+' · '+recipient;
-  route.setAttribute('aria-label','Read Mail from '+routeName(fromName,event._fromMachine)+' · '+recipient+' '+routeName(toName,event._toMachine)+' · '+stamp.textContent);
+  route.title=routeName(fromName,fromMachine)+' → '+routeName(toName,toMachine)+' · '+recipient;
+  route.setAttribute('aria-label','Read Mail from '+routeName(fromName,fromMachine)+' · '+recipient+' '+routeName(toName,toMachine)+' · '+stamp.textContent);
   const forward=icon('forward');forward.classList.add('mail-forward');
   from.append(forward);to.prepend(icon('recipient'));
   route.append(from,stamp,to,icon('mail'));

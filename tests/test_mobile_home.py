@@ -644,10 +644,26 @@ def test_partial_demo_mask_hides_both_sides_of_activity_target(phone, word):
     target = 'RemoteFeynman@node-b'
     snap['agents'][0].update(name=target, act_state='question')
     snap['timeline']['states'] = [dict(name=target, observed_at=snap['observed_at'], to='question')]
+    snap['timeline']['mail'] = [dict(key='peer-mail', event_at=snap['observed_at'], kind='to',
+                                   source=target, target='Peer', _from='RemoteFeynman', _fromMachine='node-b')]
+    peer = dict(snap['agents'][0], name='Peer', act_state='work')
+    snap['agents'].append(peer)
+    snap['graph']['nodes'].append(peer)
+    state['workspace'] = True
     start(js, wait)
     js("document.dispatchEvent(new Event('visibilitychange'))")
     visible = """['#attention','#events'].every(s=>q(s+' .terminal-entry')?.title.includes('RemoteFeynman@node-b'))"""
     wait(visible)
+    js("""tap('#home-more');tap('[data-home=split]')""")
+    wait("document.querySelectorAll('.workspace-agent-choice input').length===2")
+    js("""document.querySelectorAll('.workspace-agent-choice input').forEach(el=>{if(!el.checked)el.click()});
+          tap('.workspace-commit');
+          window.childLabels=()=>Array.from(document.querySelectorAll('.workspace-card iframe'))
+            .flatMap(f=>Array.from(f.contentDocument.querySelectorAll('.workspace-compose-button,.workspace-collapse-button'),
+                                   b=>b.ariaLabel))""")
+    restored = """q('#events .activity-mail').ariaLabel.includes('RemoteFeynman · node-b') &&
+                  childLabels().filter(x=>x.endsWith(' for RemoteFeynman@node-b')).length===2"""
+    wait(restored)
     state['demo'] = dict(ON, words=[word])
     js("OrreryMobileDemo.refresh()")
     wait("window.OrreryDemo?.on && document.documentElement.dataset.demoSync==='ready'")
@@ -657,6 +673,9 @@ def test_partial_demo_mask_hides_both_sides_of_activity_target(phone, word):
         return button?.title.endsWith(' for Agent') && button.ariaLabel===button.title;
     })""")
     assert js("['#attention','#events'].every(s=>!/RemoteFeynman|node-b/i.test(q(s).outerHTML))")
+    assert js("q('#events .activity-mail').ariaLabel.startsWith('Read Mail from Agent · To Agent')")
+    wait("childLabels().length===4 && childLabels().every(x=>x.endsWith(' for Agent'))")
     state['demo'] = OFF
     js("OrreryMobileDemo.refresh()")
     wait(visible)
+    wait(restored)

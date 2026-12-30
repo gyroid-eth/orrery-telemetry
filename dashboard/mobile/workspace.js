@@ -455,7 +455,11 @@
 
   OrreryPeople.onDemoChange(() => {
     document.querySelectorAll('.workspace-add-agent').forEach(labelPin);
-    for (const card of cards.values()) bindings.get(card.firstElementChild)?.title();
+    for (const card of cards.values()) {
+      const frame = card.firstElementChild;
+      bindings.get(frame)?.title();
+      frame.contentWindow?.OrreryMobileComposer?.updateLabels();
+    }
   });
 
   const composeBackdrop = node('div', 'workspace-compose-backdrop');
@@ -781,7 +785,7 @@
   render();
 
   function initComposer() {
-    const workspace = window.OrreryMobilePane, agent = workspace.name;
+    const workspace = window.OrreryMobilePane;
     const sheet = document.getElementById('terminal-sheet'), root = document.documentElement;
     const reduced = matchMedia('(prefers-reduced-motion: reduce)');
     const command = document.createElement('button');
@@ -792,7 +796,12 @@
     command.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15.5 5.5 3 3M4 20l4.5-1 11-11a2.1 2.1 0 0 0-3-3l-11 11L4 20z"/></svg><span aria-hidden="true"></span>';
     collapse.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>';
     collapse.title = 'Close input';
-    collapse.setAttribute('aria-label', 'Close input for ' + agent);
+    function updateLabels() {
+      const agent = OrreryPeople.masked() || workspace.parent.OrreryPeople.masked() ? 'Agent' : workspace.name;
+      collapse.setAttribute('aria-label', 'Close input for ' + agent);
+      command.setAttribute('aria-label', command.title + ' for ' + agent);
+    }
+    OrreryPeople.onDemoChange(updateLabels);
     command.setAttribute('aria-controls', 'workspace-compose-panel');
 
     let compact = workspace.compact(), expanded = false;
@@ -849,7 +858,7 @@
       collapse.hidden = !compact || !open || locked();
       command.dataset.draft = String(draft);
       command.title = draft ? 'Open draft' : 'Write a message';
-      command.setAttribute('aria-label', command.title + ' for ' + agent);
+      updateLabels();
       command.setAttribute('aria-expanded', String(open));
       if (!command.isConnected) sheet.append(command);
       const bar = sheet.querySelector('.reader-bar');
@@ -912,6 +921,7 @@
       return accepted;
     };
     window.OrreryMobileComposer = {
+      updateLabels,
       voiceVisible: () => !compact || expanded,
       setCompact(value) {
         if (compact === value) return;
