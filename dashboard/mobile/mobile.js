@@ -335,7 +335,7 @@ function face(a,initialLength=2,url=window.AGENTSTACK_DEMO.portraitURL){
  const targetName=a.qualified_name||a.name;
  const wrap=node('span','face'),img=node('img');img.loading='lazy';img.decoding='async';img.src=url(targetName);img.alt='';
  const missing=()=>{img.remove();wrap.prepend(node('span','initials',label.slice(0,initialLength)));};
- if(img.getAttribute('src').startsWith('/portraits/'))img.onerror=missing;
+ if((img.getAttribute('src')||img.src||'').startsWith('/portraits/'))img.onerror=missing;
  else attachPortraitFallback(img,targetName,missing);
  wrap.appendChild(img);
  const badge=window.OrreryNetworkNode.providerMark(a);if(badge)wrap.appendChild(badge);
