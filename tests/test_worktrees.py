@@ -9,6 +9,7 @@ import pytest
 from _dashboard_http_fixture import dashboard_http_fixture
 from dashboard import mobile_relay, server, worktrees
 from mobile_reader_browser import phone  # noqa: F401
+from test_dashboard_help_map import demo_page  # noqa: F401
 from test_mobile_relay import serving, Store, request
 from test_unpushed_work import git, repository, commit, world, request_card  # noqa: F401
 
@@ -303,6 +304,63 @@ def test_phone_reader(repos, reader):
             uid = json.loads(body)["repos"][0]["trees"][0]["id"]
             assert request(port,url+"/detail?id="+uid)[0] == 200
             assert request(port,url+"/detail?id=/tmp")[0] == 400
+
+
+def test_network_overlay(demo_page):
+    _, js, _, open_page = demo_page
+    open_page("embed=1&view=worktrees")
+    assert js("!!document.querySelector('body>header').offsetHeight && document.querySelector('.wt-view').hidden")
+    js("""const frame=document.createElement('iframe'), events=[];
+       frame.width=900;frame.height=640;
+       window.addEventListener('message', e=>{
+         if(e.source===frame.contentWindow && e.origin===location.origin)events.push(e.data.type);
+       });
+       const inside=sel=>frame.contentDocument.querySelector(sel);
+       const send=data=>new Promise(resolve=>{
+         frame.contentWindow.addEventListener('message',()=>resolve(true),{once:true});
+         frame.contentWindow.postMessage(data,location.origin);
+       });
+       const load=view=>new Promise(resolve=>{
+         frame.onload=()=>resolve(true);
+         frame.src='index.html?embed=1&view='+view;
+         document.body.append(frame);
+       });
+       load('worktrees')""")
+    assert js("!!inside('.wt-pick') && !inside('.wt-view').hidden && !inside('body>header').offsetHeight")
+    assert js("inside('#net').offsetHeight===frame.contentWindow.innerHeight")
+    js("send({type:'orrery-color-theme',version:1,preference:'light',resolved:'light'})")
+    assert js("inside('html').dataset.colorTheme==='light'")
+    assert js("['agentstack-theme-axis-ready','orrery-color-theme-ready'].every(t=>events.includes(t))")
+    js("""const wrong={type:'net-resume',view:'net'};
+       for(const [source,origin] of [[window,'https://other.invalid'],[frame.contentWindow,location.origin]])
+         frame.contentWindow.dispatchEvent(new MessageEvent('message',{data:wrong,source,origin}))""")
+    assert js("!inside('.wt-view').hidden")
+    js("send({type:'net-pause'})")
+    assert js("!inside('.wt-pick')")
+    js("send({type:'net-resume',view:'net'})")
+    assert js("inside('.wt-view').hidden && !!inside('body>header').offsetHeight && !inside('body.net-paused')")
+    js("send({type:'net-resume',view:'worktrees'})")
+    assert js("!inside('.wt-view').hidden && !inside('body>header').offsetHeight && !!inside('body.net-paused')")
+    js("""const search=inside('.wt-search');search.focus();search.value='test';
+       const escape=opts=>search.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,cancelable:true,...opts}))""")
+    assert js("frame.contentDocument.activeElement===search")
+    assert js("escape({key:'Escape',isComposing:true})")
+    assert js("escape({key:'Escape',keyCode:229})")
+    assert js("!escape({key:'Escape'}) && !escape({keyCode:27}) && search.value==='test'")
+    # A round trip on the same channel drains both close messages.
+    js("""new Promise(resolve=>{
+       const done=e=>{
+         if(e.source===frame.contentWindow&&e.data.type==='orrery-color-theme-result'){
+           removeEventListener('message',done);resolve(true);
+         }
+       };
+       addEventListener('message',done);
+       send({type:'orrery-color-theme',version:1,preference:'dark',resolved:'dark'});
+    })""")
+    assert js("!inside('html').hasAttribute('data-color-theme')")
+    assert js("events.filter(t=>t==='orrery-network-close').length") == 2
+    js("load('net')")
+    assert js("inside('.wt-view').hidden && !!inside('body>header').offsetHeight")
 
 
 @pytest.mark.parametrize("phone", [(390,844),(1024,768)], indirect=True)

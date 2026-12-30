@@ -1607,6 +1607,9 @@
   body.embed #net{height:calc(100vh - 44px)}
   body.embed #replayBar{top:52px}
   body.embed main{padding-top:13px}
+  body.embed.worktrees-frame>header{display:none}
+  body.embed.worktrees-frame main{padding-top:0}
+  body.embed.worktrees-frame #net{height:100vh}
   /* Shared history language: mono smallcaps, hairlines, amber monochrome. */
   .tm-spark{font-family:var(--mono);background:rgba(11,13,17,.25);
     border-bottom:1px solid var(--hair)}
@@ -2420,6 +2423,15 @@ const EMBED_MODE=
   INITIAL_ROUTE.embed ||
   window.parent!==window;
 document.body.classList.toggle('embed',EMBED_MODE);
+const networkEmbed=INITIAL_ROUTE.embed&&window.parent!==window;
+const startWorktrees=networkEmbed&&new URLSearchParams(location.search).get('view')==='worktrees';
+document.body.classList.toggle('worktrees-frame',startWorktrees);
+if(networkEmbed)window.addEventListener('keydown',e=>{
+  if(e.isComposing||e.keyCode===229||(e.key!=='Escape'&&e.keyCode!==27))return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  window.parent.postMessage({type:'orrery-network-close'},location.origin);
+},true);
 
 /* The cockpit owns persistence and the A/B control. This receiver deliberately
    does nothing until a valid same-origin parent message arrives, so the default
@@ -3043,8 +3055,17 @@ window.addEventListener('message',e=>{
     }
     return;
   }
+  if(e.source!==window.parent)return;
   if(d.type==='net-pause'){graphCovered=true;treesView?.sync();netPause();return;}
-  if(d.type==='net-resume'){graphCovered=false;treesView?.sync();if(!treesView?.open)netResume();return;}
+  if(d.type==='net-resume'){
+    if(networkEmbed&&(d.view==='worktrees'||d.view==='net')){
+      document.body.classList.toggle('worktrees-frame',d.view==='worktrees');
+      treesView?.switchTo(d.view==='worktrees');
+    }
+    graphCovered=false;
+    treesView?.sync();
+    if(!treesView?.open&&netSuspended)netResume();
+  }
 });
 function notifyThemeBridgeReady(){
   if(!EMBED_MODE)return false;
@@ -7200,6 +7221,7 @@ TM('tm-open').addEventListener('click',()=>{
 
 loadCustomPortraits();
 setView('net');
+if(startWorktrees)treesView?.switchTo(true);
 
 async function mailHealthTick(){
   try{

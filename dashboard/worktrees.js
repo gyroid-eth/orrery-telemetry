@@ -291,7 +291,7 @@ window.OrreryWorktrees = (() => {
     document.addEventListener('visibilitychange', sync);
     window.addEventListener('pagehide', () => { away = true; sync(); });
     window.addEventListener('pageshow', () => { away = false; sync(); });
-    return {sync, orbit:() => switchTo(false), get open() { return !pane.hidden; }};
+    return {sync, switchTo, orbit:() => switchTo(false), get open() { return !pane.hidden; }};
   }
   return {mount};
 })();
