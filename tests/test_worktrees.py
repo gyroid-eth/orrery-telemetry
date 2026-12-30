@@ -15,6 +15,8 @@ from test_unpushed_work import git, repository, commit, world, request_card  # n
 
 @pytest.fixture
 def repos(world, monkeypatch):
+    monkeypatch.setattr(worktrees, "_counts", {})
+    monkeypatch.setattr(worktrees, "_details", {})
     root, _, _ = world
     main = repository(root)
     other = repository(root, "other")
@@ -67,11 +69,16 @@ def test_read_only(repos, request_card, monkeypatch):
         trees = next(repo["trees"] for repo in data["repos"] if repo["name"] == "launch")
         assert len(trees) == 3
         assert trees[0]["not_on_base"] and [a["name"] for a in trees[0]["agents"]] == ["One","Two"]
+        assert trees[0]["agents"][0]["harness_kind"] == "codex"
+        assert (trees[0]["ahead"], trees[0]["behind"]) == (2, 2)
         assert not any(t["agents"] for t in trees[1:])
         assert read()[2] == body
         assert sum("worktree" in cmd for cmd in commands) == 2
         assert sum(any(arg.startswith("--no-merged=") for arg in cmd) for cmd in commands) == 2
         assert not any("status" in cmd for cmd in commands)
+        assert not any("cherry" in cmd for cmd in commands)
+        walks = [cmd for cmd in commands if "--left-right" in cmd]
+        assert len(walks) == 2  # feature and detached, no repeat for warm list or main
         uid = trees[0]["id"]
         assert re.fullmatch("[a-f0-9]{32}", uid)
         path = "/detail?id=" + uid
@@ -82,6 +89,8 @@ def test_read_only(repos, request_card, monkeypatch):
         detached = next(t for t in trees if t["branch"] is None)
         assert json.loads(read("/detail?id=" + detached["id"])[2])["equivalent"] is None
         assert sum("cherry" in cmd for cmd in commands) == 1
+        assert [cmd for cmd in commands if "--left-right" in cmd] == walks
+        assert any("status" in cmd for cmd in commands)
     commit(feature, "changed")
     assert read(path)[0] == 404
     assert read("/detail?id=" + str(main))[0] == 400
@@ -137,6 +146,9 @@ def test_fictional_worktrees_never_fetch():
         const row = list.repos[0].trees[0];
         const detail = await (await w.fetch('/api/worktrees/detail?id='+row.id)).json();
         assert.equal(detail.ahead,3);
+        assert.equal(row.ahead,detail.ahead);
+        assert.equal(row.behind,detail.behind);
+        assert.ok(row.agents[0].harness_kind);
       })().catch(e=>{console.error(e);process.exitCode=1});
     """], cwd=Path(__file__).resolve().parents[1]/"dashboard/demo", check=True)
 
@@ -166,6 +178,34 @@ def test_priority():
             for i,(state,outside) in enumerate([("work",False),("ask",False),("wait",True),
                                                 (None,True),(None,False),("question",False)])]
     assert [t["id"] for t in sorted(rows, key=worktrees._priority)] == [5,1,0,3,2,4]
+    rows.extend([dict(rows[3], id=6, updated=6), dict(rows[3], id=7, updated=7)])
+    heads = {r["id"]: (None,None,"a"*39 + ("b" if r["id"] in (5,6,7) else "c")) for r in rows}
+    assert [t["id"] for t in worktrees._ordered(rows, heads)] == [5,1,0,7,3,6,2,4]
+
+
+def test_progress_budget(repos, request_card, monkeypatch):
+    root, main, _ = repos
+    for i in range(8):
+        git(main, "worktree", "add", "-qb", f"topic-{i}", str(root / f"topic-{i}"))
+
+    def listing():
+        code, _, data = request_card("/api/worktrees", headers=[(worktrees.HEADER, "1")])
+        assert code == 200
+        return next(r["trees"] for r in json.loads(data)["repos"] if r["name"] == "launch")
+
+    assert ["ahead" in t for t in listing()] == [True]*6 + [False]*5
+    clock = worktrees.time.monotonic
+    elapsed = 0
+
+    def slow(*args):
+        nonlocal elapsed
+        elapsed += .31
+        raise TimeoutError
+
+    monkeypatch.setattr(worktrees, "_progress", slow)
+    monkeypatch.setattr(worktrees, "time", type("Clock", (), {"monotonic": lambda: clock()+elapsed}))
+    assert all("ahead" not in t for t in listing())
+    assert elapsed == .31
 
 
 @pytest.mark.parametrize("reader", [False, True])
@@ -191,21 +231,29 @@ def test_phone_reader(repos, reader):
 def test_large_graph(phone):
     _, js, wait, _ = phone
     js("""OrreryMobileTerminal.close(); OrreryMobileGraph.show();
-      const orig=window.fetch;
+      const orig=window.fetch;window.detailReads=0;
       window.fetch=(url,opts)=>{
         if(!String(url).startsWith('/view/worktrees'))return orig(url,opts);
         window.lastSignal=opts.signal;
         const trees=Array.from({length:616},(_,i)=>({id:String(i).padStart(32,'0'),
           folder:'PrivateFolder',head:'secret',branch:'PrivateBranch'+i+'x'.repeat(100),
-          agents:[{name:'PrivateAgent'+i,state:'work',revision:'first'}]}));
-        if(url.includes('/detail'))return Promise.resolve(Response.json({
-          agents:[{name:'PrivateAgent615',revision:window.replacement?'second':'first'}]}));
+          ahead:[9,0,null][i%3],behind:3,
+          agents:[{name:'PrivateAgent'+i,state:['ask','work','wait'][i%3],harness_kind:'codex',revision:'first'}]}));
+        trees[615].agents.push({name:'PrivateGuest',revision:'guest'});
+        if(url.includes('/detail')){
+          window.detailReads++;
+          return Promise.resolve(Response.json({ahead:9,behind:3,equivalent:7,distinct:1,dirty:true,...window.counts,
+            agents:[{name:'PrivateAgent615',revision:window.replacement?'second':'first'},trees[615].agents[1]]}));
+        }
         return Promise.resolve(Response.json({repos:[{name:'PrivateRepo',id:'abc',base:'PrivateBase',trees}]}));
       };
       document.querySelector('.wt-switch button:last-child').click()""")
     wait("!!document.querySelector('.wt-pick')")
-    n = 3 if js("document.querySelector('#graph-panel').clientWidth") < 520 else 6
+    n = 3 if js("document.querySelector('.wt-list').clientWidth") < 730 else 6
     wait(f"document.querySelectorAll('.wt-pick').length==={n}")
+    assert js("document.querySelectorAll('.wt-graph svg[aria-hidden=true] g:first-child circle').length") == (3 if n == 3 else 5)
+    assert js("!!document.querySelector('.wt-graph g:nth-child(3) path[stroke-dasharray=\"4 4\"]')")
+    assert js("Array.from(document.querySelectorAll('.wt-state'),s=>s.textContent).slice(0,3)") == ["Needs you","Working","Idle"]
     js("document.querySelector('.wt-more').click()")
     assert js("document.querySelectorAll('.wt-pick').length") == n + 20
     js("""const input=document.querySelector('.wt-search');
@@ -214,6 +262,9 @@ def test_large_graph(phone):
     js("""document.querySelector('.wt-pick').click();
        input.value='';input.dispatchEvent(new Event('input'))""")
     wait("document.querySelector('.wt-detail')?.textContent.includes('PrivateBranch615')")
+    wait("document.querySelector('.wt-graph + .wt-detail strong')?.textContent.includes('Only 8 of 9 commits checked')")
+    assert js("document.querySelectorAll('.wt-agent').length===2 && !!document.querySelector('.wt-dirty')")
+    assert js("document.querySelector('.wt-extra').textContent") == "+1"
     assert js("document.querySelectorAll('.wt-pick').length") == n + 1
     assert js("document.querySelector('.wt-view').scrollWidth<=document.querySelector('.wt-view').clientWidth")
     js("""window.OrreryDemo={on:true,mask:t=>t.replace(/Private|secret/g,'***')};
@@ -223,9 +274,23 @@ def test_large_graph(phone):
     assert js("document.querySelectorAll('.wt-pick').length") == 1
     js("document.documentElement.dataset.demo='off'")
     wait("document.querySelector('.wt-agent')?.textContent.includes('PrivateAgent615')")
+    assert js("window.detailReads") == 1
     js("window.replacement=true;document.querySelector('.wt-agent').click()")
     wait("document.querySelector('.wt-note').textContent==='Agent unavailable'")
+    assert js("window.detailReads") == 2
     assert js("!document.querySelector('#terminal-sheet').open")
     assert js("!!document.querySelector('.wt-agent')")
+    for ahead, behind, matched, unique, expected in [
+        (0,0,None,None,"Same commit"), (0,1,None,None,"Already in PrivateBase"),
+        (1,0,None,None,"1 new commit"), (3,0,None,None,"3 new commits"),
+        (3,1,3,0,"All 3 changes have matches in PrivateBase"),
+        (3,1,2,1,"1 change has no match in PrivateBase"),
+        (3,1,0,2,"Only 2 of 3 commits checked"), (3,1,None,None,"Couldn't verify changes"),
+    ]:
+        js("document.querySelector('.wt-pick[aria-expanded=true]').click()")
+        assert js("!document.querySelector('.wt-detail')")
+        counts = dict(ahead=ahead, behind=behind, equivalent=matched, distinct=unique)
+        js("window.counts=" + json.dumps(counts) + ";document.querySelector('.wt-pick').click()")
+        wait("document.querySelector('.wt-detail strong').firstChild.textContent===" + json.dumps(expected))
     js("document.querySelector('.wt-switch button').click()")
     assert js("document.querySelector('.wt-view').hidden && lastSignal.aborted")

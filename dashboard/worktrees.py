@@ -22,6 +22,7 @@ _lock = threading.Lock()
 _worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="worktrees")
 _cache = {}
 _details = {}
+_counts = {}
 _errors = (OSError, ValueError, RuntimeError, subprocess.SubprocessError)
 
 
@@ -109,10 +110,36 @@ def _scan(place, common, roots, deadline):
     return dict(id=_id(common), name=common.parent.name, base=base), (base_ref, base_sha), rows
 
 
+def _rank(agent):
+    return {"ask": 0, "question": 0, "work": 1, "wait": 2}.get(agent["state"], 3)
+
+
 def _priority(row):
-    states = {a["state"] for a in row["agents"]}
-    return (not states.intersection({"ask", "question"}), "work" not in states,
-            row["not_on_base"] is not True, -row["updated"], row["id"])
+    rank = min(map(_rank, row["agents"]), default=3)
+    return (min(rank, 2), row["not_on_base"] is not True, -row["updated"], row["id"])
+
+
+def _ordered(items, rows):
+    # Preserve urgency, but show different tips first within each group.
+    seen, first, rest = set(), [], []
+    for t in sorted(items, key=_priority):
+        group = _priority(t)[0]
+        key = group, rows[t["id"]][2]
+        (rest if key in seen else first).append(t)
+        seen.add(key)
+    return sorted(first + rest, key=lambda t: _priority(t)[0])
+
+
+def _progress(git, base, head):
+    if base == head:
+        return 0, 0
+    pair = base, head
+    if pair not in _counts:
+        behind, ahead = map(int, git("rev-list", "--left-right", "--count", base+"..."+head).split())
+        if len(_counts) >= 256:
+            _counts.pop(next(iter(_counts)))
+        _counts[pair] = ahead, behind
+    return _counts[pair]
 
 
 def _checkout(place):
@@ -138,12 +165,13 @@ def _occupied(roots, agents, deadline):
             sources[common] = place
             active.setdefault((common, place), []).append(dict(
                 name=agent["name"], revision=agent["session_action_revision"],
+                harness_kind=agent.get("harness_kind") or agent.get("program"),
                 state=agent.get("act_disp") or agent.get("act_state")))
     return sources, active
 
 
 def _list(roots, sources, active, deadline):
-    result, partial = [], False
+    result, pending, partial = [], [], False
     now = time.monotonic()
     for key in list(_cache):
         if _cache[key][0] <= now or key[0] != roots:
@@ -159,15 +187,27 @@ def _list(roots, sources, active, deadline):
             except _errors:
                 partial = True
                 continue
-        repo, _, rows = _cache[key][1]
+        repo, (_, base), rows = _cache[key][1]
         items = []
         for row, item, head in rows.values():
             agents = active.get((common, item), [])
             if agents and _checkout(item) != ("ref: refs/heads/" + row["branch"] if row["branch"] else head):
                 agents = []
                 _cache[key] = now, _cache[key][1]
-            items.append(dict(row, agents=agents))
-        result.append(dict(repo, trees=sorted(items, key=_priority)))
+            items.append(dict(row, agents=sorted(agents, key=_rank)))
+        trees = _ordered(items, rows)
+        result.append(dict(repo, trees=trees))
+        if base:
+            pending.extend((t, place, base, rows[t["id"]][2]) for t in trees[:6])
+    # All repositories have a list before any revision walks. One shared budget.
+    until = min(deadline, time.monotonic() + .3)
+    for tree, place, base, head in pending:
+        if time.monotonic() >= until:
+            break
+        try:
+            tree["ahead"], tree["behind"] = _progress(work._git_reader(place, until), base, head)
+        except _errors:
+            continue
     return dict(repos=result, partial=partial)
 
 
@@ -185,17 +225,18 @@ def _detail(uid, roots, agents, deadline):
             break
         pair = (base, head)
         details = dict(ahead=None, behind=None, equivalent=None, distinct=None)
-        if base and row["branch"] and pair not in _details:
+        if base and (not row["branch"] or pair not in _details):
             try:
-                behind, ahead = map(int, git("rev-list", "--left-right", "--count", base+"..."+head).split())
+                ahead, behind = _progress(git, base, head)
                 details.update(ahead=ahead, behind=behind)
-                if 0 < ahead <= 100 and behind:
+                if row["branch"] and 0 < ahead <= 100 and behind:
                     patches = git("cherry", base, head).splitlines()
                     details.update(equivalent=sum(p.startswith(b"- ") for p in patches),
                                    distinct=sum(p.startswith(b"+ ") for p in patches))
-                if len(_details) >= 256:
-                    _details.pop(next(iter(_details)))
-                _details[pair] = details
+                if row["branch"]:
+                    if len(_details) >= 256:
+                        _details.pop(next(iter(_details)))
+                    _details[pair] = details
             except _errors:
                 pass
         status = work._inspect(place, deadline)

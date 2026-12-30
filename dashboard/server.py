@@ -241,6 +241,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 INDEX_HTML = os.path.join(HERE, "index.html")
 THEME_ASSETS = {
     "/worktrees.js": (os.path.join(HERE, "worktrees.js"), "text/javascript; charset=utf-8"),
+    "/assets/dsh.svg": (os.path.join(HERE, "mobile/assets/dsh.svg"), "image/svg+xml"),
+    "/assets/hermes.png": (os.path.join(HERE, "mobile/assets/hermes.png"), "image/png"),
     "/demo/demo_api.js": (os.path.join(HERE, "demo", "demo_api.js"), "text/javascript; charset=utf-8"),
     "/worktrees.css": (os.path.join(HERE, "worktrees.css"), "text/css; charset=utf-8"),
     **{"/"+name:(os.path.join(HERE,name),"text/javascript; charset=utf-8" if name.endswith(".js") else "text/css; charset=utf-8") for name in ("mail_flow.js","mail_flow.css","local_model_makers.js","network_node.js","network_core.js","network_graph.css")},
