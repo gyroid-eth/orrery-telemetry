@@ -9,3 +9,7 @@ This guide moved to the ORRERY documentation. [Read this guide in ORRERY](https:
 <a id="codex-specific-startup"></a><a id="mail-watcher-and-repl-injection"></a><a id="skills-2-and-file-reservations"></a><a id="delegate"></a>
 <a id="log"></a><a id="hooks-and-reservation-enforcement"></a><a id="related-documentation"></a>
 <a id="ego-lite-for-children-on-wsl2"></a><a id="codex-reservation-hooks"></a><a id="agent-start-gemini-launch-flags"></a>
+
+### Managed Claude Code resume on WSL2
+
+Managed resume keeps the saved ego lite profile. Resume stops if Windows interop or the profile cannot be verified, or if a parented child has its sandbox enabled. Choose Browser Off to resume without browser access. Conversation-only resume cannot use ego lite.

@@ -6879,8 +6879,32 @@ def _launch_resume_tmux(tmux_args: list[str], title: str, open_terminal: bool | 
     return result_fields
 
 
+_EGO_READY_SECONDS = 8
+_LAUNCH_ERRORS = {
+    "launch_failed": "Could not start the terminal. Check tmux and try again.",
+    "launch_timeout": "Terminal startup timed out. Check the session before retrying.",
+    "ego_prepare": "Could not prepare ego lite. Check the saved profile and Windows interop or choose Browser Off.",
+    "terminal_changed": "The original terminal changed before resume. Refresh and try again.",
+    "duplicate_session": "A duplicate session exists. Check the terminal before retrying.",
+}
+
+
+def _launch_failure(reason=None, error=None):
+    if error == "duplicate session":
+        reason = "duplicate_session"
+    elif isinstance(error, RuntimeError) and error.args == ("The original terminal changed before resume",):
+        reason = "terminal_changed"
+    elif isinstance(error, (subprocess.TimeoutExpired, TimeoutError)):
+        reason = "launch_timeout"
+    if reason not in _LAUNCH_ERRORS:
+        reason = "launch_failed"
+    return {"ok": False, "resume_capability": "config_unrestorable",
+            "resume_reason": reason, "error": _LAUNCH_ERRORS[reason]}
+
+
 def _launch_claude_resume_tmux(tmux_args: list[str], title: str,
                              open_terminal: bool | None, replace_husk: bool, *,
+                             ego_prefix: str = "",
                              conversation: tuple[dict, str, str] | None = None,
                              include_identity: bool = False, expected_husk: str | None = None) -> dict:
     """Prepare a gated replacement, preserving the old shell until startup commits."""
@@ -6893,8 +6917,10 @@ def _launch_claude_resume_tmux(tmux_args: list[str], title: str,
     creation_attempted = False
     control_env = {key: value for key, value in os.environ.items() if key not in {"TMUX", "TMUX_PANE"}}
 
-    def tmux(*args):
-        result = _tmux_run([*args], capture_output=True, text=True, timeout=8, env=control_env)
+    preparing_ego = False
+
+    def tmux(*args, timeout=8):
+        result = _tmux_run([*args], capture_output=True, text=True, timeout=timeout, env=control_env)
         if result.returncode:
             raise RuntimeError("tmux resume preparation failed")
         return result.stdout.strip()
@@ -6916,7 +6942,16 @@ def _launch_claude_resume_tmux(tmux_args: list[str], title: str,
             launch_format += "|#{session_created}|#{pid}"
         staged[2:2] = ["-P", "-F", launch_format]
         wait_bin = shlex.quote(shutil.which("tmux") or "tmux")
-        staged[-1] = (f"unset NO_COLOR; {wait_bin} wait-for {shlex.quote(channel)} || exit $?; "
+        # Only the verified shim setup runs before the gate. The actual CLI
+        # still waits until the session swap has succeeded.
+        setup = ""
+        if ego_prefix:
+            preamble, verified, staged[-1] = staged[-1].partition(ego_prefix)
+            if not verified:
+                raise RuntimeError("Missing ego setup")
+            setup = (preamble + verified +
+                     f"{wait_bin} set-option @orrery-ego-ready {generation} || exit 1; ")
+        staged[-1] = (f"unset NO_COLOR; {setup}{wait_bin} wait-for {shlex.quote(channel)} || exit $?; "
                       "unset AGENTSTACK_AUTO_OPEN_CHILD; " + staged[-1])
         creation_attempted = True
         result = subprocess.run(["env", "-u", "TMUX", "-u", "TMUX_PANE", "-u", "NO_COLOR", *staged],
@@ -6933,6 +6968,16 @@ def _launch_claude_resume_tmux(tmux_args: list[str], title: str,
         if conversation is not None or include_identity:
             if len(launch_fields) != 2 or not all(_to_int(value) > 0 for value in launch_fields):
                 raise RuntimeError("New Claude session creation could not be verified")
+        if ego_prefix:
+            preparing_ego = True
+            deadline = time.monotonic() + _EGO_READY_SECONDS
+            while (remaining := deadline - time.monotonic()) > 0:
+                if tmux("show-options", "-qv", "-t", new_id, "@orrery-ego-ready", timeout=remaining) == generation:
+                    break
+                time.sleep(min(.05, remaining))
+            else:
+                raise TimeoutError
+            preparing_ego = False
         if conversation is not None:
             created, tmux_pid = map(int, launch_fields)
             receipt = claude_history.conversation_resume_receipt(
@@ -6973,7 +7018,7 @@ def _launch_claude_resume_tmux(tmux_args: list[str], title: str,
                 tmux("rename-session", "-t", old_id, title)
             except Exception:
                 errors.append(f"Original shell remains in {backup}; its name could not be restored")
-        answer = {"ok": False, "error": str(exc)}
+        answer = _launch_failure("ego_prepare") if preparing_ego else _launch_failure(error=exc)
         if errors:
             answer["rollback_errors"] = errors
         return answer
@@ -7753,25 +7798,37 @@ def _claude_child_tools(session: str, sid: str) -> tuple[dict | None, str]:
     if state is None:
         return None, ""
     spec = tools_module.normalize(state["base"], state["tools"])
+    if spec["tools"].get("browser_mode") == "ego" and tools_module.ego_on_wsl():
+        spec["standalone"] = state["standalone"]
     if state.get("browser_disabled"):
         spec["browser_disabled"] = True
     return (spec if state["version"] == 4 or tools_module.restrictive(spec) else None), ""
 
 
 def _claude_resume_tools(session: str, sid: str, cwd: str,
-                         chrome: bool, *, read_settings=None) -> tuple[dict | None, dict | None, str]:
+                         chrome: bool, *, read_settings=None, probe=True) -> tuple[dict | None, dict | None, str]:
     """(selection, claude plan, error) for resuming one Claude conversation.
 
-    Shared by do_resume and the resume forecast, so a row never says ready
-    for a resume that the tools check would refuse."""
+    Shared by do_resume and the forecast. Only an action probes Windows."""
     spec, error = _claude_child_tools(session, sid)
     if error or spec is None:
         return None, None, error
     tools_module = _child_tools_module()
     try:
+        standalone = spec.pop("standalone", False)
+        ego = spec["tools"].get("browser_mode") == "ego" and tools_module.ego_on_wsl()
+        if ego and "managed_resume" not in inspect.signature(tools_module.claude_plan).parameters:
+            raise tools_module.ToolsError("Update the installed hooks to resume a WSL2 ego lite launch.")
         plan = tools_module.claude_plan(
             spec, cwd=cwd, chrome=chrome, read_settings=read_settings,
+            **({"managed_resume": True} if ego else {}),
             claude_json=_env_path("AGENTSTACK_CLAUDE_JSON", "~/.claude.json"))
+        # A roster poll must never launch Windows processes. Both action
+        # preflight and the final launch check the saved profile afresh.
+        if ego and probe:
+            plan["ego_prefix"] = tools_module.ego_shell_prefix(
+                spec, RUNTIME_DIR, provider="claude", sandbox=_child_sandbox_mode(),
+                standalone=standalone, managed_resume=True)
         if spec.get("browser_disabled") and "--no-chrome" not in plan["flags"]:
             plan["flags"].append("--no-chrome")
     except tools_module.ToolsError as exc:
@@ -7789,7 +7846,7 @@ def _claude_effort_flag(path: str, sid: str) -> list[str]:
     return ["--effort", effort] if effort else []
 
 
-def _claude_resume_tools_capability(session: str, sid: str, transcript: str, *, read_settings=None) -> str | None:
+def _claude_resume_tools_capability(session: str, sid: str, transcript: str, *, read_settings=None, probe=True) -> str | None:
     """The forecast's view of _claude_resume_tools: None or a reason code.
 
     Conversations without a launch record (almost every row) cost one lstat."""
@@ -7803,7 +7860,7 @@ def _claude_resume_tools_capability(session: str, sid: str, transcript: str, *, 
         _note_resume_refusal(chrome_error)
         return "config_unrestorable"
     spec, _plan, error = _claude_resume_tools(session, sid, _transcript_cwd(transcript) or "", chrome,
-                                             read_settings=read_settings)
+                                             read_settings=read_settings, **({} if probe else {"probe": False}))
     if error:
         _note_resume_refusal(error)
         return "config_unrestorable"
@@ -7896,6 +7953,10 @@ def do_resume(session: str, *, open_terminal: bool | None = None, replace_husk: 
     try:
         _, conversation_reason = _claude_conversation_reason(session)
         if conversation_reason:
+            if _is_wsl() and conversation_tools is None:
+                saved, error = _claude_child_tools(session, _claude_launch_sid(session, sid, path))
+                if error or (saved or {}).get("tools", {}).get("browser_mode") == "ego":
+                    raise _ResumeCapabilityError("config_unrestorable", error or "ego lite requires a managed launch")
             if expected_history_session_id is not None:
                 raise _ResumeCapabilityError("identity_mismatch", "The child's saved permissions are no longer available")
             return _launch_claude_conversation(session, sid, path, cwd, conversation_reason,
@@ -7944,6 +8005,7 @@ def do_resume(session: str, *, open_terminal: bool | None = None, replace_husk: 
     tools_spec, tools_plan, tools_error = _claude_resume_tools(session, record_sid, cwd, chrome)
     if tools_error:
         return {"ok": False, "resume_capability": "config_unrestorable", "error": tools_error}
+    ego_prefix = (tools_plan or {}).get("ego_prefix", "")
     if chrome or tools_spec is not None:
         # The launch id lets the SessionStart hook bind this session, and a
         # later /clear in it, to the same launch record.
@@ -7952,6 +8014,7 @@ def do_resume(session: str, *, open_terminal: bool | None = None, replace_husk: 
             f'export AGENT_NAME={session}; '
             f'export AGENTSTACK_RUNTIME_DIR={shlex.quote(RUNTIME_DIR)}; '
             f'export AGENTSTACK_CLAUDE_LAUNCH_ID={shlex.quote(chrome_launch_id)}; '
+            f'{ego_prefix}'
             f'exec {shlex.quote(ABS_CLAUDE)} --resume {sid} -n {session}'
             + (' --chrome' if chrome else '')
         )
@@ -8083,6 +8146,7 @@ def do_resume(session: str, *, open_terminal: bool | None = None, replace_husk: 
     cleanup = os.path.join(HOOKS_DIR, "cleanup-child-agent.sh")
     exit_warning = None
     if child_state is not None:
+        # Keep the shell alive for the ego shim's EXIT trap.
         inner = inner.replace(f"exec {shlex.quote(ABS_CLAUDE)}", shlex.quote(ABS_CLAUDE), 1)
         inner += (f'; CLAUDE_STATUS=$?; /bin/bash {shlex.quote(cleanup)}; '
                   'CLEANUP_STATUS=$?; [[ "$CLAUDE_STATUS" -ne 0 ]] && exit "$CLAUDE_STATUS"; '
@@ -8126,6 +8190,7 @@ def do_resume(session: str, *, open_terminal: bool | None = None, replace_husk: 
         title=session,
         open_terminal=open_terminal,
         replace_husk=replace_husk,
+        **({"ego_prefix": ego_prefix} if ego_prefix else {}),
         **({"expected_husk": permission_husk or confirmed_husk} if permission_husk or confirmed_husk else {}),
     )
     if launch.get("ok"):
@@ -8147,7 +8212,7 @@ def do_resume(session: str, *, open_terminal: bool | None = None, replace_husk: 
         if launch.get("warning") or exit_warning:
             result["warning"] = "; ".join(filter(None, (launch.get("warning"), exit_warning)))
         return result
-    result = {"ok": False, "error": f"resume 起動失敗: {launch.get('error')}"}
+    result = _launch_failure(launch.get("resume_reason"), launch.get("error"))
     if launch.get("rollback_errors"):
         result["rollback_errors"] = launch["rollback_errors"]
     if legacy_generation is not None or resume_started:
@@ -8402,6 +8467,82 @@ class _ResumeCapabilityError(ValueError):
         _note_resume_refusal(message)
 
 
+_RESUME_GUIDANCE = {
+    "ego_sandbox": "The child sandbox blocks ego lite. Choose Browser Off to resume without it.",
+    "ego_profile_missing": "The saved ego lite profile is unavailable. Choose another profile or Browser Off.",
+    "ego_interop_unavailable": "Windows interop is unavailable. Open WSL from Windows or choose Browser Off.",
+    "ego_unavailable": "Cannot reach ego lite. Check the Windows app or choose Browser Off.",
+    "ego_relay": "Restart WSL from a non-elevated Windows terminal or choose Browser Off.",
+    "ego_managed_only": "ego lite requires a managed launch. Start a new managed agent or choose Browser Off.",
+    "tools_unavailable": "Saved tools cannot be restored. Check their settings or remove the unavailable tools.",
+    "authentication": "Mail identity could not be verified. Restore the original registration before resuming.",
+    "sandbox": "The saved sandbox policy cannot be restored. Check the launcher settings.",
+}
+
+
+def _public_resume_failure(result, notes):
+    # Only fixed text crosses the API boundary. Mobile session actions
+    # forward error but strip additional fields, so keep the advice there.
+    if (reason := result.get("resume_reason")) in _LAUNCH_ERRORS:
+        return dict(result, error=_LAUNCH_ERRORS[reason])
+    if isinstance(result.get("error"), _UnavailableModel):
+        return dict(result, error=str(result["error"]), resume_reason="model_unavailable")
+    code = result.get("resume_capability")
+    if code in {"credential_missing", "credential_permission", "registration_missing", "identity_mismatch"}:
+        return dict(result, resume_reason=code, error=RESUME_CAPABILITY_MESSAGES[code] +
+                    " Restore the original registration and credential before resuming.")
+    if code != "config_unrestorable":
+        return result
+    message = str(notes[-1] if notes else result.get("error") or "")
+    # Preserve existing fixed permission and browser instructions verbatim.
+    if message in {
+        _PERMISSION_SETTINGS_MISSING, _PERMISSION_UNSUPPORTED, _PERMISSION_HISTORY_UNVERIFIED,
+        "Saved resume settings have expired", "Saved resume settings were purged",
+        "Approval change requires a managed dsh launch", "Auto review requires a configured dsh launch",
+        "Confirm the transition to a managed launch in the permission dialog",
+        "The launch changed. Choose permissions again", "The approval mode changed. Refresh to continue",
+        "Changing permissions would disconnect Claude Channels",
+        "Persistent agents cannot change permissions on resume",
+        "This operator-managed resident cannot change permissions on resume",
+        "Update the installed hooks to resume a WSL2 ego lite launch.",
+        "Antigravity's workspace MCP configuration changed outside its launcher",
+    }:
+        return dict(result, resume_reason="launch_policy", error=message)
+    if message and any(message == chrome_readiness.legacy_chrome_reason(state, wsl=wsl)[0]
+                       for state in ("debugging", "reply_timeout", "stopped", "not_found", "interop", "permission")
+                       for wsl in (True, False)):
+        return dict(result, resume_reason="browser_unavailable", error=message)
+    detail = message.lower()
+    reason = "config_unrestorable"
+    if "ego_" in detail or "ego lite" in detail:
+        if "managed local hermes" in detail:
+            return dict(result, resume_reason="ego_backend",
+                        error="ego lite requires the managed local Hermes terminal backend. Choose Browser Off.")
+        if "ego_relay:" in detail:
+            reason = "ego_relay"
+        elif "sandbox" in detail:
+            reason = "ego_sandbox"
+        elif "ego_profile" in detail or "ego_public_profile" in detail:
+            reason = "ego_profile_missing"
+        elif "interop" in detail:
+            reason = "ego_interop_unavailable"
+        elif "managed launch" in detail:
+            reason = "ego_managed_only"
+        else:
+            reason = "ego_unavailable"
+    elif "interop" in detail:
+        return dict(result, resume_reason="browser_interop",
+                    error="Windows interop is unavailable. Open WSL from Windows or choose Browser Off.")
+    elif "sandbox" in detail:
+        reason = "sandbox"
+    elif "credential" in detail or "registration" in detail:
+        reason = "authentication"
+    elif "tools this conversation" in detail or "mcp" in detail:
+        reason = "tools_unavailable"
+    advice = _RESUME_GUIDANCE.get(reason, RESUME_CAPABILITY_MESSAGES[code])
+    return dict(result, resume_reason=reason, error=advice)
+
+
 def _log_resume_refusal(jump):
     """Log the reason behind the code of a refused resume. Forecasts are not logged."""
     @functools.wraps(jump)
@@ -8412,10 +8553,11 @@ def _log_resume_refusal(jump):
             result = jump(session, **options)
         finally:
             _RESUME_REFUSALS.reset(token)
-        if result.get("ok") is False and options.get("check_only") is not True:
-            code = result.get("resume_capability")
-            reason = " ".join(str(notes[-1] if notes and code else result.get("error") or "").split())[:300]
-            logging.warning("Resume refused agent=%s capability=%s reason=%s", session, code, reason)
+        if result.get("ok") is False:
+            result = _public_resume_failure(result, notes)
+            if options.get("check_only") is not True:
+                logging.warning("Resume refused agent=%s capability=%s reason=%s", session,
+                                result.get("resume_capability"), result.get("resume_reason") or result.get("error"))
         return result
     return logged
 
@@ -8915,6 +9057,8 @@ def _launch_claude_conversation(session: str, sid: str, path: str, cwd: str, rea
     try:
         spec = selection.normalize("mail-only", tools)
         chosen = spec["tools"]
+        if chosen.get("browser_mode") == "ego" and selection.ego_on_wsl():
+            raise selection.ToolsError("ego lite requires a managed launch")
         if (set(chosen) - {"browser", "mcp", "screen"}
                 or set(chosen.get("mcp", ())) - {selection.SCREEN_SERVER}
                 or ("screen" in chosen and chosen["screen"]["server"] != selection.SCREEN_SERVER)):
@@ -9940,7 +10084,8 @@ def _resume_capability(
         except _ResumeCapabilityError as exc:
             return exc.code
         if not reason:
-            tools_code = _claude_resume_tools_capability(session, sid, path, read_settings=read_claude_settings)
+            tools_code = _claude_resume_tools_capability(session, sid, path, read_settings=read_claude_settings,
+                                                        probe=verify_transcript)
             if tools_code:
                 return tools_code
         return "ready"
@@ -10479,7 +10624,7 @@ def _do_resume_codex(session: str, *, open_terminal: bool | None = None,
             else:
                 result["warning"] = "Codex resumed detached; the terminal window could not be opened"
         return result
-    return {"ok": False, "error": f"codex resume 起動失敗: {launch.get('error')}"}
+    return _launch_failure(launch.get("resume_reason"), launch.get("error"))
 
 
 def _resume_registration(session: str, programs: set[str] | None) -> dict | None:
@@ -13748,6 +13893,10 @@ def _ask_model_servers(provider):
                     + (f" ({', '.join(silent)})" if silent else "") + ". Try again")
 
 
+class _UnavailableModel(ValueError):
+    """Only the validated model selector may supply this public refusal."""
+
+
 def _launch_model_choice(session, state, document, model, effort=None, url_key=None):
     """Check a stopped agent's next model exactly as New agent does, without launching."""
     program = state["program"]
@@ -13768,8 +13917,9 @@ def _launch_model_choice(session, state, document, model, effort=None, url_key=N
     if not checked.get("ok"):
         unavailable = checked.get("error") in (
             "configured URL/model selection is unavailable", "model and harness are unavailable")
-        raise ValueError(f"{model} is not available for {session}. Choose a model that New agent lists for the same harness"
-                         if unavailable else checked.get("error") or "This model is not available")
+        if unavailable and re.fullmatch(r"[\w.-]{1,128}", model) and re.fullmatch(r"[\w.-]+", session):
+            raise _UnavailableModel(f"{model} is not available for {session}. Choose a model that New agent lists for the same harness")
+        raise ValueError(checked.get("error") or "This model is not available")
     chosen = {"model": checked["model"], "effort": checked.get("effort") or None}
     if native:
         manifest = os.environ.get("AGENTSTACK_MANAGED_SPAWN_CONFIG") or document["manifest_file"]
@@ -13865,11 +14015,12 @@ def do_jump(session: str, *, open_terminal: bool | None = None, model=_TOOLS_UNS
     def report(result):
         if permission is not _TOOLS_UNSET and check_only is not True:
             phase = audit["tools_change"]
+            safe = result if result.get("ok") else _public_resume_failure(result, _RESUME_REFUSALS.get())
             event = {"operation": "permission-restart", "recipient": session,
                      "status": ("warning" if result.get("warning") else "ok") if result.get("ok") else "error",
-                     "reason": result.get("error") or result.get("warning"),
+                     "reason": safe.get("resume_reason") or safe.get("error") or safe.get("warning"),
                      "tools_change": phase, "tools_change_cleared": audit.get("tools_change_cleared"),
-                     "tools_change_reason": audit.get("tools_change_reason")}
+                     "tools_change_reason": "cleanup_failed" if audit.get("tools_change_reason") else None}
             if "approval_mode" in permission:
                 event.update(previous_approval=permission["previous_approval"], approval_mode=permission["approval_mode"])
             print("[orrery action] " + json.dumps(event), file=sys.stderr, flush=True)
@@ -13893,6 +14044,10 @@ def do_jump(session: str, *, open_terminal: bool | None = None, model=_TOOLS_UNS
             return _do_jump(session, open_terminal=open_terminal, **resume_options)
     except _ResumeCapabilityError as exc:
         return report(_resume_unavailable(exc.code))
+    except _UnavailableModel as exc:
+        return report({"ok": False, "error": exc, "resume_capability": "config_unrestorable"})
+    except (subprocess.TimeoutExpired, TimeoutError):
+        return report(_launch_failure("launch_timeout"))
     except (ValueError, OSError, RuntimeError, subprocess.SubprocessError) as exc:
         return report({"ok": False, "error": str(exc), "resume_capability": "config_unrestorable"})
 
@@ -14092,8 +14247,10 @@ def _jump_with_tools(session, module, *, base, tools, open_terminal, audit, perm
             _native_prepare_options(_standard_catalog_module().thin_launcher(), state, document, spec,
                                     child_sandbox=_child_sandbox_mode(), ego_resume=True)
         else:
-            standalone = bool(state.get("codex_standalone") or state.get("gemini_launch", {}).get("standalone"))
-            sandbox = _ego_launch_sandboxes(standalone=standalone).get(provider)
+            standalone = (bool(saved and saved["standalone"]) if provider == "claude" else
+                          bool(state.get("codex_standalone") or state.get("gemini_launch", {}).get("standalone")))
+            sandbox = (_child_sandbox_mode() if provider == "claude" else
+                       _ego_launch_sandboxes(standalone=standalone).get(provider))
             selection.check_ego_launch(spec, provider=provider, sandbox=sandbox,
                                        standalone=standalone, managed_resume=True)
     if provider == "antigravity":
@@ -14128,7 +14285,8 @@ def _jump_with_tools(session, module, *, base, tools, open_terminal, audit, perm
                                      or permission is None and tools is _TOOLS_UNSET))
         saved_device = saved["chrome_device"] if keep_personal_device else ""
         chrome, device = selection.merge_chrome(spec, False, saved_device)
-        selection.claude_plan(spec, cwd=cwd, chrome=chrome, claude_json=claude_json)
+        selection.claude_plan(spec, cwd=cwd, chrome=chrome, claude_json=claude_json,
+                              **({"managed_resume": True} if managed_ego else {}))
         candidate = {"version": 4, "agent_name": session, "session_id": sid,
                      "launch_id": secrets.token_hex(16), "standalone": bool(saved and saved["standalone"]),
                      "claude_chrome": chrome,
@@ -14172,8 +14330,8 @@ def _jump_with_tools(session, module, *, base, tools, open_terminal, audit, perm
     def finish(commit):
         try:
             module.finish_tools_change(runtime, session, generation, commit=commit)
-        except Exception as exc:
-            audit["tools_change_reason"] = str(exc)
+        except Exception:
+            audit["tools_change_reason"] = "cleanup_failed"
             persisted = _card_private_mapping(runtime / "child-agents" / f"{session}.json")
             if persisted:
                 audit["tools_change_cleared"] = "tools_change_generation" not in persisted
@@ -15474,7 +15632,8 @@ def _permission_browser_catalog():
         return tools.launch_browser_modes(
             config, unavailable=unavailable, legacy_new_spawn=False, managed_resume=resume,
             # Keep app readiness shared. A saved Hermes policy can override either child default.
-            ego_sandboxes={**_ego_launch_sandboxes(standalone=False), "hermes": "local"} if resume else None), unavailable
+            ego_sandboxes={**_ego_launch_sandboxes(standalone=False), "hermes": "local",
+                           "claude-code": "off"} if resume else None), unavailable
 
     # The roster reads this on every poll. On WSL it needs the Windows desktop, and
     # finding that there is none can take seconds. A launch checks again by itself.
@@ -15497,10 +15656,12 @@ def _browser_control_options(browser_kind, modes, unavailable, personal_status, 
     ego = reasons.get("ego")
     if ego and "harness_reasons" in ego:
         reasons["ego"] = {"reason": ego["harness_reasons"].get(browser_kind, ego["reason"])}
-    if "ego" in options and (browser_kind == "hermes" or standalone and browser_kind == "antigravity"):
+    if "ego" in options and (browser_kind in {"hermes", "claude-code"} or standalone and browser_kind == "antigravity"):
         tools = _child_tools_module()
         if tools.ego_on_wsl():
-            if browser_kind == "hermes" and not standalone:
+            if browser_kind == "claude-code":
+                sandbox = _child_sandbox_mode()
+            elif browser_kind == "hermes" and not standalone:
                 sandbox = {"workspace-write": "inherit", "danger-full-access": "local"}.get(hermes_permission)
                 if sandbox is None:
                     sandbox = "inherit" if _child_sandbox_mode() == "on" else "local"

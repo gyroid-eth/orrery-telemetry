@@ -7,6 +7,7 @@ import os
 import shlex
 import shutil
 import signal
+import socket
 import stat
 import subprocess
 import sys
@@ -528,8 +529,12 @@ def test_wsl_catalog_distinguishes_standalone_and_parented_policies(wsl_ego, mon
 
     modes, unavailable, _ = server._permission_browser_catalog()
     assert "ego" in modes["dsh"] and "ego" in modes["codex"]
-    assert "ego" not in modes["claude-code"]
-    assert "Claude resume" in unavailable["ego"]["harness_reasons"]["claude-code"]
+    for standalone in (True, False):
+        options, reasons = server._browser_control_options(
+            "claude-code", modes, unavailable, {}, standalone=standalone)
+        assert ("ego" in options) == (standalone or child_sandbox == "off")
+        if "ego" not in options:
+            assert "sandbox" in reasons["ego"]["reason"]
     ego = server._spawn_browser_catalog()["browser"]["ego"]
     # Standalone: Antigravity has no managed interactive launch and Hermes has
     # no parent, while Codex and dsh now follow the default sandbox.
@@ -780,6 +785,104 @@ def test_wsl_shim_refreshes_interop_on_exec_failure(wsl_ego, tmp_path, monkeypat
     assert invalidated == [str(stale)]
 
 
+@pytest.mark.parametrize("parent_link", [False, True])
+def test_relay_rejects_links_even_to_the_same_socket(wsl_ego, monkeypatch, parent_link):
+    binary, *_ = wsl_ego
+    with tempfile.TemporaryDirectory() as tmp, socket.socket(socket.AF_UNIX) as listener:
+        folder = Path(tmp) / "sockets"
+        folder.mkdir(mode=0o700)
+        monkeypatch.setattr(child_tools, "_INTEROP_DIR", str(folder))
+        path = folder / "2_interop"
+        listener.bind(str(path))
+        identity = child_tools._interop_id(str(path))
+        assert identity and child_tools._alternate_sockets(None, time.monotonic() + 2)
+        target = folder if parent_link else path
+        target.rename(target.with_name("real"))
+        target.symlink_to("real")
+        assert child_tools._interop_id(str(path)) is None
+        assert not child_tools._alternate_sockets(None, time.monotonic() + 2)
+        monkeypatch.setattr(os, "execve", lambda *_: pytest.fail("followed a link"))
+        with pytest.raises(child_tools.EgoError, match="ego_relay"):
+            child_tools._exec_ego_shim(str(binary), ["--version"], json.dumps([str(path), *identity]))
+
+
+@pytest.mark.parametrize("expire", [False, True])
+def test_relay_limits_enumeration_and_attempts(tmp_path, monkeypatch, expire):
+    monkeypatch.setattr(child_tools, "_INTEROP_DIR", str(tmp_path))
+    scanned = []
+
+    def entries():
+        for i in range(1000):
+            scanned.append(i)
+            yield SimpleNamespace(name=f"{i}_interop")
+
+    monkeypatch.setattr(child_tools.os, "scandir", lambda fd: closing(entries()))
+    monkeypatch.setattr(child_tools, "_interop_socket", lambda fd, name: (len(scanned), name))
+    monkeypatch.setattr(child_tools, "time", SimpleNamespace(monotonic=lambda: len(scanned)))
+    candidates = child_tools._alternate_sockets(None, 2 if expire else 1000)
+    assert len(scanned) == (2 if expire else 64)
+    assert [row[0] for row in candidates] == ([] if expire else [64, 63, 62, 61])
+
+
+@pytest.mark.parametrize("available", [True, False])
+def test_relay_fallback_binds_only_the_verified_desktop(wsl_ego, tmp_path, monkeypatch, available):
+    binary, anchor, origin, invalidated = wsl_ego
+    paths = [str(origin), "other-user", "other-session", "service", "matching"]
+    identities = {path: (1, i, 3) for i, path in enumerate(paths)}
+    monkeypatch.setattr(child_tools, "_interop_id", identities.get)
+    anchor["_powershell"] = lambda: "powershell"
+    monkeypatch.setattr(child_tools, "_alternate_sockets",
+                        lambda *_: [(-i, path, identities[path]) for i, path in enumerate(paths[1:])])
+    calls = []
+
+    def run(argv, *, env, timeout, **kw):
+        assert 0 < timeout <= 3
+        path = env["WSL_INTEROP"]
+        if argv[0] == "powershell":
+            sid = "S-1-5-22" if path == "other-user" else "S-1-5-11"
+            session = {"other-session": 3, "service": 0}.get(path, 2)
+            return subprocess.CompletedProcess(argv, 0, f"{sid}\r\n{session}\r\n", "")
+        assert argv[0] == str(binary) and "await profiles()" in argv[-1]
+        calls.append(path)
+        if path == "matching" and available:
+            return subprocess.CompletedProcess(argv, 0, '[{"id":"Profile 5"}]', "")
+        return subprocess.CompletedProcess(argv, 10, "", "medium-integrity relay failed. cannot enable SE_IMPERSONATE (0x514)")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    if not available:
+        with pytest.raises(child_tools.EgoError, match="non-elevated Windows terminal"):
+            child_tools.browser_profiles(strict=True)
+    else:
+        shim = child_tools.prepare_ego_shim(_ego_spec(), tmp_path, provider="claude", sandbox="off",
+                                            standalone=True, managed_resume=True)
+        try:
+            command = shlex.split((Path(shim.path) / "ego-browser").read_text().splitlines()[1])
+            argv = command[command.index("ego-exec-bound") - 1:-1] + ["nodejs", "-e", "one action"]
+            executed = []
+
+            def execute(exe, args, env):
+                executed.append((env["WSL_INTEROP"], args))
+                raise SystemExit(0)
+
+            monkeypatch.setattr(os, "execve", execute)
+            with pytest.raises(SystemExit):
+                child_tools.main(argv)
+            identities["matching"] = (1, 4, 99)
+            assert child_tools.main(argv) == 1
+            assert executed == [("matching", [str(binary), "nodejs", "-e", "one action"])]
+        finally:
+            child_tools.discard_ego_shim(shim)
+    assert calls == [str(origin), "matching"] and not invalidated
+
+
+@pytest.mark.parametrize("code, error", [(10, "different error (0x514)"),
+                                        (1, "medium-integrity relay failed. cannot enable SE_IMPERSONATE (0x514)")])
+def test_other_ego_errors_do_not_search_desktops(wsl_ego, monkeypatch, code, error):
+    monkeypatch.setattr(subprocess, "run", lambda argv, **kw: subprocess.CompletedProcess(argv, code, "", error))
+    with pytest.raises(child_tools.EgoError, match="ego_not_running"):
+        child_tools.browser_profiles(strict=True)
+
+
 def test_wsl_disappeared_profile_does_not_create_a_shim(wsl_ego, tmp_path, monkeypatch):
     monkeypatch.setattr(child_tools, "_ego_profiles", lambda binary: [])
     with pytest.raises(child_tools.ToolsError, match="ego_profile_missing"):
@@ -788,6 +891,7 @@ def test_wsl_disappeared_profile_does_not_create_a_shim(wsl_ego, tmp_path, monke
 
 
 @pytest.mark.parametrize(("provider", "sandbox"), [
+    ("claude", "off"),
     ("codex", "danger-full-access"),
     ("dsh", "danger-full-access"),
     ("hermes", "local"),

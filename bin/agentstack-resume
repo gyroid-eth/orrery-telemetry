@@ -61,6 +61,8 @@ def main():
         with response:
             result = json.loads(response.read(65536))
         print(json.dumps(result, ensure_ascii=False))
+        if result.get("resume_reason") and not result.get("ok"):
+            print(f"agentstack-resume: {result['error']}", file=sys.stderr)
         lost = {"no_approval": "No approval prompts", "no_sandbox": "No sandbox"}  # The words that the screens use.
         if words := [lost[item["code"]] for item in result.get("changes") or () if item["code"] in lost]:
             print(" · ".join(words), file=sys.stderr)

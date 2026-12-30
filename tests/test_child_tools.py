@@ -1663,6 +1663,46 @@ def test_claude_resume_extras_follow_latest_selection(resume, saved, expected):
     assert all((name not in denied) == expected for name in child_tools.CLAUDE_EXTRAS)
 
 
+@pytest.mark.parametrize("blocked", ["sandbox", "profile", "interop", None])
+def test_wsl_claude_resume_preflight_and_shim(resume, monkeypatch, blocked):
+    runtime, registration, launches, calls = resume
+    child(runtime, registration)
+    _bound_tools_record(runtime, _spec(None, {"browser_mode": "ego", "browser_profile": "Saved"}))
+    monkeypatch.setattr(server, "_child_tools_module", lambda: child_tools)
+    monkeypatch.setattr(server, "_child_sandbox_mode", lambda: "on" if blocked == "sandbox" else "off")
+    monkeypatch.setattr(server, "_has_session", lambda _: False)
+    monkeypatch.setattr(server, "_is_wsl", lambda: True)
+    monkeypatch.setattr(server, "_screen_http", lambda: type("Stub", (), {"wsl_launch_interop": lambda: "socket"}))
+    monkeypatch.setattr(child_tools, "ego_on_wsl", lambda: True)
+    probes = []
+
+    def binary():
+        probes.append(True)
+        if blocked == "interop":
+            raise child_tools.EgoError("interop_unavailable")
+        return "fixture"
+
+    monkeypatch.setattr(child_tools, "_require_ego_binary", binary)
+    monkeypatch.setattr(child_tools, "_ego_profiles", lambda _: [] if blocked == "profile" else [{"id": "Saved"}])
+    state = runtime / "child-agents" / f"{NAME}.json"
+    original = state.read_bytes()
+    assert server._claude_resume_tools_capability(NAME, SID, server._transcript_path(NAME), probe=False) is None
+    assert not probes
+    result = server.do_jump(NAME, open_terminal=False)
+    if blocked:
+        assert result["resume_capability"] == "config_unrestorable"
+        assert result["resume_reason"] == {"sandbox": "ego_sandbox", "profile": "ego_profile_missing",
+                                           "interop": "ego_interop_unavailable"}[blocked]
+        assert "Browser Off" in result["error"] and str(runtime) not in str(result)
+        assert not launches and not calls and state.read_bytes() == original
+    else:
+        assert result["ok"], result
+        inner = launches[0][-1]
+        assert inner.index("unset AGENTSTACK_EGO_SHIM_DIR") < inner.index("ego-prepare") < inner.index("ego-verify")
+        assert "--managed-resume" in inner and "Saved" in inner and "trap _ags_ego_cleanup EXIT" in inner
+        assert f"exec {server.ABS_CLAUDE}" not in inner and "--strict-mcp-config" in inner
+
+
 def test_resume_rebuilds_the_selected_config_and_flags(resume, monkeypatch, tmp_path):
     runtime, registration, launches, calls = resume
     cj = _claude_json(tmp_path / "c.json", servers={"notes": {"command": "/bin/notes"}})

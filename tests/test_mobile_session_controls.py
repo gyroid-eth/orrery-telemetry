@@ -313,6 +313,23 @@ def test_stopped_reader_confirms_the_selected_permissions_in_the_same_resume(pho
     ]
 
 
+@pytest.mark.parametrize('phone', [{'session': True, 'resume': True}], indirect=True)
+def test_stopped_reader_shows_resume_remedy(phone):
+    from dashboard import server
+    _, js, wait, state = phone
+    state['gate'] = threading.Event()
+    state['gate'].set()
+    state['resume_error'] = server._public_resume_failure(
+        dict(ok=False, resume_capability='config_unrestorable'), ['ego_profile_missing: private'])['error']
+    wait("Boolean(document.querySelector('.reader-session-trigger'))")
+    js("document.querySelector('.reader-session-trigger').click()")
+    wait("document.querySelector('.reader-session-resume')?.disabled === false")
+    js("document.querySelector('.reader-session-resume').click()")
+    js("document.querySelector('.reader-session-submit').click()")
+    wait("document.querySelector('.reader-session-message')?.textContent.includes('Browser Off')")
+    assert js("document.querySelector('.reader-session-message').textContent") == state['resume_error']
+
+
 @pytest.mark.parametrize('phone', [{'session':True, 'resume':True, 'resume_reason':'No verified conversation'}], indirect=True)
 def test_stopped_reader_explains_unavailable_resume(phone):
     _,js,wait,state=phone

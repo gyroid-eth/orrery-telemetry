@@ -150,6 +150,7 @@ def ego_reason(state) -> str:
         "interop_unavailable": ("Windows interop is unavailable. Open a WSL terminal "
                                 "from the Windows desktop and try again."),
         "not_running": "ego lite is installed but not answering. Open ego lite and try again.",
+        "relay": "Restart WSL from a non-elevated Windows terminal or choose Browser Off.",
         "timeout": "ego lite timed out. Check that the app is running and try again.",
         "error": "ego lite did not answer its version check.",
         "platform_unsupported": "ego lite requires macOS or WSL2 with Windows interop.",
@@ -167,8 +168,6 @@ def ego_harness_reason(provider, *, legacy_new_spawn=True, sandbox=None, standal
         return "ego lite on WSL2 requires a supported managed child launcher."
     if not (legacy_new_spawn or managed_resume):
         return "ego lite on WSL2 requires a managed launch."
-    if managed_resume and provider == "claude":
-        return "ego lite on WSL2 is unavailable on Claude resume; start a new managed child."
     if sandbox is None:
         return ""
     if provider == "claude" and not standalone and sandbox != "off":
@@ -210,6 +209,7 @@ def _ego_windows_call(argv, *, timeout):
     for _ in range(2):
         env = _ego_interop_env(anchor)
         socket = env["WSL_INTEROP"]
+        identity = _interop_id(socket) if argv[1:3] == ["nodejs", "-e"] else None
         try:
             result = subprocess.run(argv, env=env, cwd="/", stdin=subprocess.DEVNULL,
                                     capture_output=True, encoding="utf-8", errors="replace",
@@ -220,6 +220,8 @@ def _ego_windows_call(argv, *, timeout):
             if not Path(argv[0]).is_file():
                 raise EgoError("not_installed") from exc
         else:
+            if identity and result.returncode == 10:
+                result.ego_origin = (socket, identity)
             if not result.returncode or not (
                     _WSL_INTEROP_ERROR.search(result.stderr or "") or not os.path.exists(socket)):
                 return result
@@ -405,10 +407,114 @@ def browser_profiles(home=None, *, timeout: float = 3.0, strict=False) -> list[d
         return []
 
 
+_INTEROP_DIR = "/run/WSL"
+_INTEROP_SCAN_LIMIT = 64
+_INTEROP_TRY_LIMIT = 4
+
+
+def _interop_socket(fd, name):
+    if not re.fullmatch(r"[0-9]+_interop", name):
+        return None
+    try:
+        info = os.lstat(name, dir_fd=fd)
+        directory = os.fstat(fd)
+    except OSError:
+        return None
+    # In a user namespace the WSL service owner can be unmapped.
+    if stat.S_ISSOCK(info.st_mode) and info.st_uid == directory.st_uid and not directory.st_mode & 0o022:
+        return info.st_mtime_ns, (info.st_dev, info.st_ino, info.st_ctime_ns)
+
+
+def _interop_id(path):
+    directory, name = os.path.split(path)
+    if directory != _INTEROP_DIR:
+        return None
+    with suppress(OSError):
+        fd = os.open(directory, _EGO_DIRECTORY_FLAGS)
+        try:
+            if found := _interop_socket(fd, name):
+                return found[1]
+        finally:
+            os.close(fd)
+
+
+def _alternate_sockets(origin, deadline):
+    """Bound even the directory walk, without changing normal WSL selection."""
+    candidates = []
+    with suppress(OSError):
+        fd = os.open(_INTEROP_DIR, _EGO_DIRECTORY_FLAGS)
+        try:
+            with os.scandir(fd) as entries:
+                for _ in range(_INTEROP_SCAN_LIMIT):
+                    if time.monotonic() >= deadline:
+                        return []
+                    entry = next(entries, None)
+                    if entry is None:
+                        break
+                    found = _interop_socket(fd, entry.name)
+                    if found and found[1] != origin:
+                        candidates.append((found[0], os.path.join(_INTEROP_DIR, entry.name), found[1]))
+        finally:
+            os.close(fd)
+    return sorted(candidates, reverse=True)[:_INTEROP_TRY_LIMIT]
+
+
+def _alternate_profiles(binary, script, origin, deadline):
+    """Retry only the fixed read, never a browser command supplied by the caller."""
+    anchor = _ego_wsl_anchor()
+    powershell = anchor["_powershell"]()
+    if not powershell or not origin:
+        raise EgoError("relay")
+
+    def probe(path, identity, args):
+        left = deadline - time.monotonic()
+        if left <= 0 or not identity or _interop_id(path) != identity:
+            return None
+        try:
+            reply = subprocess.run(args, env=dict(os.environ, WSL_INTEROP=path), cwd="/",
+                                   stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8",
+                                   errors="replace", timeout=min(left, 1.5))
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        if not reply.returncode and _interop_id(path) == identity:
+            return reply
+
+    def desktop(path, identity):
+        reply = probe(path, identity, [powershell, "-NoProfile", "-NonInteractive", "-Command",
+                      "[Security.Principal.WindowsIdentity]::GetCurrent().User.Value; "
+                      "[System.Diagnostics.Process]::GetCurrentProcess().SessionId"])
+        fields = reply.stdout.split() if reply else []
+        if (len(fields) == 2 and re.fullmatch(r"S-1-[0-9-]+", fields[0])
+                and re.fullmatch(r"[1-9][0-9]*", fields[1])):
+            return fields
+
+    owner = desktop(*origin)
+    if owner:
+        for _, path, identity in _alternate_sockets(origin[1], deadline):
+            if time.monotonic() >= deadline or _interop_id(origin[0]) != origin[1]:
+                break
+            if identity == origin[1] or desktop(path, identity) != owner:
+                continue
+            result = probe(path, identity, [binary, "nodejs", "-e", script])
+            if result:
+                return result, json.dumps([path, *identity], separators=(",", ":"))
+    raise EgoError("relay")
+
+
+class _EgoProfiles(list):
+    # Process-local metadata for shim creation, never part of the JSON rows.
+    route = None
+
+
 def _ego_profiles(binary, *, timeout=3.0) -> list[dict]:
     script = ('const list = await profiles(); console.log(JSON.stringify((list || []).map(p => '
               '({id: p.id ?? p.profileId, name: p.name ?? p.displayName ?? p.label}))));')
+    deadline = time.monotonic() + timeout
     result = _ego_call(binary, ["nodejs", "-e", script], timeout=timeout)
+    profiles = _EgoProfiles()
+    if (ego_on_wsl() and result.returncode == 10 and "medium-integrity relay failed" in (result.stderr or "")
+            and "cannot enable SE_IMPERSONATE" in result.stderr and "(0x514)" in result.stderr):
+        result, profiles.route = _alternate_profiles(binary, script, getattr(result, "ego_origin", None), deadline)
     if result.returncode:
         raise EgoError("not_running")
     for line in _ego_output_lines(result, reverse=True):
@@ -420,7 +526,6 @@ def _ego_profiles(binary, *, timeout=3.0) -> list[dict]:
             break
     else:
         raise EgoError("not_running")
-    profiles = []
     for row in rows:
         if not isinstance(row, dict):
             continue
@@ -432,7 +537,7 @@ def _ego_profiles(binary, *, timeout=3.0) -> list[dict]:
     return profiles
 
 
-def check_ego_launch(spec, *, provider, sandbox, standalone=False, managed_resume=False):
+def check_ego_launch(spec, *, provider, sandbox, standalone=False, managed_resume=False, shim_args=None):
     """Resolve the verified Windows binary and current profile for this launch."""
     tools = spec["tools"]
     if tools.get("browser_mode") != "ego" or not ego_on_wsl():
@@ -442,8 +547,11 @@ def check_ego_launch(spec, *, provider, sandbox, standalone=False, managed_resum
         raise ToolsError(reason)
     binary = _require_ego_binary()
     profile = tools.get("browser_profile")
-    if not profile or profile not in {row["id"] for row in _ego_profiles(binary)}:
+    profiles = _ego_profiles(binary) if profile else []
+    if not profile or profile not in {row["id"] for row in profiles}:
         raise ToolsError("ego_profile_missing: the selected profile is no longer in ego lite")
+    if shim_args is not None and getattr(profiles, "route", None):
+        shim_args.extend(["ego-exec-bound", profiles.route])
     return binary
 
 
@@ -571,8 +679,9 @@ def _remove_ego_shim(parent_fd, name, shim_fd, shim):
 
 def prepare_ego_shim(spec, runtime, *, provider, sandbox, standalone=False, managed_resume=False) -> EgoShim | None:
     """Prepare a private shim after verifying the effective launch policy."""
+    shim_args = []
     binary = check_ego_launch(spec, provider=provider, sandbox=sandbox, standalone=standalone,
-                              managed_resume=managed_resume)
+                              managed_resume=managed_resume, shim_args=shim_args)
     if not binary:
         return None
     parent = Path(runtime).absolute() / "child-agents"
@@ -596,7 +705,8 @@ def prepare_ego_shim(spec, runtime, *, provider, sandbox, standalone=False, mana
                 raise ToolsError("ego_shim_path: the new shim directory must be private and empty")
             shim = EgoShim(str(parent / name), created.st_dev, created.st_ino)
             _check_ego_shim_dir(fd, name, shim_fd, shim)
-            command = shlex.join([sys.executable, "-B", str(Path(__file__).resolve()), "ego-exec", binary])
+            command = shlex.join([sys.executable, "-B", str(Path(__file__).resolve()),
+                                  *(shim_args or ["ego-exec"]), binary])
             flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
             handle = os.open("ego-browser", flags, 0o700, dir_fd=shim_fd)
             with os.fdopen(handle, "w", encoding="utf-8") as stream:
@@ -723,9 +833,17 @@ def ego_shell_prefix(spec, runtime, *, provider, sandbox, standalone=False, mana
     )
 
 
-def _exec_ego_shim(binary, args):
+def _exec_ego_shim(binary, args, route=None):
     if not _ego_windows_executable(Path(binary)):
         raise EgoError("not_installed")
+    if route is not None:
+        try:
+            path, dev, ino, stamp = json.loads(route)
+            if _interop_id(path) == (dev, ino, stamp):
+                os.execve(binary, [binary, *args], dict(os.environ, WSL_INTEROP=path))
+        except (TypeError, ValueError, OSError):
+            pass
+        raise EgoError("relay")
     anchor = _ego_wsl_anchor()
     for _ in range(2):
         env = _ego_interop_env(anchor)
@@ -1477,7 +1595,7 @@ def claude_chrome_allowed_tools() -> list[str]:
 
 def claude_plan(spec: dict, *, cwd: str, chrome: bool, claude_json: str,
                 platform: str | None = None, managed_screen: dict | None = None,
-                legacy_ego_spawn=False, read_settings=None) -> dict:
+                legacy_ego_spawn=False, managed_resume=False, read_settings=None) -> dict:
     """What a Claude child is launched with: extra servers and CLI flags.
 
     Raises ToolsError whenever the selection cannot be honoured."""
@@ -1486,7 +1604,8 @@ def claude_plan(spec: dict, *, cwd: str, chrome: bool, claude_json: str,
     tools = spec["tools"]
     mode = tools.get("browser_mode")
     personal = tools.get("personal_browser")
-    if mode == "ego" and (reason := ego_harness_reason("claude", legacy_new_spawn=legacy_ego_spawn)):
+    if mode == "ego" and (reason := ego_harness_reason(
+            "claude", legacy_new_spawn=legacy_ego_spawn, managed_resume=managed_resume)):
         raise ToolsError(reason)
     if personal:
         chrome, _ = merge_chrome(spec, chrome, "")
@@ -2709,9 +2828,14 @@ def _spec_arg(text: str) -> dict:
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) >= 3 and argv[1] == "ego-exec":
+    if len(argv) >= 3 and argv[1] in ("ego-exec", "ego-exec-bound"):
         try:
-            _exec_ego_shim(argv[2], argv[3:])
+            if argv[1] == "ego-exec-bound":
+                if len(argv) < 4:
+                    raise EgoError("relay")
+                _exec_ego_shim(argv[3], argv[4:], argv[2])
+            else:
+                _exec_ego_shim(argv[2], argv[3:])
         except EgoError as exc:
             print(f"Error: {exc}", file=sys.stderr)
             return 1
