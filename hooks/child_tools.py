@@ -167,8 +167,6 @@ def ego_harness_reason(provider, *, legacy_new_spawn=True, sandbox=None, standal
         return "ego lite on WSL2 requires a supported managed child launcher."
     if not (legacy_new_spawn or managed_resume):
         return "ego lite on WSL2 requires a managed launch."
-    if managed_resume and provider == "claude":
-        return "ego lite on WSL2 is unavailable on Claude resume; start a new managed child."
     if sandbox is None:
         return ""
     if provider == "claude" and not standalone and sandbox != "off":
@@ -1477,7 +1475,7 @@ def claude_chrome_allowed_tools() -> list[str]:
 
 def claude_plan(spec: dict, *, cwd: str, chrome: bool, claude_json: str,
                 platform: str | None = None, managed_screen: dict | None = None,
-                legacy_ego_spawn=False, read_settings=None) -> dict:
+                legacy_ego_spawn=False, managed_resume=False, read_settings=None) -> dict:
     """What a Claude child is launched with: extra servers and CLI flags.
 
     Raises ToolsError whenever the selection cannot be honoured."""
@@ -1486,7 +1484,8 @@ def claude_plan(spec: dict, *, cwd: str, chrome: bool, claude_json: str,
     tools = spec["tools"]
     mode = tools.get("browser_mode")
     personal = tools.get("personal_browser")
-    if mode == "ego" and (reason := ego_harness_reason("claude", legacy_new_spawn=legacy_ego_spawn)):
+    if mode == "ego" and (reason := ego_harness_reason(
+            "claude", legacy_new_spawn=legacy_ego_spawn, managed_resume=managed_resume)):
         raise ToolsError(reason)
     if personal:
         chrome, _ = merge_chrome(spec, chrome, "")

@@ -221,6 +221,8 @@ def test_permission_resumes_same_conversation_with_explicit_browser_mode(stopped
     # The WSL temporary browser checks all three executables at preflight.
     binaries = {key: f"/usr/bin/{key}" for key in ("npx", "node", "chromium")}
     monkeypatch.setattr(child_tools.shutil, "which", binaries.get)
+    # Use the fixture's Linux npx, never an installed Windows Node or desktop socket.
+    monkeypatch.setattr(child_tools, "_windows_browser_npx", lambda: {"command": binaries["npx"]})
     screen = {"server": "orrery-screen", "access": "read"}
     old = {"screen": screen, "mcp": ["reader"], "browser_mode": "off" if mode == "personal" else "temporary"}
     save_selection(record, provider, "mail-only", old)
@@ -515,6 +517,49 @@ def test_new_registration_is_not_overwritten_by_old_change(stopped):
     assert child_resume._load_state(state_path)["agent_id"] == 8
 
 
+@pytest.mark.parametrize("stopped", ["claude"], indirect=True)
+def test_ego_permission_rechecks_before_staging(stopped, monkeypatch):
+    _, record, provider, _ = stopped
+    save_selection(record, provider, "mail-only", {"browser_mode": "off"})
+    monkeypatch.setattr(child_tools, "ego_on_wsl", lambda: True)
+    monkeypatch.setattr(server, "_child_sandbox_mode", lambda: "off")
+    monkeypatch.setattr(server, "_browser_prefs", lambda: {
+        "public_profile": {"id": "saved"}, "login_profiles": []})
+    monkeypatch.setattr(child_tools, "_require_ego_binary", lambda: "fixture")
+    monkeypatch.setattr(child_tools, "_ego_profiles", lambda _: [])
+    before = record.read_bytes()
+    for check in (True, False):
+        result = server.do_jump(NAME, check_only=check, open_terminal=False,
+                                permission=dict(history_session_id=SID, browser_mode="ego", browser_auth="public"))
+        assert result["resume_reason"] == "ego_profile_missing", result
+        assert record.read_bytes() == before
+    monkeypatch.setattr(child_tools, "_ego_profiles", lambda _: [{"id": "saved"}])
+    monkeypatch.setattr(server, "ABS_CLAUDE", sys.executable)
+    monkeypatch.setattr(server, "HOOKS_DIR", str(ROOT / "hooks"))
+    monkeypatch.setattr(server, "_claude_resume_proxy_runner", lambda: sys.executable)
+    monkeypatch.setattr(server, "_mcp_tool_parameters", lambda name: {"existing_agent_id"})
+    monkeypatch.setattr(server, "do_resume", lambda *a, **kw: {"ok": True, "action": "resumed"})
+    for check in (True, False):
+        result = server.do_jump(NAME, check_only=check, open_terminal=False,
+                                permission=dict(history_session_id=SID, browser_mode="ego", browser_auth="public"))
+        assert result["ok"], result
+        assert (record.read_bytes() == before) == check
+    assert json.loads(record.read_bytes())["tools"]["browser_profile"] == "saved"
+
+
+@pytest.mark.parametrize("message, reason", [
+    ("MCP tool unavailable", "tools_unavailable"), ("bad credential", "authentication"),
+    ("sandbox error", "sandbox"), ("unexpected", "config_unrestorable"),
+])
+def test_resume_failure_never_echoes_internal_detail(stopped, monkeypatch, message, reason):
+    def refuse(*args, **kwargs):
+        raise ValueError(message + " /private/settings secret-text")
+    monkeypatch.setattr(server, "_jump_with_tools", refuse)
+    result = server.do_jump(NAME, tools={})
+    assert result["resume_reason"] == reason
+    assert "/private" not in str(result) and "secret-text" not in str(result)
+
+
 def test_cli_uses_api_full_replacement_and_surfaces_failure(tmp_path):
     received = []
     class Handler(BaseHTTPRequestHandler):
@@ -522,7 +567,7 @@ def test_cli_uses_api_full_replacement_and_surfaces_failure(tmp_path):
             received.append((self.path, json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
             self.send_response(400)
             self.end_headers()
-            self.wfile.write(b'{"ok":false,"error":"exit first"}')
+            self.wfile.write(b'{"ok":false,"resume_reason":"ego_sandbox","error":"Choose Browser Off."}')
         def log_message(self, *args):
             pass
     http = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
@@ -534,7 +579,8 @@ def test_cli_uses_api_full_replacement_and_surfaces_failure(tmp_path):
             env={**os.environ, "AGENTSTACK_PORT": str(http.server_port)},
             capture_output=True, text=True, timeout=15)
         assert result.returncode == 1
-        assert json.loads(result.stdout)["error"] == "exit first"
+        assert json.loads(result.stdout)["error"] == "Choose Browser Off."
+        assert "Choose Browser Off." in result.stderr
         assert received == [("/api/jump", {"session": NAME, "base": "mail-only", "tools": {}, "open": False})]
     finally:
         http.shutdown()
@@ -1160,5 +1206,6 @@ def test_ego_permission_resolves_and_replaces_profile(stopped, monkeypatch, batc
     before = record.read_bytes()
     permission["browser_auth"] = "public"
     result = server.do_jump(NAME, permission=permission, open_terminal=False)
-    assert not result["ok"] and "ego_profile_missing" in result["error"]
+    assert not result["ok"] and result["resume_reason"] == "ego_profile_missing"
+    assert "Browser Off" in result["error"]
     assert record.read_bytes() == before

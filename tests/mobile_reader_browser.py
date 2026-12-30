@@ -326,6 +326,8 @@ def serve_reader(session=None, root=None):
                     return self.send(dict(response, controls=controls, can_exit=not stopped, ticket='a'*32,
                                           managed_launch=False, **features, **resume_fields))
                 state['gate'].wait(5)
+                if action == 'resume' and 'resume_error' in state:
+                    return self.send(dict(response, ok=False, error=state['resume_error']))
                 if action == 'exit' and 'exit_reply' in state:
                     return self.send({**response, **state['exit_reply']})
                 if action == 'exit':

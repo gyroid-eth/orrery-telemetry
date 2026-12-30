@@ -528,8 +528,12 @@ def test_wsl_catalog_distinguishes_standalone_and_parented_policies(wsl_ego, mon
 
     modes, unavailable, _ = server._permission_browser_catalog()
     assert "ego" in modes["dsh"] and "ego" in modes["codex"]
-    assert "ego" not in modes["claude-code"]
-    assert "Claude resume" in unavailable["ego"]["harness_reasons"]["claude-code"]
+    for standalone in (True, False):
+        options, reasons = server._browser_control_options(
+            "claude-code", modes, unavailable, {}, standalone=standalone)
+        assert ("ego" in options) == (standalone or child_sandbox == "off")
+        if "ego" not in options:
+            assert "sandbox" in reasons["ego"]["reason"]
     ego = server._spawn_browser_catalog()["browser"]["ego"]
     # Standalone: Antigravity has no managed interactive launch and Hermes has
     # no parent, while Codex and dsh now follow the default sandbox.
@@ -788,6 +792,7 @@ def test_wsl_disappeared_profile_does_not_create_a_shim(wsl_ego, tmp_path, monke
 
 
 @pytest.mark.parametrize(("provider", "sandbox"), [
+    ("claude", "off"),
     ("codex", "danger-full-access"),
     ("dsh", "danger-full-access"),
     ("hermes", "local"),
