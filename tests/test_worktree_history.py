@@ -384,3 +384,32 @@ def test_two_trunks_and_daily_totals(phone):
     assert js("document.querySelectorAll('.wh-title').length") == 4
     js("q('.wh-filter').selectedIndex=2;q('.wh-filter').dispatchEvent(new Event('change'))")
     assert js("q('.wh-header small').textContent.endsWith(' · 2')")
+
+
+def test_mixed_squash_and_merge_jobs(repos, phone):
+    _, main, _ = repos
+    git(main, "merge", "--no-ff", "-m", "Merge pull request #17 from example/topic",
+        "-m", "Merge title", "feat/test")
+    for subject in ("Small fix (#1251)", "Ref (#22) in passing", "See #23", "Maintenance"):
+        git(main, "commit", "--allow-empty", "-m", subject, "-m", "Private text (#24)")
+    rows = history._log(lambda *args: git(main, *args).decode(), "HEAD", 5)
+    assert [r["pr"] for r in rows] == [None, None, None, 1251, 17]
+    assert [r["title"] for r in rows] == [
+        "Maintenance", "See #23", "Ref (#22) in passing", "Small fix (#1251)", "Merge title"]
+    events = [dict(id=str(i), kind="merge" if len(r["parents"]) == 2 else "single",
+                   pr=r["pr"], title=r["title"]) for i, r in enumerate(rows)]
+    _, js, wait, _ = phone
+    js("const events="+json.dumps(events)+""";
+      OrreryMobileTerminal.close(); OrreryMobileGraph.show();
+      const orig=window.fetch, q=s=>document.querySelector(s);
+      const at=Math.floor(Date.now()/1000);
+      window.fetch=async(url,opts)=>{
+        if(!url.startsWith('/view/worktrees'))return orig(url,opts);
+        if(url.endsWith('/peers'))return Response.json({v:2,revision:'v',repos:[],activities:[]});
+        if(url.includes('history?'))return Response.json({repo:'r',page:'p',events:events.map(e=>({...e,at}))});
+        return Response.json({v:2,revision:'v',repos:[{id:'r',name:'Project',history_available:true,trees:[]}]});
+      };
+      q('.wt-switch button:last-child').click()""")
+    wait("q('.wh-day')?.textContent.endsWith(' · 3')")
+    assert js("[...document.querySelectorAll('.wh-title')].map(t=>t.textContent)") == [
+        "3 commits", "Small fix (#1251)", "Merge title"]

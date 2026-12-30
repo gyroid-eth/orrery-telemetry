@@ -441,3 +441,60 @@ def test_revision_probes_share_only_one_permission_scope():
     config["peers"]["test"]["mail_only"] = True
     assert version()[1]["status"] == {}
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize("remote,second", [(False, ""), (True, ""), (False, "Maps"), (True, "Maps")])
+def test_shared_checkout_uses_each_agents_own_role(phone, remote, second):
+    tree = dict(id=RID, is_base=not second, base_branch=False, merge="Merged" if second else "Unknown",
+                source="branch", title="Previous job", agents=[
+                    dict(name="TestBell", state="work", role="Search"),
+                    dict(name="TestWatt", state="wait", role=second)])
+    wt._activity_title(tree)
+    repo = dict(id=RID, name="Project", trees=[tree], history_available=False)
+    local = dict(v=2, revision=RID, repos=[] if remote else [repo])
+    other = dict(v=2, revision=RID, repos=[], activities=[])
+    if remote:
+        wire = peers.project(dict(repos=[repo], unassigned=[]))
+        assert peers.project(wire) == wire
+        other.update(peers._catalog("fixture", {"Desk": wire}))
+    _, js, wait, _ = phone
+    js("const [local,other]="+json.dumps([local, other])+""";
+      OrreryMobileTerminal.close(); OrreryMobileGraph.show();
+      const orig=window.fetch, picks=()=>[...document.querySelectorAll('.wt-current .wt-pick')];
+      window.fetch=async(url,opts)=>{
+        if(!url.startsWith('/view/worktrees'))return orig(url,opts);
+        if(url.includes('/detail'))return Response.json(local.repos[0].trees[0]);
+        return Response.json(url.endsWith('/peers')?other:local);
+      };
+      document.querySelector('.wt-switch button:last-child').click()""")
+    wait("picks().length===2")
+    assert js("picks().map(p=>p.textContent)") == ["Search", second or "TestWatt"]
+    js("picks()[1].click()")
+    assert js("document.querySelector('.wt-detail .wt-title').textContent") == (second or "TestWatt")
+    js("""const input=document.querySelector('.wt-search');
+      input.value='Search';input.dispatchEvent(new Event('input'))""")
+    assert js("picks().length") == 1
+
+
+def test_alternate_only_history_link_opens(phone):
+    _, js, wait, _ = phone
+    js("""OrreryMobileTerminal.close(); OrreryMobileGraph.show();
+      const orig=window.fetch, q=s=>document.querySelector(s), calls=[];
+      window.fetch=async(url,opts)=>{
+        if(!url.startsWith('/view/worktrees'))return orig(url,opts);
+        calls.push(url);
+        if(url.endsWith('/peers'))return Response.json({v:2,revision:'v',activities:[],
+          repos:[{id:'group',name:'Project',history_available:true}]});
+        if(!url.includes('?repo='))return Response.json({v:2,revision:'v',repos:[]});
+        const alt=url.includes('repo=other'), key=alt?'C':'A';
+        return Response.json({repo:alt?'other':'group',page:key,
+          events:[{id:key,eventKey:key,at:Math.floor(Date.now()/1000),kind:'merge',title:alt?'Separate':'First'}],
+          tracks:[{repo:key,machine:alt?'Second':'Main',keys:[key]}],
+          alternates:alt?[]:[{repo:'other',machine:'Second'}]});
+      };
+      q('.wt-switch button:last-child').click()""")
+    wait("q('.wt-history-link')?.textContent.includes('Second')")
+    assert js("q('.wh-title').textContent") == "First"
+    js("q('.wt-history-link').click()")
+    wait("q('.wh-title')?.textContent==='Separate'")
+    assert js("calls.includes('/view/worktrees/peers?repo=other')")

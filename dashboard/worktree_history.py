@@ -92,6 +92,8 @@ def _log(git, revision, count, *, children=False, titles=True):
         branch = _BRANCH.fullmatch(subject)
         title = next((s for s in body[0].splitlines() if s.strip()), subject) if pr and body else subject
         number = re.search(r"#([1-9][0-9]{0,9}) ", subject) if pr else None
+        if len(parents) == 1:
+            number = re.search(r" \(#([1-9][0-9]{0,9})\)\Z", subject)
         result.append(dict(pr=int(number[1]) if number else None, sha=sha, parents=parents, ts=int(ts), title=_title(title) if titles else "",
                            branch=pr[2] if pr else branch[1] if branch else None, owner=pr[1] if pr else None))
     return result

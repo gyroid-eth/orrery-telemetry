@@ -246,10 +246,12 @@ window.OrreryWorktrees = (() => {
       if (t.title_changed) parts.push('Version changed since this title was saved.');
       return parts.join(' ');
     }
-    function card(t, repo) {
+    const activityTitle = (t, a) => t.source === 'role' ? a.role || a.name : titleOf(t);
+    function card(t, repo, person) {
       const box = node('div','wt-detail');
       const left = node('div','wt-text');
-      const d = loaded?.id === t.id && loaded.revision === t.revision ? {...t,...loaded} : t;
+      const d = loaded?.id === t.id && loaded.revision === t.revision ? {...t,...loaded} : {...t};
+      if (person && d.source === 'role') d.title = activityTitle(d, person);
       const title = data?.can_edit && d.revision ?
         button('wt-title',masked(titleOf(d)),() => startEdit(t,title,d.title)) : node('strong','wt-title',masked(titleOf(d)));
       if (d.title_changed) title.title = 'Version changed since this title was saved.';
@@ -282,16 +284,16 @@ window.OrreryWorktrees = (() => {
     function redraw(){
       if(!disposed && session && !frame) frame=requestAnimationFrame(()=>{frame=0;render();});
     }
-    function choose(t){
+    function choose(t,key=t.id){
       if(edit)return;
       detail?.abort();
-      selected=selected===t.id?null:t.id;
+      selected=selected===key?null:key;
       loaded=null;
       render();
       if(!selected||t.unplaced)return;
       const {signal}=detail=new AbortController();
       read('/detail?id='+t.id,signal).then(d=>{
-        if(signal.aborted||edit||selected!==t.id||d.id!==t.id)return;
+        if(signal.aborted||edit||selected!==key||d.id!==t.id)return;
         loaded=d;
         render();
       }).catch(()=>{if(!signal.aborted)message.textContent='Details unavailable';});
@@ -319,21 +321,20 @@ window.OrreryWorktrees = (() => {
         (s==='unsupported'?'needs update':s)).join(' · ');
       head.append(node('small','',state));
       active.replaceChildren(head);
-      const matches=rows.filter(({t,a,repo})=>[titleOf(t),branch(t),agentName(a),a.role,repo.name,data?.machine]
+      const matches=rows.filter(({t,a,repo})=>[activityTitle(t,a),branch(t),agentName(a),a.role,repo.name,data?.machine]
         .some(v=>masked(v||'').toLowerCase().includes(query)));
       const cap=small?3:4, all=query||expanded.has('agents');
-      let shown=false;
       for(const {a,t,repo} of matches.slice(0,all?matches.length:cap)){
         const direct=jump&&roster?.has(keyOf(a))&&!fictional;
-        const pick=button('wt-pick','',()=>choose(t));
+        const key=JSON.stringify([t.id,keyOf(a)]);
+        const pick=button('wt-pick','',()=>choose(t,key));
         const who=direct?button('wt-who',masked(a.name),()=>jump(a.name,who,a.machine,generation)):
           node('span','wt-who',masked(a.name));
         const line=node('div','wt-current');
-        const label=t.source==='role'&&a.role?a.role:titleOf(t);
-        pick.textContent=masked(label);
+        pick.textContent=masked(activityTitle(t,a));
         line.append(face(a),who,pick,node('small','wt-place',[repo.name,a.machine||data?.machine].filter(Boolean).map(v=>masked(v)).join(' · ')),activity(a));
         active.append(line);
-        if(t.id===selected&&!shown){active.append(card(t,repo));shown=true;}
+        if(key===selected)active.append(card(t,repo,a));
       }
       if(!query&&matches.length>cap)active.append(button('wt-more',all?'Show less':'Show all',()=>{
         if(all)expanded.delete('agents');else expanded.add('agents');render();

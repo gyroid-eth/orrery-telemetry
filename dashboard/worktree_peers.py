@@ -127,7 +127,7 @@ def _checkout(row):
         raise ValueError
     return dict(id=_id(row["id"]), repo=_id(row["repo"]) if row.get("repo") else None,
                 title=_text(row["title"]), branch=_branch(row.get("branch")),
-                agents=agents)
+                agents=agents, **({"source": "role"} if row.get("source") == "role" else {}))
 
 
 def project(data):
