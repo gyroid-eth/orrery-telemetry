@@ -431,7 +431,8 @@ class NetworkView{
    const screenX=(node.x-vx)*k;
    const width=this.viewport?.w??this.dimensions().w;
    if(this.phoneBounds){
-    const {top,bottom,labels}=this.phoneBounds,screenY=(node.y-this.view.vy)*k;
+    const {top,labels}=this.phoneBounds,screenY=(node.y-this.view.vy)*k;
+    const bottom=this.labelBottom??this.phoneBounds.bottom;
     const half=(label.textWidth??=label.querySelector('span').offsetWidth)/2;
     const r=radius+4,h=NAME_HEIGHT/2;
     const free=([x,y])=>{
@@ -699,10 +700,11 @@ class NetworkView{
    labels.push(label);box(...label);
   }
   const top=document.getElementById('usage-strip').getBoundingClientRect().bottom+10;
-  const bottom=this.panelTop!=null?this.panelTop-12:document.getElementById('phone-home').getBoundingClientRect().bottom-86;
-  if(!size.w||bottom<=top)return;
+  const bottom=document.getElementById('phone-home').getBoundingClientRect().bottom-86;
+  const fitBottom=this.panelTop!=null?this.panelTop-12:bottom;
+  if(!size.w||fitBottom<=top)return;
   this.phoneBounds={top,bottom,labels};
-  return core.fit(points,size,{pad:0,insetX:8,insetTop:top,insetBottom:size.h-bottom,minK:.01,maxK:33/(2*this.params.NSIZE)});
+  return core.fit(points,size,{pad:0,insetX:8,insetTop:top,insetBottom:size.h-fitBottom,minK:.01,maxK:33/(2*this.params.NSIZE)});
  }
  fit(){
   this.phoneBounds=null;

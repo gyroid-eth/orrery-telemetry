@@ -2063,7 +2063,8 @@ html[data-demo=on] .phone-layout .mobile-brand:after{position:absolute;top:43px;
 #phone-home #orbit-back{justify-content:start}
 #phone-home #orbit-done{justify-content:end}
 .home-handle:before{content:"";position:absolute;top:9px;width:32px;height:3px;border-radius:2px;background:var(--home-sub);opacity:.48}
-#phone-home #home-menu{padding:18px 16px 12px}
+#phone-home #home-menu{padding:44px 16px 12px}
+#home-menu .home-handle:before{top:20px}
 #phone-home #home-menu button[data-home]{width:100%;min-height:50px;justify-content:space-between}
 #phone-home #home-menu button[data-home=new]{color:var(--gold);font:600 18px var(--serif);min-height:56px}
 #home-menu button[data-home]:not([data-home=theme],[data-home=new]):after,#orbit-adjust:after{content:"›";font-size:21px}

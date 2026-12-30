@@ -91,8 +91,18 @@ def test_all_active_fits_above_panel_without_resetting_manual_view(phone):
     assert 30 <= diameter <= 34
     js("testNetwork.zoom(1.1);window.view=JSON.stringify(testNetwork.view);tap('#home-orbit')")
     assert js("JSON.stringify(testNetwork.view)===view")
+    wait("testNetwork.labelBottom<=panel.getBoundingClientRect().top-8")
     js("tap('#orbit-back')")
     assert js("panel.hidden&&JSON.stringify(testNetwork.view)===view")
+    wait("testNetwork.labelBottom===null")
+    state['snapshot']['agents'][0]['act_state'] = 'question'
+    js("document.dispatchEvent(new Event('visibilitychange'))")
+    wait("!q('#home-notice').hidden&&testNetwork.labelBottom===q('#home-notice').getBoundingClientRect().top-8")
+    assert js("JSON.stringify(testNetwork.view)===view")
+    state['snapshot']['agents'][0]['act_state'] = 'wait'
+    js("document.dispatchEvent(new Event('visibilitychange'))")
+    wait("q('#home-notice').hidden&&testNetwork.labelBottom===null")
+    assert js("JSON.stringify(testNetwork.view)===view")
 
 
 def test_tap_face_and_empty_space_while_adjusting(phone):
@@ -113,3 +123,81 @@ def test_tap_face_and_empty_space_while_adjusting(phone):
     wait("testNetwork.selected==='SampleAgent'&&!panel.hidden")
     touch(dict(x=4, y=81))
     wait("panel.hidden")
+
+
+def test_demo_remasks_open_computer_and_menu(phone):
+    _, js, wait, _ = phone
+    start(js, wait)
+    js("tap('#home-more');window.hostLabel=q('[data-home=computer] small')")
+    assert js("hostLabel.textContent===location.hostname")
+    js("document.documentElement.dataset.demo='on'")
+    wait("hostLabel.textContent==='•••'")
+    js("document.documentElement.dataset.demo='off'")
+    wait("hostLabel.textContent===location.hostname")
+    js("tap('[data-home=computer]')")
+    assert js("q('.home-address').textContent===location.host")
+    js("document.documentElement.dataset.demo='on'")
+    wait("q('.home-address').textContent==='•••'&&hostLabel.textContent==='•••'")
+    assert js("!q('#phone-home').textContent.includes(location.hostname)")
+
+
+@pytest.mark.parametrize('tab', ['activity', 'trees'])
+@pytest.mark.parametrize('back', ["tap('#orbit-back')", 'history.back()'])
+def test_more_returns_through_parents(phone, tab, back):
+    _, js, wait, _ = phone
+    start(js, wait)
+    js(f"tap('#home-{tab}');tap('#home-more');tap('[data-home=info]')")
+    wait("q('#orbit-detail strong')?.textContent==='Usage & Info'")
+    js("tap('#orbit-detail button:last-child')")
+    wait("q('#orbit-detail strong')?.textContent==='Graph details'")
+    js(back)
+    wait("q('#orbit-detail strong')?.textContent==='Usage & Info'")
+    js(back)
+    wait("!q('#home-menu').hidden&&panel.hidden")
+    js("tap('#home-shade')")
+    wait(f"q('#home-{tab}').ariaPressed==='true'&&panel.hidden")
+
+
+@pytest.mark.parametrize('state_name', ['work', 'wait'])
+def test_home_roster_refresh_same_count(phone, state_name):
+    _, js, wait, state = phone
+    state['snapshot']['agents'][0]['act_state'] = state_name
+    graph(js, wait, state, 2)
+    start(js, wait)
+    js(f"tap('#home-orbit');tap('#orbit-{state_name}')")
+    wait("!!q('#orbit-detail [data-name=Agent1]')")
+    state['snapshot']['agents'][1]['name'] = 'Replacement'
+    js("document.dispatchEvent(new Event('visibilitychange'))")
+    wait("!!q('#orbit-detail [data-name=Replacement]')")
+    assert js("!q('#orbit-detail [data-name=Agent1]')")
+    state['snapshot']['agents'][1].update(running=False, state='gone', act_state=None)
+    js("document.dispatchEvent(new Event('visibilitychange'))")
+    wait("!q('#orbit-detail [data-name=Replacement]')&&q('#orbit-detail button:last-child').textContent.endsWith(': 1')")
+    js("tap('#orbit-detail button:last-child')")
+    wait("!!q('#orbit-detail [data-name=Replacement]')")
+    state['snapshot']['agents'][1]['name'] = 'OtherExited'
+    js("document.dispatchEvent(new Event('visibilitychange'))")
+    wait("!!q('#orbit-detail [data-name=OtherExited]')")
+    assert js("!q('#orbit-detail [data-name=Replacement]')")
+    assert js("!panel.hidden")
+
+
+def test_new_agent_top_edge_opens_form(phone):
+    from dashboard.mobile_spawn import MobileSpawn
+    from test_mobile_spawn import local_catalog
+
+    client, js, wait, state = phone
+    state['spawn_catalog'] = MobileSpawn(local_catalog, None, None).catalog('fixture', configurable=True)
+    start(js, wait)
+    wait("!q('#mobile-new-agent').hidden")
+    js("tap('#home-more');Promise.all(q('#home-menu').getAnimations().map(a=>a.finished))")
+    point = js("""(()=>{
+        const handle=q('#home-menu .home-handle').getBoundingClientRect();
+        const launch=q('[data-home=new]').getBoundingClientRect();
+        return {gap:launch.top-handle.bottom,x:launch.left+launch.width/2,y:launch.top+2};
+    })()""")
+    assert point.pop('gap') >= 0
+    for event in ['mousePressed','mouseReleased']:
+        client.call('Input.dispatchMouseEvent', type=event, button='left', clickCount=1, **point)
+    wait("q('#spawn-sheet').open&&!q('#spawn-editor').hidden")
+    assert not state.get('spawn_requests')
