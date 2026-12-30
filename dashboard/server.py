@@ -6875,8 +6875,32 @@ def _launch_resume_tmux(tmux_args: list[str], title: str, open_terminal: bool | 
     return result_fields
 
 
+_EGO_READY_SECONDS = 8
+_LAUNCH_ERRORS = {
+    "launch_failed": "Could not start the terminal. Check tmux and try again.",
+    "launch_timeout": "Terminal startup timed out. Check the session before retrying.",
+    "ego_prepare": "Could not prepare ego lite. Check the saved profile and Windows interop or choose Browser Off.",
+    "terminal_changed": "The original terminal changed before resume. Refresh and try again.",
+    "duplicate_session": "A duplicate session exists. Check the terminal before retrying.",
+}
+
+
+def _launch_failure(reason=None, error=None):
+    if error == "duplicate session":
+        reason = "duplicate_session"
+    elif isinstance(error, RuntimeError) and error.args == ("The original terminal changed before resume",):
+        reason = "terminal_changed"
+    elif isinstance(error, (subprocess.TimeoutExpired, TimeoutError)):
+        reason = "launch_timeout"
+    if reason not in _LAUNCH_ERRORS:
+        reason = "launch_failed"
+    return {"ok": False, "resume_capability": "config_unrestorable",
+            "resume_reason": reason, "error": _LAUNCH_ERRORS[reason]}
+
+
 def _launch_claude_resume_tmux(tmux_args: list[str], title: str,
                              open_terminal: bool | None, replace_husk: bool, *,
+                             ego_prefix: str = "",
                              conversation: tuple[dict, str, str] | None = None,
                              include_identity: bool = False, expected_husk: str | None = None) -> dict:
     """Prepare a gated replacement, preserving the old shell until startup commits."""
@@ -6889,8 +6913,10 @@ def _launch_claude_resume_tmux(tmux_args: list[str], title: str,
     creation_attempted = False
     control_env = {key: value for key, value in os.environ.items() if key not in {"TMUX", "TMUX_PANE"}}
 
-    def tmux(*args):
-        result = _tmux_run([*args], capture_output=True, text=True, timeout=8, env=control_env)
+    preparing_ego = False
+
+    def tmux(*args, timeout=8):
+        result = _tmux_run([*args], capture_output=True, text=True, timeout=timeout, env=control_env)
         if result.returncode:
             raise RuntimeError("tmux resume preparation failed")
         return result.stdout.strip()
@@ -6912,7 +6938,16 @@ def _launch_claude_resume_tmux(tmux_args: list[str], title: str,
             launch_format += "|#{session_created}|#{pid}"
         staged[2:2] = ["-P", "-F", launch_format]
         wait_bin = shlex.quote(shutil.which("tmux") or "tmux")
-        staged[-1] = (f"unset NO_COLOR; {wait_bin} wait-for {shlex.quote(channel)} || exit $?; "
+        # Only the verified shim setup runs before the gate. The actual CLI
+        # still waits until the session swap has succeeded.
+        setup = ""
+        if ego_prefix:
+            preamble, verified, staged[-1] = staged[-1].partition(ego_prefix)
+            if not verified:
+                raise RuntimeError("Missing ego setup")
+            setup = (preamble + verified +
+                     f"{wait_bin} set-option @orrery-ego-ready {generation} || exit 1; ")
+        staged[-1] = (f"unset NO_COLOR; {setup}{wait_bin} wait-for {shlex.quote(channel)} || exit $?; "
                       "unset AGENTSTACK_AUTO_OPEN_CHILD; " + staged[-1])
         creation_attempted = True
         result = subprocess.run(["env", "-u", "TMUX", "-u", "TMUX_PANE", "-u", "NO_COLOR", *staged],
@@ -6929,6 +6964,16 @@ def _launch_claude_resume_tmux(tmux_args: list[str], title: str,
         if conversation is not None or include_identity:
             if len(launch_fields) != 2 or not all(_to_int(value) > 0 for value in launch_fields):
                 raise RuntimeError("New Claude session creation could not be verified")
+        if ego_prefix:
+            preparing_ego = True
+            deadline = time.monotonic() + _EGO_READY_SECONDS
+            while (remaining := deadline - time.monotonic()) > 0:
+                if tmux("show-options", "-qv", "-t", new_id, "@orrery-ego-ready", timeout=remaining) == generation:
+                    break
+                time.sleep(min(.05, remaining))
+            else:
+                raise TimeoutError
+            preparing_ego = False
         if conversation is not None:
             created, tmux_pid = map(int, launch_fields)
             receipt = claude_history.conversation_resume_receipt(
@@ -6969,7 +7014,7 @@ def _launch_claude_resume_tmux(tmux_args: list[str], title: str,
                 tmux("rename-session", "-t", old_id, title)
             except Exception:
                 errors.append(f"Original shell remains in {backup}; its name could not be restored")
-        answer = {"ok": False, "error": str(exc)}
+        answer = _launch_failure("ego_prepare") if preparing_ego else _launch_failure(error=exc)
         if errors:
             answer["rollback_errors"] = errors
         return answer
@@ -8141,6 +8186,7 @@ def do_resume(session: str, *, open_terminal: bool | None = None, replace_husk: 
         title=session,
         open_terminal=open_terminal,
         replace_husk=replace_husk,
+        **({"ego_prefix": ego_prefix} if ego_prefix else {}),
         **({"expected_husk": permission_husk or confirmed_husk} if permission_husk or confirmed_husk else {}),
     )
     if launch.get("ok"):
@@ -8162,7 +8208,7 @@ def do_resume(session: str, *, open_terminal: bool | None = None, replace_husk: 
         if launch.get("warning") or exit_warning:
             result["warning"] = "; ".join(filter(None, (launch.get("warning"), exit_warning)))
         return result
-    result = {"ok": False, "error": f"resume 起動失敗: {launch.get('error')}"}
+    result = _launch_failure(launch.get("resume_reason"), launch.get("error"))
     if launch.get("rollback_errors"):
         result["rollback_errors"] = launch["rollback_errors"]
     if legacy_generation is not None or resume_started:
@@ -8432,6 +8478,8 @@ _RESUME_GUIDANCE = {
 def _public_resume_failure(result, notes):
     # Only fixed text crosses the API boundary. Mobile session actions
     # forward error but strip additional fields, so keep the advice there.
+    if (reason := result.get("resume_reason")) in _LAUNCH_ERRORS:
+        return dict(result, error=_LAUNCH_ERRORS[reason])
     code = result.get("resume_capability")
     if code in {"credential_missing", "credential_permission", "registration_missing", "identity_mismatch"}:
         return dict(result, resume_reason=code, error=RESUME_CAPABILITY_MESSAGES[code] +
@@ -8495,12 +8543,11 @@ def _log_resume_refusal(jump):
             result = jump(session, **options)
         finally:
             _RESUME_REFUSALS.reset(token)
-        if result.get("ok") is False and options.get("check_only") is not True:
-            code = result.get("resume_capability")
-            reason = " ".join(str(notes[-1] if notes and code else result.get("error") or "").split())[:300]
-            logging.warning("Resume refused agent=%s capability=%s reason=%s", session, code, reason)
         if result.get("ok") is False:
-            return _public_resume_failure(result, notes)
+            result = _public_resume_failure(result, notes)
+            if options.get("check_only") is not True:
+                logging.warning("Resume refused agent=%s capability=%s reason=%s", session,
+                                result.get("resume_capability"), result.get("resume_reason") or result.get("error"))
         return result
     return logged
 
@@ -10567,7 +10614,7 @@ def _do_resume_codex(session: str, *, open_terminal: bool | None = None,
             else:
                 result["warning"] = "Codex resumed detached; the terminal window could not be opened"
         return result
-    return {"ok": False, "error": f"codex resume 起動失敗: {launch.get('error')}"}
+    return _launch_failure(launch.get("resume_reason"), launch.get("error"))
 
 
 def _resume_registration(session: str, programs: set[str] | None) -> dict | None:
@@ -13953,11 +14000,12 @@ def do_jump(session: str, *, open_terminal: bool | None = None, model=_TOOLS_UNS
     def report(result):
         if permission is not _TOOLS_UNSET and check_only is not True:
             phase = audit["tools_change"]
+            safe = result if result.get("ok") else _public_resume_failure(result, _RESUME_REFUSALS.get())
             event = {"operation": "permission-restart", "recipient": session,
                      "status": ("warning" if result.get("warning") else "ok") if result.get("ok") else "error",
-                     "reason": result.get("error") or result.get("warning"),
+                     "reason": safe.get("resume_reason") or safe.get("error") or safe.get("warning"),
                      "tools_change": phase, "tools_change_cleared": audit.get("tools_change_cleared"),
-                     "tools_change_reason": audit.get("tools_change_reason")}
+                     "tools_change_reason": "cleanup_failed" if audit.get("tools_change_reason") else None}
             if "approval_mode" in permission:
                 event.update(previous_approval=permission["previous_approval"], approval_mode=permission["approval_mode"])
             print("[orrery action] " + json.dumps(event), file=sys.stderr, flush=True)
@@ -13981,6 +14029,8 @@ def do_jump(session: str, *, open_terminal: bool | None = None, model=_TOOLS_UNS
             return _do_jump(session, open_terminal=open_terminal, **resume_options)
     except _ResumeCapabilityError as exc:
         return report(_resume_unavailable(exc.code))
+    except (subprocess.TimeoutExpired, TimeoutError):
+        return report(_launch_failure("launch_timeout"))
     except (ValueError, OSError, RuntimeError, subprocess.SubprocessError) as exc:
         return report({"ok": False, "error": str(exc), "resume_capability": "config_unrestorable"})
 
@@ -14263,8 +14313,8 @@ def _jump_with_tools(session, module, *, base, tools, open_terminal, audit, perm
     def finish(commit):
         try:
             module.finish_tools_change(runtime, session, generation, commit=commit)
-        except Exception as exc:
-            audit["tools_change_reason"] = str(exc)
+        except Exception:
+            audit["tools_change_reason"] = "cleanup_failed"
             persisted = _card_private_mapping(runtime / "child-agents" / f"{session}.json")
             if persisted:
                 audit["tools_change_cleared"] = "tools_change_generation" not in persisted
