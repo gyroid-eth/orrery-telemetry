@@ -31,14 +31,14 @@ _CODEX_CARD_MODEL = r"gpt-[a-z0-9]+(?:[._-][a-z0-9]+)*"
 _CODEX_CARD_EFFORT = r"default|none|minimal|low|medium|high|xhigh|max|ultra|persistent"
 _CODEX_CARD_MODEL_RE = re.compile(
     rf"(?P<model>{_CODEX_CARD_MODEL}(?: [a-z0-9][a-z0-9_-]*)?)"
-    rf"\s+(?P<effort>{_CODEX_CARD_EFFORT})(?: fast)?"
+    rf"\s+(?P<effort>{_CODEX_CARD_EFFORT})(?P<fast> fast)?"
     r"(?:\s+[·•]\s+\S[^\n]*)?", re.IGNORECASE)
 _CODEX_CARD_MODEL_ONLY_RE = re.compile(
     rf"(?P<model>{_CODEX_CARD_MODEL})(?:\s+[·•]\s+Context\s+\d+%\s+(?:left|used))?",
     re.IGNORECASE)
 CODEX_STATUS_MODEL_RE = re.compile(
     rf"^\s*(?P<model>{_CODEX_CARD_MODEL}(?: [a-z0-9][a-z0-9_-]*)?)"
-    rf"\s+(?P<effort>{_CODEX_CARD_EFFORT})(?: fast)?\s+[·•]",
+    rf"\s+(?P<effort>{_CODEX_CARD_EFFORT})(?P<fast> fast)?\s+[·•]",
     re.IGNORECASE)
 CODEX_PROMPT_ROWS = 45
 _CODEX_WEEKLY = r"weekly[ \t]+(?:100|[1-9]?[0-9])%[ \t]+left"
@@ -669,6 +669,11 @@ class CodexFooter(NamedTuple):
     extended: bool = False
 
 
+def _codex_status(match, *, extended=False):
+    footer = CodexFooter(match["model"], match["effort"].lower(), extended)
+    return footer, "fast" if match["fast"] else "standard"
+
+
 def codex_inline_weekly_valid(row):
     return all(_CODEX_WEEKLY_FIELD_RE.fullmatch(field.rstrip()) for field in _CODEX_INLINE_WEEKLY_RE.findall(row))
 
@@ -777,6 +782,11 @@ def _legacy_codex_status_fields(fields):
 
 def codex_composer_footer(suffix, prompt, *, frame_width=0):
     """Validate the native footer after a current Codex prompt."""
+    status = _codex_composer_status(suffix, prompt, frame_width=frame_width)
+    return status[0] if status else None
+
+
+def _codex_composer_status(suffix, prompt, *, frame_width=0):
     end = len(suffix)
     while end and not suffix[end - 1].strip():
         end -= 1
@@ -797,7 +807,7 @@ def codex_composer_footer(suffix, prompt, *, frame_width=0):
         model = CODEX_STATUS_MODEL_RE.match(rows[0])
         if (model and codex_inline_weekly_valid(rows[0])
                 and _legacy_codex_status_fields(rows[0][model.end():].rstrip())):
-            return CodexFooter(None, None)
+            return CodexFooter(None, None), None
     if not re.match(r"  \S", rows[0]) or any(not row.strip() for row in rows):
         return None
     startup = shortcut = False
@@ -817,7 +827,7 @@ def codex_composer_footer(suffix, prompt, *, frame_width=0):
     if (card_model and (start or not draft)
             and _extended_codex_footer(rows, model, framed or bool(start), startup,
                                        framed or startup or shortcut, control_width)):
-        return CodexFooter(card_model["model"], card_model["effort"].lower(), extended=True)
+        return _codex_status(card_model, extended=True)
 
     if startup or not codex_inline_weekly_valid(rows[0]) or len(rows) > (1 if shortcut or draft else 2):
         return None
@@ -831,9 +841,9 @@ def codex_composer_footer(suffix, prompt, *, frame_width=0):
         if not (start and model and _CODEX_COMPLETE_FIELDS_RE.fullmatch(rows[0][model.end():].rstrip())):
             return None
     if match := _CODEX_CARD_MODEL_RE.fullmatch(rows[0].strip()):
-        return CodexFooter(match["model"], match["effort"].lower())
+        return _codex_status(match)
     if shortcut and (match := _CODEX_CARD_MODEL_ONLY_RE.fullmatch(rows[0].strip())):
-        return CodexFooter(match["model"], None)
+        return CodexFooter(match["model"], None), None
     return None
 
 
@@ -850,8 +860,8 @@ def codex_composer_frame(rows, index, fenced_rows):
     return 0, index + 1
 
 
-def codex_model_effort(text):
-    """Read the current model and effort below a recognizable Codex composer."""
+def codex_model_settings(text):
+    """Read only the settings below a recognizable Codex composer."""
     rows = normalize(text).splitlines()
     fenced = pane_fenced_rows(rows)
     first = max(0, len(rows) - CODEX_PROMPT_ROWS)
@@ -859,11 +869,16 @@ def codex_model_effort(text):
         prompt = re.fullmatch(r"[›»](?:\s+(.*))?", rows[index].rstrip())
         if index not in fenced and prompt and not _NUMBERED_OPTION_RE.match(prompt[1] or ""):
             frame_width, below = codex_composer_frame(rows, index, fenced)
-            footer = codex_composer_footer(rows[below:], prompt[1], frame_width=frame_width)
-            if footer:
-                return footer.model, footer.effort
+            status = _codex_composer_status(rows[below:], prompt[1], frame_width=frame_width)
+            if status:
+                return status
             break
-    return None, None
+    return CodexFooter(None, None), None
+
+
+def codex_model_effort(text):
+    footer, _ = codex_model_settings(text)
+    return footer.model, footer.effort
 
 def compact_readiness(text,provider):
     text=normalize(text)

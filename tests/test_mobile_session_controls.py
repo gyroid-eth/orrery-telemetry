@@ -351,6 +351,10 @@ def test_stopped_reader_explains_unavailable_resume(phone):
     ('permissions', {'ticket':'b'*32,'value':{'computer_use':'view','browser_mode':'ego',
                                              'browser_auth':'login','browser_profile':'Profile 1'}}, True),
     ('computer_use', {'ticket':'b'*32,'value':'personal'}, False),
+    ('speed', {'ticket':'b'*32,'value':'fast'}, True),
+    ('speed', {'ticket':'b'*32,'value':'standard'}, True),
+    ('speed', {'ticket':'b'*32,'value':'max'}, False),
+    ('speed', {'ticket':'b'*32}, False),
     ('/api/jump', {'ticket':'b'*32}, False),
 ])
 def test_session_request_has_only_finite_fields(action, extra, valid):
@@ -494,10 +498,11 @@ def test_every_session_action_reaches_the_cockpit(identity):
         'exit': dict(result='exited', stopped=True), 'resume': dict(result='resumed', warning=''),
         'effort': dict(result='effort', value='high', pending=False),
         'browser_mode': changed, 'computer_use': changed, 'permissions': changed,
-        'switch': dict(result='checked', kept=3, total=3, changes=[], whole=True, seen='c' * 32)}
+        'switch': dict(result='checked', kept=3, total=3, changes=[], whole=True, seen='c' * 32),
+        'speed': dict(result='speed', value='fast', pending=True)}
     values = {'effort': 'high', 'browser_mode': 'off', 'computer_use': 'off',
               'permissions': {'computer_use': 'off', 'browser_mode': 'off'},
-              'switch': {'provider': 'codex', 'model': 'fixture', 'check_only': True}}
+              'switch': {'provider': 'codex', 'model': 'fixture', 'check_only': True}, 'speed': 'fast'}
     assert set(answers) == set(SESSION_ACTIONS)
 
     class Cockpit(BaseHTTPRequestHandler):
@@ -509,7 +514,8 @@ def test_every_session_action_reaches_the_cockpit(identity):
             status, value = 200, dict(contract=CONTRACT, epoch=epoch)
             if self.path == '/_mobile/terminal/capability':
                 value.update(api=31, supported='legacy-managed-pane', enabled=True, ack='tmux-command-accepted',
-                             session_controls=True, **({'instance_identity': True} if identity else {}))
+                             session_controls=True, session_speed=True,
+                             **({'instance_identity': True} if identity else {}))
             elif self.path != '/_mobile/terminal/session' or self.headers.get_all(INSTANCE_IDENTITY_HEADER):
                 status, value = 403, {'error': 'input_request_denied'}
             else:

@@ -3771,7 +3771,8 @@ def _session_context_fields(row, session, registration, provenance, *, include_o
 
 
 def _agent_card_fields(row, session, runtime, registration, codex_catalog, *, screen_launch=None, process_tree=None,
-                       rotation_evidence=None, include_decode=True, include_codex_cwd=True, shared_browsers=None):
+                       rotation_evidence=None, include_decode=True, include_codex_cwd=True, shared_browsers=None,
+                       live_codex=None):
     native_servers_known = False
     name, program = row["name"], row.get("program")
     channels = (program in {"claude", "claude-code"}
@@ -3978,9 +3979,16 @@ def _agent_card_fields(row, session, runtime, registration, codex_catalog, *, sc
                 screen_launch, servers.get("orrery-screen"), registration["project_key"])
 
     if kind in {"claude", "codex", "antigravity"} and row.get("running") is True:
-        levels = _live_effort_levels(kind, model or row.get("model"))
+        if kind == "codex" and live_codex is None:
+            live_codex = codex_speeds.LiveCatalogs()
+        catalog = live_codex.catalog() if kind == "codex" else None
+        levels = _live_effort_levels(kind, model or row.get("model"), catalog=catalog)
         if levels:
             effort_extra.update({"efforts": list(levels), "effort_live": True})
+        if (catalog and model and row.get("surface") == "tmux" and registration
+                and transcript and transcript.endswith(".jsonl")
+                and _live_codex_speed(row, live_codex, model)):
+            effort_extra.update(speed_live=True, speed=runtime.get("codex_card_speed"))
     if (row.get("running") and kind in (None, "claude") and session.get("mail_disabled") == "1"
             and session.get("mail_disabled_reason") in _CLAUDE_MAIL_UNAVAILABLE):
         marker = session.get("claude_conversation_tools", "")
@@ -4550,6 +4558,7 @@ _MOBILE_FIELDS = (
 )
 _MOBILE_RUNNING_FIELDS = (
     "act_state", "act_disp", "stall_reason_code", "ctx_used", "work_disp", "effort_live", "effort_unavailable",
+    "speed_live", "speed",
     "computer_use", "browser_use", "browser_mode", "computer_use_source", "browser_use_source",
     "permission_source", "computer_use_reason", "browser_use_reason", "reader_phase", "reader_phase_elapsed",
     "decode_tps", "decode_at", "decode_avg_tps", "decode_active", "decode_estimated",
@@ -4894,12 +4903,15 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
     annotations = _annotations()
     observed_now = time.time()
     codex_catalog = ()
+    live_codex = codex_speeds.LiveCatalogs()
     if any(row.get("program") in _CODEX_PROGRAMS
            and (model := runtime_by_name.get(row["name"], {}).get("codex_card_model"))
            and not codex_models.is_model_id(model) for row in rows):
-        codex_catalog = (*codex_models.DEFAULT_MODELS, *codex_models.discover_models())
+        # The effort map contains the bundled and discovered model IDs.
+        known = live_codex.catalog().efforts or codex_models.discover_models()
+        codex_catalog = (*codex_models.DEFAULT_MODELS, *known)
     shared_browsers = {}  # One search for each browser choice, for all rows of this answer.
-    card_fields = functools.partial(_agent_card_fields, shared_browsers=shared_browsers,
+    card_fields = functools.partial(_agent_card_fields, shared_browsers=shared_browsers, live_codex=live_codex,
                                     **({} if rotation_evidence is None else {"rotation_evidence": rotation_evidence}))
     physical_db = os.path.realpath(DB_PATH) if DB_PATH else None
     physical_children = os.path.join(os.path.realpath(RUNTIME_DIR), "child-agents")
@@ -8026,29 +8038,35 @@ def _codex_meta(path: str, *, cache_files=False) -> tuple[str | None, str | None
 _CODEX_HEADER_BYTES = 256 * 1024
 
 
-def _codex_plain_meta(path):
+def _codex_plain_header(path):
     with open(path, "rb", buffering=8192) as handle:
         line = handle.readline(_CODEX_HEADER_BYTES + 1)
     if len(line) > _CODEX_HEADER_BYTES:
-        return None, None
+        return None, None, None
     record = json.loads(line.decode("utf-8", errors="ignore"))
     if not isinstance(record, dict) or record.get("type") != "session_meta":
-        return None, None
+        return None, None, None
     payload = record.get("payload")
     if not isinstance(payload, dict):
-        return None, None
-    return payload.get("id"), payload.get("cwd")
+        return None, None, None
+    return payload.get("id"), payload.get("cwd"), payload.get("cli_version")
+
+
+def _codex_plain_meta(path):
+    return _codex_plain_header(path)[:2]
+
+
+def _roster_codex_header(path, *, fs=None):
+    version = (fs.version_reader(lambda: fs.file_version(path, follow_symlinks=True),
+                                 lambda: file_version(path, follow_symlinks=True))
+               if fs is not None else lambda: file_version(path, follow_symlinks=True))
+    return _ROSTER_HISTORY_FILES.get(("header", path), version, lambda: _codex_plain_header(path))
 
 
 def _roster_codex_meta(path, *, fs=None):
     """Cache the parsed header and check the current cwd separately."""
     try:
-        version = (fs.version_reader(lambda: fs.file_version(path, follow_symlinks=True),
-                                     lambda: file_version(path, follow_symlinks=True))
-                   if fs is not None else lambda: file_version(path, follow_symlinks=True))
-        sid, cwd = _ROSTER_HISTORY_FILES.get(("header", path),
-                                            version,
-                                            lambda: _codex_plain_meta(path))
+        sid, cwd, _ = _roster_codex_header(path, fs=fs)
         is_dir = fs.isdir if fs is not None else os.path.isdir
         return (sid if isinstance(sid, str) else None,
                 cwd if isinstance(cwd, str) and is_dir(cwd) else None)
@@ -11584,13 +11602,13 @@ try:
     from dashboard.terminal_state import (
         _CTX_CODEX_LEFT_RE, _CTX_CODEX_USED_RE, _CTX_RE, _WORK_RE, codex_model_effort, compact_readiness,
         compact_refusal, normalize as normalize_terminal, pane_fenced_rows as _pane_fenced_rows,
-        reader_compaction,
+        codex_model_settings, reader_compaction,
     )
 except ModuleNotFoundError:
     from terminal_state import (
         _CTX_CODEX_LEFT_RE, _CTX_CODEX_USED_RE, _CTX_RE, _WORK_RE, codex_model_effort, compact_readiness,
         compact_refusal, normalize as normalize_terminal, pane_fenced_rows as _pane_fenced_rows,
-        reader_compaction,
+        codex_model_settings, reader_compaction,
     )
 # --------------------------------------------------------------------------- #
 # Agent runtime probe — コンテキスト残量(HP) + 動作状態を tmux ペインから読む
@@ -12535,7 +12553,8 @@ def _parse_runtime(text: str, *, current_activity=None) -> dict:
     )
     ctx_window = re.sub(r"\s+", "", w.group(1)).upper() if w else None
     model_rows = _model_screen_rows(text)
-    card_model, card_effort = codex_model_effort(text)
+    footer, speed = codex_model_settings(text)
+    card_model = footer.model
     pane_model = card_model.replace(" ", "-") if card_model else _pane_model_from(model_rows)
     act, work_block = current_activity or _runtime_activity(text)
     unread = act is None
@@ -12567,7 +12586,7 @@ def _parse_runtime(text: str, *, current_activity=None) -> dict:
     if unread:
         result["_activity_unread"] = True
     if card_model:
-        result.update(codex_card_model=card_model, codex_card_effort=card_effort)
+        result.update(codex_card_model=card_model, codex_card_effort=footer.effort, codex_card_speed=speed)
     return result
 
 
@@ -13256,19 +13275,25 @@ def _gemini_catalog_module():
     return gemini_mod
 
 
-def _live_effort_levels(kind, model=None):
+def _live_codex_speed(row, live_codex, model):
+    try:
+        sid, _, version = _roster_codex_header(row["transcript_path"])
+        if not sid or sid != row.get("history_session_id"):
+            return False
+        return live_codex.supported(model, version)
+    except (OSError, ValueError, TypeError, RecursionError):
+        return False
+
+
+def _live_effort_levels(kind, model=None, *, catalog=None):
     """The levels the harness catalog already advertises for this harness."""
     if kind == "claude":
         levels, _default = claude_models_mod.effort_policy(model or "")
         return tuple(levels or claude_models_mod.EFFORT_LEVELS)
     if kind == "codex":
-        try:
-            catalog = codex_models.resolve_catalog(launcher=codex_models.LauncherPolicy())
-            policy = catalog.efforts.get(model or "")
-            if policy and policy.supported:
-                return tuple(policy.supported)
-        except Exception:
-            pass
+        policy = (catalog or codex_speeds.LiveCatalogs().catalog()).efforts.get(model or "")
+        if policy and policy.supported:
+            return tuple(policy.supported)
         policy = codex_models.BUNDLED_EFFORTS.get(model or "")
         return tuple(policy.supported if policy else
                      ("low", "medium", "high", "xhigh", "max", "ultra"))
@@ -13342,15 +13367,23 @@ def _native_effort_card(launch, state, effort, running):
     return effort, fields
 
 
-def _apply_live_effort_text(session, kind, program, value, expected):
-    """Type the harness's own effort command into the launch the user saw."""
+def _live_settings_card(session):
+    # lookup_agent checks process liveness, but has no live model. Rebuild
+    # just this card so the command and slider use the same harness evidence.
+    with _fresh_roster_observation_scope(), _registration_batch(snapshot=_RegistrationIndex(session)):
+        return next((a for a in build_agents(only=session) if a["name"] == session), {})
+
+
+def _apply_live_command(session, program, value, expected, command, *, action="effort",
+                        while_working=False):
+    """Type one validated setting into the launch the user saw."""
     if not _expected_action_launch(session, expected, program):
         return {"ok": False, "error": "The agent changed. Refresh to continue"}
     sessions = tmux_state()
     live = sessions.get(session)
     if not live or not re.fullmatch(r"\$\d+", live.get("session_id", "")):
-        return {"ok": False, "error_code": "effort_not_live",
-                "error": "Only a running agent can change effort"}
+        return {"ok": False, "error_code": action + "_not_live",
+                "error": "Only a running agent can change " + action}
     target_format = "#{session_name}|#{session_created}|#{pid}|#{pane_id}"
     selector = live["session_id"]
 
@@ -13368,14 +13401,45 @@ def _apply_live_effort_text(session, kind, program, value, expected):
     def admit():
         return observed_target() == observed and _expected_action_launch(session, expected, program)
 
+    refusal = f"■ Speed '{value}' is unavailable"
+    history = ["capture-pane", "-p", "-J", "-t", pane, "-S", "-500"]
+    seen = _tmux(history).count(refusal) if action == "speed" else 0
     error = _runtime_tmux_api()['submit_terminal_text'](
         lambda *args, **kwargs: _tmux_run(list(args), timeout=3, capture_output=True, text=True, **kwargs),
-        admit, pane, _live_effort_command(kind, value),
-        activity=lambda screen: harness_activity.parse_activity(screen, program))
+        admit, pane, command,
+        activity=lambda screen: harness_activity.parse_activity(screen, program),
+        what=action, while_working=while_working)
     if error:
-        return {"ok": False, "error": error, "error_code": "effort_not_live"}
-    return {"ok": True, "session": session, "action": "effort",
+        return {"ok": False, "error": error, "error_code": action + "_not_live"}
+    # Codex takes the command and then answers when it has no such speed.
+    if action == "speed" and _tmux(history).count(refusal) > seen:
+        return {"ok": False, "error_code": "speed_unavailable",
+                "error": f"Codex did not switch: speed '{value}' is unavailable for this model"}
+    # The card used for admission still shows the old settings. Let the
+    # next reader observe the footer, without treating a paste as confirmation.
+    with _rt_lock:
+        _rt_cache.pop(session, None)
+    return {"ok": True, "session": session, "action": action,
             "pending": True, "reset": False, "value": value}
+
+
+# Whether the speed can be switched while Codex is working. Codex takes /model
+# during a turn and the new speed applies from the next reply. False refuses it
+# until the turn ends, with that reason.
+_SPEED_WHILE_WORKING = True
+
+
+def apply_speed_change(session, value, expected=None):
+    if not isinstance(session, str) or not _valid(session) or value not in ("fast", "standard"):
+        return {"ok": False, "error": "Invalid Codex session or speed"}
+    card = _live_settings_card(session)
+    program = card.get("program")
+    if (program not in ("codex", "codex-cli") or card.get("running") is not True
+            or card.get("speed_live") is not True):
+        return {"ok": False, "error_code": "speed_not_live",
+                "error": "Speed is unavailable for this Codex session"}
+    return _apply_live_command(session, program, value, expected, f"/model --speed={value}",
+                               action="speed", while_working=_SPEED_WHILE_WORKING)
 
 
 def apply_effort_change(session: str, value, expected=None) -> dict:
@@ -13403,10 +13467,7 @@ def apply_effort_change(session: str, value, expected=None) -> dict:
             except (OSError, ValueError):
                 return {"ok": False, "error": "Could not save the effort change"}
         return _apply_native_effort(session, kind, value, expected)
-    # lookup_agent checks process liveness, but has no live model. Rebuild
-    # just this card so the command and slider use the same harness evidence.
-    with _fresh_roster_observation_scope(), _registration_batch(snapshot=_RegistrationIndex(session)):
-        card = next((a for a in build_agents(only=session) if a["name"] == session), {})
+    card = _live_settings_card(session)
     if (card.get("program") != program or card.get("running") is not True
             or card.get("effort_live") is not True):
         return {"ok": False, "error_code": "effort_not_live",
@@ -13417,7 +13478,7 @@ def apply_effort_change(session: str, value, expected=None) -> dict:
     if value not in card["efforts"]:
         return {"ok": False, "error_code": "effort_not_declared",
                 "error": "effort not supported for model"}
-    return _apply_live_effort_text(session, kind, program, value, expected)
+    return _apply_live_command(session, program, value, expected, _live_effort_command(kind, value))
 
 
 def _apply_native_effort(session, kind, value, expected):
@@ -13451,7 +13512,7 @@ def _apply_native_effort(session, kind, value, expected):
         if value is None:
             return {"ok": False, "error_code": "effort_not_declared",
                     "error": "Choose a specific effort level"}
-        return _apply_live_effort_text(session, kind, kind, value, expected)
+        return _apply_live_command(session, kind, value, expected, _live_effort_command(kind, value))
     if _effort_record(state, "effort-capability.json").get("version") != 1:
         return {"ok": False, "error_code": "effort_not_live",
                 "error": "This agent was launched before live effort support"}
@@ -21676,7 +21737,13 @@ class Handler(BaseHTTPRequestHandler):
             return
         session = body.get("session", "")
         if path == "/api/jump":
-            if "effort" in body:
+            if "speed" in body:
+                if (body.get("runtime_mode") not in (None, "legacy")
+                        or set(body) - {"session", "speed", "expected_start", "runtime_mode"}):
+                    result = {"ok": False, "error": "Change only the speed of a running Codex CLI"}
+                else:
+                    result = apply_speed_change(session, body["speed"], body.get("expected_start"))
+            elif "effort" in body:
                 if any(key in body for key in ("permission", "check_only", "base", "tools",
                                                "resume_expected", "open")):
                     result = {"ok": False, "error": "effort cannot be combined with a resume"}

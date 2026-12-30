@@ -231,6 +231,7 @@ def serve_reader(session=None, root=None):
             if path == '/view/terminal':
                 features = {'session_controls':True} if state.get('session') else {}
                 if state.get('resume'):features['session_resume']=True
+                if state.get('session_speed'):features['session_speed']=True
                 if state.get('steer') and self.headers.get('X-ORRERY-Mobile-Steer')=='1':features['steer']=True
                 return self.send(dict(terminal_contract(), api=31, supported='legacy-managed-pane',
                                       enabled=not state.get('read_only'), ack='tmux-command-accepted', **features))

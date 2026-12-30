@@ -671,8 +671,10 @@ def submit_terminal_exit(command, admit, pane, *, interrupt_key=None, activity=N
         return EXIT_GENERATION_UNREADABLE, interrupted
     return EXIT_INPUT_UNCONFIRMED, interrupted
 
-def _text_refusal(reason):
+def _text_refusal(reason, what='effort'):
     if reason in ('agent_working', 'agent-working'):
+        if what == 'speed':
+            return 'You can switch speed after the current turn ends.'
         return 'The agent is busy. Wait for its input prompt and try again.'
     if reason in ('agent-waiting', 'modal-open', 'editor_waiting', 'editor_compacting'):
         return 'The agent is waiting for an answer. Finish that first.'
@@ -683,17 +685,22 @@ def _text_refusal(reason):
         return 'The agent input is in use. Try again.'
     if reason in ('pane_changed', 'input_not_found', 'input-not-found', 'editor-scrolled'):
         return "The agent's terminal changed. Try again."
-    return 'The effort command could not be sent. Try again.'
+    return f'The {what} command could not be sent. Try again.'
 
 
-def submit_terminal_text(command, admit, pane, text, *, activity=None, deadline=None):
-    """Send one non-Mail line (an effort command) without bypassing the guard.
+def submit_terminal_text(command, admit, pane, text, *, activity=None, deadline=None,
+                         what='effort', while_working=False):
+    """Send one non-Mail line (an effort or speed command) without bypassing the guard.
 
     The pane submission protocol refuses a working agent, an approval or question
     prompt, an existing draft, a slash picker that cannot be verified, and a
     pane whose launch changed. ``admit`` re-checks the same launch immediately
     before any key is sent. Returns ``None`` only when the editor confirmed the
     submission; otherwise a short reason the dashboard can show as-is.
+
+    ``what`` names the command in that reason. ``while_working`` lets a command
+    Codex runs at once during a turn through while it is working; approvals,
+    questions, drafts and a changed pane still refuse it.
     """
     submission = module_api('pane_submission')
     modal_activity = module_api('terminal_state')['current_modal_activity']
@@ -715,11 +722,12 @@ def submit_terminal_text(command, admit, pane, text, *, activity=None, deadline=
     if observed:
         plain = [submission['SGR'].sub('', line) for line in observed['lines']]
         state = activity('\n'.join(plain)) if activity else None
+        runs_now = while_working and bool(view) and view.editor == 'codex'
         refused = terminal_exit_guard(
             view, plain, activity=activity, modal_activity=modal_activity,
-            running=bool(view and view.running) or state == 'work', state=state)
+            running=not runs_now and (bool(view and view.running) or state == 'work'), state=state)
         if refused:
-            return _text_refusal(refused)
+            return _text_refusal(refused, what)
 
     def guarded_command(*args, **kwargs):
         nonlocal entered
@@ -742,12 +750,12 @@ def submit_terminal_text(command, admit, pane, text, *, activity=None, deadline=
 
     status = submission['submit'](guarded_command, admit, pane, text,
                                   require_idle=True, discard_unsubmitted=True,
-                                  on_wait=on_wait, deadline=deadline)
+                                  on_wait=on_wait, deadline=deadline, while_working=while_working)
     if status == 'accepted':
         return None
     if status == 'unknown' and entered:
-        return 'The effort command was sent, but the agent did not confirm it. Check its prompt.'
-    return _text_refusal(reason)
+        return f'The {what} command was sent, but the agent did not confirm it. Check its prompt.'
+    return _text_refusal(reason, what)
 
 
 def LegacyConsumer(*args,**kwargs):
