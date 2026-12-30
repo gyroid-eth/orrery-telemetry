@@ -89,7 +89,7 @@ For parented children launched with `worktree: false` and `AGENTSTACK_CHILD_SAND
 | Hermes | `TERMINAL_ENV=local`. An explicit Workspace selection takes precedence. |
 | Interactive Antigravity CLI | Edit tool targets and the initial `Cwd` of `run_command` can use external paths. |
 
-Antigravity keeps these two paths inside the launch directory for sandboxed children and children with a missing or true `worktree` flag. This path check does not constrain directory changes after the command starts. Shared children retain checks for installation and runtime paths, Git metadata, managed configuration files and key reads.
+Antigravity keeps these two paths inside the launch directory for sandboxed children and children with a missing or true `worktree` flag. The edit tools of a child with a missing or true `worktree` flag may also write to its own conversation's `scratch/` folder (`~/.gemini/antigravity-cli/brain/<conversation-id>/scratch/`). This path check does not constrain directory changes after the command starts. Shared children retain checks for installation and runtime paths, Git metadata, managed configuration files and key reads.
 
 ### Preventing accidental tmux server shutdown
 

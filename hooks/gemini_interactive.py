@@ -1538,6 +1538,18 @@ def _protected_ancestor(path, roots):
     return False
 
 
+def _own_scratch(path, conversation):
+    """True inside the temporary folder Antigravity gives this conversation.
+
+    Only the brain folder is followed through links: a linked conversation or
+    scratch folder resolves elsewhere and stays outside.
+    """
+    if not isinstance(conversation, str) or not CONVERSATION_UUID.fullmatch(conversation):
+        return False
+    brain = (Path.home() / ".gemini/antigravity-cli/brain").resolve()
+    return brain / conversation / "scratch" in path.parents
+
+
 def _instance_active():
     install = Path(os.environ.get("AGENTSTACK_HOME") or _home())
     if not os.path.lexists(install / "connections/local.json"):
@@ -1789,7 +1801,7 @@ def user_guard(event, cwd, *, post=False):
     return _run_guard_hooks([hook], payload, cwd)
 
 
-def guard(event, cwd, *, runtime, instance=False, standalone=False, worktree=True, post=False):
+def guard(event, cwd, *, runtime, instance=False, standalone=False, worktree=True, post=False, parented=True):
     tool = event["toolCall"]
     name, args = tool["name"], tool["args"]
     inputs = {}
@@ -1797,10 +1809,10 @@ def guard(event, cwd, *, runtime, instance=False, standalone=False, worktree=Tru
     reservation_target = None
     shared = not standalone and worktree is False and not _terminal_sandbox(False)
 
-    def blocked_location(path, *, edit=False):
+    def blocked_location(path, *, edit=False, scratch=False):
         inside = path.is_relative_to(cwd)
-        external = shared and not inside
-        if not inside and not (standalone or shared):
+        external = (shared or scratch) and not inside
+        if not inside and not (standalone or shared or scratch):
             return True
         roots = _workspace_protected_roots(cwd, runtime, external=external)
         if any(path.is_relative_to(root) for root in roots):
@@ -1821,8 +1833,11 @@ def guard(event, cwd, *, runtime, instance=False, standalone=False, worktree=Tru
     if name in WRITE_TOOLS:
         mode, path_key = WRITE_TOOLS[name]
         target = (cwd / Path(args[path_key])).resolve()
+        # A parented child in a worktree may also keep temporary files where Antigravity tells it to.
+        scratch = (parented and worktree is not False and not args.get("ArtifactMetadata")
+                   and _own_scratch(target, event.get("conversationId")))
         if not post and (args.get("IsArtifact") or (instance and args.get("ArtifactMetadata"))
-                or blocked_location(target, edit=True)
+                or blocked_location(target, edit=True, scratch=scratch)
                 or target == (cwd / TOOL_REFUSAL_RULE).resolve()
                 or target in {(cwd / ".agents" / filename).resolve()
                               for filename in ("hooks.json", "mcp_config.json")}):
@@ -1987,7 +2002,7 @@ def main():
                                                 project_key=os.environ["AGENTSTACK_PROJECT_KEY"])
                 plan = state["gemini_launch"]
                 decision = guard(event, Path(plan["cwd"]), runtime=runtime, post=post,
-                                 worktree=plan.get("worktree"),
+                                 worktree=plan.get("worktree"), parented=plan.get("standalone") is not True,
                                  instance=active, standalone=active and plan.get("standalone") is True)
         except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError):
             decision = {"decision": "deny", "reason": "ORRERY could not check the child worktree"}
