@@ -299,6 +299,8 @@ def reservations(runtime, roots, managed, project, agent_id, name, program, mode
                     for saved in rows:
                         if saved["kind"] == "reserved" and _identity(saved) in starts and all(
                                 saved[k] == row[k] for k in ("actor", "place", "repo", "branch")):
+                            if loc["branch"] is None and loc["head_sha"] != saved["head_sha"]:
+                                continue
                             saved["last_ts"] = max(now, saved["last_ts"])
                             if loc["head_sha"]:
                                 saved["end_sha"] = loc["head_sha"]
@@ -387,14 +389,17 @@ def match_history(rows, repo, branch, previous, merged, unique, *, base=None, si
         return []
     candidates = [r for r in rows if r["repo"] == repo and previous < r["first_ts"]
                   <= r["last_ts"] <= merged and (not branch or r["branch"] in (branch, None))]
-    exact = [r for r in candidates if any(r.get(k) and r[k] in unique for k in ("head_sha", "end_sha"))]
-    if exact or single or not branch or not base:
+    exact = [r for r in candidates if (r["head_sha"] and r["head_sha"] in unique)
+             or (r["branch"] is not None and r.get("end_sha") and r["end_sha"] in unique)]
+    if single or not branch or not base or any(r["kind"] == "reserved" for r in exact):
         return exact
     named = [r for r in candidates if r["branch"] == branch]
     if len({r["place"] for r in named}) != 1:
-        return []
-    return [r for r in named if r["kind"] == "reserved" and r["head_sha"] == base
-            and r.get("end_sha", base) == base]
+        return exact
+    # An exact visit does not supersede a reservation made before editing.
+    reserved = [r for r in named if r["kind"] == "reserved" and r["head_sha"] == base
+                and r.get("end_sha", base) == base]
+    return reserved + exact
 
 
 def match_bundle(rows, repo, merges):

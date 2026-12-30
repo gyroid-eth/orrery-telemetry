@@ -197,3 +197,36 @@ def test_same_id_after_branch_change_and_new_day(tmp_path, monkeypatch):
     assert len(rows) == 3
     assert actors.match_history(rows, rows[0]["repo"], None, actors.DAY, 2 * actors.DAY,
                                 {"b" * 40}, single=True) == rows[1:2]
+
+
+def test_detached_release_cannot_attribute_an_unrelated_checkout(tmp_path, monkeypatch):
+    git = checkout(tmp_path)
+    first, other = "a" * 40, "b" * 40
+    args = (tmp_path, (tmp_path,), None, str(tmp_path), 1, "Sample", "codex", "", [(1, "file")])
+    (git / "HEAD").write_text(first)
+    monkeypatch.setattr(actors.time, "time", lambda: 100)
+    actors.reservations(*args)
+    original, = actors._load(tmp_path / actors.FILE)
+    (git / "HEAD").write_text(other)
+    monkeypatch.setattr(actors.time, "time", lambda: 101)
+    actors.reservations(*args, release=True)
+    row, = actors._load(tmp_path / actors.FILE)
+    assert row == original
+    assert actors.match_history([row], row["repo"], None, 0, 102, {first}, single=True) == [row]
+    # Earlier recorders may have saved an unrelated end revision.
+    for saved in (row, dict(row, end_sha=other)):
+        assert not actors.match_history([saved], row["repo"], None, 0, 102, {other}, single=True)
+
+
+def test_exact_visit_preserves_pre_edit_reservation(tmp_path):
+    checkout(tmp_path)
+    actors.reservations(tmp_path, (tmp_path,), None, str(tmp_path), 1, "Sample",
+                        "codex", "", [(1, "file")])
+    reserved, = actors._load(tmp_path / actors.FILE)
+    visit = dict(reserved, actor="e" * 64, agent="Visitor", kind="visited", head_sha="b" * 40)
+    def match(candidate):
+        return actors.match_history([candidate, visit], reserved["repo"], "demo", 0,
+                                    visit["last_ts"], {visit["head_sha"]}, base=reserved["head_sha"])
+
+    assert match(reserved) == [reserved, visit]
+    assert match(dict(reserved, place="f" * 64)) == [visit]
