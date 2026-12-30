@@ -61,6 +61,7 @@ window.OrreryWorktrees = (() => {
       if (masked === next) return;
       masked = next;
       pane.classList.toggle('wt-masked', masked !== plain);
+      if (historyView) historyView.resetMask();
       edit = null;
       search.disabled = false;
       search.value = '';
@@ -106,10 +107,11 @@ window.OrreryWorktrees = (() => {
     async function read(suffix, signal) {
       if (fictional) {
         const fixture = window.OrreryDemoWorktrees;
+        if (suffix.startsWith('/history?')) return fixture.history(new URLSearchParams(suffix.split('?')[1]));
         return suffix ? fixture.detail(new URLSearchParams(suffix.split('?')[1])) : fixture.list();
       }
       const res = await fetch(url + suffix, {signal, cache:'no-store', headers:{'X-Orrery-Worktrees':'1'}});
-      if (!res.ok) throw Error();
+      if (!res.ok) throw Object.assign(Error(),{status:res.status});
       return res.json();
     }
     function matches(d, a) {
@@ -142,7 +144,328 @@ window.OrreryWorktrees = (() => {
       const limit = /^[\x00-\x7f]+$/.test(text) ? 20 : 8;
       return chars.length > limit ? chars.slice(0,limit-1).join('') + '…' : text;
     }
+    let historyView;
+    function historyLink(repo) {
+      const link = button('wt-history-link','History ↗',() => {
+        if (edit || historyView) return;
+        ++epoch;
+        clearTimeout(timer);
+        detail?.abort();
+        session?.abort();
+        session = new AbortController();
+        loaded = null;
+        const saved = {query:search.value, scroll:pane.scrollTop};
+        historyView = historyPanel(repo, saved);
+      });
+      link.dataset.repo = repo.id;
+      return link;
+    }
+    function historyPanel(repo, saved) {
+      const {signal} = session;
+      const box = node('section','wt-repo wt-history');
+      const count = repo.trees.filter(t => t.agents.length).length;
+      const header = node('div','wh-header');
+      const heading = node('h3','');
+      const back = button('wh-back',count ? count+' with agents ↑' : 'Back to Focus ↑',leave);
+      const body = node('div','wh-body');
+      const tail = node('div','wh-tail');
+      const lines = svg(body,'svg',{'class':'wh-lines','aria-hidden':'true'});
+      const events = [], items = new Map(), automatic = [], attempted = new Set();
+      let next, busy, active, zone='', frame, enriching=false, stale=false;
+      search.value = '';
+      pane.classList.add('wh-open');
+      search.placeholder = 'Search loaded history';
+      search.setAttribute('aria-label', search.placeholder);
+      message.textContent = '';
+      header.append(heading,back);
+      box.append(header,body,tail);
+      list.replaceChildren(box);
+      pane.scrollTop = 0;
+      back.focus({preventScroll:true});
+
+      function leave(reset=false) {
+        if (signal.aborted) return;
+        dispose();
+        session = new AbortController();
+        if (reset === true) {
+          data = null;
+          list.replaceChildren();
+          refresh(session.signal);
+          return;
+        }
+        render();
+        pane.scrollTop = saved.scroll;
+        [...list.querySelectorAll('.wt-history-link')].find(el => el.dataset.repo === repo.id)?.focus({preventScroll:true});
+        timer = setTimeout(() => refresh(session.signal),16000);
+      }
+      function dispose() {
+        session.abort();
+        cancelAnimationFrame(frame);
+        sizes.disconnect();
+        more.disconnect();
+        incomplete.disconnect();
+        pane.classList.remove('wh-open');
+        search.value = saved.query;
+        search.placeholder = 'Search worktrees';
+        search.setAttribute('aria-label',search.placeholder);
+        historyView = null;
+      }
+      function escape(e) {
+        if (e.isComposing || e.keyCode === 229 || (e.key !== 'Escape' && e.keyCode !== 27)) return false;
+        if (search.value) { search.value = ''; draw(); }
+        else if (childOpen) { childOpen=null; draw(); }
+        else if (active) { active = null; draw(); }
+        else return false;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        return true;
+      }
+      window.addEventListener('keydown',escape,{capture:true,signal});
+      function schedule() {
+        if (!signal.aborted && !frame) frame = requestAnimationFrame(plot);
+      }
+      function plot() {
+        frame = 0;
+        const narrow = list.clientWidth < 730;
+        const b = narrow?20:104, shoulders = narrow?[32,44,56,4]:[126,146,166,68];
+        const top = body.getBoundingClientRect().top, points = new Map();
+        for (const [id,el] of items) {
+          const r = el.querySelector('.wh-anchor').getBoundingClientRect();
+          points.set(id,r.top+r.height/2-top);
+        }
+        const height = body.clientHeight;
+        lines.replaceChildren();
+        if (!points.size) return;
+        lines.setAttribute('height',height);
+        const stroke = (d,w,o) => svg(lines,'path',{d,fill:'none',stroke:'currentColor','stroke-linecap':'round','stroke-width':w,opacity:o});
+        const arcs = [], lanes = shoulders.map(()=>[]), hot = new Set();
+        if (!search.value.trim()) {
+          stroke('M'+b+' '+points.values().next().value+' V'+points.get([...points.keys()].at(-1)),1.5,.42);
+          for (const ev of events) {
+            const s=points.get(ev.base_event), t=points.get(ev.id);
+            if (s>t) arcs.push({s,t,on:active===ev.id});
+          }
+        }
+        arcs.sort((a,c)=>a.s-a.t-(c.s-c.t));
+        for (const arc of arcs) {
+          const {s,t,on}=arc;
+          const crossing = arcs.some(a=>a.s>s && a.t<s && a.t>t);
+          const order = crossing?[3,0,1,2]:[0,1,2,3];
+          let i=order.find(j=>lanes[j].every(a=>a.s<=t || a.t>=s));
+          if (i==null && on) i=order[0];
+          if (i==null) continue;
+          if (on) { hot.add(s); hot.add(t); }
+          lanes[i]=lanes[i].filter(a=>a.s<=t || a.t>=s);
+          lanes[i].push(arc);
+        }
+        lanes.forEach((lane,i)=>lane.forEach(({s,t,on})=>{
+          const q=shoulders[i], w=Math.min(34,.4*(s-t)), k=[.55,.32,.12,.46][i];
+          stroke('M'+b+' '+s+' C'+b+' '+(s-k*w)+' '+q+' '+(s-.42*w)+' '+q+' '+(s-w)+
+            ' V'+(t+w)+' C'+q+' '+(t+.42*w)+' '+b+' '+(t+.46*w)+' '+b+' '+t,on?2.2:1.55,on?1:.55);
+        }));
+        for (const [id,y] of points) {
+          const lit=hot.has(y)||id===active;
+          svg(lines,'circle',{cx:b,cy:y,r:lit?4.5:3.5,fill:'currentColor',opacity:lit?1:.68});
+        }
+      }
+      const sizes = new ResizeObserver(schedule);
+      sizes.observe(body);
+      document.fonts?.ready.then(schedule);
+      const more = new IntersectionObserver(entries=>{
+        if (entries.some(e=>e.isIntersecting) && next && !busy && !search.value.trim()) load();
+      },{root:pane});
+      const incomplete = new IntersectionObserver(entries=>{
+        for (const entry of entries) {
+          const ev = entry.target.eventRow;
+          if (entry.isIntersecting && !attempted.has(ev.id)) {
+            attempted.add(ev.id);
+            automatic.push(ev);
+          }
+        }
+        pump();
+      },{root:pane});
+      async function pump() {
+        if (enriching) return;
+        enriching=true;
+        while (automatic.length && !signal.aborted && !stale) {
+          const ev=automatic.shift(), r=items.get(ev.id)?.getBoundingClientRect(), p=pane.getBoundingClientRect();
+          if (r && r.top<p.bottom && r.bottom>p.top) await expand(ev);
+          else attempted.delete(ev.id);
+        }
+        enriching=false;
+      }
+      function explain(a) {
+        return agentName(a)+' · '+(a.kind==='reserved'?'Planned to edit files here':'Seen here');
+      }
+      function row(ev,child=false) {
+        const open=(child?childOpen:active)===ev.id;
+        const el=button('wh-row'+(child?' wh-child':''),'',()=>chooseEvent(ev,child));
+        el.setAttribute('aria-expanded',String(open));
+        const meta=node('span','wh-meta'), text=node('span','wh-copy');
+        const anchor=node('span','wh-anchor');
+        const stack=node('span','wh-stack');
+        const actors=ev.actors||[], cap=actors.length>12?2:3;
+        const absent=[];
+        if (ev.bundle_count || actors.length>1) stack.classList.add('wh-group');
+        if (masked===plain) {
+          for (const a of actors.slice(0,cap)) {
+            const head=face(a);
+            head.classList.remove('wt-idle','wt-work','wt-ask');
+            if (!head.querySelector('img:not(.badge)')) { absent.push(agentName(a)); continue; }
+            const img=head.querySelector('img:not(.badge)');
+            img.addEventListener('error',()=>queueMicrotask(()=>{
+              if (!head.isConnected || (!img.hidden && img.isConnected)) return;
+              head.remove();
+              if (!open) text.append(node('small','',agentName(a)));
+            }));
+            head.title=explain(a);
+            if (a.kind==='visited') head.classList.add('wh-seen');
+            stack.append(head);
+          }
+          if (actors.length>cap) stack.append(node('span','wh-rest','+'+(actors.length-cap)));
+        } else absent.push(...actors.map(agentName));
+        meta.append(anchor,stack,node('span','wh-time',ev.clock));
+        const title=node('span','wh-title',masked(ev.title));
+        title.title=title.textContent;
+        text.append(title);
+        if (ev.external) {
+          const ext=node('span','wh-external',masked(ev.external));
+          ext.title=ext.textContent+' · Name in Git history';
+          (small?meta:text).append(ext);
+          if (open) text.append(node('small','',small?ext.title:'Name in Git history'));
+        }
+        if (!open && absent.length) text.append(node('small','',absent.join(' · ')));
+        if (ev.bundle_count) text.append(node('small','wh-count',ev.bundle_count+' changes '+(open?'⌄':'›')));
+        if (open) {
+          const when=node('small','wh-when');
+          if (ev.kind==='merge') {
+            const dates=ev.fork_day && ev.fork_day!==ev.day;
+            if (ev.fork_at!=null) {
+              const fork=node('span','','Forked '+(dates?ev.fork_day+' ':'')+ev.fork_clock);
+              fork.title='Time of the last shared version, not branch creation.';
+              when.append(fork,' · ');
+              if (phone || small) text.append(node('small','',fork.title));
+            }
+            when.append(node('span','wt-merged','✓ Merged '+(dates?ev.day+' ':'')+ev.clock));
+          } else when.textContent='On '+masked(base)+' · '+ev.clock;
+          text.append(when);
+          for (const a of actors) text.append(node('small','',explain(a)));
+          if (ev.error) text.append(node('small','','Details unavailable. Select again to retry.'));
+        }
+        if (actors.length) {
+          el.title=actors.map(explain).join('\n');
+          el.setAttribute('aria-description',el.title);
+        }
+        el.append(meta,text);
+        el.eventRow=ev;
+        if (!child) {
+          items.set(ev.id,el);
+          if (ev.summary_complete===false && !attempted.has(ev.id)) incomplete.observe(el);
+        }
+        return el;
+      }
+      let base=repo.base?.replace(/^origin\//,'')||'master', childOpen;
+      function chooseEvent(ev,child) {
+        search.value='';
+        if (child) childOpen=childOpen===ev.id?null:ev.id;
+        else { active=active===ev.id && !ev.error?null:ev.id; childOpen=null; }
+        draw();
+        const chosen=child?[...body.querySelectorAll('.wh-child')].find(el=>el.eventRow===ev):items.get(ev.id);
+        chosen?.focus({preventScroll:true});
+        chosen?.scrollIntoView({block:'nearest'});
+        if (!child && active && (ev.error || ev.summary_complete===false || ev.bundle_count && !ev.children)) expand(ev);
+      }
+      function draw() {
+        if (signal.aborted) return;
+        const query=search.value.trim().toLowerCase();
+        const focused=document.activeElement?.eventRow;
+        const oldTop=pane.scrollTop;
+        heading.textContent=masked(repo.name)+' / History';
+        header.querySelector('small')?.remove();
+        heading.after(node('small','',zone));
+        const fragment=document.createDocumentFragment();
+        items.clear();
+        incomplete.disconnect();
+        let day;
+        for (const ev of events) {
+          if (query && ![ev,...(ev.children||[])].some(r=>
+              [r.title,r.external||'',r.day,r.clock,...(r.actors||[]).map(a=>a.name)]
+                .some(x=>masked(x).toLowerCase().includes(query)))) continue;
+          if (day!==ev.day) {
+            day=ev.day;
+            const date=new Date(day+'T12:00:00').toLocaleDateString('en-US',{year:'numeric',month:'short',day:'numeric'});
+            fragment.append(node('h4','wh-day',date+' · '+ev.zone));
+          }
+          const group=node('div','wh-event');
+          group.classList.toggle('wh-active',active===ev.id);
+          group.append(row(ev));
+          if (active===ev.id) for (const child of ev.children||[]) group.append(row(child,true));
+          fragment.append(group);
+        }
+        body.replaceChildren(lines,fragment);
+        if (focused) [...body.querySelectorAll('.wh-row')].find(e=>e.eventRow===focused)?.focus({preventScroll:true});
+        pane.scrollTop=oldTop;
+        if (query || stale) more.disconnect();
+        else if (next && !busy) more.observe(tail);
+        schedule();
+      }
+      function problem(err) {
+        if (signal.aborted) return;
+        if ([404,409].includes(err.status)) {
+          stale=true;
+          more.disconnect();
+          tail.replaceChildren(button('','History changed · Refresh worktrees',()=>leave(true)));
+        }
+      }
+      const get=part=>read('/history?repo='+repo.id+part,signal);
+      async function expand(ev) {
+        if (signal.aborted || ev.loading || ev.children || stale) return;
+        ev.loading=true;
+        try {
+          const result=await get('&entry='+ev.id);
+          if (!signal.aborted && result.id===ev.id) Object.assign(ev,result,{error:!result.summary_complete});
+        } catch(err) { problem(err); ev.error=true; }
+        finally { ev.loading=false; draw(); }
+      }
+      async function load() {
+        if (signal.aborted || stale || busy || search.value.trim()) return;
+        more.disconnect();
+        busy=true;
+        tail.textContent='Reading history…';
+        try {
+          const page=await get(next?'&before='+next:'');
+          if (signal.aborted || page.repo!==repo.id) return;
+          base=page.base; zone=page.zone; next=page.next;
+          events.push(...page.events);
+          draw();
+          tail.textContent='';
+          try {
+            const extra=await get('&page='+page.page);
+            if (signal.aborted || extra.page!==page.page) return;
+            const byId=new Map(extra.events.map(e=>[e.id,e]));
+            for (const ev of page.events) Object.assign(ev,byId.get(ev.id));
+            const chosen=page.events.find(ev=>ev.id===active);
+            if (chosen?.bundle_count) expand(chosen);
+          } catch(err) {
+            problem(err);
+            for (const ev of page.events) ev.error=true;
+          }
+          draw();
+          if (!stale && next && !search.value.trim()) more.observe(tail);
+        } catch(err) {
+          problem(err);
+          if (!stale && !signal.aborted) tail.replaceChildren(button('','History unavailable · Retry',load));
+        } finally { busy=false; }
+      }
+      load();
+      function resetMask() {
+        saved.query='';
+        active=childOpen=null;
+      }
+      return {draw,dispose,escape,resetMask};
+    }
     function cancelEdit(e) {
+      if (historyView && e) return historyView.escape(e);
       if (!edit || (e && (e.isComposing || e.keyCode === 229 || (e.key !== 'Escape' && e.keyCode !== 27)))) return false;
       e?.preventDefault();
       e?.stopImmediatePropagation();
@@ -357,7 +680,9 @@ window.OrreryWorktrees = (() => {
         area.append(button('wt-more',name+' · '+rows.length+'  ›',toggleRows));
         return;
       }
-      area.append(node('h4','',name+' · '+rows.length));
+      const label=node('h4','',name+' · '+rows.length);
+      if (name==='Merged' && repo.history_available) label.append(historyLink(repo));
+      area.append(label);
       if (focus) area.append(card(focus,repo));
       for (const t of visibleRows(rows,count,all)) {
         if (t === focus) continue;
@@ -381,6 +706,7 @@ window.OrreryWorktrees = (() => {
       width = list.clientWidth;
       small = width < 730;
       list.classList.toggle('wt-small',small);
+      if (historyView) return historyView.draw();
       const cap = small ? 3 : 4;
       const query = search.value.trim().toLowerCase();
       const groups = data.repos.map(repo => {
@@ -403,6 +729,7 @@ window.OrreryWorktrees = (() => {
         list.append(group);
         const name = node('h3','',masked(repo.name));
         name.append(node('small','',String(total)));
+        if (!merged.length && repo.history_available) name.append(historyLink(repo));
         group.append(name);
         graph(group,visibleRows(active,cap,opened.has(repo.id+'With agents')),repo,cap);
         if (!group.querySelector('.wt-graph') && repo.base)
@@ -448,6 +775,7 @@ window.OrreryWorktrees = (() => {
     function sync() {
       if (pane.hidden || host.hidden || document.hidden || away || !visible()) {
         clearTimeout(timer);
+        historyView?.dispose();
         session?.abort();
         detail?.abort();
         session = null;
@@ -477,7 +805,7 @@ window.OrreryWorktrees = (() => {
       }
     }
     switchTo(false);
-    search.oninput = () => { opened.clear(); render(); };
+    search.oninput = () => { if (!historyView) opened.clear(); render(); };
     document.addEventListener('visibilitychange', sync);
     window.addEventListener('pagehide', () => { away = true; sync(); });
     window.addEventListener('pageshow', () => { away = false; sync(); });

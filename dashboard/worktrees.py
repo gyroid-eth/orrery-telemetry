@@ -28,6 +28,7 @@ _key = secrets.token_bytes(32)
 _lock = threading.Lock()
 _worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="worktrees")
 _cache = {}
+_history_sources = {}
 _details = {}
 _counts = {}
 _errors = (OSError, ValueError, RuntimeError, subprocess.SubprocessError, ImportError)
@@ -385,6 +386,7 @@ def _list(scope, sources, active, deadline, entries):
     scans = [(place, common, _cache[scope, common][1]) for common, place in sources.items()
              if (scope, common) in _cache]
     snapshots = prs.snapshots({scan[3] for _, _, scan in scans if scan[3]})
+    issued = {}
     for place, common, (repo, (_, base), rows, pr_key) in scans:
         key = scope, common
         snapshot = snapshots.get(pr_key)
@@ -398,10 +400,16 @@ def _list(scope, sources, active, deadline, entries):
             tree.update(_fields(row, meta, entries, snapshot))
             items.append(tree)
         trees = _ordered(items, rows)
-        result.append(dict(repo, trees=trees))
+        meta = next((item[3] for item in rows.values()), {})
+        if meta.get("remote"):
+            issued[repo["id"]] = now, (scope, common, place, meta["base"], meta["remote"],
+                                       pr_key[2].split("/")[1] if pr_key else None)
+        result.append(dict(repo, trees=trees, history_available=repo["id"] in issued))
         if base:
             pending.extend((t, place, base, rows[t["id"]][3], snapshot)
                            for i, t in enumerate(trees[:12]) if i < 6 or t["agents"])
+    global _history_sources
+    _history_sources = issued
     # All repositories have a list before any revision walks. One shared budget.
     until = min(deadline, time.monotonic() + .3)
     for tree, place, base, meta, snapshot in pending:
@@ -527,6 +535,12 @@ def save(raw, roots, managed, runtime):
 
 
 def read(path, allowed_roots, agents, *, managed=None, history=None, runtime=None):
+    if path.startswith("/api/worktrees/history"):
+        if __package__:
+            from . import worktree_history
+        else:
+            import worktree_history
+        return worktree_history.read(path, _scope(allowed_roots, managed), runtime, _history_sources)
     detail = re.fullmatch(r"/api/worktrees/detail\?id=([0-9a-f]{32})", path)
     if not detail and path != "/api/worktrees":
         return 400, {}

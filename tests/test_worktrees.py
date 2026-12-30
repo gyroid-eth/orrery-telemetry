@@ -84,6 +84,7 @@ def test_read_only(repos, request_card, monkeypatch):
         assert sum(any(arg.startswith("--no-merged=") for arg in cmd) for cmd in commands) == 2
         assert not any("status" in cmd for cmd in commands)
         assert not any("cherry" in cmd for cmd in commands)
+        assert not any("--first-parent" in cmd for cmd in commands)
         walks = [cmd for cmd in commands if "--left-right" in cmd]
         assert len(walks) == 2  # feature and detached, no repeat for warm list or main
         uid = trees[0]["id"]
@@ -153,6 +154,9 @@ def test_fictional_worktrees_never_fetch():
       (async () => {
         const list = await (await w.fetch('/api/worktrees')).json();
         const row = list.repos[0].trees[0];
+        assert.ok(list.repos[0].history_available);
+        const history = await (await w.fetch('/api/worktrees/history?repo='+list.repos[0].id)).json();
+        assert.ok(history.events.length);
         const detail = await (await w.fetch('/api/worktrees/detail?id='+row.id)).json();
         assert.equal(detail.ahead,3);
         assert.equal(row.ahead,detail.ahead);

@@ -21170,7 +21170,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self._send(200, json.dumps(model_load_payload()).encode(), "application/json")
             return
-        if path in ("/api/worktrees", "/api/worktrees/detail"):
+        if path in ("/api/worktrees", "/api/worktrees/detail", "/api/worktrees/history"):
             return self._worktrees()
         if path == "/api/unpushed-work":
             return self._unpushed_work()
