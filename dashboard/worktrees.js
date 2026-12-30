@@ -219,7 +219,7 @@ window.OrreryWorktrees = (() => {
       if (!data || !session) return;
       const query = search.value.trim().toLowerCase();
       small = list.clientWidth < 730;
-      const count = small ? 3 : 6, height = small ? 56 : 52;
+      const height = small ? 56 : 52;
       list.classList.toggle('wt-small', small);
       for (const repo of data.repos) {
         const rows = query ? repo.trees.filter(t => [branch(t), ...t.agents.map(agentName)]
@@ -231,7 +231,9 @@ window.OrreryWorktrees = (() => {
         title.append(node('span','',String(rows.length)));
         const graph = node('div','wt-graph');
         group.append(title, graph);
-        const top = rows.slice(0, count);
+        let shown = small ? 3 : 6;
+        while (shown < (small ? 8 : 12) && rows[shown]?.agents.length) shown++;
+        const top = rows.slice(0, shown);
         const chosen = rows.find(t => t.id === selected);
         if (chosen && !top.includes(chosen)) top.push(chosen);
         const above = Math.ceil(top.length / 2);
@@ -252,7 +254,7 @@ window.OrreryWorktrees = (() => {
         });
         if (chosen) expand(group, chosen, base);
         const limit = limits.get(repo.id) || 0;
-        const rest = rows.slice(count).filter(t => t !== chosen);
+        const rest = rows.slice(shown).filter(t => t !== chosen);
         for (const t of rest.slice(0,limit)) group.append(pick(t));
         if (rest.length > limit) {
           const more = button('wt-more', '+ ' + (rest.length - limit) + ' more', () => {
@@ -277,10 +279,11 @@ window.OrreryWorktrees = (() => {
       try {
         const next = await read('', signal);
         if (signal.aborted) return;
-        // Freeze the first ranking for this visit so a refresh cannot swap tap targets.
+        // Keep the server's priority order for occupied rows. Freeze the rest for this visit.
         for (const repo of next.repos) {
           for (const t of repo.trees) if (!order.has(t.id)) order.set(t.id, order.size);
-          repo.trees.sort((a,b) => order.get(a.id) - order.get(b.id));
+          const position = t => t.agents.length ? -1 : order.get(t.id);
+          repo.trees.sort((a,b) => position(a) - position(b));
         }
         data = next;
         render();

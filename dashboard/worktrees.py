@@ -115,12 +115,12 @@ def _scan(place, common, roots, deadline):
 
 
 def _rank(agent):
-    return {"ask": 0, "question": 0, "work": 1, "wait": 2}.get(agent["state"], 3)
+    return {"ask": 0, "question": 0, "work": 1}.get(agent["state"], 2)
 
 
 def _priority(row):
     rank = min(map(_rank, row["agents"]), default=3)
-    return (min(rank, 2), row["not_on_base"] is not True, -row["updated"], row["id"])
+    return (rank, row["not_on_base"] is not True, -row["updated"], row["id"])
 
 
 def _ordered(items, rows):
@@ -235,7 +235,8 @@ def _list(scope, sources, active, deadline):
         trees = _ordered(items, rows)
         result.append(dict(repo, trees=trees))
         if base:
-            pending.extend((t, place, base, rows[t["id"]][2]) for t in trees[:6])
+            pending.extend((t, place, base, rows[t["id"]][2])
+                           for i, t in enumerate(trees[:12]) if i < 6 or t["agents"])
     # All repositories have a list before any revision walks. One shared budget.
     until = min(deadline, time.monotonic() + .3)
     for tree, place, base, head in pending:

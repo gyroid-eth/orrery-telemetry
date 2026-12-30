@@ -258,10 +258,33 @@ def test_priority():
     rows = [dict(id=i, agents=[dict(state=state)] if state else [], updated=i, not_on_base=outside)
             for i,(state,outside) in enumerate([("work",False),("ask",False),("wait",True),
                                                 (None,True),(None,False),("question",False)])]
-    assert [t["id"] for t in sorted(rows, key=worktrees._priority)] == [5,1,0,3,2,4]
+    assert [t["id"] for t in sorted(rows, key=worktrees._priority)] == [5,1,0,2,3,4]
     rows.extend([dict(rows[3], id=6, updated=6), dict(rows[3], id=7, updated=7)])
     heads = {r["id"]: (None,None,"a"*39 + ("b" if r["id"] in (5,6,7) else "c")) for r in rows}
-    assert [t["id"] for t in worktrees._ordered(rows, heads)] == [5,1,0,7,3,6,2,4]
+    assert [t["id"] for t in worktrees._ordered(rows, heads)] == [5,1,0,2,7,3,6,4]
+
+
+def test_idle_checkouts_before_new_empty_branches(repos, request_card, monkeypatch):
+    root, main, feature = repos
+    git(main, "checkout", "--detach", "main")
+    occupied = [main]
+    for i in range(12):
+        folder = root / f"old-{i}"
+        git(main, "worktree", "add", "-qb", folder.name, str(folder), "main")
+        occupied.append(folder)
+    commit(feature, "newer")
+    agents = [dict(name=f"Idle{i}", cwd=str(folder), program="codex", act_state="wait",
+                   session_action_revision="rev") for i, folder in enumerate(occupied)]
+    monkeypatch.setattr(server, "_worktree_agents", lambda: agents)
+    rows = worktree_api(request_card)["repos"][0]["trees"]
+    assert all(t["agents"] for t in rows[:13])
+    assert rows[13]["branch"] == "feat/test" and rows[13]["not_on_base"]
+    assert all(t["ahead"] == t["behind"] == 0 for t in rows[:12])
+    assert "ahead" not in rows[12]
+    agents[:] = agents[:2]
+    rows = worktree_api(request_card)["repos"][0]["trees"]
+    assert {t["branch"] for t in rows[:2]} == {None, "old-0"}
+    assert all(t["agents"] and t["ahead"] == t["behind"] == 0 for t in rows[:2])
 
 
 def test_progress_budget(repos, request_card, monkeypatch):
@@ -370,6 +393,39 @@ def test_network_overlay(demo_page):
     assert js("inside('.wt-view').hidden && !!inside('body>header').offsetHeight")
 
 
+def test_desktop_idle_faces(demo_page):
+    _, js, size, open_page = demo_page
+    size(1280, 900)
+    open_page("view=net")
+    js("""window.OrreryDemoWorktrees.list=()=>({repos:[{name:'Example',id:'abc',base:'main',
+        trees:Array.from({length:15},(_,i)=>({id:String(i),head:'abc',branch:'branch-'+i,
+          agents:i<7?[{name:'Idle'+i,state:'wait',harness_kind:'codex'}]:[]}))}]});
+        document.querySelector('.wt-switch button:last-child').click()""")
+    assert js("document.querySelectorAll('.wt-graph .wt-face').length") == 7
+    assert js("document.querySelector('.wt-graph > svg').height.baseVal.value") == 32 + 7*52
+    assert js("document.querySelector('.wt-more').textContent") == "+ 8 more"
+
+
+@pytest.mark.parametrize("phone", [(390,844)], indirect=True)
+def test_phone_idle_faces(phone):
+    _, js, wait, _ = phone
+    js("""OrreryMobileTerminal.close(); OrreryMobileGraph.show();
+      const originalFetch=window.fetch;
+      window.fetch=(url,opts)=>{
+        if(url!=='/view/worktrees')return originalFetch(url,opts);
+        const trees=Array.from({length:15},(_,i)=>({id:String(i),head:'abc',branch:i?'branch-'+i:null,
+          updated:i,agents:i<4?[{name:'Idle'+i,state:'wait',harness_kind:'codex'}]:[]}));
+        return Promise.resolve(Response.json({repos:[{name:'Example',id:'abc',base:'main',trees}]}));
+      };
+      document.querySelector('.wt-switch button:last-child').click()""")
+    wait("!!document.querySelector('.wt-pick')")
+    assert js("document.querySelectorAll('.wt-graph .wt-face').length") == 4
+    assert js("document.querySelector('.wt-pick').textContent.includes('Detached')")
+    assert js("document.querySelector('.wt-graph > svg').height.baseVal.value") == 32 + 4*56
+    assert js("document.querySelector('.wt-more').textContent") == "+ 11 more"
+    assert js("[...document.querySelectorAll('.wt-view,.wt-graph,.wt-pick')].every(e=>e.scrollWidth<=e.clientWidth)")
+
+
 @pytest.mark.parametrize("phone", [(390,844),(1024,768)], indirect=True)
 def test_large_graph(phone):
     _, js, wait, _ = phone
@@ -394,9 +450,9 @@ def test_large_graph(phone):
       };
       document.querySelector('.wt-switch button:last-child').click()""")
     wait("!!document.querySelector('.wt-pick')")
-    n = 3 if js("document.querySelector('.wt-list').clientWidth") < 730 else 6
+    n = 8 if js("document.querySelector('.wt-list').clientWidth") < 730 else 12
     wait(f"document.querySelectorAll('.wt-pick').length==={n}")
-    assert js("document.querySelectorAll('.wt-graph > svg[aria-hidden=true] g:first-child circle').length") == (3 if n == 3 else 5)
+    assert js("document.querySelectorAll('.wt-graph > svg[aria-hidden=true] g:first-child circle').length") == (3 if n == 8 else 5)
     assert js("!!document.querySelector('.wt-graph g:nth-child(3) path[stroke-dasharray=\"4 4\"]')")
     assert js("Array.from(document.querySelectorAll('.wt-state'),s=>s.textContent).slice(0,3)") == ["Needs you","Working","Idle"]
     js("document.querySelector('.wt-more').click()")
@@ -409,12 +465,12 @@ def test_large_graph(phone):
     wait("document.querySelector('.wt-detail')?.textContent.includes('PrivateBranch615')")
     wait("document.querySelector('.wt-graph + .wt-detail strong')?.textContent.includes('Only 8 of 9 commits checked')")
     assert js("document.querySelectorAll('.wt-agent .wt-face').length===4 && !!document.querySelector('.wt-dirty')")
-    assert js("document.querySelector('.wt-extra').textContent") == ("+2" if n == 3 else "+1")
+    assert js("document.querySelector('.wt-extra').textContent") == ("+2" if n == 8 else "+1")
     js("const picked=()=>document.querySelector('.wt-pick[aria-expanded=true]')")
-    assert js("picked().querySelectorAll('.wt-face').length") == (2 if n == 3 else 3)
-    assert js("picked().querySelector('.wt-face').offsetWidth") == (30 if n == 3 else 34)
+    assert js("picked().querySelectorAll('.wt-face').length") == (2 if n == 8 else 3)
+    assert js("picked().querySelector('.wt-face').offsetWidth") == (30 if n == 8 else 34)
     assert js("picked().querySelector('.wt-work .provider-logo').dataset.provider") == "google"
-    assert js("picked().querySelector('.wt-face .badge').getBoundingClientRect().width") == (12 if n == 3 else 14)
+    assert js("picked().querySelector('.wt-face .badge').getBoundingClientRect().width") == (12 if n == 8 else 14)
     assert js("document.querySelector('.wt-agent .wt-face').offsetWidth===24")
     assert js("document.querySelector('.wt-agent .wt-face .badge').getBoundingClientRect().width===11")
     assert js("document.querySelectorAll('.wt-pick').length") == n + 1
