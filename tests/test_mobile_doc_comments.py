@@ -472,8 +472,11 @@ def test_sheet_tools_follow_the_editing_note(phone):
         startCommentDictation(write,end,status){
           window.lastWord=()=>{write('spoken');status('Finished');end('')};return true;
         },
-        finishCommentDictation(){lastWord();return true},
-        pickCommentAttachment(add){window.addFile=()=>add({kind:'file',label:'map.txt'})}
+        finishCommentDictation(){if(!window.delayWord)lastWord();return true},
+        pickCommentAttachment(add,error,remaining,progress){
+          progress({rows(){},explain:()=>true,dismiss(){}});
+          window.addFile=()=>{add({kind:'file',label:'map.txt'});progress(null)};
+        }
       }});
       head.querySelector('.doc-comment-badge').click();
       window.edits=host.querySelectorAll('.doc-comment-edit');
@@ -492,6 +495,21 @@ def test_sheet_tools_follow_the_editing_note(phone):
     before = js("savedNotes()")
     js("lastWord();addFile()")
     assert js("savedNotes()") == before
+
+    # Deleting a sibling rebuilds every editor. Protect pending work in the first one.
+    js("""document.querySelector('.doc-comment-badge').click();
+        window.edits=document.querySelectorAll('.doc-comment-edit');
+        window.removeSecond=()=>document.querySelector('[title="Remove note 2"]').click();
+        window.delayWord=true;
+        edits[0].focus();buttons()[0].click();edits[1].focus();removeSecond()""")
+    assert js("savedNotes().length") == 3
+    assert js("document.querySelector('.doc-comment-sheet > .doc-comment-status').textContent")
+    js("lastWord();edits[0].focus();buttons()[1].click();removeSecond()")
+    assert js("savedNotes().length") == 3
+    js("addFile();removeSecond()")
+    assert js("savedNotes().map(n=>n.id)") == ['area', 'ink']
+    assert js("savedNotes()[0].comment") == 'area spoken spoken'
+    assert js("savedNotes()[0].attachments.map(a=>a.label)") == ['map.txt', 'map.txt']
 
 
 @pytest.mark.parametrize('scenario', ['picker', 'late', 'agent', 'restart', 'slow', 'failure', 'stop', 'finish', 'save'])

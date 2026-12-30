@@ -632,6 +632,11 @@
         top.append(make('span','doc-comment-num',String(idx+1)),make('span','doc-comment-meta',humanHeading(n)));
         if(onJump)top.append(btn('doc-comment-mini','forward','Jump to comment',()=>{closeSheet();onJump(n);}));
         top.append(btn('doc-comment-mini','trash','Remove note '+(idx+1),()=>{
+          // Rebuilding the sheet would cancel work in every surviving editor.
+          if(sheetTools.some(t=>t!==tools&&(t.holdUploads()||t.finishDictation()))){
+            sheetStatus.textContent='Finish dictation or uploads in other notes, then try removing this note again.';
+            return;
+          }
           const [gone]=notes.splice(notes.indexOf(n),1);for(const att of gone?.attachments||[])revokeUrl(att);persist();ink?.sync();openSheet();
         }));
         card.append(top,make('blockquote','doc-comment-quote',humanQuote(n)));
