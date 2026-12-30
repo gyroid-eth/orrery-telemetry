@@ -169,13 +169,14 @@ window.OrreryWorktrees = (() => {
       control.replaceWith(input, save, button('', 'Cancel', () => cancelEdit()), reset, hint);
       input.focus();
       input.select();
+      input.oninput = () => { current.check = null; };
       input.onkeydown = e => {
         if (e.isComposing || e.keyCode === 229) return;
         if (e.key === 'Enter') { e.preventDefault(); write(false); }
         else cancelEdit(e);
       };
       async function write(clear) {
-        if (input.readOnly || edit !== current) return;
+        if (!session || input.readOnly || edit !== current) return;
         const title = clear ? '' : input.value.trim();
         if ((!title && hidden && !clear) || Array.from(title).length > 160 || masked(title) !== title) {
           hint.textContent = 'Enter a replacement title up to 160 characters.';
@@ -183,7 +184,8 @@ window.OrreryWorktrees = (() => {
         }
         input.readOnly = save.disabled = reset.disabled = true;
         const {signal} = session;
-        const body = {...current,title};
+        const body = {id:current.id,revision:current.revision,title};
+        current.check = check;
         try {
           let result;
           if (fictional) result = window.OrreryDemoWorktrees.save(body);
@@ -193,17 +195,22 @@ window.OrreryWorktrees = (() => {
             if (!response.ok) throw Error();
             result = await response.json();
           }
-          if (edit !== current) return;
+          if (edit !== current || signal.aborted) return;
           if (result.id !== t.id || !result.revision) throw Error();
           Object.assign(t,result);
           loaded = null;
           cancelEdit();
         } catch {
+          if (edit === current && !signal.aborted) await check(signal);
+        }
+        async function check(signal) {
           if (edit !== current) return;
+          input.readOnly = save.disabled = reset.disabled = true;
           hint.textContent = 'Save not confirmed. Check the title and try again.';
           try {
             const next = await read('',signal);
-            if (edit !== current) return;
+            if (signal.aborted || edit !== current) return;
+            current.check = null;
             const row = next.repos.flatMap(r => r.trees).find(r => r.id === current.id);
             if (!row?.revision || !next.can_edit) {
               hint.textContent = 'Worktree unavailable. Copy your title before closing.';
@@ -216,18 +223,27 @@ window.OrreryWorktrees = (() => {
             t = row;
             current.revision = row.revision;
             hint.textContent = (changed ? 'Version changed. ' : '') + 'Current title: ' + masked(row.title) + '. Review before saving again.';
-          } catch {}
-        } finally {
-          input.readOnly = save.disabled = reset.disabled = false;
+          } catch {
+            // Keep the unconfirmed request for the next resume.
+          } finally {
+            if (!signal.aborted) input.readOnly = save.disabled = reset.disabled = false;
+          }
         }
       }
     }
     function activity(a) {
       return node('span','wt-state '+stateClass(a),status.get(a.state) || 'Idle');
     }
+    function visibleRows(rows, count, all) {
+      if (!count || all || rows.length <= count) return rows;
+      const result = rows.slice(0,count);
+      const chosen = rows.find(t => t.id === selected);
+      if (chosen && !result.includes(chosen)) result[count-1] = chosen;
+      return result;
+    }
     function graph(group, rows, repo, cap) {
       const candidates = rows.filter(t => !t.is_base && !t.base_branch &&
-        !['Merged','Closed'].includes(t.merge) && (t.branch || t.ahead > 0 && t.behind != null));
+        !['Merged','Closed'].includes(t.merge) && (t.branch || t.related === true));
       const visible = candidates.slice(0,cap);
       const focus = candidates.find(t => t.id === selected);
       if (!visible.length) return;
@@ -235,45 +251,44 @@ window.OrreryWorktrees = (() => {
       const chart = node('div','wt-graph');
       group.append(chart);
       const w = width, scale = w / (small ? 358 : 1128);
-      const y0 = small ? 92 : visible.length === 4 ? 195 : 137;
-      const lanes = small ? [40,144,198] : visible.length === 4 ? [38,96,269,324] : [38,211,266];
-      const h = Math.max(y0+38, lanes[visible.length-1]+(small?14:30));
+      const y0 = small ? 92 : visible.length === 4 ? 143 : 96;
+      const lanes = small ? [40,150,208] : visible.length === 4 ? [36,93,201,258] : [36,154,211];
+      const h = Math.max(y0+38, lanes[visible.length-1]+24);
       chart.style.height = h+'px';
       const drawing = svg(chart,'svg',{width:w,height:h,'aria-hidden':true});
       const trunk = small ? 48 : 144;
-      const dot = (g,x,y) => svg(g,'circle',{cx:x*scale,cy:y,r:4.2,fill:'currentColor'});
+      const dot = (g,x,y) => svg(g,'circle',{cx:x,cy:y,r:4.2,fill:'currentColor'});
       svg(drawing,'path',{d:'M0 '+y0+' H'+w});
-      for (let i=0;i<4;i++) dot(drawing,trunk-(3-i)*(small?13:40),y0);
+      for (let i=0;i<4;i++) dot(drawing,(trunk-(3-i)*(small?13:40))*scale,y0);
       const base = node('span','wt-base',masked(repo.base?.replace(/^origin\//,'') || ''));
       base.style.top = (y0+10)+'px';
       chart.append(base);
       visible.forEach((t,i) => {
         const y = lanes[i], a = t.agents[0], active = selected === t.id;
-        const long = (small?291:836)*scale, shortEnd = (small?[214,186,168]:[550,482,393,393])[i]*scale;
-        const x = active ? long : shortEnd;
-        const g = svg(drawing,'g',{class:active?'wt-active-line':stateClass(a)});
-        const path = small ? [80,88,126] : [222,232,328];
+        const count = Math.max(2,4-i), first = (small ? 112 : 342)*scale;
+        const step = small ? Math.min(26,(w-first-121)/3) : 38;
+        const x = first + (count-1)*step + 28;
+        const g = svg(drawing,'g',{class:active?'wt-active-line':''});
+        const path = small ? [80,88,108] : [222,232,328];
         svg(g,'path',{d:'M'+trunk*scale+' '+y0+' C'+path[0]*scale+' '+y0+' '+path[1]*scale+' '+y+' '+path[2]*scale+' '+y});
         const start = path[2]*scale;
-        const tail = svg(g,'line',{x1:start,y1:y,x2:x,y2:y,stroke:'currentColor','stroke-width':1.7});
-        for (let j=0;j<Math.max(2,4-i);j++) dot(g,(small?130:342)+j*(small?13:42),y);
+        svg(g,'line',{x1:start,y1:y,x2:x,y2:y,stroke:'currentColor','stroke-width':1.7});
+        for (let j=0;j<count;j++) dot(g,first+j*step,y);
         const pick = button('wt-lane','',() => choose(t));
-        const left = (small ? [108,108,88][i] : 342)*scale;
-        const short = node('span','wt-short',label(t));
-        short.style.maxWidth = Math.min(small?94:144,x+6-left)+'px';
-        Object.assign(pick.style,{left:left+'px',top:(y-32)+'px',width:(x+48-left)+'px'});
+        const stack = node('span','wt-stack');
+        const people = t.agents.slice(0,small?2:3);
+        for (const person of people) stack.append(face(person));
+        if (t.agents.length > people.length)
+          stack.append(node('span','wt-extra','+'+(t.agents.length-people.length)));
+        Object.assign(pick.style,{left:first+'px',top:(y-34)+'px'});
+        stack.style.marginLeft = (x-first)+'px';
         pick.setAttribute('aria-pressed',String(active));
         pick.title = masked(titleOf(t));
-        pick.append(short,face(a));
+        pick.append(node('span','wt-short',label(t)),stack);
         if (active && !small) pick.append(activity(a));
         chart.append(pick);
-        if (moving && (active || moving === t.id) && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
-          const from = active ? shortEnd : long;
-          const motion = {duration:180,easing:'ease-out'};
-          pick.querySelector('.wt-face').animate([{transform:'translateX('+(from-x)+'px)'},{transform:'none'}],motion);
-          tail.style.transformOrigin = start+'px 0';
-          tail.animate([{transform:'scaleX('+((from-start)/(x-start))+')'},{transform:'none'}],motion);
-        }
+        if (moving && active && !matchMedia('(prefers-reduced-motion: reduce)').matches)
+          stack.animate([{opacity:.65},{opacity:1}],{duration:180,easing:'ease-out'});
       });
     }
     function evidence(t, repo) {
@@ -297,8 +312,8 @@ window.OrreryWorktrees = (() => {
         button('wt-title',masked(titleOf(d)),() => startEdit(t,title,d.title)) : node('strong','wt-title',masked(titleOf(d)));
       if (d.title_changed) title.title = 'Version changed since this title was saved.';
       else if (d.auto_title) title.title = masked(d.auto_title);
-      left.append(title,node('div','wt-meta',[branch(d),d.merge || 'Merge unknown'].filter(Boolean).join(' · ')),
-        node('div','wt-proof',evidence(d,repo)));
+      left.append(title,node('div','wt-proof',evidence(d,repo)),
+        node('div','wt-meta',[branch(d),d.merge || 'Merge unknown'].filter(Boolean).join(' · ')));
       box.append(left);
       if (t.agents.length) {
         const people = node('div','wt-people');
@@ -343,17 +358,20 @@ window.OrreryWorktrees = (() => {
       }
       area.append(node('h4','',name+' · '+rows.length));
       if (focus) area.append(card(focus,repo));
-      const rest = rows.filter(t => t !== focus);
-      for (const t of rest.slice(0,all || !count ? rows.length : count-Number(!!focus))) {
+      for (const t of visibleRows(rows,count,all)) {
+        if (t === focus) continue;
         const pick = button('wt-pick','',() => choose(t));
         pick.dataset.wt = t.id;
         const a = t.agents[0];
         if (a) pick.append(face(a));
-        pick.append(node('span','wt-job',masked(titleOf(t))),a ? activity(a) : node('span','wt-state',t.merge || 'Merge unknown'));
+        const info = node('span','wt-info');
+        if (a) info.append(activity(a),' · ');
+        info.append(t.merge === 'Merged' ? node('span','wt-merged','✓ Merged') : t.merge || 'Merge unknown');
+        pick.append(node('span','wt-job',masked(titleOf(t))),info);
         area.append(pick);
       }
       if (rows.length > count && (count || !search.value.trim()))
-        area.append(button('wt-more',all?'Show less':'Show all '+rows.length,toggleRows));
+        area.querySelector('h4').after(button('wt-more wt-expand',all?'Show less':'Show all '+rows.length,toggleRows));
     }
     let width;
     function render() {
@@ -385,7 +403,7 @@ window.OrreryWorktrees = (() => {
         const name = node('h3','',masked(repo.name));
         name.append(node('small','',String(total)));
         group.append(name);
-        graph(group,active,repo,cap);
+        graph(group,visibleRows(active,cap,opened.has(repo.id+'With agents')),repo,cap);
         if (!group.querySelector('.wt-graph') && repo.base)
           name.append(node('small','',masked(repo.base.replace(/^origin\//,''))));
         section(group,repo,'With agents',active,cap);
@@ -431,7 +449,10 @@ window.OrreryWorktrees = (() => {
         clearTimeout(timer);
         session?.abort();
         detail?.abort();
-        session = data = null;
+        session = null;
+        // Retain the original input and revision through backgrounding or BFCache.
+        if (!pane.hidden && (document.hidden || away) && edit) return;
+        data = null;
         list.replaceChildren();
         opened.clear();
         loaded = edit = null;
@@ -439,7 +460,8 @@ window.OrreryWorktrees = (() => {
       } else if (!session) {
         mask();
         session = new AbortController();
-        message.textContent = 'Reading worktrees…';
+        if (edit) edit.check?.(session.signal);
+        else message.textContent = 'Reading worktrees…';
         refresh(session.signal);
       }
     }

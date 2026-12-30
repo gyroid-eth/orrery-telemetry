@@ -410,6 +410,17 @@ def _list(scope, sources, active, deadline, entries):
         try:
             git = work._git_reader(place, until)
             tree["ahead"], tree["behind"] = _progress(git, base, meta["head"])
+            if (tree["agents"] and not tree["branch"] and not tree["is_base"]
+                    and tree["merge"] not in ("Merged", "Closed") and meta["remote"]):
+                if "related" not in meta:
+                    try:
+                        common = git("merge-base", meta["remote"], meta["head"]).decode().strip()
+                        meta["related"] = bool(prs._oid.fullmatch(common))
+                    except subprocess.CalledProcessError as exc:
+                        if exc.returncode != 1:
+                            raise
+                        meta["related"] = False
+                tree["related"] = meta["related"]
             _subjects(git, meta)
             tree.update(_fields(tree, meta, entries, snapshot))
         except _errors:
