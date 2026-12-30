@@ -246,6 +246,29 @@ async def _owner_closes_only_its_own_sticker(tmp_path, monkeypatch, desktop):
             shown = len(desktop.requests)
             again = await call("send_sticker", **owner, request_id="one", question="Private", detail="More")
             assert again["status"] == "dismissed" and len(desktop.requests) == shown
+
+            from fastmcp.exceptions import ToolError
+            for actor, key in ((owner, "old"), (other, "foreign")):
+                await call("send_sticker", **actor, request_id=key, question="Waiting")
+            with sqlite3.connect(path) as conn:
+                conn.execute("UPDATE agents SET retired_at=CURRENT_TIMESTAMP WHERE name=?",
+                             (owner["sender_name"],))
+            old = dict(close, request_id="old")
+            assert (await call("send_sticker", **owner, **old))["status"] == "closed"
+            assert (await call("send_sticker", **owner, **old))["status"] == "not_found"
+            foreign = dict(close, request_id="foreign")
+            assert (await call("send_sticker", **owner, **foreign))["status"] == "conflict"
+            for key in ("new", "old"):
+                with pytest.raises(ToolError):
+                    await call("send_sticker", **owner, request_id=key, question="Update")
+            with pytest.raises(ToolError):
+                await call("send_sticker", **dict(owner, sender_token="wrong"), **old)
+            assert [row[1] for row in states()][-2:] == ["dismissed", "pending"]
+            with sqlite3.connect(path) as conn:
+                conn.execute("UPDATE agents SET credential_generation=credential_generation+1 WHERE name=?",
+                             (other["sender_name"],))
+            assert (await call("send_sticker", **other, **foreign))["status"] == "conflict"
+            assert states()[-1][1] == "pending"
             with sqlite3.connect(path) as conn:
                 assert conn.execute("SELECT count(*) FROM messages").fetchone()[0] == 0
     finally:

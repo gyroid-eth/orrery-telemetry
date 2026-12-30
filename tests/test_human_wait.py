@@ -1478,6 +1478,147 @@ def test_parentless_sticker_dismissed_by_user_does_not_reopen_or_fail_close(tmp_
     assert all("sticker" not in entry for entry in saved.values())
 
 
+def test_sticker_replacement_backlog_is_bounded_and_drains(tmp_path, caplog):
+    journal = tmp_path / "human-waits.json"
+    opened, attempts = [], []
+    healthy = False
+
+    def close(project, name, req):
+        attempts.append(req)
+        return "closed" if healthy else "unconfirmed"
+
+    worker = human_wait.Monitor(
+        journal, None, sticker_close=close,
+        sticker_send=lambda row, screen, req: opened.append(req) or "shown")
+    limit = human_wait.MAX_CLOSING_PER_KEY
+    budget = human_wait.MAX_CLOSING_PER_TICK
+    wait = human_wait.PARENTLESS_STICKER_WAIT_SECONDS
+
+    def tick(rows):
+        before = len(attempts)
+        worker.tick(rows)
+        assert len(attempts) - before <= budget
+
+    def rows(t, title):
+        return [sample(t, human_wait.Screen("approval", (str(title),)), name=name,
+                       agent_id=i, parent="")
+                for i, name in enumerate(("SoloAgent", "OtherAgent"), 1)]
+
+    for title in range(limit + 3):
+        start = title * (wait + 10)
+        for t in range(start, start + wait + 1, 10):
+            tick(rows(t, title))
+    assert len(opened) == 2 * (limit + 1)
+    assert all(req in journal.read_text() for req in opened)
+    assert set(attempts) == set(opened[:-2])
+    assert caplog.text.count("Human-wait sticker close for") == 2 * limit
+
+    healthy = True
+    attempts.clear()
+    for _ in range(2 * limit):
+        tick([])
+    assert sorted(attempts) == sorted(opened[:-2])
+    assert all("closing" not in e for e in json.loads(journal.read_text())["events"].values())
+    for t in range(start + wait + 10, start + 2 * wait + 20, 10):
+        tick(rows(t, title))
+    assert len(opened) == 2 * (limit + 2)
+    tick([])
+    assert sorted(attempts) == sorted(opened[:-2])
+
+
+@pytest.mark.parametrize("retired", [False, True])
+def test_current_and_superseded_stickers_share_one_close_budget(tmp_path, retired):
+    journal = tmp_path / "human-waits.json"
+    rows = [sample(100, "clear", name=name, agent_id=i, parent="")
+            for i, name in enumerate(("SoloAgent", "OtherAgent"), 1)]
+    events = {}
+    for row in rows:
+        key = json.dumps([row["project_key"], row["agent_id"], row["generation"], ""])
+        events[key] = dict(screen=["approval", "B"], capture=90,
+                           sticker=[row["name"], f"hw-{row['agent_id']}"])
+    next(iter(events.values()))["closing"] = [["SoloAgent", "hw-old"]]
+    journal.write_text(json.dumps(dict(version=1, events=events)))
+    journal.chmod(0o600)
+    attempts = []
+
+    def close(project, name, req):
+        attempts.append(req)
+        return "unconfirmed" if len(attempts) <= 3 else "closed"
+
+    worker = human_wait.Monitor(journal, None, sticker_send=lambda *args: pytest.fail(), sticker_close=close)
+    if retired:
+        worker.tick([], live_generations={})
+    else:
+        worker.tick(rows)
+    assert attempts == ["hw-old"]
+    for count in range(2, 7):
+        worker.tick([])
+        assert len(attempts) == count
+    worker.tick([])
+    assert attempts == ["hw-old", "hw-1", "hw-2"] * 2
+    assert all("closing" not in entry and "sticker" not in entry
+               for entry in json.loads(journal.read_text())["events"].values())
+
+
+def test_sticker_close_distinguishes_missing_from_empty_token(tmp_path, monkeypatch):
+    monkeypatch.setattr(server, "RUNTIME_DIR", str(tmp_path))
+    args = ("/fixture", "SoloAgent", "hw-001")
+    assert server._human_wait_sticker_close(*args) == "sender_unavailable"
+    (tmp_path / "agent_token_SoloAgent").touch()
+    assert server._human_wait_sticker_close(*args) == "unconfirmed"
+
+
+@pytest.mark.parametrize("failure", ["replacement", "token_io"])
+def test_sticker_close_survives_transient_failure(tmp_path, monkeypatch, failure):
+    journal = tmp_path / "human-waits.json"
+    monkeypatch.setattr(server, "RUNTIME_DIR", str(tmp_path))
+    owner = tmp_path / "agent_token_SoloAgent"
+    owner.write_text("fixture-owner")
+    opened, calls = [], []
+
+    def rpc(tool, payload, **kwargs):
+        calls.append(payload["request_id"])
+        if failure == "replacement" and len(calls) == 1:
+            raise TimeoutError
+        return {"ok": True, "data": {"status": "closed"}}
+
+    monkeypatch.setattr(server, "_mcp_call", rpc)
+    def monitor():
+        return human_wait.Monitor(
+            journal, None, sticker_close=server._human_wait_sticker_close,
+            sticker_send=lambda row, screen, req: opened.append(req) or "shown")
+
+    worker = monitor()
+    wait = human_wait.PARENTLESS_STICKER_WAIT_SECONDS
+    def show(start, title):
+        for capture in range(start, start + wait + 1, 10):
+            worker.tick([sample(capture, human_wait.Screen("approval", (title,)),
+                                name="SoloAgent", parent="")])
+
+    show(0, "A")
+    if failure == "replacement":
+        show(wait + 10, "B")
+        assert len(opened) == 2 and calls == [opened[0]]
+    else:
+        original = server.os.open
+        def unavailable(path, *args, **kwargs):
+            if path == str(owner):
+                raise OSError("temporary read failure")
+            return original(path, *args, **kwargs)
+        with monkeypatch.context() as patch:
+            patch.setattr(server.os, "open", unavailable)
+            worker.tick([], live_generations={})
+        assert not calls
+    assert opened[0] in journal.read_text()
+    recovered = monitor()
+    recovered.tick([])
+    assert opened[0] not in journal.read_text()
+    recovered.tick([])
+    assert calls == [opened[0]] * (2 if failure == "replacement" else 1)
+    if failure == "replacement":
+        assert opened[1] in journal.read_text()
+
+
 def test_parentless_sticker_survives_dashboard_restart_without_duplicate_or_leak(tmp_path):
     journal = tmp_path / "human-waits.json"
     evidence = observed(AGY_FILE_APPROVAL, "agy")
@@ -1521,11 +1662,13 @@ def test_parentless_sticker_survives_dashboard_restart_without_duplicate_or_leak
     req_id_2 = opened[1]
     fourth = make()
     fourth.tick([], live_generations={})
+    assert req_id_2 not in journal.read_text()
+    fourth.tick([], live_generations={})
     assert closed == [("SoloAgent", req_id), ("SoloAgent", req_id_2)]
 
 
 @pytest.mark.parametrize("terminal_status", ["closed", "not_found", "sender_unavailable"])
-def test_parentless_sticker_close_retries_until_confirmed_or_sender_gone(tmp_path, terminal_status):
+def test_parentless_sticker_close_retries_until_confirmed_or_sender_gone(tmp_path, terminal_status, caplog):
     journal = tmp_path / "human-waits.json"
     evidence = observed(AGY_FILE_APPROVAL, "agy")
     responses = ["unconfirmed", "unconfirmed", "unconfirmed", "unconfirmed", terminal_status]
@@ -1543,6 +1686,7 @@ def test_parentless_sticker_close_retries_until_confirmed_or_sender_gone(tmp_pat
     for capture in range(wait + 30, wait + 80, 10):
         monitor.tick([sample(capture, "clear", name="SoloAgent", parent="", program="antigravity")])
     assert len(close_calls) == 5
+    assert caplog.text.count("Human-wait sticker close for SoloAgent") == 1
     # Once settled, later ticks stop calling sticker_close.
     monitor.tick([], live_generations={})
     assert len(close_calls) == 5

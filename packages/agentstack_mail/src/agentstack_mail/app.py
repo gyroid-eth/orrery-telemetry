@@ -3836,7 +3836,8 @@ async def _get_agents_batch_lenient(project: Project, names: Sequence[str]) -> d
     return resolved
 
 
-async def _resolve_sticker(session, sender: Agent, target: dict[str, Any], state: str) -> bool:
+async def _resolve_sticker(session, sender: Agent, target: dict[str, Any], state: str,
+                           *, retired_close: bool = False) -> bool:
     """Serialize phone actions before any message, archive or wake side effects."""
     await session.execute(text("BEGIN IMMEDIATE"))
     columns = await session.execute(text("PRAGMA table_info(sticker_requests)"))
@@ -3851,13 +3852,17 @@ async def _resolve_sticker(session, sender: Agent, target: dict[str, Any], state
           AND NOT EXISTS (SELECT 1 FROM sticker_requests WHERE operation_id=:operation)
           AND origin_instance=(SELECT instance_id FROM mail_instances WHERE id=1)
           AND sender_id=:sender AND EXISTS (
-              SELECT 1 FROM agents WHERE id=:sender AND retired_at IS NULL
+              SELECT 1 FROM agents WHERE id=:sender AND (retired_at IS NOT NULL)=:retired
               AND credential_generation=sticker_requests.generation
               AND name=sticker_requests.sender_name AND project_id=:project
               AND registration_token=:credential)
-    """), dict(**target, state=state, sender=sender.id, project=sender.project_id,
+    """), dict(**target, state=state, retired=retired_close, sender=sender.id, project=sender.project_id,
                credential=sender.registration_token))
     return changed.rowcount == 1
+
+
+class _StickerOwnerConflict(Exception):
+    pass
 
 
 async def _close_own_sticker(sender: Agent, request_id: str) -> tuple[str, str] | None:
@@ -3878,7 +3883,19 @@ async def _close_own_sticker(sender: Agent, request_id: str) -> tuple[str, str] 
                   AND generation=:generation"""),
                 dict(sender=sender.id, request=request_id, name=sender.name,
                      generation=sender.credential_generation))).first()
-            return (row[0], row[1], row[2]) if row else None
+            if not row:
+                # Never acknowledge a stale generation as a missing sticker.
+                if (await session.execute(text("""
+                    SELECT 1 FROM sticker_requests
+                    WHERE origin_instance=(SELECT instance_id FROM mail_instances WHERE id=1)
+                      AND request_id=:request AND (sender_id=:sender OR :retired)
+                    LIMIT 1"""), dict(request=request_id, sender=sender.id,
+                                     retired=sender.retired_at is not None))).first():
+                    raise _StickerOwnerConflict
+                return None
+            if sender.retired_at and row[1] != "pending":
+                return None
+            return row[0], row[1], row[2]
 
     found = await find()
     if found is None or found[1] != "pending":
@@ -3887,7 +3904,8 @@ async def _close_own_sticker(sender: Agent, request_id: str) -> tuple[str, str] 
     async with get_session() as session:
         target = dict(handle=handle, revision=revision, request=request_id,
                       digest=hashlib.sha256(b"owner:close").hexdigest(), operation=uuid.uuid4().hex)
-        if await _resolve_sticker(session, sender, target, "dismissed"):
+        if await _resolve_sticker(session, sender, target, "dismissed",
+                                  retired_close=sender.retired_at is not None):
             await session.commit()
             return handle, "dismissed"
     # The phone or the desktop resolved it first.
@@ -6142,9 +6160,10 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
         await ctx.info(f"whois for '{agent_name}' in '{project.human_key}' returned {len(recent)} commits")
         return profile
 
-    async def _peer_owner(project_key: str | None, name: str, token: str) -> Agent:
+    async def _peer_owner(project_key: str | None, name: str, token: str, *,
+                          allow_retired_close: bool = False) -> Agent:
         sender = await _get_agent(await _get_project_by_identifier(project_key), name)
-        if (not sender.id or sender.retired_at or sender.program == "peer-mail"
+        if (not sender.id or (sender.retired_at and not allow_retired_close) or sender.program == "peer-mail"
                 or not _PEER_AGENT_NAME_PATTERN.fullmatch(sender.name)
                 or not sender.registration_token or not token.strip()
                 or not hmac.compare_digest(token.encode(), sender.registration_token.encode())):
@@ -6168,7 +6187,8 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
         close: bool = False,
     ) -> dict[str, Any]:
         """Show one non-sensitive question or requested answer on one or more configured screens."""
-        sender = await _peer_owner(project_key, sender_name, sender_token)
+        sender = await _peer_owner(project_key, sender_name, sender_token,
+                                   allow_retired_close=close and resolution is None)
         if any(sender_token in field for field in (request_id, question, detail or "", file or "", color or "")):
             return {"status": "invalid"}
         if close:
@@ -6176,7 +6196,10 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
             # owner and request ID select the sticker. A resolution is a separate action.
             if resolution is not None:
                 return {"status": "invalid"}
-            closed = await _close_own_sticker(sender, request_id)
+            try:
+                closed = await _close_own_sticker(sender, request_id)
+            except _StickerOwnerConflict:
+                return {"status": "conflict", "code": 409}
             if closed is None:
                 return {"status": "not_found"}
             handle, state = closed

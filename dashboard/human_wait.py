@@ -7,6 +7,7 @@ import logging
 import os
 import re
 import secrets
+import time
 
 try:
     from .provider_stalls import locked_events, save_events
@@ -35,6 +36,8 @@ except ImportError:  # executable dashboard/server.py
 WAIT_SECONDS = 20
 APPROVAL_WAIT_SECONDS = 120
 PARENTLESS_STICKER_WAIT_SECONDS = 240
+MAX_CLOSING_PER_KEY = 4
+MAX_CLOSING_PER_TICK = 1  # Each close RPC can take five seconds.
 STICKER_KEEP_STATUSES = frozenset({"shown", "app_offline", "display_failed", "helper_unavailable", "unconfirmed"})
 _INTERACTIVE_WAIT_KINDS = frozenset({"approval", "question"})
 _STICKER_KIND_LABELS = {
@@ -385,6 +388,10 @@ def _episode_screen(evidence):
     return ["quota_limit"] if evidence.kind == "quota_limit" else [evidence.kind, *evidence.lines]
 
 
+def _has_stickers(events):
+    return any(isinstance(e, dict) and (e.get("sticker") or e.get("closing")) for e in events.values())
+
+
 class Monitor:
     """Pending timers live in memory. A private journal claims each Mail or sticker before send."""
 
@@ -393,6 +400,8 @@ class Monitor:
         self.send = send
         self.sticker_send = sticker_send
         self.sticker_close = sticker_close
+        self._close_warnings = {}
+        self._closing_order = []
         self.pending = {}
         # Check persisted open stickers on the first tick after a restart.
         self._check_open_stickers = sticker_close is not None
@@ -438,7 +447,8 @@ class Monitor:
             self._check_open_stickers = False
             return
 
-        claimed, claimed_stickers, to_close = [], [], []
+        claimed, claimed_stickers = [], []
+        closing_ids = {}
         with locked_events(self.path) as (events, previous):
             for key, sample, screen, first, parentless in ready:
                 capture = sample["capture_id"]
@@ -453,12 +463,20 @@ class Monitor:
                     self.pending[key] = (sample["human_wait"], capture, capture)
                     continue
                 entry = {"screen": screen, "capture": capture}
+                if old and old.get("closing"):
+                    entry["closing"] = old["closing"]
                 old_sticker = old.get("sticker") if (parentless and old and self.sticker_close is not None) else None
                 if parentless and screen is None and old_sticker:
                     entry["sticker"] = old_sticker
                 elif parentless and screen is not None:
                     if old_sticker:
-                        to_close.append((key, sample["project_key"], *old_sticker))
+                        # Persist before replacing the current ID, even if the process exits before RPC.
+                        closing = entry.setdefault("closing", [])
+                        if old_sticker not in closing:
+                            if len(closing) >= MAX_CLOSING_PER_KEY:
+                                # Keep the current claim intact until a retry frees space.
+                                continue
+                            closing.append(old_sticker)
                     req_id = "hw-" + secrets.token_hex(8)
                     entry["sticker"] = [sample["name"], req_id]
                     claimed_stickers.append((key, sample, req_id))
@@ -470,14 +488,18 @@ class Monitor:
                 claimed_keys = {k for k, _, _ in claimed_stickers}
                 for key, entry in events.items():
                     sticker = entry.get("sticker") if isinstance(entry, dict) else None
+                    if isinstance(entry, dict) and entry.get("closing"):
+                        project = json.loads(key)[0]
+                        for name, req in entry["closing"]:
+                            closing_ids[key, project, name, req] = None
                     if not sticker or key in claimed_keys:
                         continue
                     proj, _aid, gen, _parent = json.loads(key)
                     if entry.get("screen") is None or (live_generations is not None and live_generations.get(sticker[0]) != gen):
                         entry["screen"] = None
-                        to_close.append((key, proj, sticker[0], sticker[1]))
+                        closing_ids[key, proj, sticker[0], sticker[1]] = None
             save_events(self.path, events, previous)
-            self._check_open_stickers = any(isinstance(e, dict) and e.get("sticker") for e in events.values())
+            self._check_open_stickers = _has_stickers(events)
 
         for sample in claimed:
             try:
@@ -488,15 +510,31 @@ class Monitor:
                 logging.warning("Human-wait Mail for %s: %s", sample["name"], status)
 
         done = []
-        for key, project, agent_name, req_id in to_close:
+        # Retain FIFO order across ticks, rotating failed attempts behind waiting IDs.
+        queue = dict.fromkeys(item for item in self._closing_order if item in closing_ids)
+        queue.update(closing_ids)
+        ordered = list(queue)
+        batch = ordered[:MAX_CLOSING_PER_TICK]
+        self._closing_order = ordered[MAX_CLOSING_PER_TICK:] + batch
+        warnings = {(key, req): self._close_warnings[key, req]
+                    for key, _, _, req in queue
+                    if (key, req) in self._close_warnings}
+        now = time.monotonic()
+        for key, project, agent_name, req_id in batch:
             try:
                 status = self.sticker_close(project, agent_name, req_id)
             except Exception:
                 status = "unconfirmed"
             if status in {"closed", "not_found", "sender_unavailable"}:
                 done.append((key, agent_name, req_id))
+                warnings.pop((key, req_id), None)
             else:
-                logging.warning("Human-wait sticker close for %s: %s", agent_name, status)
+                deadline = self._close_warnings.get((key, req_id), now)
+                if now >= deadline:
+                    logging.warning("Human-wait sticker close for %s: %s", agent_name, status)
+                    deadline = now + 900
+                warnings[key, req_id] = deadline
+        self._close_warnings = warnings
 
         for key, sample, req_id in claimed_stickers:
             try:
@@ -514,5 +552,9 @@ class Monitor:
                     entry = events.get(key)
                     if isinstance(entry, dict) and entry.get("sticker") == [agent_name, req_id]:
                         entry.pop("sticker", None)
+                    if isinstance(entry, dict) and [agent_name, req_id] in entry.get("closing", []):
+                        entry["closing"].remove([agent_name, req_id])
+                        if not entry["closing"]:
+                            del entry["closing"]
                 save_events(self.path, events, previous)
-                self._check_open_stickers = any(isinstance(e, dict) and e.get("sticker") for e in events.values())
+                self._check_open_stickers = _has_stickers(events)
