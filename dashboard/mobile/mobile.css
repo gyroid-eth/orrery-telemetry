@@ -2078,14 +2078,13 @@ body.mobile:has(#mobile-main.workspace-picking,.workspace-picker[open]) #phone-h
 #home-notice .face{width:28px;height:28px}
 #home-shade{position:absolute;inset:0;background:rgb(0 0 0/.18);pointer-events:auto}
 #phone-home .home-sheet{bottom:10px;inset-inline:10px;border-radius:26px;overflow:auto;overscroll-behavior:contain;padding:0 18px;max-height:calc(100% - 28px)}
-#phone-home .home-handle{position:absolute;top:0;left:calc(50% - 42px);width:84px;touch-action:none;z-index:1}
+#phone-home .home-handle{position:absolute;min-height:32px;top:0;left:calc(50% - 42px);width:84px;touch-action:none;z-index:1}
 #phone-home button:focus-visible{outline:2px solid var(--gold);outline-offset:-2px;border-radius:16px}
 #phone-home #orbit-back,#phone-home #orbit-done{min-width:44px}
 #phone-home #orbit-back{justify-content:start}
 #phone-home #orbit-done{justify-content:end}
-.home-handle:before{content:"";position:absolute;top:9px;width:32px;height:3px;border-radius:2px;background:var(--home-sub);opacity:.48}
-#phone-home #home-menu{padding:44px 18px 12px}
-#home-menu .home-handle:before{top:20px}
+.home-handle:before{content:"";position:absolute;top:14px;width:32px;height:3px;border-radius:2px;background:var(--home-sub);opacity:.48}
+#phone-home #home-menu{padding:32px 18px 12px}
 #phone-home #home-menu button[data-home]{width:100%;min-height:50px;justify-content:space-between}
 #phone-home #home-menu button[data-home=new]{color:var(--gold);font:600 18px var(--serif);min-height:56px}
 #home-menu button[data-home]:not([data-home=theme],[data-home=new]):after,#orbit-adjust:after{content:"›";font-size:21px}
@@ -2130,8 +2129,9 @@ body.mobile:has(#mobile-main.workspace-picking,.workspace-picker[open]) #phone-h
 #orbit-inline small{bottom:0;left:19%;color:var(--home-sub);line-height:13px}
 #orbit-inline small:last-child{left:80%}
 #phone-home #orbit-inline button{min-width:44px;padding-inline:10px}
-#phone-home #orbit-controls{height:min(374px,55%);padding-bottom:10px}
-#phone-home #orbit-controls:has(.home-needs){height:min(418px,55%)}
+/* Match the first row centers despite the 56px New agent and 44px Orbit rows. */
+#phone-home #orbit-controls{padding-top:38px;height:min(424px,55%);padding-bottom:10px}
+#phone-home #orbit-controls:has(.home-needs){height:min(468px,55%)}
 #orbit-controls .home-row:not(.pair){height:44px}
 #orbit-main .ticks{display:none}
 #orbit-main #orbit-range{height:44px}
@@ -2141,6 +2141,7 @@ body.mobile:has(#mobile-main.workspace-picking,.workspace-picker[open]) #phone-h
 #home-menu [data-home=info] small{max-width:none}
 #home-menu button[data-home=info]:after{display:none}
 #home-menu [data-low] span:first-child:after{content:" Low";color:var(--warn)}
+#orbit-main #orbit-usage+.pair{margin-top:12px}
 #orbit-usage small{color:var(--home-sub)}
 #phone-home .usage-card small{font:400 12px/16px system-ui}
 .provider-grid{grid-column:1/-1;width:100%;display:grid;grid-template-columns:repeat(var(--columns,1),minmax(0,1fr));gap:12px}
@@ -2218,6 +2219,7 @@ html[data-reader-pane] .reader-bar[data-compact] .terminal-close svg{width:18px}
  display:block;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin:2px 0 0;
  color:var(--home-sub,var(--ink-dim));font:400 13px/18px system-ui}
 .mobile .person-row .person-reason{color:var(--alert);flex-shrink:0;max-width:53%}
+.phone-layout .agent-result-open .person-line strong{color:var(--home-text)}
 .mobile .agent-result-focus{flex:none;width:44px;height:44px}
 .mobile .workspace-agent-choice.person-row{position:relative;border:0}
 .workspace-agent-choice.person-row .agent-context-meter{position:absolute;left:3px;top:calc(50% + 17px);width:32px}

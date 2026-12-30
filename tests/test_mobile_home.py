@@ -86,7 +86,7 @@ def test_orbit_controls(phone):
     graph(js, wait, state, 3)
     start(js, wait)
     js("testNetwork.userView=false;testNetwork.fit();tap('#home-orbit')")
-    wait("panel.offsetHeight===374")
+    wait("panel.offsetHeight===424")
     assert js("q('#orbit-adjust').getBoundingClientRect().bottom<=panel.getBoundingClientRect().bottom")
     js("tap('#orbit-all');tap('#orbit-adjust')")
     assert js("!panel.hidden&&testNetwork.mode==='all'")
@@ -473,9 +473,17 @@ def test_usage_geometry_and_theme(phone):
             cells.every(cell=>Math.abs(box(cell.querySelector('b')).bottom-box(cells[0].querySelector('b')).bottom)<=1);
         };
         tap('#home-more')""")
+    js("""window.sheetSpacing=(sheet,first)=>{
+        const handle=q(sheet+' .home-handle'), rect=box(q(first));
+        const y=box(handle).top+parseFloat(getComputedStyle(handle,'::before').top);
+        return [Math.round(y-box(q(sheet)).top),Math.round(rect.top+rect.height/2-y-3)];
+    }""")
     wait("aligned('[data-home=info]')")
+    assert js("sheetSpacing('#home-menu','[data-home=new]')")==[14,43]
     js("tap('[data-home=info]')")
     wait("aligned('#orbit-usage')")
+    assert js("sheetSpacing('#orbit-controls','#orbit-back')")==[14,43]
+    assert js("Math.round(box(q('#orbit-focus')).top-box(q('#orbit-usage b')).bottom)")==22
     js("tap('#orbit-usage')")
     assert js("""[...document.querySelectorAll('.usage-window-pct,.usage-balance b,.usage-provider-head>span')]
         .every(e=>Math.abs(box(e).right-innerWidth+28)<=1)""")
@@ -498,6 +506,10 @@ def test_person_search_and_composition(phone):
         js(f"find(field,'{term}')")
         assert js("q('.agent-result-open strong').textContent")== 'Agent1'
     assert js("q('.person-row.agent-result-open .person-role').scrollWidth>q('.agent-result-open .person-role').clientWidth")
+    for theme,expected in [('dark',['rgb(248, 241, 225)','rgb(216, 203, 180)']),
+                           ('light',['rgb(48, 41, 30)','rgb(96, 84, 68)'])]:
+        js(f"document.documentElement.dataset.colorTheme='{theme}'")
+        wait("['strong','.person-role'].map(s=>getComputedStyle(q('.agent-result-open '+s)).color).join('|')===" + repr('|'.join(expected)))
     js("""field.dispatchEvent(new CompositionEvent('compositionstart'));find(field,'Agent0');testNetwork.search()""")
     assert js("q('.agent-result-open strong').textContent")== 'Agent1'
     js("field.dispatchEvent(new CompositionEvent('compositionend'))")
