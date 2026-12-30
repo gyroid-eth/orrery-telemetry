@@ -400,7 +400,7 @@
       },
       title,
       ready: () => requestAnimationFrame(() => {
-        if (current() && loading.isConnected) complete();
+        if (current() && loading.isConnected) {complete();paneHeaders();}
       }),
       unavailable: () => {
         if (!current() || !loading.isConnected) return;
@@ -648,9 +648,14 @@
   }
   function paneHeaders(){
     const slot = !!workspaceControls.querySelector('.auto-slot:not([hidden])');
+    // Only hand off the toolbar when the sole Reader actually supplies its replacements.
+    const single = opened.length===1 && layout==='full' && cards.get(opened[0])?.firstElementChild;
+    const bar = single && !single.inert && single.contentDocument?.querySelector('.reader-bar[data-compact]');
+    const delegated = !!(bar && bar.querySelector('.reader-add') && bar.querySelector('.reader-more') && bar.querySelector('.usage-card'));
+    main.toggleAttribute('data-single',delegated);
     for (const frame of panes.querySelectorAll('iframe')) {
       const root = frame.contentDocument?.documentElement;
-      root?.toggleAttribute('data-single-sticker',slot && opened.length===1 && layout==='full');
+      root?.toggleAttribute('data-single-sticker',slot && delegated);
       root?.toggleAttribute('data-split-reader',opened.length>1);
     }
   }
@@ -661,7 +666,6 @@
     main.classList.toggle('workspace-active', active);
     main.classList.toggle('workspace-picking', picking);
     main.dataset.terminalLayout = layout;
-    main.toggleAttribute('data-single', opened.length===1 && layout==='full');
     const axis = outerAxis();
     main.dataset.splitAxis = axis;
     paintHeader();

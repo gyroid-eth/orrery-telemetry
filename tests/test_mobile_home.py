@@ -313,6 +313,65 @@ def test_single_pane_first_frame_and_unavailable(phone):
     js("q('.workspace-unavailable button').click();oldBinding.ready()")
     assert js("q('.workspace-card iframe')!==first && !!q('.workspace-loading')")
     wait("!q('.workspace-loading') && !!q('.workspace-card iframe').contentDocument.querySelector('.reader-bar')")
+    assert js("q('#mobile-main').hasAttribute('data-single') && !q('.workspace-options').offsetWidth")
+
+
+@pytest.mark.parametrize('terminal_only', [True, False])
+def test_workspace_parent_controls_without_reader_replacements(phone, terminal_only):
+    client, js, wait, state = phone
+    state['history_enabled'] = not terminal_only
+    if not terminal_only:
+        peer = dict(state['snapshot']['agents'][0], name='Peer')
+        state['snapshot']['agents'].append(peer)
+        state['snapshot']['graph']['nodes'].append(peer)
+        state['workspace'] = True
+        js("document.dispatchEvent(new Event('visibilitychange'))")
+        client.call('Page.enable')
+        client.call('Page.addScriptToEvaluateOnNewDocument', source="""
+            delete HTMLElement.prototype.showPopover;
+            const original=Document.prototype.querySelector;
+            Document.prototype.querySelector=function(s) {
+              if(s.includes(':popover-open')&&!s.includes(':is('))throw new SyntaxError(s);
+              return original.call(this,s);
+            };
+        """)
+    js("""window.q=s=>document.querySelector(s);
+        q('#terminal-sheet [aria-label="Add SampleAgent to the workspace"]').click();
+        q('.workspace-picker .workspace-commit').click()""")
+    wait("!q('.workspace-loading') && !!q('.workspace-reader-frame')")
+    if not terminal_only:
+        assert js("!q('.workspace-reader-frame').contentWindow.HTMLElement.prototype.showPopover")
+    for selector in ('[aria-label="Add agents"]','[aria-label="Graph and agent panes"]','.workspace-options'):
+        assert js(f"q('{selector}').offsetWidth>0"), selector
+    js("q('.workspace-options').click();q('.workspace-menu .usage-card').click()")
+    wait("q('#usage-sheet').open")
+    js("""q('#usage-close').click();q('[aria-label="Graph and agent panes"]').click()""")
+    wait("q('#graph-panel').offsetHeight>0")
+    js("""q('[aria-label="Add agents"]').click()""")
+    wait("q('.workspace-picker').open")
+    if not terminal_only:
+        wait("!!q('.workspace-roster [data-agent=Peer]')")
+        js("""q('.workspace-roster [data-agent=Peer]').click();
+            q('.workspace-picker .workspace-commit').click();
+            q('[aria-label="Agent panes only"]').click()""")
+        wait("!q('.workspace-loading') && document.querySelectorAll('.workspace-reader-frame').length===2")
+        js("q('.workspace-options').click();q('.workspace-menu .usage-card').click()")
+        wait("q('#usage-sheet').open")
+
+
+def test_demo_and_terminal_warning_clear_first_message(phone):
+    _, js, wait, state = phone
+    state['terminal_request'] = lambda operation, payload: dict(error='input_unavailable')
+    js("document.documentElement.dataset.demo='on';window.q=s=>document.querySelector(s)")
+    js("OrreryMobileTerminal.close();OrreryMobileTerminal.open('SampleAgent')")
+    wait("q('.terminal-message')?.textContent.length>0")
+    assert js("""(()=>{
+        const bar=q('.reader-bar'), demo=getComputedStyle(bar,'::after');
+        const warning=q('.terminal-message').getBoundingClientRect();
+        const first=q('.conversation-byline').getBoundingClientRect();
+        return demo.content.includes('DEMO') && bar.offsetHeight===48 &&
+            warning.top>=bar.getBoundingClientRect().bottom+22 && first.top>=warning.bottom;
+    })()""")
 
 
 def test_terminal_only_workspace_releases_loading_frame(phone):

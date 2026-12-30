@@ -87,9 +87,14 @@ def test_phone_provider_cards_and_low_transition(phone):
           info.querySelector('small').scrollWidth<=info.querySelector('small').clientWidth &&
           info.querySelector('.provider-grid').textContent===q('#orbit-usage .provider-grid').textContent
     })()""")
+    js("tap('#home-shade')")
     state['usage']['providers'][0]['windows'][0]['remaining_percent'] = 15
     js("refresh()")
     wait("!!q('[data-home=info][data-low]')")
+    js("tap('#entry-work')")
+    wait("!q('#orbit-detail').hidden && !!q('[data-home=info][data-low]')")
+    js("tap('#orbit-back');tap('#home-more')")
+    wait("q('[data-home=info]').offsetWidth>0 && !q('[data-home=info][data-low]')")
     js("tap('[data-home=info]')")
     wait("!q('#orbit-controls').hidden&&!q('[data-home=info][data-low]')")
     js("tap('#orbit-usage');tap('#usage-close')")

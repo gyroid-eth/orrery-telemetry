@@ -262,10 +262,13 @@
     }));
   }
   function cards() {
-    for (const grid of document.querySelectorAll('.provider-grid')) summary(grid);
+    for (const grid of document.querySelectorAll('.provider-grid')) {
+      summary(grid);
+      if (grid.offsetWidth) acknowledge();
+    }
     for(const frame of document.querySelectorAll('.workspace-reader-frame')){
-      const grid=frame.contentDocument?.querySelector('.reader-tools:popover-open .provider-grid');
-      if(grid)summary(grid);
+      const grid = frame.contentDocument?.querySelector('.reader-tools .provider-grid');
+      if (grid?.offsetWidth) { summary(grid); acknowledge(); }
     }
     const time = document.querySelector('#orbit-usage small');
     if (time) time.textContent = readTime.hidden ? '' : readTime.textContent;
@@ -310,7 +313,7 @@
         item.style.setProperty('--remaining', percent + '%');
         if (main.state === 'available') {
           const low = item.dataset.usageTier === 'low';
-          if (low && previousTier.get(entry.provider) === false && !sheet.open && !document.querySelector('#orbit-usage')?.offsetWidth)
+          if (low && previousTier.get(entry.provider) === false && !sheet.open)
             info?.setAttribute('data-low','');
           previousTier.set(entry.provider, low);
         }

@@ -1713,7 +1713,7 @@ $('#entry-time').onclick=()=>{
 $('#entry-action').onclick=()=>inline?endInline():showOrbit();
 $('#entry-open').onclick=()=>showOrbit();
 for(const key of ['work','wait'])$('#entry-'+key).onclick=()=>{
- showOrbit();directRoster=true;roster(key==='work');
+ showOrbit(false,key==='work');
 };
 let priorRange;
 axis.onpointerdown=()=>{priorRange=axis.value;};
@@ -1839,14 +1839,16 @@ function panelPage(title='',parents=[...(fromMore?[returnToMore]:[]),...(title?[
  if(title)detail.append(node('strong','',title));
  syncOrbit();
 }
-function showOrbit(via=false){
+function showOrbit(via=false,list=null){
  fromMore=via===true;
  if(!fromMore&&controls.hidden)origin=entry.contains(document.activeElement)?document.activeElement:orbit;
  if(fromMore)origin=extras;
  inline=false;more.hidden=$('#home-shade').hidden=true;
- window.OrreryUsage?.acknowledge();
  controls.hidden=false;orbit.setAttribute('aria-expanded','true');
- panelPage();fitPanel();$('#orbit-done').focus({preventScroll:true});
+ directRoster=list!==null;
+ if(directRoster)roster(list);
+ else{panelPage();window.OrreryUsage?.acknowledge();}
+ fitPanel();$('#orbit-done').focus({preventScroll:true});
 }
 function homeTab(trees){
  setGraphSearch(false);
@@ -1972,6 +1974,7 @@ $('#orbit-adjust').onclick=()=>{
 extras.onclick=()=>{
  origin=extras;updateEntry();more.scrollTop=0;
  more.hidden=$('#home-shade').hidden=false;extras.setAttribute('aria-expanded','true');
+ window.OrreryUsage?.acknowledge();
  syncTheme();
  syncComputer();
  for(const [key,selector] of Object.entries({new:'#mobile-new-agent',split:'.workspace-tools button',resources:'#model-open'})){
@@ -2026,7 +2029,6 @@ more.onclick=e=>{
   closeHome();updateEntry();return;
  }
  if(key==='info'){
-  window.OrreryUsage?.acknowledge();
   if(orbit.getAttribute('aria-pressed')==='true')showOrbit(true);else usageInfo();
   return;
  }
