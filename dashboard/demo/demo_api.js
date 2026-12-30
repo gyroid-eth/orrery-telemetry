@@ -667,7 +667,7 @@
         agents: a ? [{ name: a.name, state: a.act_state, harness_kind: a.harness_kind || a.program || a.cmd,
           program: a.program || a.cmd, provider: a.provider, model: a.model_raw || a.model, locality: a.locality || null }] : [] };
     });
-    return { can_edit:true, repos: [{ id: '0'.repeat(32), name: 'Atlas', base: 'main', history_available:true, trees: trees }] };
+    return { v:2,revision:'demo',can_edit:true, repos: [{ id: '0'.repeat(32), name: 'Atlas', base: 'main', history_available:true, trees: trees }] };
   }
   function worktreeHistory(q) {
     const people = (CAST || []).slice(0,5).map(a=>agentRow(a,phase())).map((a,i) => ({

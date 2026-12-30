@@ -26,7 +26,7 @@ rm -rf "$OUT"
 mkdir -p "$OUT/demo" "$OUT/assets" "$OUT/portraits_64"
 
 cp "$HERE/demo_api.js" "$HERE/demo_tour.js" "$OUT/demo/"
-cp "$DASH/network_graph.css" "$DASH/worktrees.css" "$DASH/worktrees.js" "$OUT/"
+cp "$DASH/network_graph.css" "$DASH/worktrees.css" "$DASH/worktrees.js" "$DASH/worktrees.html" "$OUT/"
 cp "$DASH/local_model_makers.js" "$DASH/network_node.js" "$DASH/network_core.js" "$DASH/theme_core.js" "$DASH/theme_controller.js" "$DASH/theme_light.css" "$OUT/"
 cp "$DASH/help_map.js" "$DASH/help_map.css" "$OUT/"
 cp "$DASH/tour_cue.js" "$DASH/tour_cue.css" "$OUT/"
@@ -75,6 +75,12 @@ s = s.replace(anchor, "<script>window.AGENTSTACK_DEMO_FORCE=1;window.AGENTSTACK_
 s = s.replace('<script src="demo/demo_tour.js" defer></script>',
               '<script src="%s" defer></script>' % stamp("demo/demo_tour.js"), 1)
 open(dst, "w", encoding="utf-8").write(s)
+page = os.path.join(os.path.dirname(dst), "worktrees.html")
+with open(page, encoding="utf-8") as f:
+    standalone = f.read()
+with open(page, "w", encoding="utf-8") as f:
+    f.write(standalone.replace('<script src="local_model_makers.js">',
+        '<script>window.AGENTSTACK_DEMO_FORCE=1</script>'+tags+anchor_stamped+'<script src="local_model_makers.js">'))
 PY
 
 # Surnames the cast actually uses. Read them out of the fixture so a rename

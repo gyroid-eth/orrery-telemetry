@@ -258,23 +258,108 @@ def _scan(place, common, roots, deadline, scope):
         head = fields["HEAD"]
         if branch and refs.get(branch, (None,))[0] != head:
             continue
-        uid = _id(common, item.folder, branch)
-        row = dict(id=uid, branch=branch, folder=item.folder.name, head=head[:10],
-                   not_on_base=branch in outside if branch and outside is not None else None,
-                   updated=refs[branch][1] if branch else 0)
-        checkout = "ref: refs/heads/" + branch if branch else head
-        identity = [str(common), str(item.git_dir), str(item.folder),
-                    "refs/heads/" + branch if branch else ["detached", head]]
-        meta = dict(key=hashlib.sha256(json.dumps(identity, ensure_ascii=False).encode()).hexdigest(),
-                    head=head, checkout=checkout, base=target, remote=remote, ancestor=head in history,
-                    latest=refs[branch][2] if branch else None)
-        row.update(is_base=head == (remote or base_sha), base_branch=branch == target and bool(branch))
-        rows[uid] = (row, item, head, meta)
+        date, subject = refs[branch][1:] if branch else (0, None)
+        uid, record = _row(common, item, branch, head, target, remote, base_sha, head in history,
+                           branch in outside if branch and outside is not None else None, date, subject)
+        rows[uid] = record
     repo_info = dict(id=_id(common), name=common.parent.name, base=base, repoKey=repo_key,
                      tracking=target, tip=prs.digest(repo_key, remote) if repo_key and remote else None)
     if base and base_sha != remote:
         repo_info["comparison_base"] = "local " + base
     return repo_info, (base_ref, base_sha), rows, key
+
+
+def _row(common, item, branch, head, target, remote, base_sha, ancestor, outside=None, updated=0, subject=None):
+    uid = _id(common, item.folder, branch)
+    row = dict(id=uid, branch=branch, folder=item.folder.name, head=head[:10],
+               not_on_base=outside,
+               updated=updated)
+    checkout = "ref: refs/heads/" + branch if branch else head
+    identity = [str(common), str(item.git_dir), str(item.folder),
+                "refs/heads/" + branch if branch else ["detached", head]]
+    meta = dict(key=hashlib.sha256(json.dumps(identity, ensure_ascii=False).encode()).hexdigest(),
+                head=head, checkout=checkout, base=target, remote=remote, ancestor=ancestor,
+                latest=subject)
+    row.update(is_base=head == (remote or base_sha), base_branch=branch == target and bool(branch))
+    return uid, (row, item, head, meta)
+
+
+# This table is independent of the search inventory and contains occupied places only.
+_live = {}
+_watch = {}
+
+
+def _active(place, common, active, deadline, scope, watched):
+    git = work._git_reader(place, deadline)
+    def optional(*args):
+        try:
+            return git(*args).decode().strip()
+        except subprocess.CalledProcessError:
+            return ""
+
+    watched.update(common / name for name in ("packed-refs", "config", "refs/remotes/origin/HEAD"))
+    origin = "refs/remotes/origin/"
+    symbolic = optional("symbolic-ref", "-q", origin+"HEAD")
+    default = symbolic[len(origin):] if symbolic.startswith(origin) else ""
+    bases = [default] if default else ["master", "main"]
+    tips = {}
+    for name in bases:
+        for prefix in ("refs/remotes/origin/", "refs/heads/"):
+            ref = prefix + name
+            watched.add(common / ref)
+            sha = optional("rev-parse", "--verify", "--quiet", ref)
+            if prs._oid.fullmatch(sha):
+                tips.setdefault(name, {})[prefix] = sha
+    base = next(iter(tips)) if len(tips) == 1 else None
+    remote = tips.get(base, {}).get("refs/remotes/origin/")
+    ref = ("refs/remotes/origin/" if remote else "refs/heads/") + base if base else None
+    sha = remote or tips.get(base, {}).get("refs/heads/")
+    url = optional("config", "--get-all", "remote.origin.url")
+    repo_key, slug = prs.repository_key(url), prs.repository(url)
+    key = (scope, common, slug, base) if slug and remote else None
+    rows = {}
+    for owner, item in active:
+        if owner != common:
+            continue
+        watched.add(item.git_dir / "HEAD")
+        checkout = _checkout(item)
+        if not checkout:
+            continue
+        branch = checkout.removeprefix("ref: refs/heads/") if checkout.startswith("ref: refs/heads/") else None
+        if branch:
+            if branch.startswith("/") or ".." in branch.split("/"):
+                continue
+            watched.add(common / "refs/heads" / branch)
+        try:
+            head = work._git_reader(item, deadline)("rev-parse", "--verify", "HEAD").decode().strip()
+        except subprocess.CalledProcessError:
+            continue
+        if not prs._oid.fullmatch(head) or not branch and checkout != head:
+            continue
+        ancestor = head == remote
+        if remote and not ancestor:
+            try:
+                git("merge-base", "--is-ancestor", head, remote)
+                ancestor = True
+            except subprocess.CalledProcessError:
+                pass
+        uid, record = _row(common, item, branch, head, base, remote, sha, ancestor, False if ancestor else None)
+        rows[uid] = record
+    info = dict(id=_id(common), name=common.parent.name, base=("origin/"+base if remote else base),
+                repoKey=repo_key, tracking=base, tip=prs.digest(repo_key or _id(common),remote) if remote else None)
+    return info, (ref,sha), rows, key
+
+
+def _revision(scope, roster, watched, keys):
+    def stamp(path):
+        try:
+            st = path.lstat()
+            return st.st_ino, st.st_size, st.st_mtime_ns
+        except OSError:
+            return None
+    people = [(_person(a), a.get("cwd"), a.get("grants")) for a in roster]
+    return _id(scope, people, [(str(p),stamp(p)) for p in sorted(watched)],
+               [id(prs.lookup(k)) for k in sorted(keys, key=str)])
 
 
 def _rank(agent):
@@ -389,7 +474,11 @@ def _discover(scope, sources, patterns, deadline):
             continue
 
 
-def _list(scope, sources, active, deadline, entries, roster, export):
+def _list(scope, sources, active, deadline, entries, roster, export, inventory, runtime):
+    watched = {Path(runtime) / p for p in ("worktree-titles.json","worktree-actors.json")} if runtime else set()
+    table = _cache if inventory else {} if export else _live
+    if not inventory and not export:
+        table.clear()
     roots, managed = scope
     result, pending, partial = [], [], False
     now = time.monotonic()
@@ -401,6 +490,12 @@ def _list(scope, sources, active, deadline, entries, roster, export):
             partial = True
             break
         key = (scope, common)
+        if not inventory:
+            try:
+                table[key] = now + 300, _active(place, common, active, deadline, scope, watched)
+            except _errors:
+                partial = True
+            continue
         if key not in _cache:
             try:
                 checkouts = roots + (managed,) if managed else roots
@@ -408,10 +503,10 @@ def _list(scope, sources, active, deadline, entries, roster, export):
             except _errors:
                 partial = True
                 continue
-    scans = [(place, common, _cache[scope, common][1]) for common, place in sources.items()
-             if (scope, common) in _cache]
+    scans = [(place, common, table[scope, common][1]) for common, place in sources.items()
+             if (scope, common) in table]
     keys = {scan[3] for _, _, scan in scans if scan[3]}
-    snapshots = {k: prs.lookup(k) for k in keys} if export else prs.snapshots(keys)
+    snapshots = {k: prs.lookup(k) for k in keys} if not inventory else prs.snapshots(keys)
     issued = {}
     for place, common, (repo, (_, base), rows, pr_key) in scans:
         if export:
@@ -423,23 +518,25 @@ def _list(scope, sources, active, deadline, entries, roster, export):
             agents = active.get((common, item), [])
             if agents and _checkout(item) != ("ref: refs/heads/" + row["branch"] if row["branch"] else head):
                 agents = []
-                _cache[key] = now, _cache[key][1]
+                table[key] = now, table[key][1]
             tree = dict(row, dirty=None, agents=sorted(agents, key=_rank))
             tree.update(_fields(row, meta, entries, snapshot))
             items.append(tree)
         trees = _ordered(items, rows)
         meta = next((item[3] for item in rows.values()), {})
+        if not inventory and repo["base"] and repo["base"].startswith("origin/"):
+            meta = dict(base=repo["tracking"], remote=base)
         if meta.get("remote"):
             issued[repo["id"]] = now, (scope, common, place, meta["base"], meta["remote"],
                                        pr_key[2].split("/")[1] if pr_key else None, repo["repoKey"])
         result.append(dict(repo, trees=trees, history_available=repo["id"] in issued))
-        if base:
+        if inventory and base:
             pending.extend((t, place, base, rows[t["id"]][3], snapshot)
                            for i, t in enumerate(trees[:12]) if i < 6 or t["agents"])
     global _history_sources, _export_sources
     if export:
         _export_sources = issued
-    else:
+    elif not inventory:
         _history_sources = issued
     # All repositories have a list before any revision walks. One shared budget.
     until = min(deadline, time.monotonic() + .3)
@@ -470,18 +567,20 @@ def _list(scope, sources, active, deadline, entries, roster, export):
             _activity_title(tree)
             placed.update(a["name"] for a in tree["agents"])
     unassigned = [_person(a) for a in roster if a["name"] not in placed]
-    return dict(repos=result, unassigned=sorted(unassigned, key=_rank),
+    if not inventory:
+        _watch[export] = scope, watched, keys, now
+    return dict(v=2, revision=_revision(scope, roster, watched, keys), repos=result, unassigned=sorted(unassigned, key=_rank),
                 partial=partial, can_edit=entries is not None, titles_unavailable=entries is None)
 
 
 def _resolve(uid, allowed, deadline, *, editing=False):
     roots, managed = allowed
     checkouts = roots + (managed,) if managed else roots
-    for (scope, common), (until, (_, (base_ref, base), rows, key)) in _cache.items():
+    for (scope, common), (until, (_, (base_ref, base), rows, key)) in [*_live.items(), *_cache.items()]:
         if allowed != scope or uid not in rows:
             continue
         if time.monotonic() > until + (0 if editing else _TTL):
-            return
+            continue
         row, place, head, meta = rows[uid]
         if _locate(place.folder, checkouts) != (place, common):
             return
@@ -593,7 +692,7 @@ def read(path, allowed_roots, agents, *, managed=None, history=None, runtime=Non
         return worktree_history.read(path, _scope(allowed_roots, managed), runtime,
                                      _export_sources if export else _history_sources)
     detail = re.fullmatch(r"/api/worktrees/detail\?id=([0-9a-f]{32})", path)
-    if not detail and path != "/api/worktrees":
+    if not detail and path not in ("/api/worktrees","/api/worktrees/revision","/api/worktrees/inventory"):
         return 400, {}
     scope = _scope(allowed_roots, managed)
     deadline = time.monotonic() + work.REQUEST_BUDGET
@@ -605,6 +704,14 @@ def read(path, allowed_roots, agents, *, managed=None, history=None, runtime=Non
     def observe():
         try:
             roots, managed = scope
+            revision = path.endswith("/revision")
+            if revision:
+                old, watched, keys, created = _watch.get(export, (None, None, None, 0))
+                if old != scope or time.monotonic()-created >= 240:
+                    # Renew the scoped history/detail references with the next catalog read.
+                    return 200, dict(v=2, revision=_id("expired", scope))
+                roster = list(getattr(agents,"revision",agents)())
+                return 200, dict(v=2, revision=_revision(scope, roster, watched, keys))
             try:
                 entries = _entries(Path(runtime) / "worktree-titles.json" if runtime else None)
             except _errors:
@@ -615,7 +722,9 @@ def read(path, allowed_roots, agents, *, managed=None, history=None, runtime=Non
             sources, active = _occupied(roots, roster, deadline, managed)
             if history and len(sources) < _MAX_REPOS:
                 _discover(scope, sources, history(deadline), deadline)
-            return 200, _list(scope, sources, active, deadline, entries, roster, export)
+            result = _list(scope, sources, active, deadline, entries, roster, export,
+                           path.endswith("/inventory"), runtime)
+            return 200, result
         finally:
             _lock.release()
 

@@ -19,9 +19,12 @@ _PARAMS = r"(?:\?repo=([a-f0-9]{32})(?:&(before|page|entry)=([a-f0-9]{32}))?)?"
 _pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="worktree-peer")
 _lock = threading.Lock()
 _refs = OrderedDict()
+_versions = OrderedDict()
 
 
 def local_path(path):
+    if path == EXPORT+"/revision":
+        return "/api/worktrees/revision"
     if re.fullmatch(EXPORT + _PARAMS, path):
         return path.replace(EXPORT, "/api/worktrees/history") if "?" in path else "/api/worktrees"
 
@@ -89,6 +92,8 @@ def _event(row, child=False):
     for field in ("parentKey", "baseKey"):
         if row.get(field):
             result[field] = _key(row[field])
+    if type(row.get("pr")) is int and 0 < row["pr"] < 10**10:
+        result["pr"] = row["pr"]
     if "kind" in row:
         result.update(kind=_string(row["kind"], "merge|single|root"), title=_text(row["title"]))
     for field in ("at", "fork_at", "bundle_count"):
@@ -127,8 +132,11 @@ def _checkout(row):
 
 def project(data):
     """Construct the wire schema by allowlist. Reapply it at the receiving edge."""
-    out = dict(v=1, partial=data.get("partial") is True)
+    if "revision" in data and "repos" not in data:
+        return dict(v=2, revision=_id(data["revision"]))
+    out = dict(v=2, partial=data.get("partial") is True)
     if "repos" in data:
+        out["revision"] = _id(data.get("revision") or wt._id(data["repos"]))
         repos = _rows(data["repos"], 12)
         out["repos"] = [_repo(r) for r in repos]
         if "activities" in data:
@@ -161,8 +169,12 @@ def _fetch(cfg, name, suffix, deadline, timed, relay):
         if status != 200 or len(raw) > LIMIT or mime.partition(";")[0] != "application/json":
             return {403:"refused", 404:"unsupported", 409:"expired"}.get(status, "unavailable")
         data = json.loads(raw)
-        if type(data.get("v")) is not int or data["v"] != 1 or project(data) != data:
+        if data.get("v") == 1:
+            return "unsupported"
+        if type(data.get("v")) is not int or data["v"] != 2 or project(data) != data:
             return "unavailable"
+        if suffix == "/revision":
+            return data if set(data) == {"v","revision"} else "unavailable"
         if not suffix:
             if "repos" not in data or any(r["repo"] and r["repo"] not in {x["id"] for x in data["repos"]}
                                           for r in data["activities"]):
@@ -309,9 +321,11 @@ def _history(scope, repo, action, targets, answers, selected=(), states=None):
     while visible:
         shown = set(visible)
         result = dict(repo=repo, events=[ordered[k] for k in visible], partial=partial,
+                      alternates=[dict(machine=t["machine"], repo=t["repo"]) for t in tracks
+                                  if t["keys"][0] not in shown],
                       tracks=[dict(t, keys=[k for k in t["keys"] if k in shown])
                               for t in tracks if t["keys"][0] in shown])
-        if len(json.dumps(dict(result, v=1, status=states or {}, page="0"*32, next="0"*32))) <= LIMIT:
+        if len(json.dumps(dict(result, v=2, status=states or {}, page="0"*32, next="0"*32))) <= LIMIT:
             break
         visible.pop()
     else:
@@ -330,7 +344,8 @@ def _history(scope, repo, action, targets, answers, selected=(), states=None):
 
 
 def collect(path, config, scope, timed, relay):
-    query = re.fullmatch(PEERS+_PARAMS, path)
+    version = path == PEERS+"/revision"
+    query = re.fullmatch(PEERS+_PARAMS, PEERS if version else path)
     if not query:
         return 400, {}
     repo, action, token = query.groups()
@@ -352,10 +367,23 @@ def collect(path, config, scope, timed, relay):
     jobs = {}
     for name, source in targets.items():
         rid, _, cursor = source[:3]
-        suffix = "?repo="+rid if rid else ""
+        suffix = "?repo="+rid if rid else "/revision" if version else ""
         if action and cursor:
             suffix += "&"+action+"="+cursor
-        jobs[name] = _pool.submit(_fetch, cfg, name, suffix, deadline, timed, relay)
+        if not version:
+            jobs[name] = _pool.submit(_fetch, cfg, name, suffix, deadline, timed, relay)
+            continue
+        # Concurrent viewers can share a probe, never the content or a prior permission scope.
+        with _lock:
+            key = generation, name
+            until, job = _versions.get(key, (0, None))
+            if until <= time.monotonic() or job.cancelled():
+                job = _pool.submit(_fetch, cfg, name, suffix, deadline, timed, relay)
+                _versions[key] = deadline, job
+                _versions.move_to_end(key)
+                if len(_versions) > 128:
+                    _versions.popitem(last=False)
+            jobs[name] = job
     wait(jobs.values(), timeout=max(0,deadline-time.monotonic()))
     if jobs and cfg != config():
         return 409, {}
@@ -363,7 +391,8 @@ def collect(path, config, scope, timed, relay):
     for name in sorted(jobs):
         job = jobs[name]
         if not job.done():
-            job.cancel()
+            if not version:
+                job.cancel()
             states[name] = "unavailable"
         else:
             result = job.result()
@@ -382,11 +411,16 @@ def collect(path, config, scope, timed, relay):
     if repo and not answers:
         return 503, {}
     try:
+        revision = wt._id(generation, states, [(k,d.get("revision")) for k,d in answers.items()])
+        if version:
+            return 200, dict(v=2, revision=revision, status=states)
         result = (_history(generation, repo, action, targets, answers, ref[5], states) if repo and answers else
                   _catalog(generation, answers))
+        if not repo:
+            result["revision"] = revision
         if action == "page":
             result["page"] = token
-        result.update(v=1, status=states, partial=bool(states) or result.get("partial", False))
+        result.update(v=2, status=states, partial=bool(states) or result.get("partial", False))
         if len(json.dumps(result)) > LIMIT:
             result["partial"] = True
             # Large summaries remain accessible individually via their entry IDs.

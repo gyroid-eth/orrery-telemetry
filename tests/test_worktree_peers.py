@@ -22,6 +22,28 @@ KEY = "f"*64
 TIP = "a"*64
 
 
+def test_lightweight_catalog(repos, request_card, monkeypatch):
+    _, main, feature = repos
+    def reject(*args):
+        pytest.fail("inventory or PR refresh on active path")
+    monkeypatch.setattr(wt, "_scan", reject)
+    monkeypatch.setattr(prs, "snapshots", reject)
+    def read(suffix=""):
+        status, cache, raw = request_card("/api/worktrees"+suffix,headers=[(wt.HEADER,"1")])
+        assert status == 200 and "no-store" in cache and len(raw) < 50*1024
+        if not suffix:
+            print("catalog bytes",len(raw))
+        return json.loads(raw)
+    listing = read()
+    assert listing["v"] == 2 and all(t["agents"] for r in listing["repos"] for t in r["trees"])
+    assert read("/revision") == dict(v=2,revision=listing["revision"])
+    commit(feature,"advance")
+    assert read("/revision")["revision"] != listing["revision"]
+    assert peers.local_path(peers.EXPORT+"/revision") == "/api/worktrees/revision"
+    for suffix in ("/revision?", "/inventory", "/revision?repo="+RID):
+        assert not peer_mail.validate_relay_target("GET",peers.EXPORT+suffix)
+
+
 def test_origin_identity():
     urls = ["https://github.com/Team/Repo.git/", "git@github.com:team/repo", "ssh://git@github.com/team/Repo"]
     assert len({prs.repository_key(u) for u in urls}) == 1
@@ -44,6 +66,7 @@ def test_full_peer_loopback(repos, request_card, tmp_path_factory, peer_dashboar
                 assert code == 200 and "no-store" in cache
                 return json.loads(raw)
             catalog = read("")
+            assert read("/revision")["revision"] == catalog["revision"]
             assert not catalog["status"] and len(catalog["activities"]) == 2
             path = "?repo="+catalog["repos"][0]["id"]
             events = read(path)
@@ -139,8 +162,9 @@ def test_export_scope(repos, request_card, monkeypatch):
     def read(suffix):
         code, cache, data = request_card(peers.EXPORT+suffix,headers=[(peers.HEADER,"1")])
         assert code == 200 and "no-store" in cache
-        assert all(s not in data.decode() for s in [str(root),"cwd","revision","github.com","path_pattern"])
+        assert all(s not in data.decode() for s in [str(root),"cwd","session_action_revision","github.com","path_pattern"])
         value = json.loads(data)
+        assert "revision" not in json.dumps({k:v for k,v in value.items() if k!="revision"})
         assert peers.project(value) == value
         return value
     result = read("")
@@ -261,6 +285,20 @@ def test_shifted_pages_keep_every_actor(monkeypatch, budget):
     assert seen == list(map(key,range(83)))
 
 
+@pytest.mark.parametrize("limit",[peers.LIMIT,4000])
+def test_alternate_beyond_first_page(monkeypatch,limit):
+    monkeypatch.setattr(peers,"LIMIT",limit)
+    answers, targets = {}, {}
+    for name,start in (("first",1),("other",101)):
+        rows = [dict(id=f"{i:032x}",eventKey=f"{i:064x}",parentKey=f"{i+1:064x}") for i in range(start,start+40)]
+        targets[name] = RID, rows[0]["eventKey"], None
+        answers[name] = dict(repo=RID,events=rows,partial=False,page=RID)
+    first = peers._history("scope",RID,None,targets,answers)
+    assert first["next"] and len(first["events"]) <= 40
+    alt, = first["alternates"]
+    assert alt["machine"] == "other" and list(peers._refs[alt["repo"]][4]) == ["other"]
+
+
 def test_slow_and_unavailable():
     cfg = dict(peers={n:dict(mail_only=False,n=n) for n in ("ready","old","down","slow")})
     def relay(cfg, peer, *args, **kwargs):
@@ -301,13 +339,13 @@ def test_peer_does_not_delay_local_or_expose_actions(phone):
     js("""OrreryMobileTerminal.close(); OrreryMobileGraph.show();
       const q=s=>document.querySelector(s), orig=window.fetch, calls=[];
       const repo={name:'Project',repoKey:'a'.repeat(64),tracking:'main',history_available:true};
-      const event={id:'entry',eventKey:'b'.repeat(64),at:1787000000,title:'Change',kind:'single'};
+      const event={id:'entry',eventKey:'b'.repeat(64),at:Math.floor(Date.now()/1000),title:'Change',kind:'single'};
       let finish;
       window.fetch=async (url,opts)=>{
         if(!url.startsWith('/view/worktrees'))return orig(url,opts);
         calls.push(url);
         if(url.endsWith('/peers'))return new Promise(resolve=>finish=()=>resolve(Response.json({
-          v:1,repos:[{...repo,id:'remote'}],activities:[{repo:'remote',id:'checkout',machine:'Desk',
+          v:2,repos:[{...repo,id:'remote'}],activities:[{repo:'remote',id:'checkout',machine:'Desk',
           title:'Remote job',agents:[{name:'TestBell',state:'work'}]}]})));
         if(url.includes('?repo=')){
           const remote=url.includes('repo=remote');
@@ -316,15 +354,14 @@ def test_peer_does_not_delay_local_or_expose_actions(phone):
           return Response.json({page:'page',repo:remote?'remote':'local',base:'main',events:[event]});
         }
         if(url.includes('detail'))return Response.json({});
-        return Response.json({repos:[{...repo,id:'local',trees:[{id:'a',title:'Local job',agents:[{name:'TestBell',state:'work'}]}]}]});
+        return Response.json({v:2,repos:[{...repo,id:'local',trees:[{id:'a',title:'Local job',agents:[{name:'TestBell',state:'work'}]}]}]});
       };q('.wt-switch button:last-child').click()""")
-    wait("q('.wt-detail')?.textContent.includes('Local job')")
+    wait("q('.wt-current')?.textContent.includes('Local job')")
     js("finish()")
     wait("q('.wt-view').textContent.includes('Remote job')")
-    assert js("document.querySelectorAll('.wt-repo').length") == 1
-    js("q('.wt-pick').click()")
+    assert js("document.querySelectorAll('.wt-current').length") == 2
+    js("[...document.querySelectorAll('.wt-pick')].find(el=>el.textContent==='Remote job').click()")
     assert js("!q('.wt-detail button') && q('.wt-detail').textContent.includes('Desk')")
-    js("q('.wt-history-link').click()")
     wait("document.querySelectorAll('.wh-row .wt-face').length===2")
     assert js("document.querySelectorAll('.wh-row').length") == 1
     js("document.documentElement.dataset.demo='pending'")
@@ -339,7 +376,7 @@ def test_late_catalog_and_newer_peer(phone, local):
       OrreryMobileTerminal.close(); OrreryMobileGraph.show();
       const q=s=>document.querySelector(s), orig=window.fetch, calls=[];
       const repo={name:'Project',repoKey:'a'.repeat(64),tracking:'main'};
-      const a={id:'a',eventKey:'A',at:1787000000,title:'Together',kind:'merge'};
+      const a={id:'a',eventKey:'A',at:Math.floor(Date.now()/1000),title:'Together',kind:'merge'};
       const b={...a,id:'b',eventKey:'B',parentKey:'A',title:'Newer'};
       const c={...a,id:'c',eventKey:'C',title:'Separate'};
       let finish;
@@ -347,7 +384,7 @@ def test_late_catalog_and_newer_peer(phone, local):
         if(!url.startsWith('/view/worktrees'))return orig(url,opts);
         calls.push(url);
         if(url.endsWith('/peers'))return new Promise(resolve=>finish=()=>{
-          if(!opts.signal.aborted)resolve(Response.json({v:1,activities:[],
+          if(!opts.signal.aborted)resolve(Response.json({v:2,activities:[],
             repos:[{...repo,id:'remote',history_available:true}]}));
         });
         if(url.includes('?repo=')){
@@ -368,22 +405,39 @@ def test_late_catalog_and_newer_peer(phone, local):
             :{page:'p',repo:'local',events:[a]});
         }
         if(url.includes('detail'))return Response.json({});
-        return Response.json({repos:[{...repo,history_available:available,id:'local',
+        return Response.json({v:2,repos:[{...repo,history_available:available,id:'local',
           trees:[{id:'job',title:'Job',agents:[{name:'TestBell',state:'work'}]}]}]});
       };q('.wt-switch button:last-child').click()""")
-    wait("!!q('.wt-detail')")
+    wait("!!q('.wt-current')")
     if not local:
         assert js("!q('.wt-history-link')")
         js("finish()")
-    wait("!!q('.wt-history-link')")
-    js("q('.wt-history-link').click()")
     wait("!!q('.wh-count')")
     js("q('.wh-count').closest('button').click()")
     wait("!!q('.wh-child')")
     if local:
         js("finish()")
     wait("!!q('.wh-child .wt-face')")
-    assert js("[...document.querySelectorAll('.wh-title')].map(el=>el.textContent)") == [
-        "Newer", "Together", "Inside"]
+    assert js("[...document.querySelectorAll('.wh-title')].map(el=>el.textContent)") == ['Newer','Together']
+    assert js("q('.wh-child').textContent.includes('Inside')")
     assert js("q('.wt-history-link').textContent.includes('Separate history')")
     assert js("calls.some(url=>url.includes('repo=local'))") == local
+
+
+def test_revision_probes_share_only_one_permission_scope():
+    config = {"peers": {"test": {"mail_only": False}}}
+    calls = []
+
+    def relay(cfg, peer, method, path, *args, **kwargs):
+        calls.append(path)
+        return 200, "application/json", json.dumps({"v": 2, "revision": RID})
+
+    def version():
+        return peers.collect(peers.PEERS+"/revision", lambda: config, ("probe",),
+                             server._with_peer_relay_deadline, relay)
+
+    assert version() == version()
+    assert calls == [peers.EXPORT+"/revision"]
+    config["peers"]["test"]["mail_only"] = True
+    assert version()[1]["status"] == {}
+    assert len(calls) == 1

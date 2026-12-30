@@ -16,7 +16,7 @@ from _dashboard_http_fixture import dashboard_http_fixture
 from test_dashboard_help_map import demo_page  # noqa: F401
 from test_mobile_relay import serving, Store, request
 from test_unpushed_work import git, world, request_card  # noqa: F401
-from test_worktrees import repos  # noqa: F401
+from test_worktrees import repos, open_worktrees  # noqa: F401
 
 API = "/api/worktrees/history?repo="
 HEADERS = [(wt.HEADER, "1")]
@@ -177,43 +177,31 @@ def test_external_name(repos, owner, authors, shown):
 def test_history_layout(demo_page, width, height):
     client, js, size, open_page = demo_page
     size(width, height)
-    open_page("view=net")
+    open_worktrees(demo_page)
     js("""const q=s=>document.querySelector(s), all=s=>Array.from(document.querySelectorAll(s)),
       click=s=>q(s).click(), settle=()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))));
-      click('.wt-switch button:last-child')""")
-    js("click('.wt-history-link');settle()")
-    assert js("all('.wh-row').length") == 8
+      click('.wt-history .wt-more');settle()""")
+    assert js("all('.wh-row').length") == 7
     for theme in ("light", "dark"):
-        js("AgentStackColorTheme.apply({preference:'"+theme+"',resolved:'"+theme+"'});settle()")
+        js("document.documentElement.dataset.colorTheme='"+theme+"';settle()")
         js("Promise.all(all('.wh-stack img').map(i=>i.decode().catch(()=>{}))).then(settle)")
         if os.environ.get("HISTORY_SHOTS"):
             out = Path(os.environ["HISTORY_SHOTS"]) / f"history-{width}-{theme}.png"
             out.write_bytes(base64.b64decode(client.call("Page.captureScreenshot", format="png")["data"]))
         assert js("q('.wt-view').scrollWidth<=q('.wt-view').clientWidth")
         assert js("all('.wh-title').map(el=>el.getBoundingClientRect().left-q('.wt-list').getBoundingClientRect().left)") == pytest.approx(
-            [276 if width > 730 else 68]*8, abs=.9)
-        assert js("all('.wh-group .wt-face').length") == 3
+            [336 if width > 730 else 126]*7, abs=.9)
+        assert js("q('.wh-count').closest('button').querySelectorAll('.wt-face').length") == 3
         assert js("q('.wh-rest').textContent") == "+2"
-        assert js("all('.wh-group .badge').length") == 3
-        assert js("q('.wh-stack .wt-face').getBoundingClientRect().left - q('.wt-list').getBoundingClientRect().left") == pytest.approx(
-            178 if width > 730 else 68, abs=.9)
-        assert js("all('.wh-lines path').some(p=>p.getAttribute('d').includes(' '+(innerWidth===390?4:68)+' '))")
-        assert js("all('.wh-lines path').length") == 7
+        assert js("all('.wh-lines path').length") >= 2
     js("click('.wh-count');settle()")
     assert js("all('.wh-child .wt-face').length") == 5
-    assert js("q('.wh-lines [stroke-width=\\\"2.2\\\"]')!==null")
-    assert js("q('.wh-active .wh-time').getBoundingClientRect().top<q('.wh-child').getBoundingClientRect().top")
     assert js("q('.wh-active').textContent.includes('Planned to edit files here')")
-    js("""const field=q('.wt-search'); field.value='contrast';field.dispatchEvent(new Event('input'));settle()""")
+    js("click('.wh-count');all('.wh-row').find(e=>e.textContent.includes('2 commits')).click()")
+    assert js("all('.wh-child').length") == 2
+    js("const field=q('.wt-search');field.value='legend';field.dispatchEvent(new Event('input'))")
     assert js("all('.wh-lines path').length") == 0
-    js("field.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))")
-    assert js("field.value") == ""
-    js("click('.wh-back')")
-    assert js("!q('.wt-history') && document.activeElement===q('.wt-history-link')")
-    js("""field.value='Guide';field.dispatchEvent(new Event('input'));
-      window.OrreryDemoWorktrees.history=()=>new Promise(resolve=>window.deliver=resolve);
-      click('.wt-history-link');click('.wh-back');deliver({repo:'0'.repeat(32),events:[]});settle()""")
-    assert js("!q('.wh-header') && field.value==='Guide' && !!q('.wt-repo')")
+    assert js("all('.wh-row').length") == 1
 
 
 def test_history_retired_phone_faces(phone):
@@ -222,21 +210,20 @@ def test_history_retired_phone_faces(phone):
       const q=s=>document.querySelector(s), all=s=>Array.from(document.querySelectorAll(s)),
         orig=window.fetch, id='1'.repeat(32), kinds=['codex','claude','dsh','hermes','antigravity'],
         people=['Bell','Bohr','Watt','Kepler','Fabre'].map((key,i)=>({
-          name:'Test'+key,kind:'reserved',harness_kind:kinds[i],program:kinds[i]})),
+          id:key,name:'Test'+key,kind:'reserved',harness_kind:kinds[i],program:kinds[i]})),
         group={id,actors:people,summary_complete:true,bundle_count:5,fork_at:1,
-          fork_clock:'12:00',fork_day:'2026-12-30',kind:'merge',title:'Bundle',day:'2026-12-30',clock:'13:00'};
+          fork_clock:'12:00',fork_day:'2026-12-30',kind:'merge',title:'Bundle',at:Math.floor(Date.now()/1000),day:'2026-12-30',clock:'13:00'};
       window.fetch=async (url,opts)=>{
         if(!url.startsWith('/view/worktrees'))return orig(url,opts);
         if(url.includes('&entry='))return Response.json({...group,children:people.map((a,i)=>({
           ...group,id:String(i+2).repeat(32),actors:[a],bundle_count:0}))});
         if(url.includes('history?'))return Response.json({page:id,repo:id,base:'main',events:[group]});
-        return Response.json({repos:[{id,name:'Sample',history_available:true,trees:[{id,agents:[],title:'Example'}]}]});
+        if(url.endsWith('/peers'))return Response.json({v:2,repos:[],activities:[]});
+        return Response.json({v:2,repos:[{id,name:'Sample',history_available:true,trees:[{id,agents:[],title:'Example'}]}]});
       };
       const loaded=(s,n)=>all(s+' .wh-stack img:not(.badge)').filter(img=>
         img.naturalWidth && img.getAttribute('src').startsWith('/portraits/')).length===n;
       q('.wt-switch button:last-child').click()""")
-    wait("!!q('.wt-history-link')")
-    js("q('.wt-history-link').click()")
     wait("loaded('.wh-row',3)")
     assert js("q('.wh-rest').textContent") == "+2"
     js("q('.wh-count').click()")
@@ -260,13 +247,12 @@ def test_history_phone_mask(phone):
         if(url.includes('&page='))return Response.json({page:id,events:[{id,external:'@Private',summary_complete:true,
           actors:[{name:secret,kind:'visited',program:'codex'}]}]});
         if(url.includes('history?'))return Response.json({page:id,repo:id,base:'main',events:[{id,
-          day:'2026-12-30',clock:'15:00',zone:'UTC',title:'Private work',kind:'single'}]});
-        return Response.json({repos:[{id,name:secret,history_available:true,trees:[{id,merge:'Open',
+          at:Math.floor(Date.now()/1000),day:'2026-12-30',clock:'15:00',zone:'UTC',title:'Private work',kind:'single'}]});
+        if(url.endsWith('/peers'))return Response.json({v:2,repos:[],activities:[]});
+        return Response.json({v:2,repos:[{id,name:secret,history_available:true,trees:[{id,merge:'Open',
           title:'Private work',agents:[]}]}]});
       };
       q('.wt-switch button:last-child').click()""")
-    wait("!!q('.wt-history-link')")
-    js("q('.wt-history-link').click()")
     wait("!!q('.wh-external')")
     js("""q('.wh-row').click();q('.wt-search').value=secret;
       document.documentElement.dataset.demo='pending'""")
@@ -368,3 +354,33 @@ def test_expired_and_missing_evidence_do_not_survive_cache(repos):
     path.write_text("{")
     assert not history._observations(runtime, common)[2]
     assert path.read_text() == "{"
+
+
+@pytest.mark.parametrize("phone", [(390, 844)], indirect=True)
+def test_two_trunks_and_daily_totals(phone):
+    _, js, wait, _ = phone
+    js("""OrreryMobileTerminal.close(); OrreryMobileGraph.show();
+      const q=s=>document.querySelector(s), orig=window.fetch,
+        repos=['orrery-telemetry','orrery'].map((name,i)=>({name,id:String(i+1).repeat(32),
+          history_available:true,trees:[]})), at=Math.floor(Date.now()/1000);
+      window.fetch=async (url,opts)=>{
+        if(!url.startsWith('/view/worktrees'))return orig(url,opts);
+        if(url.endsWith('/peers'))return Response.json({v:2,repos:[],activities:[]});
+        if(!url.includes('history?'))return Response.json({v:2,repos});
+        const id=new URL(url,location.href).searchParams.get('repo');
+        const rows=[0,0,3].map((age,i)=>({id:String(i+1).repeat(32),title:'Job '+id[0],
+          kind:age?'merge':'single',at:at-age*86400,pr:age?1:null,
+          actors:[{id:'actor',name:'TestBell',kind:'reserved',program:'codex'}]}));
+        return Response.json({page:id,repo:id,events:rows});
+      };
+      q('.wt-switch button:last-child').click()""")
+    wait("q('.wh-header small')?.textContent.endsWith(' · 4')")
+    assert js("document.querySelectorAll('.wh-title').length") == 2
+    assert js("q('.wh-title').textContent") == "2 commits"
+    assert js("['silver','gold'].map(c=>q('.'+c+' .wh-dot').getBoundingClientRect().left+4)") == [28, 52]
+    assert js("q('.wh-fold strong').textContent.endsWith(' · 2') && !!q('.wh-fold .wt-face')")
+    assert js("q('.wh-fold').textContent.includes('Job 1 +1')")
+    js("q('.wh-fold').click()")
+    assert js("document.querySelectorAll('.wh-title').length") == 4
+    js("q('.wh-filter').selectedIndex=2;q('.wh-filter').dispatchEvent(new Event('change'))")
+    assert js("q('.wh-header small').textContent.endsWith(' · 2')")

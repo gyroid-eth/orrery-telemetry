@@ -91,7 +91,8 @@ def _log(git, revision, count, *, children=False, titles=True):
         pr = _PR.fullmatch(subject) if len(parents) == 2 else None
         branch = _BRANCH.fullmatch(subject)
         title = next((s for s in body[0].splitlines() if s.strip()), subject) if pr and body else subject
-        result.append(dict(sha=sha, parents=parents, ts=int(ts), title=_title(title) if titles else "",
+        number = re.search(r"#([1-9][0-9]{0,9}) ", subject) if pr else None
+        result.append(dict(pr=int(number[1]) if number else None, sha=sha, parents=parents, ts=int(ts), title=_title(title) if titles else "",
                            branch=pr[2] if pr else branch[1] if branch else None, owner=pr[1] if pr else None))
     return result
 
@@ -145,7 +146,7 @@ class Snapshot:
 
     def event(self, row):
         n = len(row["parents"])
-        return dict(id=self.uid(row["sha"]), kind="merge" if n >= 2 else "single" if n else "root",
+        return dict(id=self.uid(row["sha"]), pr=row.get("pr"), kind="merge" if n >= 2 else "single" if n else "root",
                     title=row["title"], **self.identity(row), **_stamp(row["ts"]))
 
     def listing(self, git, start, repo):

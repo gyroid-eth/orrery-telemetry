@@ -1404,30 +1404,38 @@ def _worktree_history(deadline):
     yield from dict.fromkeys(path for path, in paths)
 
 
-def _worktree_agents():
+def _worktree_agents(*, version_only=False):
     """Bind roster rows to one fresh batch of pane and provider observations."""
     rows = json.loads(_roster_response_body(_AGENTS_REUSE, HISTORY_DAYS_DEFAULT, "live"))["agents"]
     sessions = tmux_state()
-    tree = _process_tree_snapshot(fresh=True)
+    tree = None if version_only else _process_tree_snapshot(fresh=True)
     bound = []
+    agents = []
     for row in rows:
         session = sessions.get(row["name"])
         if (not session or not row.get("running") or row.get("surface") != "tmux"
                 or not row.get("mail_linked") or row.get("retired_but_alive")
                 or not row.get("session_action_revision") or row.get("created") != session.get("created")):
             continue
+        if version_only:
+            agents.append(dict(row, cwd=session.get("cwd"), role=(row.get("annot") or {}).get("role", "")))
+            continue
         fields = _action_launch_fields(session, row.get("program"), tree)
         if fields:
             bound.append((row, session.get("cwd"), fields))
-    births = _action_process_births({pid for _, _, fields in bound for pid in fields[3:5]}, display=True)
-    agents = [dict(row, cwd=cwd, role=(row.get("annot") or {}).get("role", "")) for row, cwd, fields in bound
-              if _action_launch_revision(fields, births) == row["session_action_revision"]]
+    if bound:
+        births = _action_process_births({pid for _, _, fields in bound for pid in fields[3:5]}, display=True)
+        agents = [dict(row, cwd=cwd, role=(row.get("annot") or {}).get("role", "")) for row, cwd, fields in bound
+                  if _action_launch_revision(fields, births) == row["session_action_revision"]]
     try:
         if agents and _project_key():
             _worktree_grants(agents, _project_key(), time.monotonic() + .4)
     except (sqlite3.Error, OSError, ImportError, ValueError, RuntimeError):
         pass  # Missing proof never removes an agent or promotes an old reservation.
     return agents
+
+
+_worktree_agents.revision = lambda: _worktree_agents(version_only=True)
 
 
 def _worktree_grants(agents, project, deadline):
@@ -21092,14 +21100,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def _worktrees(self):
         path = self.path.partition("?")[0]
-        exporting = path == worktree_peers.EXPORT
+        exporting = path in (worktree_peers.EXPORT, worktree_peers.EXPORT+"/revision")
         if not self._local_git_request(worktree_peers.HEADER if exporting else worktrees.HEADER):
             return self._send(403, b'{}', "application/json")
         if exporting and any(k.lower().startswith("sec-fetch-") or k.lower() in ("origin","referer", "cookie")
                              for k in self.headers):
             return self._send(403, b'{}', "application/json")
         try:
-            if path == worktree_peers.PEERS:
+            if path in (worktree_peers.PEERS, worktree_peers.PEERS+"/revision"):
                 code, payload = worktree_peers.collect(self.path, _load_peer_snapshot_config,
                     (_project_key(), worktrees._scope(_spawn_roots(), _worktree_root())),
                     _with_peer_relay_deadline, _mtls_peer_relay)
@@ -21241,7 +21249,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, json.dumps(model_load_payload()).encode(), "application/json")
             return
         if path in ("/api/worktrees", "/api/worktrees/detail", "/api/worktrees/history",
-                    worktree_peers.EXPORT, worktree_peers.PEERS):
+                    "/api/worktrees/inventory", "/api/worktrees/revision", "/api/worktrees/peers/revision",
+                    "/api/worktrees/export/revision", worktree_peers.EXPORT, worktree_peers.PEERS):
             return self._worktrees()
         if path == "/api/unpushed-work":
             return self._unpushed_work()
@@ -21275,9 +21284,11 @@ class Handler(BaseHTTPRequestHandler):
                     payload = {**payload, "commits": commits}
                 self._send(200, json.dumps(payload).encode(), "application/json; charset=utf-8")
             return
-        if path == "/":
+        if path in ("/", "/worktrees.html"):
             try:
-                with open(INDEX_HTML, "rb") as f:
+                legacy = self.path in ("/?embed=1&view=worktrees", "/?view=worktrees&embed=1")
+                page = os.path.join(HERE,"worktrees.html") if path != "/" or legacy else INDEX_HTML
+                with open(page, "rb") as f:
                     self._send(
                         200,
                         _render_dashboard_index(f.read()),

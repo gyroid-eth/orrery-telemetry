@@ -1618,9 +1618,7 @@
   body.embed #net{height:calc(100vh - 44px)}
   body.embed #replayBar{top:52px}
   body.embed main{padding-top:13px}
-  body.embed.worktrees-frame>header{display:none}
-  body.embed.worktrees-frame main{padding-top:0}
-  body.embed.worktrees-frame #net{height:100vh}
+
   /* Shared history language: mono smallcaps, hairlines, amber monochrome. */
   .tm-spark{font-family:var(--mono);background:rgba(11,13,17,.25);
     border-bottom:1px solid var(--hair)}
@@ -1724,13 +1722,13 @@
   #wsl-anchor[hidden]{display:none}
 </style>
 <link rel="stylesheet" href="network_graph.css">
-<link rel="stylesheet" href="worktrees.css">
+
 <link rel="stylesheet" href="theme_light.css">
 <link rel="stylesheet" href="mail_markdown.css">
 <link rel="stylesheet" href="help_map.css">
 <script src="local_model_makers.js"></script>
 <script src="network_node.js"></script>
-<script src="worktrees.js"></script>
+
 <script src="network_core.js"></script>
 <script src="theme_core.js"></script>
 <script src="theme_controller.js"></script>
@@ -2435,15 +2433,7 @@ const EMBED_MODE=
   window.parent!==window;
 document.body.classList.toggle('embed',EMBED_MODE);
 const networkEmbed=INITIAL_ROUTE.embed&&window.parent!==window;
-const startWorktrees=networkEmbed&&new URLSearchParams(location.search).get('view')==='worktrees';
-document.body.classList.toggle('worktrees-frame',startWorktrees);
-if(networkEmbed)window.addEventListener('keydown',e=>{
-  if(graphCovered||!treesView?.open||treesView.cancelEdit?.(e))return;
-  if(e.isComposing||e.keyCode===229||(e.key!=='Escape'&&e.keyCode!==27))return;
-  e.preventDefault();
-  e.stopImmediatePropagation();
-  window.parent.postMessage({type:'orrery-network-close'},location.origin);
-},true);
+
 
 /* The cockpit owns persistence and the A/B control. This receiver deliberately
    does nothing until a valid same-origin parent message arrives, so the default
@@ -3068,15 +3058,10 @@ window.addEventListener('message',e=>{
     return;
   }
   if(e.source!==window.parent)return;
-  if(d.type==='net-pause'){graphCovered=true;treesView?.sync();netPause();return;}
+  if(d.type==='net-pause'){netPause();return;}
   if(d.type==='net-resume'){
-    if(networkEmbed&&(d.view==='worktrees'||d.view==='net')){
-      document.body.classList.toggle('worktrees-frame',d.view==='worktrees');
-      treesView?.switchTo(d.view==='worktrees');
-    }
-    graphCovered=false;
-    treesView?.sync();
-    if(!treesView?.open&&netSuspended)netResume();
+    if(networkEmbed&&d.view==='worktrees')return location.replace('worktrees.html?embed=1');
+    if(netSuspended)netResume();
   }
 });
 function notifyThemeBridgeReady(){
@@ -5143,14 +5128,10 @@ initNetCtl();
    entry point for bookmarks/tests; a legacy ?view=deck or setView('deck')
    lands on NETWORK instead of a card grid that no longer exists. */
 let view='net';
-let graphCovered=false;
-const treesView=window.OrreryWorktrees?.mount({
-  host:document.getElementById('net'), toolbar:document.querySelector('#net .nettool'),
-  avatarKey:avatarKeyOf,
-  visible:()=>!graphCovered,
-  change:on=>{if(on)netPause();else if(!graphCovered)netResume();},
-  jump:parent===window?null:name=>parent.postMessage({type:'orrery-jump',name},location.origin)
-});
+const treeLink=document.createElement('a');
+treeLink.textContent='Worktrees';
+treeLink.href='worktrees.html'+(window.AGENTSTACK_DEMO?'?demo=1':networkEmbed?'?embed=1':'');
+document.querySelector('#net .nettool').prepend(treeLink);
 function setView(){
   view='net';
   document.body.dataset.view='net';
@@ -7325,7 +7306,7 @@ TM('tm-open').addEventListener('click',()=>{
 
 loadCustomPortraits();
 setView('net');
-if(startWorktrees)treesView?.switchTo(true);
+
 
 async function mailHealthTick(){
   try{

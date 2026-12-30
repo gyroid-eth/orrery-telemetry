@@ -194,6 +194,8 @@ def validate_relay_target(method: str, raw_target: str) -> tuple[str, str] | Non
     ):
         return None
     path, sep, query = raw_target.partition("?")
+    if raw_target == "/api/worktrees/export/revision" and method == "GET":
+        return path, raw_target
     if path == "/api/worktrees/export":
         if method != "GET" or (sep and not re.fullmatch(
                 r"repo=[0-9a-f]{32}(?:&(?:before|page|entry)=[0-9a-f]{32})?", query)):
@@ -1700,7 +1702,7 @@ class PeerMailRuntime:
                 headers["Content-Type"] = "application/json"
             machine_request = path in _MACHINE_RESOURCE_PATHS
             timeout = _MACHINE_RESOURCE_UPSTREAM_TIMEOUT if machine_request else _RELAY_UPSTREAM_TIMEOUT
-            exporting = path.partition("?")[0] == "/api/worktrees/export"
+            exporting = path.partition("?")[0] in ("/api/worktrees/export", "/api/worktrees/export/revision")
             if exporting:
                 headers["X-Orrery-Worktrees-Export"] = "1"
                 timeout = 1.5
@@ -1806,7 +1808,7 @@ class PeerMailRuntime:
                 [],
             )
         relay_path, target = validated
-        if relay_path == "/api/worktrees/export":
+        if relay_path in ("/api/worktrees/export", "/api/worktrees/export/revision"):
             return self._relay_dashboard("GET", target, None)
         if relay_path == AGENT_ROLE_PATH or relay_path in _MACHINE_RESOURCE_PATHS:
             return self._relay_dashboard(method, relay_path, body_bytes)

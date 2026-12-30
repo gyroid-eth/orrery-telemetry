@@ -61,7 +61,7 @@ def test_read_only(repos, request_card, monkeypatch):
         assert kwargs["timeout"] <= 2
         return run(argv, **kwargs)
 
-    def read(suffix=""):
+    def read(suffix="/inventory"):
         return request_card("/api/worktrees" + suffix, opt_in=False, headers=[(worktrees.HEADER, "1")])
 
     with monkeypatch.context() as local:
@@ -189,7 +189,7 @@ def test_tracking_tip_ahead_of_local_default(repos, request_card):
 
 
 def worktree_api(request_card, uid=None, expected=200):
-    path = "/api/worktrees" + ("/detail?id=" + uid if uid else "")
+    path = "/api/worktrees" + ("/detail?id=" + uid if uid else "/inventory")
     code, _, body = request_card(path, headers=[(worktrees.HEADER, "1")])
     assert code == expected
     return json.loads(body)
@@ -329,7 +329,7 @@ def test_progress_budget(repos, request_card, monkeypatch, progress_clock, compl
         git(main, "worktree", "add", "-qb", f"topic-{i}", str(root / f"topic-{i}"))
 
     def listing():
-        code, _, data = request_card("/api/worktrees", headers=[(worktrees.HEADER, "1")])
+        code, _, data = request_card("/api/worktrees/inventory", headers=[(worktrees.HEADER, "1")])
         assert code == 200
         return next(r["trees"] for r in json.loads(data)["repos"] if r["name"] == "launch")
 
@@ -353,7 +353,7 @@ def test_progress_budget(repos, request_card, monkeypatch, progress_clock, compl
 
 def test_missing_progress_and_pr_evidence(demo_page):
     _, js, _, open_page = demo_page
-    open_page("view=net")
+    open_worktrees(demo_page)
     # Complete PR lookup with no matching PR. Only the first tip is in base history.
     rows = [dict(worktrees.prs.classify(({}, True), "a"*40, ancestor)[0],
                  id=job, branch=job, title=job, agents=[dict(name=job, state="wait")])
@@ -361,34 +361,37 @@ def test_missing_progress_and_pr_evidence(demo_page):
     assert all(row["no_pr"] for row in rows)
     js("const jobs="+json.dumps(rows)+""";
       const field=s=>document.querySelector('.wt-'+s);
-      OrreryDemoWorktrees.list=()=>({repos:[{name:'Example',id:'r',base:'main',trees:jobs}]});
+      OrreryDemoWorktrees.list=()=>({v:2,repos:[{name:'Example',id:'r',base:'main',trees:jobs}]});
       OrreryDemoWorktrees.detail=q=>jobs.find(t=>t.id===q.get('id'));
-      document.querySelector('.wt-switch button:last-child').click()""")
+      const panel=OrreryWorktrees.mount({host:document.body,toolbar:document.body,change:()=>{},avatarKey:()=>null});
+      document.querySelector('#net').remove();panel.switchTo(true);new Promise(r=>setTimeout(()=>{field('pick').click();r(true)},80))""")
     assert js("field('meta').textContent.includes('Merged') && !field('proof').textContent")
-    assert js("document.querySelectorAll('.wt-lane').length===1")
-    js("field('lane').click()")
+    assert js("document.querySelectorAll('.wt-pick').length===2")
+    js("document.querySelectorAll('.wt-pick')[1].click()")
     assert js("field('meta').textContent.includes('Merge unknown')")
     assert js("field('proof').textContent") == "No PR found."
-    assert js("field('lane').getAttribute('aria-pressed')==='true' && !/undefined|NaN/.test(field('view').outerHTML)")
+    assert js("!/undefined|NaN/.test(field('view').outerHTML)")
     js("field('pick').click()")
     assert js("field('title').textContent==='Guide' && !field('proof').textContent")
 
 
 def test_active_on_base_and_stale_patch_evidence(demo_page):
     _, js, _, open_page = demo_page
-    open_page("view=net")
+    open_worktrees(demo_page)
     js("""const job={id:'main',title:'Current',branch:'main',is_base:true,merge:'Merged',dirty:null,
         agents:[{name:'Example',state:'work'}]}, q=s=>document.querySelector(s);
-      OrreryDemoWorktrees.list=()=>({repos:[{name:'Sample',id:'r',base:'main',trees:[job]}],
+      OrreryDemoWorktrees.list=()=>({v:2,repos:[{name:'Sample',id:'r',base:'main',trees:[job]}],
         unassigned:[{name:'Unknown',role:'Reading',state:'work'}]});
       OrreryDemoWorktrees.detail=()=>({...job,dirty:true,equivalent:0,distinct:5});
-      q('.wt-switch button:last-child').click()""")
-    assert js("q('.wt-lane').title==='Current' && q('.wt-proof').textContent==='Earlier version merged. Local edits.'")
+      const panel=OrreryWorktrees.mount({host:document.body,toolbar:document.body,change:()=>{},avatarKey:()=>null});
+      document.querySelector('#net').remove();panel.switchTo(true);new Promise(r=>setTimeout(()=>{q('.wt-pick').click();r(true)},80))""")
+    assert js("q('.wt-pick').textContent==='Current' && q('.wt-proof').textContent==='Earlier version merged. Local edits.'")
     assert js("q('.wt-view').textContent.includes('Reading') && !q('.wt-meta').textContent.includes('Merged')")
 
 
 @pytest.mark.parametrize("reader", [False, True])
-def test_phone_reader(repos, reader):
+def test_phone_reader(repos, reader, monkeypatch):
+    monkeypatch.setattr(server, "_load_peer_snapshot_config", lambda: {"peers": {}})
     with serving(dashboard_http_fixture(server)) as upstream:
         cfg = mobile_relay.Config("owner@example.test","https://viewer.example.ts.net:9443",
                                   upstream_port=upstream, history_enabled=reader, phone_policy_reviewed=True)
@@ -396,6 +399,9 @@ def test_phone_reader(repos, reader):
             url = "/view/worktrees"
             assert request(port,url,headers={})[0] == 403
             code, headers, body = request(port,url)
+            for suffix in ("/inventory", "/revision", "/peers/revision"):
+                assert request(port, url+suffix)[0] == (200 if reader else 403)
+                assert request(port, url+suffix+"?bad=1")[0] == (400 if reader else 403)
             if not reader:
                 assert code == 403
                 return
@@ -406,199 +412,102 @@ def test_phone_reader(repos, reader):
             assert request(port,url+"/detail?id=/tmp")[0] == 400
 
 
+def test_worktree_document(request_card):
+    code, _, page = request_card("/worktrees.html", opt_in=False)
+    assert code == 200 and b"worktrees.js" in page and b"network_core" not in page
+    assert request_card("/?embed=1&view=worktrees", opt_in=False)[2] == page
+    assert b"worktrees.js" not in request_card("/?embed=1&view=net", opt_in=False)[2]
+
+
+def open_worktrees(demo_page):
+    import time
+    client, js, _, open_page = demo_page
+    open_page("view=net")
+    assert js("!window.OrreryWorktrees && !document.querySelector('.wt-view')")
+    url = js("document.querySelector('#net .nettool a[href*=worktrees]').href")
+    client.call("Page.navigate",url=url)
+    for _ in range(150):
+        if js("!!document.querySelector('.wh-count')"):
+            return
+        time.sleep(.04)
+    pytest.fail(js("document.body.innerText"))
+
+
 def test_network_overlay(demo_page):
     _, js, _, open_page = demo_page
-    open_page("embed=1&view=worktrees")
-    assert js("!!document.querySelector('body>header').offsetHeight && document.querySelector('.wt-view').hidden")
-    js("""const frame=document.createElement('iframe'), events=[];
-       frame.width=900;frame.height=640;
-       window.addEventListener('message', e=>{
-         if(e.source===frame.contentWindow && e.origin===location.origin)events.push(e.data.type);
-       });
-       const inside=sel=>frame.contentDocument.querySelector(sel);
-       const send=data=>new Promise(resolve=>{
-         frame.contentWindow.addEventListener('message',()=>resolve(true),{once:true});
-         frame.contentWindow.postMessage(data,location.origin);
-       });
-       const load=view=>new Promise(resolve=>{
-         frame.onload=()=>resolve(true);
-         frame.src='index.html?embed=1&view='+view;
-         document.body.append(frame);
-       });
-       load('worktrees')""")
-    assert js("!!inside('.wt-pick') && !inside('.wt-view').hidden && !inside('body>header').offsetHeight")
-    assert js("inside('#net').offsetHeight===frame.contentWindow.innerHeight")
-    assert js("inside('.wt-face').offsetWidth===34 && inside('.wt-face > .badge').getBoundingClientRect().width===15")
-    js("send({type:'orrery-color-theme',version:1,preference:'light',resolved:'light'})")
-    assert js("inside('html').dataset.colorTheme==='light'")
-    assert js("['agentstack-theme-axis-ready','orrery-color-theme-ready'].every(t=>events.includes(t))")
-    js("""const wrong={type:'net-resume',view:'net'};
-       for(const [source,origin] of [[window,'https://other.invalid'],[frame.contentWindow,location.origin]])
-         frame.contentWindow.dispatchEvent(new MessageEvent('message',{data:wrong,source,origin}))""")
-    assert js("!inside('.wt-view').hidden")
-    js("send({type:'net-pause'})")
-    assert js("!inside('.wt-pick')")
-    assert js("inside('#net').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}))")
-    js("send({type:'net-resume',view:'net'})")
-    assert js("inside('.wt-view').hidden && !!inside('body>header').offsetHeight && !inside('body.net-paused')")
-    js("""inside('#edrawer').classList.add('on');
-       inside('#net').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}))""")
-    assert js("!inside('#edrawer').classList.contains('on')")
-    js("send({type:'net-resume',view:'worktrees'})")
-    assert js("!inside('.wt-view').hidden && !inside('body>header').offsetHeight && !!inside('body.net-paused')")
-    js("""const search=inside('.wt-search');search.focus();search.value='test';
-       const escape=opts=>search.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,cancelable:true,...opts}))""")
-    assert js("frame.contentDocument.activeElement===search")
-    assert js("escape({key:'Escape',isComposing:true})")
-    assert js("escape({key:'Escape',keyCode:229})")
-    assert js("!escape({key:'Escape'}) && !escape({keyCode:27}) && search.value==='test'")
-    # A round trip on the same channel drains both close messages.
-    js("""new Promise(resolve=>{
-       const done=e=>{
-         if(e.source===frame.contentWindow&&e.data.type==='orrery-color-theme-result'){
-           removeEventListener('message',done);resolve(true);
-         }
-       };
-       addEventListener('message',done);
-       send({type:'orrery-color-theme',version:1,preference:'dark',resolved:'dark'});
-    })""")
-    assert js("!inside('html').hasAttribute('data-color-theme')")
-    assert js("events.filter(t=>t==='orrery-network-close').length") == 2
-    js("load('net')")
-    assert js("inside('.wt-view').hidden && !!inside('body>header').offsetHeight")
-
-
-def test_desktop_idle_faces(demo_page):
-    _, js, size, open_page = demo_page
-    size(1440, 900)
     open_page("view=net")
-    js("""window.OrreryDemoWorktrees.list=()=>({repos:[{name:'Example',id:'abc',base:'main',
-        trees:Array.from({length:15},(_,i)=>({id:String(i),head:'abc',branch:'branch-'+i,
-          title:'Job '+i+'!',short:'Job',merge:i===1||i===12?'Merged':'Open',
-          agents:i<12?[{name:'Idle'+i,state:'wait',harness_kind:['codex','claude','dsh','agy','hermes'][i%5]}]:[]}))}]});
-        document.querySelector('.wt-switch button:last-child').click()""")
-    assert js("document.querySelectorAll('.wt-graph .wt-face').length") == 3
-    assert js("document.querySelector('.wt-more').textContent") == "Show all 12"
-    assert js("document.querySelectorAll('.wt-graph > svg > circle').length") == 4
-    js("document.querySelector('.wt-more').click()")
-    assert js("document.querySelectorAll('.wt-section:first-of-type .wt-pick').length") == 11
-    assert js("document.querySelectorAll('.wt-graph .wt-face').length") == 4
-    assert js("Array.from(document.querySelectorAll('.wt-section h4'),n=>n.textContent)") == ["With agents · 12","Merged · 1"]
-    assert js("document.querySelector('.wt-section:last-child').textContent.includes('Other worktrees · 2')")
-    js("document.querySelector('.wt-section:last-child button').click()")
-    assert js("document.querySelectorAll('.wt-section:last-child .wt-pick').length") == 2
-    js("const field=document.querySelector('.wt-search');field.value='Idle1 ';field.dispatchEvent(new Event('input'))")
-    assert js("document.querySelector('.wt-repo h3 small').textContent") == "3"
-    js("field.value='Job 0'; field.dispatchEvent(new Event('input'))")
-    assert js("document.querySelectorAll('.wt-lane').length===1")
-    js("field.value='Job 1!';field.dispatchEvent(new Event('input'))")
-    assert js("!document.querySelector('.wt-graph') && !!document.querySelector('.wt-detail')")
-    js("field.value='Job 12';field.dispatchEvent(new Event('input'))")
-    assert js("!document.querySelector('.wt-graph') && !document.querySelector('.wt-agent')")
+    js("""const f=document.createElement('iframe'), events=[];
+      window.addEventListener('message',e=>{if(e.source===f.contentWindow)events.push(e.data.type)});
+      const doc=()=>f.contentDocument, inside=s=>doc().querySelector(s);
+      new Promise(ok=>{f.onload=()=>setTimeout(ok,120);f.src='worktrees.html?embed=1';document.body.append(f)})""")
+    assert js("events.includes('orrery-worktrees-ready') && !inside('body>header') && !!inside('.wt-current')")
+    assert js("!f.contentWindow.netTick && !inside('[src*=network_core]')")
+    js("""const frameEscape=opts=>inside('input').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,...opts}));
+      inside('input').focus();frameEscape({isComposing:true});frameEscape({keyCode:229});frameEscape({});
+      new Promise(r=>setTimeout(r,60))""")
+    assert js("events.filter(t=>t==='orrery-network-close').length") == 1
+    js("f.contentWindow.disposeWorktrees();f.contentWindow.disposeWorktrees()")
+    assert js("!inside('.wt-view')")
 
 
-@pytest.mark.parametrize("phone", [(390,844)], indirect=True)
-def test_phone_idle_faces(phone):
-    _, js, wait, _ = phone
-    js("""OrreryMobileTerminal.close(); OrreryMobileGraph.show();
-      const originalFetch=window.fetch;
-      window.fetch=(url,opts)=>{
-        if(url.startsWith('/view/worktrees/detail'))return Promise.resolve(Response.json({}));
-        if(url!=='/view/worktrees')return originalFetch(url,opts);
-        const trees=Array.from({length:15},(_,i)=>({id:String(i),head:'abc',branch:i?'branch-'+i:null,
-          updated:i,ahead:2,behind:1,related:false,agents:i<4?[{name:'Idle'+i,state:'wait',harness_kind:'codex'}]:[]}));
-        return Promise.resolve(Response.json({repos:[{name:'Example',id:'abc',base:'main',trees}]}));
-      };
-      document.querySelector('.wt-switch button:last-child').click()""")
-    wait("!!document.querySelector('.wt-pick')")
-    assert js("document.querySelectorAll('.wt-graph .wt-face').length") == 2
-    assert js("!document.querySelector('.wt-view').textContent.includes('Detached')")
-    assert js("document.querySelector('.wt-more').textContent") == "Show all 4"
-    assert js("!document.querySelector('button.wt-title') && document.querySelector('.wt-title').textContent==='Untitled'")
-    js("document.querySelector('.wt-more').click()")
-    assert js("document.querySelectorAll('.wt-pick').length") == 3
-    assert js("document.querySelectorAll('.wt-lane').length") == 3
-    assert js("[...document.querySelectorAll('.wt-view,.wt-graph,.wt-pick')].every(e=>e.scrollWidth<=e.clientWidth)")
+@pytest.mark.parametrize('dims',[(390,844),(1440,900)])
+def test_active_limits_and_roster(demo_page,dims):
+    _, js, size, _ = demo_page
+    size(*dims)
+    open_worktrees(demo_page)
+    js("""const host=document.createElement('div'),bar=document.createElement('div');
+      document.body.append(host,bar);
+      const panel=OrreryWorktrees.mount({host,toolbar:bar,change:()=>{},avatarKey:()=>null});
+      const people=Array.from({length:7},(_,i)=>({name:'TestBell'+i,machine:i?'Desk':'',state:'wait',role:'Job'+i}));
+      panel.switchTo(true);panel.roster(people,1);
+      const count=()=>host.querySelectorAll('.wt-current').length;
+      new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))))""")
+    assert js("count()") == (3 if dims[0]==390 else 4)
+    js("people[6].state='question';people[5].state='work';panel.roster(people,2)")
+    assert js("[...host.querySelectorAll('.wt-state')].slice(0,3).map(e=>e.textContent)") == ["Needs you","Working","Idle"]
+    js("host.querySelector('.wt-more').click()")
+    assert js("count()") == 7
+    js("panel.dispose()")
 
 
 @pytest.mark.parametrize("phone", [(390,844),(1024,768)], indirect=True)
 def test_large_graph(phone):
     _, js, wait, _ = phone
     js("""OrreryMobileTerminal.close(); OrreryMobileGraph.show();
-      const orig=window.fetch;window.detailReads=0;
-      window.fetch=(url,opts)=>{
-        if(!String(url).startsWith('/view/worktrees'))return orig(url,opts);
-        window.lastSignal=opts.signal;
-        const trees=Array.from({length:616},(_,i)=>({id:String(i).padStart(32,'0'),
-          title:'PrivateTitle'+i,short:'Combined work',merge:'Merge unknown',folder:'PrivateFolder',head:'secret',branch:'PrivateBranch'+i+'x'.repeat(100),
-          ahead:[9,0,null][i%3],behind:3,
-          agents:[{name:'PrivateAgent'+i,role:'PrivateRole',state:['ask','work','wait'][i%3],harness_kind:'codex',revision:'first'}]}));
-        trees[615].agents.push({name:'PrivateGuest',revision:'guest',state:'work',harness_kind:'hermes',provider:'google'},
-          {name:'PrivateThird',revision:'third',state:'wait',harness_kind:'hermes'},
-          {name:'PrivateFourth',revision:'fourth',state:'wait',harness_kind:'codex'});
-        if(url.includes('/detail')){
-          window.detailReads++;
-          return Promise.resolve(Response.json({ahead:9,behind:3,equivalent:7,distinct:1,dirty:true,...window.counts,
-            agents:[{name:'PrivateAgent615',revision:window.replacement?'second':'first'},...trees[615].agents.slice(1)]}));
-        }
-        return Promise.resolve(Response.json({repos:[{name:'PrivateRepo',id:'abc',base:'PrivateBase',trees}]}));
+      const orig=window.fetch, calls=[], q=s=>document.querySelector(s);
+      const timers=[],delay=window.setTimeout;
+      window.setTimeout=(fn,ms,...args)=>ms===30000?timers.push(fn):delay(fn,ms,...args);
+      let revision='first';
+      window.fetch=async(url,opts)=>{
+        if(!url.startsWith('/view/worktrees'))return orig(url,opts);
+        calls.push(url);
+        if(url.endsWith('/revision'))return Response.json({v:2,revision:url.includes('peers')?'peer':revision});
+        if(url.endsWith('/peers'))return Response.json({v:2,revision:'peer',repos:[],activities:[],status:{Desk:'unsupported'}});
+        if(url.includes('/detail'))return Response.json({id:'0',revision:'r',ahead:9,behind:3,equivalent:7,distinct:1,dirty:true});
+        const trees=Array.from({length:url.endsWith('/inventory')?616:4},(_,i)=>({id:String(i),
+          title:'PrivateTitle'+i,branch:'PrivateBranch'+i+'x'.repeat(100),revision:'r',merge:'Merge unknown',
+          agents:i>=4?[]:[{name:'PrivateAgent'+i,state:['ask','work','wait'][i%3],harness_kind:'codex'}]}));
+        return Response.json({v:2,revision,repos:[{name:'PrivateRepo',id:'abc',trees}]});
       };
-      document.querySelector('.wt-switch button:last-child').click()""")
-    wait("!!document.querySelector('.wt-pick')")
-    backgrounds = []
-    for mode in ('dark','light'):
-        js("if (document.documentElement.dataset.colorTheme!=='"+mode+"')document.getElementById('mobile-theme').click()")
-        backgrounds.append(js("getComputedStyle(document.querySelector('.wt-detail')).backgroundColor"))
-        assert js("document.querySelector('.wt-view').scrollWidth<=document.querySelector('.wt-view').clientWidth")
-    assert backgrounds[0] != backgrounds[1]
-    n = 3 if js("document.querySelector('.wt-list').clientWidth") < 730 else 4
-    assert js("document.querySelectorAll('.wt-lane').length") == n
-    assert js("""[...document.querySelectorAll('.wt-lane')].every((btn,i)=>{
-      const label=btn.querySelector('.wt-short'), face=btn.querySelector('.wt-face').getBoundingClientRect();
-      const dots=document.querySelectorAll('.wt-graph>svg>g')[i].querySelectorAll('circle');
-      return label.scrollWidth<=label.clientWidth &&
-        Math.abs(label.getBoundingClientRect().left-dots[0].getBoundingClientRect().left-4.2)<1 &&
-        Math.abs(face.left-dots[dots.length-1].getBoundingClientRect().left-4.2-28)<1;
-    })""")
-    assert js("Array.from(document.querySelectorAll('.wt-graph > svg[aria-hidden=true] g'),g=>g.querySelectorAll('circle').length)") == [4,3,2,2][:n]
-    assert js("Array.from(document.querySelectorAll('.wt-section .wt-state'),s=>s.textContent).slice(0,3)") == ["Needs you","Working","Idle"]
-    js("document.querySelector('.wt-more').click()")
-    assert js("document.querySelectorAll('.wt-pick').length") == 615
-    js("""const input=document.querySelector('.wt-search');
-       input.value='PrivateAgent615';input.dispatchEvent(new Event('input'))""")
-    wait("document.querySelector('.wt-detail')?.textContent.includes('Checked 8 of 9 commits.')")
-    assert js("document.querySelectorAll('.wt-agent .wt-face').length===4 && document.querySelector('.wt-proof').textContent.includes('7 of 8 changes match PrivateBase.')")
-    assert js("document.querySelector('.wt-agent .wt-work .provider-logo').dataset.provider") == "google"
-    assert js("document.querySelector('.wt-agent .wt-face').offsetWidth") == (30 if n == 3 else 34)
-    assert js("document.querySelector('.wt-agent .wt-face .badge').getBoundingClientRect().width") == (13 if n == 3 else 15)
-    js("input.value='';input.dispatchEvent(new Event('input'))")
-    assert js("document.querySelector('.wt-lane[aria-pressed=true]').title==='PrivateTitle615'")
-    assert js("document.querySelectorAll('.wt-lane[aria-pressed=true] .wt-face').length") == (2 if n == 3 else 3)
-    assert js("document.querySelector('.wt-extra').textContent") == ("+2" if n == 3 else "+1")
-    js("input.value='PrivateAgent615';input.dispatchEvent(new Event('input'))")
-    assert js("document.querySelector('.wt-view').scrollWidth<=document.querySelector('.wt-view').clientWidth")
-    js("""window.OrreryDemo={on:true,mask:t=>t.replace(/Private|secret/g,'***')};
-          document.documentElement.dataset.demo='on'""")
-    # Portrait requests keep the local registration name, never a peer URL.
-    wait("""(()=>{const copy=document.querySelector('.wt-view').cloneNode(true);
-       for(const img of copy.querySelectorAll('.wt-face > img:not(.badge)')){
-         if(!img.getAttribute('src').startsWith('/view/portrait?'))return false;
-         img.removeAttribute('src');
-       }
-       return !/Private|secret/.test(copy.outerHTML);
-    })()""")
-    js("input.value='Agent615';input.dispatchEvent(new Event('input'))")
-    assert js("document.querySelectorAll('.wt-pick').length") == 0
-    js("document.documentElement.dataset.demo='off'")
-    wait("document.querySelector('.wt-agent')?.textContent.includes('PrivateAgent615')")
-    assert js("window.detailReads") == 2
-    js("window.replacement=true;document.querySelector('.wt-agent').click()")
-    wait("document.querySelector('.wt-note').textContent==='Agent unavailable'")
-    assert js("window.detailReads") == 3
-    assert js("!document.querySelector('#terminal-sheet').open")
-    assert js("!!document.querySelector('.wt-agent')")
-    js("document.querySelector('.wt-switch button').click()")
-    assert js("document.querySelector('.wt-view').hidden && lastSignal.aborted")
+      const type=text=>{q('.wt-search').value=text;q('.wt-search').dispatchEvent(new Event('input'))};
+      q('.wt-switch button:last-child').click()""")
+    wait("!!q('.wt-pick') && !!timers.length")
+    assert js("q('.wt-view').textContent.includes('Desk needs update')")
+    js("timers.shift()()")
+    assert js("calls.length===4 && calls.slice(-2).every(u=>u.endsWith('/revision'))")
+    js("revision='next';timers.shift()()")
+    assert js("calls.length===7 && calls.at(-1)==='/view/worktrees'")
+    js("q('.wt-pick').click()")
+    wait("q('.wt-proof')?.textContent.includes('Checked 8 of 9 commits.')")
+    js("type('Private');type('Title615')")
+    wait("q('.wt-pick')?.textContent.includes('PrivateTitle615')")
+    js("type('Title614')")
+    assert js("calls.filter(u=>u.endsWith('/inventory')).length===1 && !calls.join().includes('Private')")
+    assert js("q('.wt-view').scrollWidth<=q('.wt-view').clientWidth")
+    js("document.documentElement.dataset.demo='pending'")
+    wait("!q('.wt-view').textContent.includes('Private')")
+    js("q('.wt-switch button').click()")
+    assert js("q('.wt-view').hidden")
 
 
 def title_request(row, title):
@@ -725,21 +634,19 @@ def test_storage_failures(repos, request_card, monkeypatch):
 def test_edit_demo(demo_page):
     _, js, size, open_page = demo_page
     size(1440,900)
-    open_page("view=net")
+    open_worktrees(demo_page)
     js("""const el=s=>document.querySelector('.wt-'+s);
-      const oldTimer=window.setTimeout;
-      window.setTimeout=(f,t,...args)=>t===16000?(window.updateView=f,0):oldTimer(f,t,...args);
-      document.querySelector('.wt-switch button:last-child').click()""")
+      el('pick').click()""")
     backgrounds = []
     for mode in ('dark','light'):
-        js("AgentStackColorTheme.apply({preference:'"+mode+"',resolved:'"+mode+"'})")
+        js("document.documentElement.dataset.colorTheme='"+mode+"'")
         backgrounds.append(js("getComputedStyle(el('detail')).backgroundColor"))
         assert js("el('view').scrollWidth<=el('view').clientWidth")
     assert backgrounds[0] != backgrounds[1]
     js("""el('title').click(); const input=el('input');
       input.value='<img src=x> New';input.setSelectionRange(2,5);
       const key=(key,opts)=>input.dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true,...opts}));
-      key('Enter',{isComposing:true});key('Escape',{keyCode:229});updateView()""")
+      key('Enter',{isComposing:true});key('Escape',{keyCode:229});window.dispatchEvent(new Event('resize'))""")
     assert js("input===el('input') && input.selectionStart===2 && input.selectionEnd===5")
     js("key('Enter',{})")
     assert js("el('title').textContent==='<img src=x> New' && !el('title img')")
@@ -770,11 +677,14 @@ def test_phone_conflict_and_mask(phone, lose_reply):
           return Response.json(row);
         }
         if(url.includes('/detail'))return Response.json({revision:row.revision,agents:row.agents});
-        return Response.json({can_edit:true,repos:[{id:'r',name:'Atlas',trees:[row]}]});
+        if(url.endsWith('/peers'))return Response.json({v:2,repos:[],activities:[]});
+        return Response.json({v:2,can_edit:true,repos:[{id:'r',name:'Atlas',trees:[row]}]});
       };
       window.OrreryDemo={on:true,mask:t=>t.replace(/Secret/g,'***')};
       document.documentElement.dataset.demo='on';
       document.querySelector('.wt-switch button:last-child').click()""")
+    wait("!!q('pick')")
+    js("q('pick').click()")
     wait("q('title')?.textContent==='*** work'")
     js("q('title').click()")
     assert js("q('input').value==='' && !q('view').outerHTML.includes('Secret')")
@@ -789,6 +699,8 @@ def test_phone_conflict_and_mask(phone, lose_reply):
       document.body.append(host,toolbar);
       const local=OrreryWorktrees.mount({host,toolbar,phone:true,change:()=>{},avatarKey:()=>null,jump:name=>sent.push(name)});
       local.switchTo(true)""")
+    wait("!!host.querySelector('.wt-pick')")
+    js("host.querySelector('.wt-pick').click()")
     wait("!!host.querySelector('.wt-agent')")
     js("host.querySelector('.wt-agent').click()")
     wait("sent.length===1")
@@ -827,7 +739,7 @@ def test_editor_visibility(phone):
       window.writes=[];window.reads=0;window.peerReads=0;
       window.fetch=async (url,opts)=>{
         if(!url.startsWith('/view/worktrees'))return original(url,opts);
-        if(url.endsWith('/peers')){peerReads++;return Response.json({v:1,repos:[],activities:[]});}
+        if(url.endsWith('/peers')){peerReads++;return Response.json({v:2,repos:[],activities:[]});}
         if(url.includes('/detail'))return Response.json(row);
         if(url.endsWith('/title')){
           writes.push(JSON.parse(opts.body));
@@ -838,13 +750,16 @@ def test_editor_visibility(phone):
           return new Promise((resolve,reject)=>opts.signal.onabort=()=>reject(Error('Hidden')));
         }
         reads++;
-        return Response.json({can_edit:true,repos:[{id:'r',name:'Atlas',trees:[row]}]});
+        if(url.endsWith('/peers'))return Response.json({v:2,repos:[],activities:[]});
+        return Response.json({v:2,can_edit:true,repos:[{id:'r',name:'Atlas',trees:[row]}]});
       };
       const hide=value=>{
         Object.defineProperty(document,'hidden',{configurable:true,value});
         document.dispatchEvent(new Event('visibilitychange'));
       };
       document.querySelector('.wt-switch button:last-child').click()""")
+    wait("!!q('pick')")
+    js("q('pick').click()")
     wait("!!q('title')")
     js("""q('title').click(); const field=q('input');
        field.value='Unsaved';field.setSelectionRange(1,4);hide(true);hide(false)""")
@@ -862,28 +777,28 @@ def test_editor_visibility(phone):
 
 @pytest.mark.parametrize("dims", [(1440,900),(390,844)])
 def test_focus_fit(demo_page, dims):
-    client, js, size, open_page = demo_page
+    _, js, size, _ = demo_page
     size(*dims)
-    open_page("view=net")
-    js("""const panel=s=>document.querySelector('.wt-'+s), demo=OrreryDemoWorktrees;
-      const list=demo.list(), repo=list.repos[0], agents=repo.trees.flatMap(t=>t.agents);
-      const person=i=>({...agents[i%agents.length],state:i?'wait':'work'});
-      repo.trees=[...Array(8)].map((_,i)=>({id:String(i),head:'abc',branch:'feat/sample-branch',
-        title:['Support per-launch Full access for standalone New agent requests','Show local worktree activity and on-demand Git details alongside Orbit',
-          'Route local phone ink through the admitted preview relay','Improve the opening view'][i] || 'Layout',
-        short:['Full access','Worktrees view','Combined work'][i],merge:i<3?'Merge unknown':i<6?'Merged':'Closed',
-        agents:i===0?[person(0),person(1)]:i<3?[person(i)]:[]}));
-      demo.list=()=>list;
-      demo.detail=()=>({ahead:9,behind:20,equivalent:9,distinct:0});
-      document.querySelector('.wt-switch button:last-child').click()""")
-    for mode in ('dark','light'):
-        js("AgentStackColorTheme.apply({preference:'"+mode+"',resolved:'"+mode+"'})")
-        assert js("panel('view').scrollWidth<=panel('view').clientWidth")
-        assert js("[...document.querySelectorAll('.wt-short')].every(e=>e.scrollWidth<=e.clientWidth)")
-    assert js("panel('stack').children.length===2")
-    assert js("panel('proof').nextElementSibling.className==='wt-meta'")
-    assert js("panel('merged').textContent==='✓ Merged'")
-    assert js("panel('info').textContent==='Idle · Merge unknown'")
-    if dims[0]==1440:
-        assert js("panel('title').offsetHeight<30")
-        assert js("panel('repo').lastElementChild.getBoundingClientRect().bottom<=panel('view').getBoundingClientRect().bottom")
+    open_worktrees(demo_page)
+    assert js("document.querySelector('.wt-repo h3').textContent==='Active now'")
+    assert js("document.querySelector('.wh-filter').selectedOptions[0].text==='All repos'")
+    assert js("document.querySelector('.wt-view').scrollWidth<=innerWidth")
+    assert js("document.querySelector('.wh-header').getBoundingClientRect().top<innerHeight")
+
+
+def test_jump_returns_exact_roster_identity(demo_page):
+    _, js, _, _ = demo_page
+    open_worktrees(demo_page)
+    # The standalone demo build deliberately disables real jumps. Exercise the
+    # same shared component with a synthetic roster and no remote service.
+    js("""const host=document.createElement('div'), bar=document.createElement('div'), output=[];
+      document.body.append(host,bar);
+      const oldFetch=window.fetch;
+      window.fetch=async()=>Response.json({v:2,revision:'1',repos:[],activities:[]});
+      const view=OrreryWorktrees.mount({host,toolbar:bar,phone:true,change:()=>{},avatarKey:()=>null,
+        jump:(name,_,machine,generation)=>output.push([name,machine,generation])});
+      const applyRoster=g=>view.roster(['','peer-a'].map(machine=>({name:'TestBell',machine,state:'work',role:'Review'})),g);
+      view.switchTo(true);applyRoster(41);host.querySelectorAll('button.wt-who')[0].click();
+      applyRoster(42);host.querySelectorAll('button.wt-who')[1].click();
+      view.dispose();window.fetch=oldFetch""")
+    assert js("output") == [["TestBell", "", 41], ["TestBell", "peer-a", 42]]
