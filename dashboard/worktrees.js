@@ -300,7 +300,7 @@ window.OrreryWorktrees = (() => {
         parts.push(n+' of '+(n+d)+(n+d===1?' change matches ':' changes match ')+base+'.');
         if (n+d<ahead) parts.push('Checked '+(n+d)+' of '+ahead+' commits.');
       } else if (ahead === 0 && behind === 0) parts.push('Same version as '+base+'.');
-      if (t.no_pr) parts.push('No PR found.');
+      if (t.merge === 'Merge unknown' && t.no_pr) parts.push('No PR found.');
       if (t.dirty) parts.push('Local edits.');
       if (t.title_changed) parts.push('Version changed since this title was saved.');
       return parts.join(' ');

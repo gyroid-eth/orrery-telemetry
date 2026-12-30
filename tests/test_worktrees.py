@@ -2,6 +2,7 @@
 import http.client
 import json
 from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 from pathlib import Path
 import re
 import subprocess
@@ -271,7 +272,8 @@ def test_priority():
     assert [t["id"] for t in worktrees._ordered(rows, heads)] == [5,1,0,2,7,3,6,4]
 
 
-def test_idle_checkouts_before_new_empty_branches(repos, request_card, monkeypatch):
+@pytest.fixture
+def idle_checkouts(repos, monkeypatch):
     root, main, feature = repos
     git(main, "checkout", "--detach", "main")
     occupied = [main]
@@ -283,18 +285,40 @@ def test_idle_checkouts_before_new_empty_branches(repos, request_card, monkeypat
     agents = [dict(name=f"Idle{i}", cwd=str(folder), program="codex", act_state="wait",
                    session_action_revision="rev") for i, folder in enumerate(occupied)]
     monkeypatch.setattr(server, "_worktree_agents", lambda: agents)
+    return agents
+
+
+def test_idle_checkouts_before_new_empty_branches(idle_checkouts, request_card):
     rows = worktree_api(request_card)["repos"][0]["trees"]
     assert all(t["agents"] for t in rows[:13])
     assert rows[13]["branch"] == "feat/test" and rows[13]["not_on_base"]
-    assert all(t["ahead"] == t["behind"] == 0 for t in rows[:12])
-    assert "ahead" not in rows[12]
-    agents[:] = agents[:2]
+    idle_checkouts[:] = idle_checkouts[:2]
     rows = worktree_api(request_card)["repos"][0]["trees"]
     assert {t["branch"] for t in rows[:2]} == {None, "old-0"}
-    assert all(t["agents"] and t["ahead"] == t["behind"] == 0 for t in rows[:2])
+    assert all(t["agents"] for t in rows[:2])
 
 
-def test_progress_budget(repos, request_card, monkeypatch):
+@pytest.fixture
+def progress_clock(monkeypatch):
+    # Keep real Git reads and subprocess timeouts, but control the shared scan budget.
+    clock = SimpleNamespace(now=worktrees.time.monotonic())
+    clock.monotonic = lambda: clock.now
+    monkeypatch.setattr(worktrees, "time", clock)
+    monkeypatch.setattr(worktrees.work, "time", clock)
+    return clock
+
+
+def test_occupied_progress_limit(idle_checkouts, request_card, progress_clock):
+    rows = worktree_api(request_card)["repos"][0]["trees"]
+    assert all(t["ahead"] == t["behind"] == 0 for t in rows[:12])
+    assert all("ahead" not in t and "behind" not in t for t in rows[12:])
+    idle_checkouts[:] = idle_checkouts[:2]
+    rows = worktree_api(request_card)["repos"][0]["trees"]
+    assert all(t["ahead"] == t["behind"] == 0 for t in rows[:2])
+
+
+@pytest.mark.parametrize("completed", [0, 1])
+def test_progress_budget(repos, request_card, monkeypatch, progress_clock, completed):
     root, main, _ = repos
     for i in range(8):
         git(main, "worktree", "add", "-qb", f"topic-{i}", str(root / f"topic-{i}"))
@@ -305,18 +329,44 @@ def test_progress_budget(repos, request_card, monkeypatch):
         return next(r["trees"] for r in json.loads(data)["repos"] if r["name"] == "launch")
 
     assert ["ahead" in t for t in listing()] == [True]*6 + [False]*5
-    clock = worktrees.time.monotonic
-    elapsed = 0
+    calls = []
 
     def slow(*args):
-        nonlocal elapsed
-        elapsed += .31
+        calls.append(args)
+        if len(calls) <= completed:
+            progress_clock.now += .29
+            return 2, 2
+        progress_clock.now += .02 if completed else .31
         raise TimeoutError
 
     monkeypatch.setattr(worktrees, "_progress", slow)
-    monkeypatch.setattr(worktrees, "time", type("Clock", (), {"monotonic": lambda: clock()+elapsed}))
-    assert all("ahead" not in t for t in listing())
-    assert elapsed == .31
+    rows = listing()
+    assert all(t["ahead"] == t["behind"] == 2 for t in rows[:completed])
+    assert all("ahead" not in t and "behind" not in t for t in rows[completed:])
+    assert len(calls) == completed + 1
+
+
+def test_missing_progress_and_pr_evidence(demo_page):
+    _, js, _, open_page = demo_page
+    open_page("view=net")
+    # Complete PR lookup with no matching PR. Only the first tip is in base history.
+    rows = [dict(worktrees.prs.classify(({}, True), "a"*40, ancestor)[0],
+                 id=job, branch=job, title=job, agents=[dict(name=job, state="wait")])
+            for job, ancestor in (("Guide", True), ("Search", False))]
+    assert all(row["no_pr"] for row in rows)
+    js("const jobs="+json.dumps(rows)+""";
+      const field=s=>document.querySelector('.wt-'+s);
+      OrreryDemoWorktrees.list=()=>({repos:[{name:'Example',id:'r',base:'main',trees:jobs}]});
+      OrreryDemoWorktrees.detail=q=>jobs.find(t=>t.id===q.get('id'));
+      document.querySelector('.wt-switch button:last-child').click()""")
+    assert js("field('meta').textContent.includes('Merged') && !field('proof').textContent")
+    assert js("document.querySelectorAll('.wt-lane').length===1")
+    js("field('lane').click()")
+    assert js("field('meta').textContent.includes('Merge unknown')")
+    assert js("field('proof').textContent") == "No PR found."
+    assert js("field('lane').getAttribute('aria-pressed')==='true' && !/undefined|NaN/.test(field('view').outerHTML)")
+    js("field('pick').click()")
+    assert js("field('title').textContent==='Guide' && !field('proof').textContent")
 
 
 @pytest.mark.parametrize("reader", [False, True])
