@@ -80,6 +80,8 @@ def _person(row):
     else:
         state = row.get("state")
         agent.update(role=_text(row.get("role")), state=state if state in ("ask","question","work") else "wait")
+        if row.get("prefer_role") is True and agent["role"]:
+            agent["prefer_role"] = True
         if "reservation" in row:
             if type(row["reservation"]) is not int or not 1 <= row["reservation"] <= 256:
                 raise ValueError

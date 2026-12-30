@@ -494,12 +494,20 @@ def test_revision_probes_share_only_one_permission_scope():
 
 
 @pytest.mark.parametrize("remote", [False, True])
-@pytest.mark.parametrize("second,subject", [("", ""), ("Maps", ""), ("Maps", "Notebook")])
-def test_shared_checkout_uses_each_agents_own_role(phone, remote, second, subject):
-    tree = dict(id=RID, is_base=not second, base_branch=False, merge="Merged" if second else "Unknown",
-                source="branch", title="Previous job", agents=[
-                    dict(name="TestBell", state="work", role="Earlier", subject="Search"),
-                    dict(name="TestWatt", state="wait", role=second, subject=subject)])
+@pytest.mark.parametrize("case,second,subject,expected", [
+    ("base", "", "", "TestWatt"), ("Merged", "Maps", "", "Maps"),
+    ("Closed", "Maps", "Notebook", "Notebook"), ("ancestor", "Maps", "", "Maps"),
+    ("newer", "Maps", "", "Maps"), ("equal", "Maps", "", "Previous job"),
+    ("older", "Maps", "", "Previous job"),
+])
+def test_shared_checkout_uses_each_agents_own_role(phone, remote, case, second, subject, expected):
+    open_branch = case in ("newer", "equal", "older")
+    tree = dict(id=RID, is_base=case=="base", base_branch=False, merge=case if case in ("Merged","Closed") else "Unknown",
+                not_on_base=case!="ancestor", updated=100, source="branch", title="Previous job", agents=[
+                    dict(name="TestBell", state="work", role="Search" if open_branch else "Earlier",
+                         subject="" if open_branch else "Search", role_updated_at=101),
+                    dict(name="TestWatt", state="wait", role=second, subject=subject,
+                         role_updated_at={"older":99,"equal":100}.get(case,101))])
     wt._activity_title(tree)
     repo = dict(id=RID, name="Project", trees=[tree], history_available=False)
     local = dict(v=2, revision=RID, repos=[] if remote else [repo])
@@ -519,9 +527,9 @@ def test_shared_checkout_uses_each_agents_own_role(phone, remote, second, subjec
       };
       document.querySelector('.wt-switch button:last-child').click()""")
     wait("picks().length===2")
-    assert js("picks().map(p=>p.textContent)") == ["Search", subject or second or "TestWatt"]
+    assert js("picks().map(p=>p.textContent)") == ["Search", expected]
     js("picks()[1].click()")
-    assert js("document.querySelector('.wt-detail .wt-title').textContent") == (subject or second or "TestWatt")
+    assert js("document.querySelector('.wt-detail .wt-title').textContent") == expected
     js("""const input=document.querySelector('.wt-search');
       input.value='Search';input.dispatchEvent(new Event('input'))""")
     assert js("picks().length") == 1

@@ -335,7 +335,8 @@ def _active(place, common, active, deadline, scope, watched):
                 continue
             watched.add(common / "refs/heads" / branch)
         try:
-            head = work._git_reader(item, deadline)("rev-parse", "--verify", "HEAD").decode().strip()
+            tip = work._git_reader(item, deadline)("log", "-1", "--no-show-signature", "--format=%H:%ct", "HEAD")
+            head, _, stamp = tip.decode().strip().partition(":")
         except subprocess.CalledProcessError:
             continue
         if not prs._oid.fullmatch(head) or not branch and checkout != head:
@@ -347,7 +348,8 @@ def _active(place, common, active, deadline, scope, watched):
                 ancestor = True
             except subprocess.CalledProcessError:
                 pass
-        uid, record = _row(common, item, branch, head, base, remote, sha, ancestor, False if ancestor else None)
+        uid, record = _row(common, item, branch, head, base, remote, sha, ancestor,
+                           False if ancestor else None, int(stamp) if stamp.isdecimal() else 0)
         rows[uid] = record
     info = dict(id=_id(common), name=common.parent.name, base=("origin/"+base if remote else base),
                 repoKey=repo_key, tracking=base, tip=prs.digest(repo_key or _id(common),remote) if remote else None)
@@ -432,7 +434,7 @@ def _person(agent):
             if re.match(r"^(?:re\s*[:：]|返信|了解|完了|受領|共有|公開可|要修正|講評結果|講評返答)", subject, re.I):
                 subject = ""
     return dict(name=agent["name"], subject=subject, role=role, revision=agent["session_action_revision"],
-                provider=provider, model=model, locality=locality,
+                role_updated_at=updated, provider=provider, model=model, locality=locality,
                 program=program if program in HARNESS_ALIASES else "",
                 harness_kind=agent.get("harness_kind") or program,
                 state=agent.get("act_disp") or agent.get("act_state"))
@@ -464,7 +466,8 @@ def _occupied(roots, agents, deadline, managed=None):
 
 
 def _personal(tree):
-    return tree["is_base"] or tree["base_branch"] or tree["merge"] in ("Merged", "Closed")
+    return (tree["is_base"] or tree["base_branch"] or tree.get("not_on_base") is False
+            or tree["merge"] in ("Merged", "Closed"))
 
 
 def _activity_title(tree):
@@ -473,6 +476,11 @@ def _activity_title(tree):
         source, title = next((s, person[k]) for s, k in (
             ("mail", "subject"), ("role", "role"), ("name", "name")) if person.get(k))
         tree.update(title=title, short=_short(title, True), source=source)
+    elif tree["source"] != "manual" and tree.get("updated"):
+        # A newer role belongs to this person, never to the whole checkout.
+        for person in tree["agents"]:
+            if person.get("role") and person.get("role_updated_at", 0) > tree["updated"]:
+                person["prefer_role"] = True
 
 
 def _discover(scope, sources, patterns, deadline):

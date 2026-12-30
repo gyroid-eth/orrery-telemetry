@@ -465,12 +465,18 @@ def test_active_limits_and_roster(demo_page,dims):
       const count=()=>host.querySelectorAll('.wt-current').length;
       new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))))""")
     assert js("count()") == (3 if dims[0]==390 else 4)
-    js("people[6].state='work';people[4].state='question';people[5].state='work';panel.roster(people,2)")
-    assert js("[...host.querySelectorAll('.wt-state')].slice(0,3).map(e=>e.textContent)") == ["Needs you","Working","Idle"]
+    js("""const visibleNames=()=>[...host.querySelectorAll('.wt-current .wt-who')].map(e=>e.textContent);
+      people[6].state='work';panel.roster(people,2)""")
+    assert js("visibleNames()[0]") == "TestBell6"
+    assert js("count()") == (3 if dims[0]==390 else 4)
+    js("""people.slice(0,4).forEach(p=>p.state='work');
+      people[4].state='question';panel.roster(people,3)""")
+    assert js("visibleNames()") == ["TestBell"+str(i) for i in (4,0,1,2,3,6)]
+    assert js("[...host.querySelectorAll('.wt-state')].map(e=>e.textContent)") == ["Needs you"] + ["Working"]*5
     js("host.querySelector('.wt-more').click()")
     assert js("count()") == 7
-    assert js("[...host.querySelectorAll('.wt-current')].at(-1).textContent.includes('TestBell6')")
-    js("people[6].state='wait';panel.roster(people,3)")
+    assert js("visibleNames().at(-1)") == "TestBell5"
+    js("people[6].state='wait';panel.roster(people,4)")
     assert js("count()") == 6
     js("panel.dispose()")
 
@@ -832,14 +838,20 @@ def test_active_title_priority_and_revision(repos, request_card, monkeypatch):
 
     git(main, "remote", "set-url", "origin", "https://github.com/example/project.git")
     git(feature, "commit", "--allow-empty", "-m", "Follow-up")
-    check("commit", "private subject")
+    tree = check("commit", "private subject")
+    assert tree["updated"] == int(git(feature, "log", "-1", "--format=%ct"))
+    agent["annot"]["role_updated_at"] = tree["updated"] + 1
+    assert check("commit", "private subject")["agents"][0]["prefer_role"]
+    agent["annot"]["role_updated_at"] = 10
     head = git(feature, "rev-parse", "HEAD").decode().strip()
     snapshot = ({head: [("OPEN", "Pull request")]}, True)
     monkeypatch.setattr(worktrees.prs, "lookup", lambda key: snapshot)
     tree = check("pr", "Pull request")
     with serving(dashboard_http_fixture(server)) as port:
         assert post(port, title_request(tree, "Chosen title"), **headers)[0] == 200
-    check("manual", "Chosen title")
+    agent["annot"]["role_updated_at"] = tree["updated"] + 1
+    assert "prefer_role" not in check("manual", "Chosen title")["agents"][0]
+    agent["annot"]["role_updated_at"] = 10
     snapshot[0][head] = [("CLOSED", "Old job")]
     check("mail", "Review notes")
     agent["cwd"] = str(main)

@@ -262,14 +262,15 @@ window.OrreryWorktrees = (() => {
       return parts.join(' ');
     }
     const personal = t => ['mail','role','name'].includes(t.source);
-    const activityTitle = (t, a) => personal(t) ? a.subject || a.role || a.name : titleOf(t);
+    const activityTitle = (t, a) => personal(t) ? a.subject || a.role || a.name :
+      a.prefer_role && a.role && t.source!=='manual' ? a.role : titleOf(t);
     function card(t, repo, person) {
       const box = node('div','wt-detail');
       const left = node('div','wt-text');
       const d = loaded?.id === t.id && loaded.revision === t.revision ? {...t,...loaded} : {...t};
-      if (person && personal(d)) d.title = activityTitle(d, person);
+      const label = masked(person ? activityTitle(d, person) : titleOf(d));
       const title = data?.can_edit && d.revision && !personal(d) ?
-        button('wt-title',masked(titleOf(d)),() => startEdit(t,title,d.title)) : node('strong','wt-title',masked(titleOf(d)));
+        button('wt-title',label,() => startEdit(t,title,d.title)) : node('strong','wt-title',label);
       if (d.title_changed) title.title = 'Version changed since this title was saved.';
       else if (d.auto_title) title.title = masked(d.auto_title);
       left.append(title,node('div','wt-proof',evidence(d,repo)),
@@ -331,7 +332,7 @@ window.OrreryWorktrees = (() => {
       if(roster)for(const [k,a] of roster)if(!seen.has(k))
         rows.push({a,t:{id:k,title:a.role||a.name,agents:[a],unplaced:true},repo:{}});
       const rank=a=>({ask:0,question:0,work:1})[a.state]??2;
-      const priority=({a,repo})=>(repo.id?0:3)+rank(a);
+      const priority=({a,repo})=>rank(a)===2?4:(repo.id?0:2)+rank(a);
       rows.sort((x,y)=>priority(x)-priority(y));
       const head=node('h3','','Active now');
       const state=Object.entries(peers?.status||{}).map(([pc,s])=>masked(pc)+' '+
@@ -340,7 +341,8 @@ window.OrreryWorktrees = (() => {
       active.replaceChildren(head);
       const matches=rows.filter(({t,a,repo})=>(repo.id||rank(a)<2)&&[activityTitle(t,a),branch(t),agentName(a),a.role,repo.name,data?.machine]
         .some(v=>masked(v||'').toLowerCase().includes(query)));
-      const cap=small?3:4, all=query||expanded.has('agents');
+      const cap=Math.max(small?3:4,matches.filter(({a})=>rank(a)<2).length);
+      const all=query||expanded.has('agents');
       for(const {a,t,repo} of matches.slice(0,all?matches.length:cap)){
         const direct=jump&&roster?.has(keyOf(a))&&!fictional;
         const key=JSON.stringify([t.id,keyOf(a)]);
