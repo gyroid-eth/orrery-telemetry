@@ -1,5 +1,7 @@
 """Switching a running Codex between Fast and standard speed, from the panel and the phone."""
+import itertools
 import json
+import os
 import threading
 import time
 from http.client import HTTPConnection
@@ -37,10 +39,13 @@ def test_the_card_offers_speed_with_a_compatible_cli_and_fresh_model_list(tmp_pa
     transcript = tmp_path / "fixture.jsonl"
     agent = {"name": NAME, "program": "codex-cli", "running": True, "surface": "tmux",
              "history_session_id": "fixture", "history_binding": "bound", "transcript_path": str(transcript)}
+    writes = itertools.count(1)
 
     def card(version="0.179.0-alpha.5.1", **fields):
         transcript.write_text(json.dumps({"type": "session_meta", "payload": {
             "id": "fixture", "cwd": str(tmp_path), "cli_version": version}}) + "\n")
+        # Two writes of one length can share a clock tick and look unchanged.
+        os.utime(transcript, ns=(next(writes) * 2_000_000_000,) * 2)
         return server._agent_card_fields({**agent, **fields}, {}, server._parse_runtime(pane),
                                          {"agent_id": 1, "project_key": "/fixture"}, (model,))
 
