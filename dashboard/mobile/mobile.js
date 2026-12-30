@@ -2125,6 +2125,9 @@ async function sendDocNotes(notes,{agent,path,storageKey,unchanged,isCurrent,ima
    let cropped;
    if(note.ink){
     await import('/view/visual/conversation_ink.js');
+    if(typeof window.OrreryInk?.claim!=='function'&&note.ink.items?.some(item=>item.uid)){
+     onError?.('Update Cockpit to send shared ink. Drafts kept.');return false;
+    }
     if(note.ink.shot){
      cropped=await window.OrreryInk.compose(note.ink,note.ink.shot.png);
     }else if(note.visual){
@@ -2177,7 +2180,7 @@ async function sendDocNotes(notes,{agent,path,storageKey,unchanged,isCurrent,ima
   }
   if(inputError(candidate())||!stillOk()){onError?.(inputError(candidate())||'Draft changed. Try again.');return false;}
   let inkTicket;
-  if(prepared.some(n=>n.ink)){
+  if(prepared.some(n=>n.ink)&&typeof window.OrreryInk?.claim==='function'){
    inkTicket=await window.OrreryInk.claim(prepared.map(n=>n.ink),agent);
    if(!stillOk())return false;
   }
