@@ -410,7 +410,7 @@ API 41 から利用できます。前後の空白を除いた `q` をフォル�
 | `model_id` | 正式 ID または `null` | Claude Code は本人の最後の assistant 記録、Codex CLI は入力欄直下の footer。Codex の表示名はローカルの catalog に一意な対応がある場合に変換します。dsh と Hermes は本人の起動記録を使います。 |
 | `effort` | 文字列または `null` | Claude Code は最後の assistant 記録のターン値かセッション値です。同じセッションでローカルの `/effort` が成功すると、次の応答まではその設定値を返します。初回応答の前も同様です。Codex CLI と dsh は判読できる現在の footer を使います。Hermes の現在値は未確認です。 |
 | `effort_unavailable`（API 74） | `unsupported`、`unreported`、または省略 | `unsupported` はモデルとハーネスの組み合わせに選べる段がない場合、`unreported` は能力を確認できない場合に返します。起動時のみ指定できる組み合わせは `efforts` に候補を返し、`effort_live` は有効になりません。 |
-| `speed_live`、`speed` | `true` と `fast`、`standard`、`null`、または省略 | 稼働中の Codex CLI の会話で速さを切り替えられる行に `speed_live: true` が付きます。その CLI の版が書いた新しいモデル一覧にそのモデルの Fast があり、Fast が有効な場合に限ります。`speed` は入力欄の下の footer を読んだ値で、読めない場合は `null` です。 |
+| `speed_live`、`speed` | `true` と `fast`、`standard`、`null`、または省略 | 稼働中の Codex CLI の会話で速さを切り替えられる行に `speed_live: true` が付きます。稼働中の CLI と新しいモデル一覧を書いた CLI がともに 0.175.0 以上で、そのモデルに Fast があり、Fast が有効な場合に限ります。`speed` は入力欄の下の footer を読んだ値で、読めない場合は `null` です。 |
 | `harness_kind` | `claude`、`codex`、`antigravity`、`dsh`、`hermes` または `null` | 登録 `program` の CLI 名を正規化します。 |
 | `ctx_window_tokens` | 正の整数または `null` | 会話に紐づく JSON にウィンドウサイズがあればその値を使います。ほかの場合は観測できた `ctx_window` を省略表示の精度で換算します。 |
 | `computer_use` | `off`、`view`、`control` または `null` | 稼働中の Claude が `orrery-screen` を使う場合は現在の世代の権限を確認します。ほかの画面操作は記録された選択と標準構成の Cua Driver を確認します。 |
