@@ -250,7 +250,7 @@ def test_single_pane_first_frame_and_unavailable(phone):
       document.documentElement.dataset.demoSync='pending';
       q('.workspace-picker .workspace-commit').click();
       const c=q('.workspace-card'), f=c.firstElementChild;
-      return f.tagName==='IFRAME' && c.getAttribute('aria-busy')==='true' &&
+      return f.tagName==='IFRAME' && f.inert && c.getAttribute('aria-busy')==='true' &&
         c.querySelector('.workspace-loading strong').textContent==='Agent' &&
         c.querySelector('.workspace-loading').offsetWidth>0 && !f.title.includes('SampleAgent')
     })()""")
@@ -258,10 +258,25 @@ def test_single_pane_first_frame_and_unavailable(phone):
         window.first=q('.workspace-card iframe');
         window.oldBinding=OrreryMobileWorkspace.viewFor(first);
         oldBinding.unavailable()""")
-    wait("!!q('.workspace-unavailable')")
+    wait("!!q('.workspace-unavailable') && !first.inert")
     js("q('.workspace-unavailable button').click();oldBinding.ready()")
     assert js("q('.workspace-card iframe')!==first && !!q('.workspace-loading')")
     wait("!q('.workspace-loading') && !!q('.workspace-card iframe').contentDocument.querySelector('.reader-bar')")
+
+
+def test_terminal_only_workspace_releases_loading_frame(phone):
+    _, js, wait, state = phone
+    state['history_enabled'] = False
+    js("""window.q=s=>document.querySelector(s);
+        q('#terminal-sheet [aria-label="Add SampleAgent to the workspace"]').click()""")
+    assert js("""(()=>{
+        q('.workspace-picker .workspace-commit').click();
+        window.frameUnderTest=q('.workspace-card iframe');
+        return frameUnderTest.inert && !!q('.workspace-loading')
+    })()""")
+    wait("""!frameUnderTest.inert && !q('.workspace-loading') &&
+        frameUnderTest.contentDocument.querySelector('.terminal-identity')?.offsetHeight>0 &&
+        frameUnderTest.contentDocument.querySelector('.terminal-output')?.textContent.includes('Generated terminal tail')""")
 
 
 def test_two_panes_keep_header_inside_visual_viewport(phone):
@@ -286,7 +301,8 @@ def test_two_panes_keep_header_inside_visual_viewport(phone):
     js("""window.framesForTest=[...document.querySelectorAll('.workspace-reader-frame')];
         window.tick=()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))));
         window.vv=window.visualViewport;
-        window.heightForTest=h=>{
+        window.heightForTest=(h,y)=>{
+          Object.defineProperty(vv,'offsetTop',{value:y,configurable:true});
           Object.defineProperty(vv,'height',{value:h,configurable:true});
           vv.dispatchEvent(new Event('resize'));
           return tick()
@@ -305,11 +321,12 @@ def test_two_panes_keep_header_inside_visual_viewport(phone):
         wait("!!doc.querySelector('.workspace-compose-button')")
         js("doc.querySelector('.workspace-compose-button').click()")
         for height in (None, 844, 420, 305, 260, 190, 355, 844):
+            offset = 37 if height == 305 else 0
             if height:
-                js(f"heightForTest({height})")
+                js(f"heightForTest({height},{offset})")
             top, bottom, bar, end, entry, title, model, send, inner, motions, clear, model_end = js("bounds(f)")
             assert clear and model_end <= end, js("bounds(f)")
-            assert top >= 11 and bottom <= (height or 844) - 11 and motions == 0, js("bounds(f)")
+            assert top >= offset + 11 and bottom <= offset + (height or 844) - 11 and motions == 0, js("bounds(f)")
             assert min(bar, title, model) >= 0 and end <= entry + 1 and send <= inner + 1, js("bounds(f)")
         assert bottom-top >= 270
         js("doc.querySelector('.workspace-collapse-button').click()")

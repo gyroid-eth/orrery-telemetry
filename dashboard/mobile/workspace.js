@@ -358,7 +358,9 @@
       clearTimeout(delay);
       card.removeAttribute('aria-busy');
       loading.remove();
+      frame.inert = false;
     }
+    frame.inert = true;
     frame.src = '/reader-pane';
     frame.allow = 'clipboard-write';
     bindings.set(frame, {

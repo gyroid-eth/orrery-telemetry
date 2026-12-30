@@ -5074,6 +5074,11 @@ function render({restoreFocus=true}={}){
  }
  const scroll=kept||make('div','terminal-scroll'+(reading?' conversation-mode':history?' reader-terminal':''));
  if(!kept)sheet.append(scroll);
+ if(!reading&&pane?.ready&&!pane.sticker){
+  // Terminal states render synchronously below, including the initial pane search.
+  const ready=pane.ready;pane.ready=null;
+  queueMicrotask(ready);
+ }
  if(reading){
   const view=active||conversation()?.mount(name,{baseName,relayPrefix,machine:remoteMachine});if(view){if(!kept)scroll.append(view);queueMicrotask(()=>{conversation()?.restore();if(focus?.isConnected&&hadFocus)focus.focus({preventScroll:true});});}
   if(view&&pane&&!pane.sticker&&pane.ready){
