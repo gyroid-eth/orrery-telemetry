@@ -262,6 +262,13 @@ html[data-color-theme=light] .mobile #net .edge.spawn.hl{stroke:var(--theme-acce
 }
 .mobile .net-loading[hidden]{display:none}
 .graph-toolbar{position:absolute;top:11px;right:11px;z-index:4}
+.mobile #graph-panel .graph-toolbar{position:relative;top:auto;right:auto;display:flex;align-items:center;justify-content:space-between;margin:0 11px 6px 0}
+.mobile .wt-switch button{min-height:36px;padding:6px 9px}
+.mobile .wt-view{z-index:3;top:50px;padding-top:12px;border:1px solid var(--hair);border-radius:16px}
+.mobile .wt-active #net,.mobile .wt-active .graph-toolbar-actions{visibility:hidden}
+html.graph-fullscreen .mobile #graph-panel .graph-toolbar{margin-top:env(safe-area-inset-top)}
+html.graph-fullscreen .wt-view{top:calc(50px + env(safe-area-inset-top))}
+@media(max-width:350px){.mobile .wt-switch button{padding:5px;font-size:11px}}
 .graph-status{position:absolute;top:10px;left:10px;z-index:3}
 #summary{display:flex;align-items:center}
 #summary.is-stale{color:var(--alert)}

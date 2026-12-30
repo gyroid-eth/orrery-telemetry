@@ -73,7 +73,8 @@ def test_net_pause_stops_polling_and_animation_then_resume_restores_it():
     assert "animation-play-state:paused!important" in html
     # Comet rAF ids are cancelled rather than merely hidden.
     assert "mailRafIds" in html and "cancelAnimationFrame(id)" in html
-    assert "if(d.type==='net-pause'){netPause();return;}" in html
+    handler = _between(html, "if(d.type==='net-pause'){", "if(d.type==='net-resume'){")
+    assert "graphCovered=true;treesView?.sync();netPause();return;}" in "".join(handler.split())
     resume = _between(html, "function netResume(){", "const netLegend=")
     assert "mailPulseStart()" in resume and "netTick()" in resume
 

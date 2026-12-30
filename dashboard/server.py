@@ -99,7 +99,7 @@ try:
         _DisplayBusy, _DisplayReuse, _TimedReuse, _VersionedDisplayCache, directory_identity, file_version,
     )
     from dashboard.local_model_makers import LOCAL_MAKER_ASSETS
-    from dashboard import context_observation, context_rotation_evidence, declared_waits, unpushed_work
+    from dashboard import context_observation, context_rotation_evidence, declared_waits, unpushed_work, worktrees
 except ModuleNotFoundError:  # direct `python dashboard/server.py`
     import decode_rate
     from network_similarity import similarity
@@ -117,6 +117,7 @@ except ModuleNotFoundError:  # direct `python dashboard/server.py`
     import context_rotation_evidence
     import declared_waits
     import unpushed_work
+    import worktrees
     import harness_activity
     import exit_after_turn
     import dsh_history
@@ -239,6 +240,11 @@ BIND_HOST = _env_text("AGENTSTACK_BIND_HOST", "127.0.0.1")
 HERE = os.path.dirname(os.path.abspath(__file__))
 INDEX_HTML = os.path.join(HERE, "index.html")
 THEME_ASSETS = {
+    "/worktrees.js": (os.path.join(HERE, "worktrees.js"), "text/javascript; charset=utf-8"),
+    "/assets/dsh.svg": (os.path.join(HERE, "mobile/assets/dsh.svg"), "image/svg+xml"),
+    "/assets/hermes.png": (os.path.join(HERE, "mobile/assets/hermes.png"), "image/png"),
+    "/demo/demo_api.js": (os.path.join(HERE, "demo", "demo_api.js"), "text/javascript; charset=utf-8"),
+    "/worktrees.css": (os.path.join(HERE, "worktrees.css"), "text/css; charset=utf-8"),
     **{"/"+name:(os.path.join(HERE,name),"text/javascript; charset=utf-8" if name.endswith(".js") else "text/css; charset=utf-8") for name in ("mail_flow.js","mail_flow.css","local_model_makers.js","network_node.js","network_core.js","network_graph.css")},
     **{"/assets/"+name: (os.path.join(HERE,"assets",name), "image/svg+xml") for name in ("anthropic.svg","openai.svg","google.svg","dot.svg","muse.svg","chatgpt.svg","orbit.svg","orbit-light.svg",*LOCAL_MAKER_ASSETS)},
     "/theme_core.js": (os.path.join(HERE, "theme_core.js"), "text/javascript; charset=utf-8"),
@@ -1364,6 +1370,57 @@ def _action_launch_revision(fields, births):
     if fields is None or any(pid not in births for pid in fields[3:5]):
         return None
     return hashlib.sha256(json.dumps([fields, *(births[pid] for pid in fields[3:5])]).encode()).hexdigest()
+
+
+def _worktree_history(deadline):
+    """Read only recent local hints, never enrich the entire stopped roster."""
+    project = _project_key()
+    if not project:
+        return
+    yield project
+    with _db() as db:
+        db.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
+        recent = db.execute(
+            "SELECT a.id, a.name FROM agents a JOIN projects p ON p.id=a.project_id "
+            "WHERE p.human_key=? AND a.program!='peer-mail' ORDER BY a.id DESC LIMIT 48",
+            (project,)).fetchall()
+        paths = db.execute(
+            "SELECT r.path_pattern FROM file_reservations r JOIN projects p ON p.id=r.project_id "
+            "JOIN agents a ON a.id=r.agent_id AND a.project_id=r.project_id "
+            "WHERE p.human_key=? AND a.program!='peer-mail' ORDER BY r.id DESC LIMIT 256",
+            (project,)).fetchall()
+    for aid, name in recent:
+        if time.monotonic() >= deadline:
+            return
+        path = Path(SESSION_INDEX_DIR) / f"{aid}.json"
+        try:
+            record = json.loads(_read_private_regular(str(path), "Session index", 65536, require_private=False))
+        except (OSError, ValueError, RecursionError):
+            continue
+        if (isinstance(record, dict) and record.get("agent_id") == aid and record.get("agent_name") == name
+                and record.get("project_key") == project):
+            yield record.get("cwd")
+    yield from dict.fromkeys(path for path, in paths)
+
+
+def _worktree_agents():
+    """Bind roster rows to one fresh batch of pane and provider observations."""
+    rows = json.loads(_roster_response_body(_AGENTS_REUSE, HISTORY_DAYS_DEFAULT, "live"))["agents"]
+    sessions = tmux_state()
+    tree = _process_tree_snapshot(fresh=True)
+    bound = []
+    for row in rows:
+        session = sessions.get(row["name"])
+        if (not session or not row.get("running") or row.get("surface") != "tmux"
+                or not row.get("mail_linked") or row.get("retired_but_alive")
+                or not row.get("session_action_revision") or row.get("created") != session.get("created")):
+            continue
+        fields = _action_launch_fields(session, row.get("program"), tree)
+        if fields:
+            bound.append((row, session.get("cwd"), fields))
+    births = _action_process_births({pid for _, _, fields in bound for pid in fields[3:5]}, display=True)
+    return [dict(row, cwd=cwd, role=(row.get("annot") or {}).get("role", "")) for row, cwd, fields in bound
+            if _action_launch_revision(fields, births) == row["session_action_revision"]]
 
 
 def _expected_action_launch(session, expected, program, *, allow_stopped=False, sessions=None):
@@ -20910,11 +20967,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(403, "Untrusted dashboard authority")
             return False
 
-    def _unpushed_work(self):
-        """One local card only. Older cockpit relays do not forward the opt-in header."""
-        def reply(code, payload):
-            self._send(code, json.dumps(payload).encode(), "application/json; charset=utf-8")
-
+    def _local_git_request(self, header):
         headers = self.headers
         host = headers.get("Host", "").lower()
         local = {f"{address}:{self.server.server_port}" for address in ("localhost", "127.0.0.1", "[::1]")}
@@ -20924,7 +20977,26 @@ class Handler(BaseHTTPRequestHandler):
                 or len(headers.get_all("Referer", [])) > 1
                 or not headers.get("Referer", origin + "/").lower().startswith(origin + "/")
                 or any(key in headers for key in ("Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto"))
-                or headers.get_all(unpushed_work.HEADER) != ["1"]):
+                or headers.get_all(header) != ["1"]):
+            return False
+        return True
+
+    def _worktrees(self):
+        if not self._local_git_request(worktrees.HEADER):
+            return self._send(403, b'{}', "application/json")
+        try:
+            code, payload = worktrees.read(self.path, _spawn_roots(), _worktree_agents,
+                                           managed=_worktree_root(), history=_worktree_history, runtime=RUNTIME_DIR)
+        except (_DisplayBusy, TimeoutError, sqlite3.Error):
+            code, payload = 503, {}
+        self._send(code, json.dumps(payload).encode(), "application/json; charset=utf-8")
+
+    def _unpushed_work(self):
+        """One local card only. Older cockpit relays do not forward the opt-in header."""
+        def reply(code, payload):
+            self._send(code, json.dumps(payload).encode(), "application/json; charset=utf-8")
+
+        if not self._local_git_request(unpushed_work.HEADER):
             return reply(403, {"ok": False, "error": "local_browser_required"})
         try:
             query = parse_qs(urlparse(self.path).query, keep_blank_values=True, strict_parsing=True, max_num_fields=1)
@@ -21042,6 +21114,8 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self._send(200, json.dumps(model_load_payload()).encode(), "application/json")
             return
+        if path in ("/api/worktrees", "/api/worktrees/detail"):
+            return self._worktrees()
         if path == "/api/unpushed-work":
             return self._unpushed_work()
         if path == "/api/model-load":
@@ -21546,6 +21620,25 @@ class Handler(BaseHTTPRequestHandler):
 
     def _do_post(self):
         path = urlparse(self.path).path
+        if path == "/api/worktrees/title":
+            self.close_connection = True
+            headers = self.headers
+            if (self.path != path or self.requestline.split()[1] != path
+                    or not self._local_git_request(worktrees.HEADER)
+                    or any(len(headers.get_all(k, [])) > 1 for k in ("Host", "Origin", "Sec-Fetch-Site"))):
+                return self._send(403, b'{}', "application/json")
+            lengths = headers.get_all("Content-Length", [])
+            if ("Transfer-Encoding" in headers or "Content-Encoding" in headers
+                    or headers.get_all("Content-Type") != ["application/json"]
+                    or len(lengths) != 1 or not re.fullmatch("[0-9]{1,5}", lengths[0])
+                    or not 0 < int(lengths[0]) <= 4096):
+                return self._send(400, b'{}', "application/json")
+            self.connection.settimeout(5)
+            body = self.rfile.read(int(lengths[0]))
+            if len(body) != int(lengths[0]):
+                return self._send(400, b'{}', "application/json")
+            code, result = worktrees.save(body, _spawn_roots(), _worktree_root(), RUNTIME_DIR)
+            return self._send(code, json.dumps(result).encode(), "application/json")
         if path == "/api/mobile-stickers":
             try:
                 from dashboard import mobile_stickers

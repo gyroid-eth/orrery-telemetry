@@ -1,0 +1,559 @@
+"""Local, read-only Git observations. No work runs outside a view request."""
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
+import json
+import tempfile
+import os
+from pathlib import Path
+import re
+import secrets
+import stat
+import subprocess
+import threading
+import time
+
+if __package__:
+    from . import worktree_prs as prs
+    from . import unpushed_work as work
+    from .mobile_projection import provider_fields, HARNESS_ALIASES
+else:
+    import worktree_prs as prs
+    import unpushed_work as work
+    from mobile_projection import provider_fields, HARNESS_ALIASES
+
+HEADER = "X-Orrery-Worktrees"
+_TTL = 15
+_MAX_REPOS = 12
+_key = secrets.token_bytes(32)
+_lock = threading.Lock()
+_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="worktrees")
+_cache = {}
+_details = {}
+_counts = {}
+_errors = (OSError, ValueError, RuntimeError, subprocess.SubprocessError, ImportError)
+
+
+def _id(*parts):
+    return hashlib.blake2s(repr(parts).encode(), key=_key, digest_size=16).hexdigest()
+
+
+_MAX_BYTES = 4 * 1024 * 1024
+_MAX_ENTRIES = 4096
+_invalid = re.compile(r"[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069\ud800-\udfff]")
+_hex = re.compile("[a-f0-9]{32}")
+
+
+def _unique(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError
+    return result
+
+
+def parse_title(raw):
+    body = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique)
+    if (not isinstance(body, dict) or set(body) != {"id", "revision", "title"}
+            or not all(isinstance(v, str) for v in body.values())
+            or not _hex.fullmatch(body["id"]) or not _hex.fullmatch(body["revision"])
+            or _invalid.search(body["title"]) or len(body["title"].strip()) > 160):
+        raise ValueError
+    body["title"] = body["title"].strip()
+    return body
+
+
+def _entries(path):
+    if path is None:
+        return {}
+    try:
+        if not stat.S_ISREG(path.lstat().st_mode):
+            raise ValueError
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+            data = stream.read(_MAX_BYTES + 1)
+    except FileNotFoundError:
+        return {}
+    if len(data) > _MAX_BYTES:
+        raise ValueError
+    record = json.loads(data.decode(), object_pairs_hook=_unique)
+    if (not isinstance(record, dict) or set(record) != {"version", "entries"}
+            or type(record["version"]) is not int or record["version"] != 1):
+        raise ValueError
+    entries = record["entries"]
+    if not isinstance(entries, dict) or len(entries) > _MAX_ENTRIES:
+        raise ValueError
+    for key, entry in entries.items():
+        if (not re.fullmatch("[a-f0-9]{64}", key) or not isinstance(entry, dict)
+                or set(entry) != {"title", "head"} or not isinstance(entry["head"], str)
+                or not prs._oid.fullmatch(entry["head"]) or not isinstance(entry["title"], str)
+                or not 0 < len(entry["title"].strip()) <= 160 or _invalid.search(entry["title"])):
+            raise ValueError
+    return entries
+
+
+def _store(path, entries):
+    raw = json.dumps(dict(version=1, entries=entries), ensure_ascii=False).encode()
+    if len(entries) > _MAX_ENTRIES or len(raw) > _MAX_BYTES:
+        raise ValueError
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as out:
+        try:
+            out.write(raw)
+            out.flush()
+            out.close()
+            os.replace(out.name, path)
+        finally:
+            Path(out.name).unlink(missing_ok=True)
+
+
+def _words(branch):
+    leaf = (branch or "").split("/")[-1]
+    if not leaf or branch.startswith("exp/") or re.fullmatch(r"\d+|[a-fA-F0-9]{16,}", leaf):
+        return ""
+    if re.fullmatch(r"combined[-_]\d{8}", leaf):
+        return "Combined work"
+    words = re.sub(r"[-_]\d{8}$", "", leaf)
+    words = re.sub(r"(?<=view)[-_][abAB]$|[-_]spawn$", "", words)
+    products = {w.lower(): w for w in ("Codex", "Worktrees", "Mail", "ChatGPT")}
+    parts = [products.get(w.lower(), w) for w in re.split("[-_]+", words) if w]
+    result = " ".join(parts)
+    return "Mail" if parts and parts[0] == "Mail" else result[:1].upper() + result[1:]
+
+
+def _short(title, manual=False):
+    text = title
+    if not manual:
+        text = re.sub(r"^[a-z]+(?:\([^)]*\))?!?:\s*", "", text)
+        if text.isascii():
+            text = " ".join(text.split()[:2])
+        elif word := re.match(r"[A-Za-z0-9]+(?=\s*[^\x00-\x7f])", text):
+            text = word[0]
+        else:
+            prefix = re.split("[とのをでに・ ]", text[:8], maxsplit=1)[0]
+            if len(prefix) >= 3:
+                text = prefix
+    # The client does final grapheme segmentation for combined Unicode characters.
+    limit = 20 if text.isascii() else 8
+    return text if len(text) <= limit else text[:limit-1] + "…"
+
+
+def _fields(row, meta, entries, snapshot, *, detail=False):
+    state, pr = prs.classify(snapshot, meta["head"], meta["ancestor"])
+    entry = (entries or {}).get(meta["key"])
+    words = _words(row["branch"])
+    source, title = next((s, t) for s, t in (
+        ("base", meta["base"] if row["is_base"] and not row["branch"] else None),
+        ("pr", pr), ("first", meta.get("first")), ("latest", meta["latest"]),
+        ("branch", words), ("none", "Untitled")) if t)
+    if entry:
+        if detail:
+            state["auto_title"] = title
+        title, source = entry["title"], "manual"
+        short = _short(title, True)
+    elif row["is_base"]:
+        short = meta["base"]
+    elif not row["branch"] and source == "none":
+        short = "Earlier version"
+    else:
+        short = _short(words or title, bool(words))
+    return dict(state, id=row["id"], title=title, source=source, short=short,
+                title_changed=bool(entry and entry["head"] != meta["head"]),
+                revision=_id(row["id"], meta["head"], entry) if entries is not None else None)
+
+
+def _subjects(git, meta):
+    if "first" not in meta and meta["remote"] and not meta["ancestor"]:
+        subjects = git("log", "--no-merges", "--reverse", "--format=%s",
+                       meta["remote"] + ".." + meta["head"]).decode(errors="replace").splitlines()
+        meta["first"] = subjects[0][:512] if subjects else ""
+    if meta["latest"] is None:
+        parents, _, subject = git("log", "-1", "--format=%P%x00%s", meta["head"]).partition(b"\0")
+        meta["latest"] = "" if b" " in parents else subject.decode(errors="replace").strip()[:512]
+
+
+def _locate(path, roots):
+    try:
+        if path and Path(path).is_absolute() and work._boundary(Path(path), roots):
+            resolved = Path(path).resolve(strict=True)
+            if resolved != Path(path) or not resolved.is_dir() or re.search(r"[*?\[]", str(resolved)):
+                return None, None
+            place = work._locate(str(resolved), roots)
+            if place and place.git_dir:
+                marker = place.git_dir / "commondir"
+                common = work._git_pointer(marker, "", roots) if os.path.lexists(marker) else place.git_dir
+                return place, common
+    except _errors:
+        pass
+    return None, None
+
+
+def _scan(place, common, roots, deadline, scope):
+    git = work._git_reader(place, deadline)
+    listing = git("worktree", "list", "--porcelain", "-z")
+    refs, tracking = {}, {}
+    default = ""
+    for line in git("for-each-ref", "--format=%(refname)%00%(objectname)%00%(committerdate:unix)%00%(symref)%00%(parent)%00%(subject)",
+                    "refs/heads/", "refs/remotes/origin/").splitlines():
+        ref, sha, date, sym, parents, subject = line.decode(errors="replace").split("\0", 5)
+        if ref == "refs/remotes/origin/HEAD":
+            default = sym.removeprefix("refs/remotes/origin/")
+        elif ref.startswith("refs/remotes/origin/"):
+            tracking[ref.removeprefix("refs/remotes/origin/")] = sha
+        else:
+            refs[ref.removeprefix("refs/heads/")] = (sha, int(date or 0), "" if " " in parents else subject[:512])
+    # Prefer local only when it includes the known origin tip.
+    candidates = (refs.keys() | tracking.keys()) & {"main", "master"}
+    base = default or (next(iter(candidates)) if len(candidates) == 1 else None)
+    if base not in refs and base not in tracking:
+        base = None
+    base_sha = refs.get(base, (None,))[0]
+    base_ref = "refs/heads/" + base if base else None
+    target = base
+    remote = tracking.get(base)
+    history, key = set(), None
+    if remote:
+        try:
+            history = set(git("rev-list", remote).decode().splitlines())
+        except _errors:
+            pass
+        try:
+            repo = prs.repository(git("config", "--get-all", "remote.origin.url").decode().removesuffix("\n"))
+            if repo:
+                key = scope, common, repo, target
+        except _errors:
+            pass
+    if remote and base_sha and remote != base_sha:
+        try:
+            git("merge-base", "--is-ancestor", remote, base_sha)
+        except subprocess.CalledProcessError as exc:
+            if exc.returncode != 1:
+                raise
+            base_sha = None
+    if remote and not base_sha:
+        base_ref = "refs/remotes/origin/" + base
+        base = "origin/" + base
+        base_sha = remote
+    outside = None
+    if base:
+        try:
+            outside = set(git("for-each-ref", "--no-merged=" + base_sha, "--format=%(refname:strip=2)",
+                              "refs/heads/").decode().splitlines())
+        except _errors:
+            pass
+    rows = {}
+    for record in listing.split(b"\0\0"):
+        if time.monotonic() >= deadline:
+            raise TimeoutError
+        fields = dict(field.partition(" ")[::2] for field in os.fsdecode(record).split("\0"))
+        if "HEAD" not in fields or "prunable" in fields or "bare" in fields:
+            continue
+        folder = fields["worktree"]
+        if not folder.isprintable() or work._boundary(Path(folder), roots) is None:
+            continue
+        item, actual = _locate(folder, roots)
+        if actual != common or item.folder != Path(folder):
+            continue
+        branch = fields.get("branch", "").removeprefix("refs/heads/") or None
+        head = fields["HEAD"]
+        if branch and refs.get(branch, (None,))[0] != head:
+            continue
+        uid = _id(common, item.folder, branch)
+        row = dict(id=uid, branch=branch, folder=item.folder.name, head=head[:10],
+                   not_on_base=branch in outside if branch and outside is not None else None,
+                   updated=refs[branch][1] if branch else 0)
+        checkout = "ref: refs/heads/" + branch if branch else head
+        identity = [str(common), str(item.git_dir), str(item.folder),
+                    "refs/heads/" + branch if branch else ["detached", head]]
+        meta = dict(key=hashlib.sha256(json.dumps(identity, ensure_ascii=False).encode()).hexdigest(),
+                    head=head, checkout=checkout, base=target, remote=remote, ancestor=head in history,
+                    latest=refs[branch][2] if branch else None)
+        row.update(is_base=head == (remote or base_sha), base_branch=branch == target and bool(branch))
+        rows[uid] = (row, item, head, meta)
+    repo_info = dict(id=_id(common), name=common.parent.name, base=base)
+    if base and base_sha != remote:
+        repo_info["comparison_base"] = "local " + base
+    return repo_info, (base_ref, base_sha), rows, key
+
+
+def _rank(agent):
+    return {"ask": 0, "question": 0, "work": 1}.get(agent["state"], 2)
+
+
+def _priority(row):
+    rank = min(map(_rank, row["agents"]), default=3)
+    return (rank, row["not_on_base"] is not True, -row["updated"], row["id"])
+
+
+def _ordered(items, rows):
+    # Preserve urgency, but show different tips first within each group.
+    seen, first, rest = set(), [], []
+    for t in sorted(items, key=_priority):
+        group = _priority(t)[0]
+        key = group, rows[t["id"]][2]
+        (rest if key in seen else first).append(t)
+        seen.add(key)
+    return sorted(first + rest, key=lambda t: _priority(t)[0])
+
+
+def _progress(git, base, head):
+    if base == head:
+        return 0, 0
+    pair = base, head
+    if pair not in _counts:
+        behind, ahead = map(int, git("rev-list", "--left-right", "--count", base+"..."+head).split())
+        if len(_counts) >= 256:
+            _counts.pop(next(iter(_counts)))
+        _counts[pair] = ahead, behind
+    return _counts[pair]
+
+
+def _checkout(place):
+    # Only read HEAD for occupied folders. A branch switch can leave the
+    # commit unchanged while invalidating a cached worktree association.
+    try:
+        file = place.git_dir / "HEAD"
+        info = file.lstat()
+        if stat.S_ISREG(info.st_mode) and info.st_size <= 4096:
+            return file.read_text(encoding="utf-8").strip()
+    except _errors:
+        pass
+    return None
+
+
+def _source(place, common, managed):
+    # A broad spawn root (e.g. home) may itself contain the managed root.
+    return not managed or not (place.folder.is_relative_to(managed) or common.is_relative_to(managed))
+
+
+def _occupied(roots, agents, deadline, managed=None):
+    sources, active = {}, {}
+    for agent in agents:
+        if time.monotonic() >= deadline:
+            raise TimeoutError
+        place, common = _locate(agent["cwd"], roots)
+        if place and len(sources) < _MAX_REPOS and _source(place, common, managed):
+            sources[common] = place
+        elif not place and managed:
+            # A managed checkout can carry an agent, never introduce a repo.
+            place, common = _locate(agent["cwd"], roots + (managed,))
+        if place:
+            provider, model, locality = provider_fields(agent)
+            program = agent.get("program")
+            active.setdefault((common, place), []).append(dict(
+                name=agent["name"], role=agent.get("role") or "", revision=agent["session_action_revision"],
+                provider=provider, model=model, locality=locality,
+                program=program if program in HARNESS_ALIASES else "",
+                harness_kind=agent.get("harness_kind") or program,
+                state=agent.get("act_disp") or agent.get("act_state")))
+    return sources, active
+
+
+def _discover(scope, sources, patterns, deadline):
+    roots, managed = scope
+    seen = set(sources.values())
+    # Reservation paths may name files, including deleted files or globs.
+    for pattern in patterns:
+        if len(sources) >= _MAX_REPOS or time.monotonic() >= deadline:
+            break
+        try:
+            place = work._locate(pattern, roots)
+            if place and place.git_dir and place not in seen:
+                seen.add(place)
+                checked, common = _locate(place.folder, roots)
+                if checked == place and _source(place, common, managed):
+                    sources.setdefault(common, place)
+        except _errors:
+            continue
+
+
+def _list(scope, sources, active, deadline, entries):
+    roots, managed = scope
+    result, pending, partial = [], [], False
+    now = time.monotonic()
+    for key in list(_cache):
+        if _cache[key][0] <= now or key[0] != scope:
+            del _cache[key]
+    for common, place in sources.items():
+        if time.monotonic() >= deadline:
+            partial = True
+            break
+        key = (scope, common)
+        if key not in _cache:
+            try:
+                checkouts = roots + (managed,) if managed else roots
+                _cache[key] = now + _TTL, _scan(place, common, checkouts, deadline, scope)
+            except _errors:
+                partial = True
+                continue
+    scans = [(place, common, _cache[scope, common][1]) for common, place in sources.items()
+             if (scope, common) in _cache]
+    snapshots = prs.snapshots({scan[3] for _, _, scan in scans if scan[3]})
+    for place, common, (repo, (_, base), rows, pr_key) in scans:
+        key = scope, common
+        snapshot = snapshots.get(pr_key)
+        items = []
+        for row, item, head, meta in rows.values():
+            agents = active.get((common, item), [])
+            if agents and _checkout(item) != ("ref: refs/heads/" + row["branch"] if row["branch"] else head):
+                agents = []
+                _cache[key] = now, _cache[key][1]
+            tree = dict(row, agents=sorted(agents, key=_rank))
+            tree.update(_fields(row, meta, entries, snapshot))
+            items.append(tree)
+        trees = _ordered(items, rows)
+        result.append(dict(repo, trees=trees))
+        if base:
+            pending.extend((t, place, base, rows[t["id"]][3], snapshot)
+                           for i, t in enumerate(trees[:12]) if i < 6 or t["agents"])
+    # All repositories have a list before any revision walks. One shared budget.
+    until = min(deadline, time.monotonic() + .3)
+    for tree, place, base, meta, snapshot in pending:
+        if time.monotonic() >= until:
+            break
+        try:
+            git = work._git_reader(place, until)
+            tree["ahead"], tree["behind"] = _progress(git, base, meta["head"])
+            if (tree["agents"] and not tree["branch"] and not tree["is_base"]
+                    and tree["merge"] not in ("Merged", "Closed") and meta["remote"]):
+                if "related" not in meta:
+                    try:
+                        common = git("merge-base", meta["remote"], meta["head"]).decode().strip()
+                        meta["related"] = bool(prs._oid.fullmatch(common))
+                    except subprocess.CalledProcessError as exc:
+                        if exc.returncode != 1:
+                            raise
+                        meta["related"] = False
+                tree["related"] = meta["related"]
+            _subjects(git, meta)
+            tree.update(_fields(tree, meta, entries, snapshot))
+        except _errors:
+            continue
+    return dict(repos=result, partial=partial, can_edit=entries is not None, titles_unavailable=entries is None)
+
+
+def _resolve(uid, allowed, deadline, *, editing=False):
+    roots, managed = allowed
+    checkouts = roots + (managed,) if managed else roots
+    for (scope, common), (until, (_, (base_ref, base), rows, key)) in _cache.items():
+        if allowed != scope or uid not in rows:
+            continue
+        if time.monotonic() > until + (0 if editing else _TTL):
+            return
+        row, place, head, meta = rows[uid]
+        if _locate(place.folder, checkouts) != (place, common):
+            return
+        git = work._git_reader(place, deadline)
+        revisions = ["HEAD"] + ([base_ref] if base else [])
+        expected = [head] + ([base] if base else [])
+        if git("rev-parse", *revisions).decode().splitlines() != expected or _checkout(place) != meta["checkout"]:
+            return
+        return row, place, head, meta, git, base, common, key
+
+
+def _detail(uid, allowed, agents, deadline, entries):
+    resolved = _resolve(uid, allowed, deadline)
+    if resolved:
+        row, place, head, meta, git, base, common, key = resolved
+        roots, managed = allowed
+        _subjects(git, meta)
+        pair = (base, head)
+        details = dict(ahead=None, behind=None, equivalent=None, distinct=None)
+        if base and (not row["branch"] or pair not in _details):
+            try:
+                ahead, behind = _progress(git, base, head)
+                details.update(ahead=ahead, behind=behind)
+                if row["branch"] and 0 < ahead <= 100 and behind:
+                    patches = git("cherry", base, head).splitlines()
+                    details.update(equivalent=sum(p.startswith(b"- ") for p in patches),
+                                   distinct=sum(p.startswith(b"+ ") for p in patches))
+                if row["branch"]:
+                    if len(_details) >= 256:
+                        _details.pop(next(iter(_details)))
+                    _details[pair] = details
+            except _errors:
+                pass
+        status = work._inspect(place, deadline)
+        # Recheck the active checkout after potentially slow patch/status reads.
+        _, active = _occupied(roots, agents(), deadline, managed)
+        if _checkout(place) != meta["checkout"]:
+            return 404, {}
+        return 200, dict(_details.get(pair, details) if row["branch"] else details,
+                         dirty=status["uncommitted"], unpushed=status["unpushed"],
+                         agents=sorted(active.get((common, place), []), key=_rank),
+                         **_fields(row, meta, entries, prs.lookup(key), detail=True))
+    return 404, {}
+
+
+def _scope(allowed_roots, managed):
+    roots = tuple(sorted(map(Path, allowed_roots), key=lambda p: -len(p.parts)))
+    return roots, Path(os.path.realpath(managed)) if managed and os.path.isdir(managed) else None
+
+
+def save(raw, roots, managed, runtime):
+    try:
+        body = parse_title(raw)
+    except (ValueError, RecursionError):
+        return 400, {}
+    try:
+        import fcntl
+        path = Path(runtime) / "worktree-titles.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with _lock:
+            fd = os.open(str(path) + ".lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+            with os.fdopen(fd, "r+b") as lock:
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    return 503, {}
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                entries = _entries(path)
+                scope = _scope(roots, managed)
+                uid = body["id"]
+                if not any(k[0] == scope and uid in v[1][2] for k, v in _cache.items()):
+                    return 404, {}
+                resolved = _resolve(uid, scope, time.monotonic() + work.GIT_TIMEOUT, editing=True)
+                if not resolved:
+                    for key, (_, scan) in list(_cache.items()):
+                        if key[0] == scope and uid in scan[2]:
+                            del _cache[key]
+                    return 409, {}
+                row, _, head, meta, _, _, _, key = resolved
+                saved = entries.get(meta["key"])
+                if body["revision"] != _id(uid, head, saved):
+                    return 409, {}
+                if body["title"]:
+                    entries[meta["key"]] = dict(title=body["title"], head=head)
+                else:
+                    entries.pop(meta["key"], None)
+                _store(path, entries)
+                return 200, _fields(row, meta, entries, prs.lookup(key), detail=True)
+    except _errors:
+        return 503, {}
+
+
+def read(path, allowed_roots, agents, *, managed=None, history=None, runtime=None):
+    detail = re.fullmatch(r"/api/worktrees/detail\?id=([0-9a-f]{32})", path)
+    if not detail and path != "/api/worktrees":
+        return 400, {}
+    scope = _scope(allowed_roots, managed)
+    deadline = time.monotonic() + work.REQUEST_BUDGET
+    if not _lock.acquire(timeout=work.GIT_TIMEOUT):
+        return 503, {}
+
+    # A roster refresh may outlast the Git budget. Do not queue another scan
+    # behind that refresh or hold the HTTP handler until the roster recovers.
+    def observe():
+        try:
+            roots, managed = scope
+            try:
+                entries = _entries(Path(runtime) / "worktree-titles.json" if runtime else None)
+            except _errors:
+                entries = None
+            if detail:
+                return _detail(detail[1], scope, agents, deadline, entries)
+            sources, active = _occupied(roots, agents(), deadline, managed)
+            if history and len(sources) < _MAX_REPOS:
+                _discover(scope, sources, history(deadline), deadline)
+            return 200, _list(scope, sources, active, deadline, entries)
+        finally:
+            _lock.release()
+
+    try:
+        return _worker.submit(observe).result(timeout=max(0, deadline - time.monotonic()))
+    except _errors:
+        return 503, {}

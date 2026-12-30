@@ -38,3 +38,15 @@ export ORRERY_MODEL_COMMAND='["/opt/example/model-control", "--json"]'
 ```
 
 `drops` は解放されるモデル ID の全件です。読み込み済みなら `phase` を `ready` にし、`unload.drops` に自身を含めます。確認後の要求には `operation`（`load` または `unload`）、`provider`、`url_index`、`model`、`revision`、`drops` が入ります。実行前に版と影響範囲を再確認し、変化があれば拒否します。成功時は `{"ok":true}` を返し、次の状態取得に結果を反映します。「全部」で接続した PC からも操作できます。
+
+## Worktrees の仕事名
+
+Graph の Worktrees で題を押すと、この端末の実行環境に名前を保存できます。空欄で保存すると自動の題に戻ります。スマホでは Reader と送信の許可が必要です。Git の履歴や設定は変更しません。
+
+表示中、GitHub の origin と基準枝を確認できる場合は、認証済みの `gh` で対象リポジトリの基準枝宛ての PR を最大 1,000 件、15 分間隔で取得します。取得項目は題・状態・基準枝・先端のコミット ID です。手動の題は送信しません。取得できなくてもローカル履歴を使えます。
+
+全 5 ハーネスで共通です。`X-Orrery-Worktrees: 1` を付けた `GET /api/worktrees` で対象の行を確認し、`id` と `revision` をそれぞれ `ID` と `REV` に設定します。任意の入力を渡すときは JSON エンコーダを使ってください。
+
+```sh
+curl -fsS --noproxy '*' -H 'X-Orrery-Worktrees: 1' -H 'Content-Type: application/json' -d "{\"id\":\"$ID\",\"revision\":\"$REV\",\"title\":\"Full access\"}" "http://127.0.0.1:${AGENTSTACK_PORT:-8770}/api/worktrees/title"
+```
