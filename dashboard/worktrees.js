@@ -12,19 +12,6 @@ window.OrreryWorktrees = (() => {
     el.onclick = action;
     return el;
   }
-  function verdict(d, base) {
-    const {ahead:n, behind, equivalent, distinct} = d;
-    if (n === 0 && behind === 0) return 'Same commit';
-    if (n === 0 && behind > 0) return 'Already in ' + base;
-    if (n > 0 && behind === 0) return n + (n === 1 ? ' new commit' : ' new commits');
-    if (n > 0 && equivalent != null && distinct != null) {
-      const checked = equivalent + distinct;
-      if (checked < n) return 'Only ' + checked + ' of ' + n + ' commits checked';
-      if (equivalent === n) return 'All ' + n + ' changes have matches in ' + base;
-      if (distinct > 0) return distinct + (distinct === 1 ? ' change has' : ' changes have') + ' no match in ' + base;
-    }
-    return "Couldn't verify changes";
-  }
   const logos = new Map([['claude','anthropic.svg'],['claude-code','anthropic.svg'],['codex','openai.svg'],['codex-cli','openai.svg'],
     ['antigravity','google.svg'],['agy','google.svg'],['dsh','dsh.svg'],['hermes','hermes.png']]);
   const status = new Map([['work','Working'],['ask','Needs you'],['question','Needs you'],['wait','Idle']]);
@@ -33,20 +20,6 @@ window.OrreryWorktrees = (() => {
     for (const [name,value] of Object.entries(attrs)) el.setAttribute(name, value);
     parent.append(el);
     return el;
-  }
-  function lane(drawing, y, center, small, ahead, state, active, faces) {
-    const x = small ? 6 : 10, end = (small ? 96 : 196) - Math.max(0, faces-1) * (small ? 23 : 26);
-    const step = small ? 11 : 16, limit = small ? 3 : 5;
-    const g = svg(drawing, 'g', {class:state});
-    const turn = small ? 28 : 48;
-    svg(g, 'path', {d:'M'+x+' '+center+' C'+turn+' '+center+' '+x+' '+y+' '+turn+' '+y+' H'+end,
-      fill:'none', stroke:'currentColor', 'stroke-width':active ? 2.5 : 1.5,
-      'stroke-dasharray':ahead == null ? '4 4' : 'none'});
-    for (let i = 0; i < Math.min(ahead,limit); i++) {
-      const cx = turn + i * step, extra = i === limit - 1 && ahead > limit;
-      svg(g, 'circle', {cx, cy:y, r:extra ? 5 : 3.5, fill:'currentColor'});
-      if (extra) svg(g, 'path', {d:'M'+cx+' '+y+' m-3 0h6m-3 -3v6', stroke:'var(--bg)'});
-    }
   }
   function mount({host, toolbar, phone = false, visible = () => true, change, jump, portrait, avatarKey}) {
     const url = phone ? '/view/worktrees' : '/api/worktrees';
@@ -61,13 +34,12 @@ window.OrreryWorktrees = (() => {
     toolbar.prepend(toggle);
     pane.hidden = true;
     search.type = 'search';
-    search.placeholder = 'Find branch or agent';
+    search.placeholder = 'Find work, branch or agent';
     search.setAttribute('aria-label', search.placeholder);
     message.setAttribute('role', 'status');
     pane.append(search, message, list);
     host.append(pane);
     let session, detail, timer, selected, data, masked, away = false;
-    const order = new Map(), limits = new Map();
     const fictional = !phone && (window.AGENTSTACK_DEMO_FORCE ||
       new URLSearchParams(location.search).get('demo') === '1');
     const plain = text => text, withheld = () => '…';
@@ -87,6 +59,8 @@ window.OrreryWorktrees = (() => {
       if (masked === next) return;
       masked = next;
       pane.classList.toggle('wt-masked', masked !== plain);
+      edit = null;
+      search.disabled = false;
       search.value = '';
       render();
     }
@@ -126,7 +100,7 @@ window.OrreryWorktrees = (() => {
       const label = status.get(a?.state);
       return label === 'Needs you' ? 'wt-ask' : label === 'Working' ? 'wt-work' : 'wt-idle';
     }
-    const branch = t => masked(t.branch || 'Detached · ' + t.head);
+    const branch = t => masked(t.branch && !t.branch.startsWith('exp/') ? t.branch : '');
     async function read(suffix, signal) {
       if (fictional) {
         const fixture = window.OrreryDemoWorktrees;
@@ -140,10 +114,11 @@ window.OrreryWorktrees = (() => {
       return a.revision && d.agents?.some(x => x.name === a.name && x.revision === a.revision);
     }
     async function openAgent(t, a, control) {
+      if (edit) return;
       const {signal} = session;
       try {
         const fresh = await read('/detail?id=' + t.id, signal);
-        if (signal.aborted || !control.isConnected) return;
+        if (signal.aborted || edit || !control.isConnected) return;
         if (!fictional && matches(fresh, a)) {
           jump(a.name, control);
           return;
@@ -153,149 +128,303 @@ window.OrreryWorktrees = (() => {
       }
       message.textContent = 'Agent unavailable';
     }
-    function expand(group, t, base) {
-      const box = node('div', 'wt-detail');
-      const conclusion = node('strong','', 'Checking…');
-      const facts = node('div', 'wt-facts');
-      box.append(conclusion, node('div','wt-full',branch(t)), facts,
-        node('div','wt-folder', masked(t.folder) + ' · ' + masked(t.head)));
-      group.append(box);
-      // Keep one request across filter changes, never across roster updates.
-      if (detail?.tree !== t) {
+    let small, edit, epoch = 0, loaded, moving;
+    const titleOf = t => t.title || (t.branch && !t.branch.startsWith('exp/') ? t.branch : 'Untitled');
+    const opened = new Set();
+    const segmenter = Intl.Segmenter && new Intl.Segmenter();
+    function label(t) {
+      const full = masked(titleOf(t));
+      const hideIndex = t.branch && masked(t.branch) !== t.branch;
+      const text = t.source === 'manual' || hideIndex || full !== t.title ? full : masked(t.short || full);
+      const chars = segmenter ? Array.from(segmenter.segment(text), c => c.segment) : Array.from(text);
+      const limit = /^[\x00-\x7f]+$/.test(text) ? 20 : 8;
+      return chars.length > limit ? chars.slice(0,limit-1).join('') + '…' : text;
+    }
+    function cancelEdit(e) {
+      if (!edit || (e && (e.isComposing || e.keyCode === 229 || (e.key !== 'Escape' && e.keyCode !== 27)))) return false;
+      e?.preventDefault();
+      e?.stopImmediatePropagation();
+      edit = null;
+      search.disabled = false;
+      render();
+      return true;
+    }
+    function startEdit(t, control, original) {
+      if (edit) return;
+      detail?.abort();
+      ++epoch;
+      search.disabled = true;
+      const current = edit = {id:t.id,revision:t.revision};
+      const input = node('input','wt-input');
+      input.placeholder = 'Use automatic title';
+      input.setAttribute('aria-label','Worktree title');
+      const hidden = masked(original) !== original;
+      if (!hidden) input.value = original;
+      else input.placeholder = 'Replace title';
+      const hint = node('div','wt-hint');
+      hint.setAttribute('role','status');
+      const save = button('', 'Save', () => write(false));
+      const reset = button('', 'Use automatic title', () => write(true));
+      reset.hidden = !hidden;
+      control.replaceWith(input, save, button('', 'Cancel', () => cancelEdit()), reset, hint);
+      input.focus();
+      input.select();
+      input.onkeydown = e => {
+        if (e.isComposing || e.keyCode === 229) return;
+        if (e.key === 'Enter') { e.preventDefault(); write(false); }
+        else cancelEdit(e);
+      };
+      async function write(clear) {
+        if (input.readOnly || edit !== current) return;
+        const title = clear ? '' : input.value.trim();
+        if ((!title && hidden && !clear) || Array.from(title).length > 160 || masked(title) !== title) {
+          hint.textContent = 'Enter a replacement title up to 160 characters.';
+          return;
+        }
+        input.readOnly = save.disabled = reset.disabled = true;
+        const {signal} = session;
+        const body = {...current,title};
+        try {
+          let result;
+          if (fictional) result = window.OrreryDemoWorktrees.save(body);
+          else {
+            const response = await fetch(url+'/title',{method:'POST',signal,cache:'no-store',
+              headers:{'Content-Type':'application/json','X-Orrery-Worktrees':'1'},body:JSON.stringify(body)});
+            if (!response.ok) throw Error();
+            result = await response.json();
+          }
+          if (edit !== current) return;
+          if (result.id !== t.id || !result.revision) throw Error();
+          Object.assign(t,result);
+          loaded = null;
+          cancelEdit();
+        } catch {
+          if (edit !== current) return;
+          hint.textContent = 'Save not confirmed. Check the title and try again.';
+          try {
+            const next = await read('',signal);
+            if (edit !== current) return;
+            const row = next.repos.flatMap(r => r.trees).find(r => r.id === current.id);
+            if (!row?.revision || !next.can_edit) {
+              hint.textContent = 'Worktree unavailable. Copy your title before closing.';
+              return;
+            }
+            data = next;
+            loaded = null;
+            if (row.source === 'manual' ? title === row.title : !title) return cancelEdit();
+            const changed = row.head !== t.head;
+            t = row;
+            current.revision = row.revision;
+            hint.textContent = (changed ? 'Version changed. ' : '') + 'Current title: ' + masked(row.title) + '. Review before saving again.';
+          } catch {}
+        } finally {
+          input.readOnly = save.disabled = reset.disabled = false;
+        }
+      }
+    }
+    function activity(a) {
+      return node('span','wt-state '+stateClass(a),status.get(a.state) || 'Idle');
+    }
+    function graph(group, rows, repo, cap) {
+      const candidates = rows.filter(t => !t.is_base && !t.base_branch &&
+        !['Merged','Closed'].includes(t.merge) && (t.branch || t.ahead > 0 && t.behind != null));
+      const visible = candidates.slice(0,cap);
+      const focus = candidates.find(t => t.id === selected);
+      if (!visible.length) return;
+      if (focus && !visible.includes(focus)) visible[cap-1] = focus;
+      const chart = node('div','wt-graph');
+      group.append(chart);
+      const w = width, scale = w / (small ? 358 : 1128);
+      const y0 = small ? 92 : visible.length === 4 ? 195 : 137;
+      const lanes = small ? [40,144,198] : visible.length === 4 ? [38,96,269,324] : [38,211,266];
+      const h = Math.max(y0+38, lanes[visible.length-1]+(small?14:30));
+      chart.style.height = h+'px';
+      const drawing = svg(chart,'svg',{width:w,height:h,'aria-hidden':true});
+      const trunk = small ? 48 : 144;
+      const dot = (g,x,y) => svg(g,'circle',{cx:x*scale,cy:y,r:4.2,fill:'currentColor'});
+      svg(drawing,'path',{d:'M0 '+y0+' H'+w});
+      for (let i=0;i<4;i++) dot(drawing,trunk-(3-i)*(small?13:40),y0);
+      const base = node('span','wt-base',masked(repo.base?.replace(/^origin\//,'') || ''));
+      base.style.top = (y0+10)+'px';
+      chart.append(base);
+      visible.forEach((t,i) => {
+        const y = lanes[i], a = t.agents[0], active = selected === t.id;
+        const long = (small?291:836)*scale, shortEnd = (small?[214,186,168]:[550,482,393,393])[i]*scale;
+        const x = active ? long : shortEnd;
+        const g = svg(drawing,'g',{class:active?'wt-active-line':stateClass(a)});
+        const path = small ? [80,88,126] : [222,232,328];
+        svg(g,'path',{d:'M'+trunk*scale+' '+y0+' C'+path[0]*scale+' '+y0+' '+path[1]*scale+' '+y+' '+path[2]*scale+' '+y});
+        const start = path[2]*scale;
+        const tail = svg(g,'line',{x1:start,y1:y,x2:x,y2:y,stroke:'currentColor','stroke-width':1.7});
+        for (let j=0;j<Math.max(2,4-i);j++) dot(g,(small?130:342)+j*(small?13:42),y);
+        const pick = button('wt-lane','',() => choose(t));
+        const left = (small ? [108,108,88][i] : 342)*scale;
+        const short = node('span','wt-short',label(t));
+        short.style.maxWidth = Math.min(small?94:144,x+6-left)+'px';
+        Object.assign(pick.style,{left:left+'px',top:(y-32)+'px',width:(x+48-left)+'px'});
+        pick.setAttribute('aria-pressed',String(active));
+        pick.title = masked(titleOf(t));
+        pick.append(short,face(a));
+        if (active && !small) pick.append(activity(a));
+        chart.append(pick);
+        if (moving && (active || moving === t.id) && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+          const from = active ? shortEnd : long;
+          const motion = {duration:180,easing:'ease-out'};
+          pick.querySelector('.wt-face').animate([{transform:'translateX('+(from-x)+'px)'},{transform:'none'}],motion);
+          tail.style.transformOrigin = start+'px 0';
+          tail.animate([{transform:'scaleX('+((from-start)/(x-start))+')'},{transform:'none'}],motion);
+        }
+      });
+    }
+    function evidence(t, repo) {
+      const base = masked(repo.comparison_base || repo.base?.replace(/^origin\//,'') || 'base');
+      const {equivalent:n,distinct:d,ahead,behind} = t;
+      const parts = [];
+      if (n != null && d != null && n+d) {
+        parts.push(n+' of '+(n+d)+(n+d===1?' change matches ':' changes match ')+base+'.');
+        if (n+d<ahead) parts.push('Checked '+(n+d)+' of '+ahead+' commits.');
+      } else if (ahead === 0 && behind === 0) parts.push('Same version as '+base+'.');
+      if (t.no_pr) parts.push('No PR found.');
+      if (t.dirty) parts.push('Local edits.');
+      if (t.title_changed) parts.push('Version changed since this title was saved.');
+      return parts.join(' ');
+    }
+    function card(t, repo) {
+      const box = node('div','wt-detail');
+      const left = node('div','wt-text');
+      const d = loaded?.id === t.id && loaded.revision === t.revision ? {...t,...loaded} : t;
+      const title = data.can_edit && d.revision ?
+        button('wt-title',masked(titleOf(d)),() => startEdit(t,title,d.title)) : node('strong','wt-title',masked(titleOf(d)));
+      if (d.title_changed) title.title = 'Version changed since this title was saved.';
+      else if (d.auto_title) title.title = masked(d.auto_title);
+      left.append(title,node('div','wt-meta',[branch(d),d.merge || 'Merge unknown'].filter(Boolean).join(' · ')),
+        node('div','wt-proof',evidence(d,repo)));
+      box.append(left);
+      if (t.agents.length) {
+        const people = node('div','wt-people');
+        for (const a of t.agents) {
+          const link = jump && !fictional;
+          const person = link ? button('wt-agent','',() => openAgent(t,a,person)) : node('div','wt-agent');
+          const name = node('span','',agentName(a)+(link?' ↗':''));
+          if (!d.has_pr && a.role) name.append(node('small','',masked(a.role)));
+          person.append(face(a),name,activity(a));
+          people.append(person);
+        }
+        box.append(people);
+      }
+      return box;
+    }
+    function choose(t) {
+      if (edit) return;
+      if (selected === t.id) return;
+      moving = selected;
+      selected = t.id;
+      render();
+      moving = null;
+      list.querySelector('.wt-detail')?.scrollIntoView({block:'nearest'});
+    }
+    function section(group,repo,name,rows,count) {
+      if (!rows.length) return;
+      const key = repo.id+name, all = opened.has(key);
+      const area = node('section','wt-section');
+      group.append(area);
+      const focus = rows.find(t => t.id === selected);
+      function toggleRows() {
+        if (edit) return;
+        if (all) {
+          opened.delete(key);
+          if (!count && focus) selected = null;
+        } else opened.add(key);
+        render();
+      }
+      if (!count && !search.value.trim() && !all) {
+        area.append(button('wt-more',name+' · '+rows.length+'  ›',toggleRows));
+        return;
+      }
+      area.append(node('h4','',name+' · '+rows.length));
+      if (focus) area.append(card(focus,repo));
+      const rest = rows.filter(t => t !== focus);
+      for (const t of rest.slice(0,all || !count ? rows.length : count-Number(!!focus))) {
+        const pick = button('wt-pick','',() => choose(t));
+        pick.dataset.wt = t.id;
+        const a = t.agents[0];
+        if (a) pick.append(face(a));
+        pick.append(node('span','wt-job',masked(titleOf(t))),a ? activity(a) : node('span','wt-state',t.merge || 'Merge unknown'));
+        area.append(pick);
+      }
+      if (rows.length > count && (count || !search.value.trim()))
+        area.append(button('wt-more',all?'Show less':'Show all '+rows.length,toggleRows));
+    }
+    let width;
+    function render() {
+      if (!data || edit) return;
+      const scroll = pane.scrollTop;
+      width = list.clientWidth;
+      small = width < 730;
+      list.classList.toggle('wt-small',small);
+      const cap = small ? 3 : 4;
+      const query = search.value.trim().toLowerCase();
+      const groups = data.repos.map(repo => {
+        const active=[], merged=[], other=[];
+        for (const t of repo.trees) {
+          if (query && ![masked(titleOf(t)),branch(t),...t.agents.map(agentName)]
+              .some(value => value.toLowerCase().includes(query))) continue;
+          (t.agents.length ? active : t.merge==='Merged' ? merged : other).push(t);
+        }
+        const rank = t => ({Open:0,Closed:1})[t.merge] ?? 2;
+        other.sort((a,b) => rank(a)-rank(b));
+        return {repo,active,merged,other,total:active.length+merged.length+other.length};
+      }).filter(g => g.total);
+      const choices = groups.flatMap(g => [...g.active,...g.merged,...(query || opened.has(g.repo.id+'Other worktrees')?g.other:[])]);
+      const current = choices.find(t => t.id === selected) || groups.find(g => g.active.length)?.active[0] || choices[0];
+      selected = current?.id;
+      list.replaceChildren();
+      for (const {repo,active,merged,other,total} of groups) {
+        const group = node('div','wt-repo');
+        list.append(group);
+        const name = node('h3','',masked(repo.name));
+        name.append(node('small','',String(total)));
+        group.append(name);
+        graph(group,active,repo,cap);
+        if (!group.querySelector('.wt-graph') && repo.base)
+          name.append(node('small','',masked(repo.base.replace(/^origin\//,''))));
+        section(group,repo,'With agents',active,cap);
+        section(group,repo,'Merged',merged,1);
+        section(group,repo,'Other worktrees',other,0);
+      }
+      message.textContent = !groups.length ? (query?'No matches':'No worktrees') :
+        data.partial ? 'Some repositories unavailable' : data.titles_unavailable ? 'Title editing unavailable' : '';
+      pane.scrollTop = scroll;
+      if (current && (loaded?.id !== selected || loaded.revision !== current.revision)) {
         detail?.abort();
         detail = new AbortController();
-        detail.tree = t;
-        detail.result = read('/detail?id=' + t.id, detail.signal);
+        const {signal} = detail;
+        loaded = {id:selected,revision:current.revision};
+        read('/detail?id='+selected,signal).then(d => {
+          if (signal.aborted || edit || selected !== current.id || d.revision !== current.revision) return;
+          loaded = {...d,id:selected,agents:current.agents};
+          const repo = groups.find(g => g.repo.trees.includes(current)).repo;
+          list.querySelector('.wt-detail')?.replaceWith(card(current,repo));
+        }).catch(() => { if (!signal.aborted) message.textContent = 'Details unavailable'; });
       }
-      const {signal, result} = detail;
-      result.then(d => {
-        if (signal.aborted || !box.isConnected) return;
-        conclusion.textContent = verdict(d, base);
-        if (d.dirty) conclusion.append(node('span','wt-dirty','Local edits'));
-        const info = [];
-        if (d.ahead != null) info.push(d.ahead + ' ahead', d.behind + ' behind');
-        if (!d.dirty) info.push(d.dirty == null ? 'Changes unknown' : 'Clean');
-        info.push(d.unpushed == null ? 'Push status unknown' : d.unpushed + ' unpushed');
-        facts.textContent = info.join(' · ');
-        if (jump && !fictional) for (const a of t.agents) {
-          if (!matches(d, a)) continue;
-          const link = button('wt-agent', '', e => openAgent(t, a, e.currentTarget));
-          link.append(face(a),node('span','',agentName(a) + ' ↗'));
-          box.append(link);
-        }
-      }).catch(() => { if (!signal.aborted) conclusion.textContent = "Couldn't verify changes"; });
-    }
-    function pickRow(t, state, label, active, faces) {
-      const pick = button('wt-pick ' + state, '', () => {
-        selected = active ? null : t.id;
-        detail?.abort();
-        detail = null;
-        render();
-        const target = list.querySelector('[data-wt="' + t.id + '"]');
-        if (target && !active) target.scrollIntoView({block:'nearest'});
-      });
-      pick.dataset.wt = t.id;
-      pick.setAttribute('aria-expanded', String(active));
-      const icon = node('span','wt-faces');
-      for (const a of faces) {
-        const item = face(a);
-        item.title = agentName(a);
-        icon.append(item);
-      }
-      if (!faces.length) icon.append(node('span','wt-empty'));
-      const count = t.ahead == null ? '—' : '+' + t.ahead + ' −' + t.behind;
-      const owners = node('span','wt-owner');
-      if (faces.length) owners.append(node('span','',faces.map(agentName).join(', ')));
-      if (t.agents.length > faces.length) owners.append(node('span','wt-extra','+' + (t.agents.length - faces.length)));
-      pick.append(icon, node('span','wt-branch',branch(t)), node('span','wt-count',count),
-        owners, node('span','wt-state',label));
-      return pick;
-    }
-    let small;
-    function render() {
-      const focus = document.activeElement?.dataset.wt;
-      const scroll = pane.scrollTop;
-      list.replaceChildren();
-      if (!data || !session) return;
-      const query = search.value.trim().toLowerCase();
-      small = list.clientWidth < 730;
-      const height = small ? 56 : 52;
-      list.classList.toggle('wt-small', small);
-      for (const repo of data.repos) {
-        const rows = query ? repo.trees.filter(t => [branch(t), ...t.agents.map(agentName)]
-          .some(label => label.toLowerCase().includes(query))) : repo.trees;
-        if (!rows.length) continue;
-        const group = node('section','wt-repo');
-        const title = node('h3','', masked(repo.name));
-        const base = masked(repo.base || 'Base unknown');
-        title.append(node('span','',String(rows.length)));
-        const graph = node('div','wt-graph');
-        group.append(title, graph);
-        let shown = small ? 3 : 6;
-        while (shown < (small ? 8 : 12) && rows[shown]?.agents.length) shown++;
-        const top = rows.slice(0, shown);
-        const chosen = rows.find(t => t.id === selected);
-        if (chosen && !top.includes(chosen)) top.push(chosen);
-        const above = Math.ceil(top.length / 2);
-        const center = height * above + 16;
-        const drawing = svg(graph,'svg',{'aria-hidden':'true',width:small ? 116 : 220,height:height * top.length + 32});
-        const trunk = node('div','wt-base');
-        trunk.append(node('span','',base));
-        function pick(t, i) {
-          const label = status.get(t.agents[0]?.state) || '';
-          const state = stateClass(t.agents[0]), faces = t.agents.slice(0,small ? 2 : 3);
-          const active = t.id === selected;
-          if (i != null) lane(drawing, (i + .5) * height + (i >= above ? 32 : 0), center, small, t.ahead, state, active, faces.length);
-          return pickRow(t, state, label, active, faces);
-        }
-        top.forEach((t,i) => {
-          graph.append(pick(t,i));
-          if (i + 1 === above) graph.append(trunk);
-        });
-        if (chosen) expand(group, chosen, base);
-        const limit = limits.get(repo.id) || 0;
-        const rest = rows.slice(shown).filter(t => t !== chosen);
-        for (const t of rest.slice(0,limit)) group.append(pick(t));
-        if (rest.length > limit) {
-          const more = button('wt-more', '+ ' + (rest.length - limit) + ' more', () => {
-            limits.set(repo.id, limit + 20);
-            render();
-          });
-          more.dataset.wt = repo.id;
-          group.append(more);
-        }
-        if (limit) group.append(button('wt-more', 'Show less', () => { limits.delete(repo.id); render(); }));
-        list.append(group);
-      }
-      message.textContent = data.partial ? 'Some repositories unavailable' :
-        list.childElementCount ? '' : query ? 'No matches' : 'No active repositories';
-      if (focus) list.querySelector('[data-wt="' + focus + '"]')?.focus({preventScroll:true});
-      pane.scrollTop = scroll;
     }
     new ResizeObserver(() => {
-      if (session && data && small !== (list.clientWidth < 730)) render();
+      if (session && data && width !== list.clientWidth) render();
     }).observe(list);
     async function refresh(signal) {
+      const version = epoch;
       try {
-        const next = await read('', signal);
-        if (signal.aborted) return;
-        // Keep the server's priority order for occupied rows. Freeze the rest for this visit.
-        for (const repo of next.repos) {
-          for (const t of repo.trees) if (!order.has(t.id)) order.set(t.id, order.size);
-          const position = t => t.agents.length ? -1 : order.get(t.id);
-          repo.trees.sort((a,b) => position(a) - position(b));
-        }
+        if (edit) return;
+        const next = await read('',signal);
+        if (signal.aborted || version !== epoch) return;
         data = next;
+        loaded = null;
         render();
       } catch {
-        if (!signal.aborted) {
-          detail?.abort();
-          data = null;
-          list.replaceChildren();
-          message.textContent = 'Worktrees unavailable';
-        }
+        if (!signal.aborted && version === epoch) message.textContent = 'Worktrees unavailable';
+      } finally {
+        if (!signal.aborted) timer = setTimeout(() => refresh(signal),16000);
       }
-      if (!signal.aborted) timer = setTimeout(() => refresh(signal), 16000);
     }
     function sync() {
       if (pane.hidden || host.hidden || document.hidden || away || !visible()) {
@@ -304,7 +433,9 @@ window.OrreryWorktrees = (() => {
         detail?.abort();
         session = data = null;
         list.replaceChildren();
-        order.clear();
+        opened.clear();
+        loaded = edit = null;
+        search.disabled = false;
       } else if (!session) {
         mask();
         session = new AbortController();
@@ -323,11 +454,11 @@ window.OrreryWorktrees = (() => {
       }
     }
     switchTo(false);
-    search.oninput = () => { limits.clear(); render(); };
+    search.oninput = () => { opened.clear(); render(); };
     document.addEventListener('visibilitychange', sync);
     window.addEventListener('pagehide', () => { away = true; sync(); });
     window.addEventListener('pageshow', () => { away = false; sync(); });
-    return {sync, switchTo, orbit:() => switchTo(false), get open() { return !pane.hidden; }};
+    return {sync, cancelEdit, switchTo, orbit:() => switchTo(false), get open() { return !pane.hidden; }};
   }
   return {mount};
 })();

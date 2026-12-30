@@ -1,0 +1,97 @@
+"""Optional GitHub metadata. Only active Worktrees list reads schedule work."""
+from concurrent.futures import ThreadPoolExecutor
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import threading
+import time
+
+_TTL = 900
+_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="worktree-prs")
+_lock = threading.Lock()
+_slots = {}
+_oid = re.compile(r"(?:[a-f0-9]{40}|[a-f0-9]{64})")
+
+
+def repository(url):
+    match = re.fullmatch(r"(?:https://github\.com/|ssh://git@github\.com/|git@github\.com:)"
+                         r"([A-Za-z0-9][A-Za-z0-9-]{0,38})/([A-Za-z0-9_.-]{1,104})/?", url)
+    if not match:
+        return None
+    owner, name = match.groups()
+    name = name.removesuffix(".git")
+    if not name.strip(".") or len(name) > 100 or owner.endswith("-"):
+        return None
+    return f"github.com/{owner}/{name}".lower()
+
+
+def _fetch(repo, base):
+    raw = subprocess.run(
+        ["gh", "pr", "list", "--repo", repo, "--base", base, "--state", "all", "--limit", "1000",
+         "--json", "title,state,baseRefName,headRefOid"],
+        cwd=Path(__file__).resolve().parent, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL, timeout=15, check=True,
+        env=dict(os.environ, GH_PROMPT_DISABLED="1", GH_NO_UPDATE_NOTIFIER="1",
+                 GH_NO_EXTENSION_UPDATE_NOTIFIER="1", GH_HOST="github.com"))
+    rows = json.loads(raw.stdout)
+    if not isinstance(rows, list) or len(rows) > 1000:
+        raise ValueError
+    indexed = {}
+    for row in rows:
+        if not isinstance(row, dict) or row.get("baseRefName") != base:
+            raise ValueError
+        oid, state, title = row.get("headRefOid"), row.get("state"), row.get("title")
+        if not isinstance(oid, str) or not _oid.fullmatch(oid) or state not in ("MERGED", "OPEN", "CLOSED"):
+            raise ValueError
+        if not isinstance(title, str) or not title.isprintable():
+            raise ValueError
+        indexed.setdefault(oid, []).append((state, title.strip()[:160]))
+    return indexed, len(rows) < 1000
+
+
+def _load(key, slot):
+    with _lock:
+        if _slots.get(key) is not slot:
+            return
+    try:
+        result = _fetch(*key[-2:])
+    except (OSError, ValueError, subprocess.SubprocessError, RecursionError):
+        result = None
+    with _lock:
+        if _slots.get(key) is slot:
+            _slots[key] = (time.monotonic() + _TTL, result)
+
+
+def snapshots(keys):
+    """Take a view without waiting. Slot identity rejects obsolete completions."""
+    now = time.monotonic()
+    with _lock:
+        for key in list(_slots):
+            if key not in keys:
+                del _slots[key]
+        for key in keys:
+            if key not in _slots or _slots[key][0] <= now:
+                slot = (float("inf"), None)
+                _slots[key] = slot
+                _pool.submit(_load, key, slot)
+        return {key: slot[1] for key, slot in _slots.items()}
+
+
+def lookup(key):
+    with _lock:
+        expiry, value = _slots.get(key, (0, None))
+        return value if expiry > time.monotonic() else None
+
+
+def classify(snapshot, head, ancestor):
+    rows, complete = snapshot or ({}, False)
+    matches = rows.get(head, [])
+    merge = "Merge unknown"
+    if ancestor or any(state == "MERGED" for state, _ in matches):
+        merge = "Merged"
+    elif len(matches) == 1:
+        merge = matches[0][0].capitalize()
+    return dict(merge=merge, has_pr=bool(matches), no_pr=complete and not matches), (
+        matches[0][1] if len(matches) == 1 else "")

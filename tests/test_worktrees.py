@@ -1,5 +1,7 @@
 """Private Git repos, dashboard and mobile relay on ephemeral loopback ports."""
+import http.client
 import json
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import re
 import subprocess
@@ -16,6 +18,7 @@ from test_unpushed_work import git, repository, commit, world, request_card  # n
 
 @pytest.fixture
 def repos(world, monkeypatch):
+    monkeypatch.setattr(server, "RUNTIME_DIR", world[0].parent / "runtime")
     monkeypatch.setattr(worktrees, "_counts", {})
     monkeypatch.setattr(worktrees, "_details", {})
     root, _, _ = world
@@ -87,6 +90,8 @@ def test_read_only(repos, request_card, monkeypatch):
         path = "/detail?id=" + uid
         detail = json.loads(read(path)[2])
         assert detail.pop("agents") == trees[0]["agents"]
+        for field in ("id","title","short","merge","revision","title_changed","has_pr","no_pr","source"):
+            assert detail.pop(field) == trees[0][field]
         assert detail == dict(ahead=2, behind=2, equivalent=1, distinct=1, dirty=False, unpushed=2)
         assert read(path)[0] == 200
         detached = next(t for t in trees if t["branch"] is None)
@@ -171,6 +176,7 @@ def test_tracking_tip_ahead_of_local_default(repos, request_card):
     repo = next(r for r in read()["repos"] if r["name"] == "launch")
     assert repo["base"] == "origin/master"
     tree = next(t for t in repo["trees"] if t["branch"] == "feat/test")
+    assert tree["merge"] == "Merged" and tree["is_base"]
     assert tree["not_on_base"] is False
     detail = read("/detail?id=" + tree["id"])
     assert detail["ahead"] == detail["behind"] == 0
@@ -193,6 +199,7 @@ def test_default_branch_history(repos, request_card, diverged):
         git(main, "reset", "--hard", "master~2")
     commit(main, "local")
     repo = next(r for r in worktree_api(request_card)["repos"] if r["name"] == "launch")
+    assert next(t for t in repo["trees"] if t["branch"]=="master")["merge"] == "Merge unknown"
     assert repo["base"] == ("origin/master" if diverged else "master")
     tree = next(t for t in repo["trees"] if t["branch"] == "feat/test")
     assert (tree["ahead"], tree["behind"]) == (2, 2 if diverged else 3)
@@ -395,15 +402,31 @@ def test_network_overlay(demo_page):
 
 def test_desktop_idle_faces(demo_page):
     _, js, size, open_page = demo_page
-    size(1280, 900)
+    size(1440, 900)
     open_page("view=net")
     js("""window.OrreryDemoWorktrees.list=()=>({repos:[{name:'Example',id:'abc',base:'main',
         trees:Array.from({length:15},(_,i)=>({id:String(i),head:'abc',branch:'branch-'+i,
-          agents:i<7?[{name:'Idle'+i,state:'wait',harness_kind:'codex'}]:[]}))}]});
+          title:'Job '+i+'!',short:'Job',merge:i===1||i===12?'Merged':'Open',
+          agents:i<12?[{name:'Idle'+i,state:'wait',harness_kind:['codex','claude','dsh','agy','hermes'][i%5]}]:[]}))}]});
         document.querySelector('.wt-switch button:last-child').click()""")
-    assert js("document.querySelectorAll('.wt-graph .wt-face').length") == 7
-    assert js("document.querySelector('.wt-graph > svg').height.baseVal.value") == 32 + 7*52
-    assert js("document.querySelector('.wt-more').textContent") == "+ 8 more"
+    assert js("document.querySelectorAll('.wt-graph .wt-face').length") == 4
+    assert js("document.querySelector('.wt-more').textContent") == "Show all 12"
+    assert js("document.querySelectorAll('.wt-graph > svg > circle').length") == 4
+    js("document.querySelector('.wt-more').click()")
+    assert js("document.querySelectorAll('.wt-section:first-of-type .wt-pick').length") == 11
+    assert js("document.querySelectorAll('.wt-graph .wt-face').length") == 4
+    assert js("Array.from(document.querySelectorAll('.wt-section h4'),n=>n.textContent)") == ["With agents · 12","Merged · 1"]
+    assert js("document.querySelector('.wt-section:last-child').textContent.includes('Other worktrees · 2')")
+    js("document.querySelector('.wt-section:last-child button').click()")
+    assert js("document.querySelectorAll('.wt-section:last-child .wt-pick').length") == 2
+    js("const field=document.querySelector('.wt-search');field.value='Idle1 ';field.dispatchEvent(new Event('input'))")
+    assert js("document.querySelector('.wt-repo h3 small').textContent") == "3"
+    js("field.value='Job 0'; field.dispatchEvent(new Event('input'))")
+    assert js("document.querySelectorAll('.wt-lane').length===1")
+    js("field.value='Job 1!';field.dispatchEvent(new Event('input'))")
+    assert js("!document.querySelector('.wt-graph') && !!document.querySelector('.wt-detail')")
+    js("field.value='Job 12';field.dispatchEvent(new Event('input'))")
+    assert js("!document.querySelector('.wt-graph') && !document.querySelector('.wt-agent')")
 
 
 @pytest.mark.parametrize("phone", [(390,844)], indirect=True)
@@ -412,6 +435,7 @@ def test_phone_idle_faces(phone):
     js("""OrreryMobileTerminal.close(); OrreryMobileGraph.show();
       const originalFetch=window.fetch;
       window.fetch=(url,opts)=>{
+        if(url.startsWith('/view/worktrees/detail'))return Promise.resolve(Response.json({}));
         if(url!=='/view/worktrees')return originalFetch(url,opts);
         const trees=Array.from({length:15},(_,i)=>({id:String(i),head:'abc',branch:i?'branch-'+i:null,
           updated:i,agents:i<4?[{name:'Idle'+i,state:'wait',harness_kind:'codex'}]:[]}));
@@ -419,10 +443,12 @@ def test_phone_idle_faces(phone):
       };
       document.querySelector('.wt-switch button:last-child').click()""")
     wait("!!document.querySelector('.wt-pick')")
-    assert js("document.querySelectorAll('.wt-graph .wt-face').length") == 4
-    assert js("document.querySelector('.wt-pick').textContent.includes('Detached')")
-    assert js("document.querySelector('.wt-graph > svg').height.baseVal.value") == 32 + 4*56
-    assert js("document.querySelector('.wt-more').textContent") == "+ 11 more"
+    assert js("document.querySelectorAll('.wt-graph .wt-face').length") == 3
+    assert js("!document.querySelector('.wt-view').textContent.includes('Detached')")
+    assert js("document.querySelector('.wt-more').textContent") == "Show all 4"
+    assert js("!document.querySelector('button.wt-title') && document.querySelector('.wt-title').textContent==='Untitled'")
+    js("document.querySelector('.wt-more').click()")
+    assert js("document.querySelectorAll('.wt-pick').length") == 3
     assert js("[...document.querySelectorAll('.wt-view,.wt-graph,.wt-pick')].every(e=>e.scrollWidth<=e.clientWidth)")
 
 
@@ -435,9 +461,9 @@ def test_large_graph(phone):
         if(!String(url).startsWith('/view/worktrees'))return orig(url,opts);
         window.lastSignal=opts.signal;
         const trees=Array.from({length:616},(_,i)=>({id:String(i).padStart(32,'0'),
-          folder:'PrivateFolder',head:'secret',branch:'PrivateBranch'+i+'x'.repeat(100),
+          title:'PrivateTitle'+i,short:'Private',merge:'Merge unknown',folder:'PrivateFolder',head:'secret',branch:'PrivateBranch'+i+'x'.repeat(100),
           ahead:[9,0,null][i%3],behind:3,
-          agents:[{name:'PrivateAgent'+i,state:['ask','work','wait'][i%3],harness_kind:'codex',revision:'first'}]}));
+          agents:[{name:'PrivateAgent'+i,role:'PrivateRole',state:['ask','work','wait'][i%3],harness_kind:'codex',revision:'first'}]}));
         trees[615].agents.push({name:'PrivateGuest',revision:'guest',state:'work',harness_kind:'hermes',provider:'google'},
           {name:'PrivateThird',revision:'third',state:'wait',harness_kind:'hermes'},
           {name:'PrivateFourth',revision:'fourth',state:'wait',harness_kind:'codex'});
@@ -450,30 +476,28 @@ def test_large_graph(phone):
       };
       document.querySelector('.wt-switch button:last-child').click()""")
     wait("!!document.querySelector('.wt-pick')")
-    n = 8 if js("document.querySelector('.wt-list').clientWidth") < 730 else 12
-    wait(f"document.querySelectorAll('.wt-pick').length==={n}")
-    assert js("document.querySelectorAll('.wt-graph > svg[aria-hidden=true] g:first-child circle').length") == (3 if n == 8 else 5)
-    assert js("!!document.querySelector('.wt-graph g:nth-child(3) path[stroke-dasharray=\"4 4\"]')")
-    assert js("Array.from(document.querySelectorAll('.wt-state'),s=>s.textContent).slice(0,3)") == ["Needs you","Working","Idle"]
+    backgrounds = []
+    for mode in ('dark','light'):
+        js("if (document.documentElement.dataset.colorTheme!=='"+mode+"')document.getElementById('mobile-theme').click()")
+        backgrounds.append(js("getComputedStyle(document.querySelector('.wt-detail')).backgroundColor"))
+        assert js("document.querySelector('.wt-view').scrollWidth<=document.querySelector('.wt-view').clientWidth")
+    assert backgrounds[0] != backgrounds[1]
+    n = 3 if js("document.querySelector('.wt-list').clientWidth") < 730 else 4
+    assert js("document.querySelectorAll('.wt-lane').length") == n
+    assert js("Array.from(document.querySelectorAll('.wt-graph > svg[aria-hidden=true] g'),g=>g.querySelectorAll('circle').length)") == [4,3,2,2][:n]
+    assert js("Array.from(document.querySelectorAll('.wt-section .wt-state'),s=>s.textContent).slice(0,3)") == ["Needs you","Working","Idle"]
     js("document.querySelector('.wt-more').click()")
-    assert js("document.querySelectorAll('.wt-pick').length") == n + 20
+    assert js("document.querySelectorAll('.wt-pick').length") == 615
     js("""const input=document.querySelector('.wt-search');
        input.value='PrivateAgent615';input.dispatchEvent(new Event('input'))""")
-    assert js("document.querySelectorAll('.wt-pick').length") == 1
-    js("""document.querySelector('.wt-pick').click();
-       input.value='';input.dispatchEvent(new Event('input'))""")
-    wait("document.querySelector('.wt-detail')?.textContent.includes('PrivateBranch615')")
-    wait("document.querySelector('.wt-graph + .wt-detail strong')?.textContent.includes('Only 8 of 9 commits checked')")
-    assert js("document.querySelectorAll('.wt-agent .wt-face').length===4 && !!document.querySelector('.wt-dirty')")
-    assert js("document.querySelector('.wt-extra').textContent") == ("+2" if n == 8 else "+1")
-    js("const picked=()=>document.querySelector('.wt-pick[aria-expanded=true]')")
-    assert js("picked().querySelectorAll('.wt-face').length") == (2 if n == 8 else 3)
-    assert js("picked().querySelector('.wt-face').offsetWidth") == (30 if n == 8 else 34)
-    assert js("picked().querySelector('.wt-work .provider-logo').dataset.provider") == "google"
-    assert js("picked().querySelector('.wt-face .badge').getBoundingClientRect().width") == (12 if n == 8 else 14)
-    assert js("document.querySelector('.wt-agent .wt-face').offsetWidth===24")
-    assert js("document.querySelector('.wt-agent .wt-face .badge').getBoundingClientRect().width===11")
-    assert js("document.querySelectorAll('.wt-pick').length") == n + 1
+    wait("document.querySelector('.wt-detail')?.textContent.includes('Checked 8 of 9 commits.')")
+    assert js("document.querySelectorAll('.wt-agent .wt-face').length===4 && document.querySelector('.wt-proof').textContent.includes('7 of 8 changes match PrivateBase.')")
+    assert js("document.querySelector('.wt-agent .wt-work .provider-logo').dataset.provider") == "google"
+    assert js("document.querySelector('.wt-agent .wt-face').offsetWidth") == (30 if n == 3 else 34)
+    assert js("document.querySelector('.wt-agent .wt-face .badge').getBoundingClientRect().width") == (12 if n == 3 else 14)
+    js("input.value='';input.dispatchEvent(new Event('input'))")
+    assert js("document.querySelector('.wt-lane[aria-pressed=true]').title==='PrivateTitle615'")
+    js("input.value='PrivateAgent615';input.dispatchEvent(new Event('input'))")
     assert js("document.querySelector('.wt-view').scrollWidth<=document.querySelector('.wt-view').clientWidth")
     js("""window.OrreryDemo={on:true,mask:t=>t.replace(/Private|secret/g,'***')};
           document.documentElement.dataset.demo='on'""")
@@ -486,26 +510,208 @@ def test_large_graph(phone):
        return !/Private|secret/.test(copy.outerHTML);
     })()""")
     js("input.value='Agent615';input.dispatchEvent(new Event('input'))")
-    assert js("document.querySelectorAll('.wt-pick').length") == 1
+    assert js("document.querySelectorAll('.wt-pick').length") == 0
     js("document.documentElement.dataset.demo='off'")
     wait("document.querySelector('.wt-agent')?.textContent.includes('PrivateAgent615')")
-    assert js("window.detailReads") == 1
+    assert js("window.detailReads") == 2
     js("window.replacement=true;document.querySelector('.wt-agent').click()")
     wait("document.querySelector('.wt-note').textContent==='Agent unavailable'")
-    assert js("window.detailReads") == 2
+    assert js("window.detailReads") == 3
     assert js("!document.querySelector('#terminal-sheet').open")
     assert js("!!document.querySelector('.wt-agent')")
-    for ahead, behind, matched, unique, expected in [
-        (0,0,None,None,"Same commit"), (0,1,None,None,"Already in PrivateBase"),
-        (1,0,None,None,"1 new commit"), (3,0,None,None,"3 new commits"),
-        (3,1,3,0,"All 3 changes have matches in PrivateBase"),
-        (3,1,2,1,"1 change has no match in PrivateBase"),
-        (3,1,0,2,"Only 2 of 3 commits checked"), (3,1,None,None,"Couldn't verify changes"),
-    ]:
-        js("document.querySelector('.wt-pick[aria-expanded=true]').click()")
-        assert js("!document.querySelector('.wt-detail')")
-        counts = dict(ahead=ahead, behind=behind, equivalent=matched, distinct=unique)
-        js("window.counts=" + json.dumps(counts) + ";document.querySelector('.wt-pick').click()")
-        wait("document.querySelector('.wt-detail strong').firstChild.textContent===" + json.dumps(expected))
     js("document.querySelector('.wt-switch button').click()")
     assert js("document.querySelector('.wt-view').hidden && lastSignal.aborted")
+
+
+def title_request(row, title):
+    return json.dumps(dict(id=row["id"], revision=row["revision"], title=title)).encode()
+
+
+def post(port, payload, path="/api/worktrees/title", **headers):
+    con = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    try:
+        con.request("POST", path, payload, {"Content-Type":"application/json", **headers})
+        res = con.getresponse()
+        return res.status, res.getheader("Cache-Control"), res.read()
+    finally:
+        con.close()
+
+
+def test_phone_title_permissions(repos, request_card):
+    row = worktree_api(request_card)["repos"][0]["trees"][0]
+    raw = title_request(row, "Mobile")
+    headers = {"Host":"viewer.example.ts.net:9443", "Tailscale-User-Login":"owner@example.test",
+               "Origin":"https://viewer.example.ts.net:9443"}
+    with serving(dashboard_http_fixture(server)) as upstream:
+        cfg = mobile_relay.Config("owner@example.test", headers["Origin"], history_enabled=True,
+                                  upstream_port=upstream, phone_policy_reviewed=True)
+        enabled = False
+        with serving(mobile_relay.make_server(cfg, store=Store(), test_port=0, can_send=lambda: enabled)) as port:
+            target = "/view/worktrees/title"
+            assert not json.loads(request(port,"/view/worktrees")[2])["can_edit"]
+            assert post(port, raw, target, **headers)[0] == 403
+            enabled = True
+            assert json.loads(request(port,"/view/worktrees")[2])["can_edit"]
+            assert post(port, raw, target)[0] == 403
+            assert post(port, raw, "/view/peer/test/worktrees/title", **headers)[0] != 200
+            code, cache, body = post(port, raw, target, **headers)
+            assert code == 200 and "no-store" in cache and json.loads(body)["title"] == "Mobile"
+            assert post(port, raw, target, **headers)[0] == 409
+
+
+def test_edit_contract(repos, request_card, monkeypatch):
+    row = worktree_api(request_card)["repos"][0]["trees"][0]
+    raw = title_request(row, "  New title  ")
+    with serving(dashboard_http_fixture(server)) as port:
+        headers = {worktrees.HEADER:"1"}
+        assert post(port, raw)[0] == 403
+        assert post(port, raw, Origin="https://other.invalid", **headers)[0] == 403
+        assert post(port, raw, "/api/worktrees/title?x=1", **headers)[0] != 200
+        for bad in (raw[:-1]+b',"title":"a"}', raw[:-1]+b',"path":"a"}', b"x"*4097, b"\xff",
+                    *(title_request(row, t) for t in (None, "\n", "\u202e", "\ud800", "a"*161))):
+            assert post(port, bad, **headers)[0] == 400
+        with ThreadPoolExecutor(2) as pool:
+            results = list(pool.map(lambda _: post(port, raw, **headers), range(2)))
+        assert sorted(r[0] for r in results) == [200,409]
+        assert all("no-store" in r[1] for r in results)
+        path = server.RUNTIME_DIR / "worktree-titles.json"
+        assert path.stat().st_mode & 0o777 == 0o600 and str(repos[0]) not in path.read_text()
+        data = worktree_api(request_card,row["id"])
+        assert data["title"] == "New title" and data["auto_title"] == row["title"]
+        monkeypatch.setattr(worktrees,"_key",b"reset")
+        monkeypatch.setattr(worktrees,"_cache",{})
+        saved = next(t for r in worktree_api(request_card)["repos"] for t in r["trees"] if t["source"]=="manual")
+        assert saved["id"] != row["id"]
+        assert post(port, raw, **headers)[0] == 404
+        assert post(port,title_request(saved,""), **headers)[0] == 200
+        assert worktree_api(request_card,saved["id"])["title"] == row["title"]
+        monkeypatch.setenv("AGENTSTACK_SPAWN_ROOTS",str(repos[2]))
+        assert post(port,title_request(saved,"Forbidden"), **headers)[0] == 404
+
+
+def test_versions(repos, request_card, monkeypatch):
+    root, main, feature = repos
+
+    def get(branch):
+        worktrees._cache.clear()
+        return next(t for r in worktree_api(request_card)["repos"] if r["name"]=="launch"
+                    for t in r["trees"] if t["branch"] == branch)
+
+    def save(row):
+        return worktrees.save(title_request(row,"Manual"), [root], None, server.RUNTIME_DIR)[0]
+
+    row = get(None)
+    assert save(row) == 200
+    git(root/"detached","checkout","--detach",git(main,"rev-parse","HEAD").decode().strip())
+    assert save(row) == 409
+    assert get(None)["source"] != "manual"
+    row = get("feat/test")
+    assert save(row) == 200
+    row = get("feat/test")
+    commit(feature,"another")
+    assert save(row) == 409
+    row = get("feat/test")
+    assert row["title_changed"] and row["title"] == "Manual"
+    git(feature,"checkout","-qb","replacement")
+    assert save(row) == 409
+    row = get("replacement")
+    assert row["source"] != "manual"
+    git(main,"worktree","remove","--force",str(feature))
+    assert save(row) in (404,409)
+
+
+def test_storage_failures(repos, request_card, monkeypatch):
+    row = worktree_api(request_card)["repos"][0]["trees"][0]
+    path = server.RUNTIME_DIR / "worktree-titles.json"
+    path.parent.mkdir(exist_ok=True)
+
+    def rejected():
+        assert worktrees.save(title_request(row,"Manual"),[repos[0]],None,server.RUNTIME_DIR)[0] == 503
+
+    for raw in (b"{",b'{"entries":[],"version":1}',b"x"*(4*1024*1024+1)):
+        path.write_bytes(raw)
+        rejected()
+        assert not worktree_api(request_card)["can_edit"] and path.read_bytes() == raw
+    path.unlink()
+    path.symlink_to(path.with_suffix(".missing"))
+    rejected()
+    path.unlink()
+    with monkeypatch.context() as local:
+        local.setattr(worktrees, "_MAX_ENTRIES", 0)
+        rejected()
+    monkeypatch.setattr(worktrees.os,"replace",lambda *args: (_ for _ in ()).throw(OSError()))
+    rejected()
+    assert not path.exists() and not list(path.parent.glob("tmp*"))
+
+
+def test_edit_demo(demo_page):
+    _, js, size, open_page = demo_page
+    size(1440,900)
+    open_page("view=net")
+    js("""const el=s=>document.querySelector('.wt-'+s);
+      const oldTimer=window.setTimeout;
+      window.setTimeout=(f,t,...args)=>t===16000?(window.updateView=f,0):oldTimer(f,t,...args);
+      document.querySelector('.wt-switch button:last-child').click()""")
+    backgrounds = []
+    for mode in ('dark','light'):
+        js("AgentStackColorTheme.apply({preference:'"+mode+"',resolved:'"+mode+"'})")
+        backgrounds.append(js("getComputedStyle(el('detail')).backgroundColor"))
+        assert js("el('view').scrollWidth<=el('view').clientWidth")
+    assert backgrounds[0] != backgrounds[1]
+    js("""el('title').click(); const input=el('input');
+      input.value='<img src=x> New';input.setSelectionRange(2,5);
+      const key=(key,opts)=>input.dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true,...opts}));
+      key('Enter',{isComposing:true});key('Escape',{keyCode:229});updateView()""")
+    assert js("input===el('input') && input.selectionStart===2 && input.selectionEnd===5")
+    js("key('Enter',{})")
+    assert js("el('title').textContent==='<img src=x> New' && !el('title img')")
+    js("el('title').click();el('input').value='';el('input').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter'}))")
+    assert js("el('title').textContent==='Search within a notebook'")
+    js("el('title').click();el('input').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}))")
+    assert js("!el('input')")
+
+
+@pytest.mark.parametrize("lose_reply", [True, False])
+def test_phone_conflict_and_mask(phone, lose_reply):
+    _, js, wait, _ = phone
+    js("window.loseReply="+json.dumps(lose_reply))
+    js("""OrreryMobileTerminal.close(); OrreryMobileGraph.show();
+      const q=s=>document.querySelector('.wt-'+s);
+      const original=window.fetch, submitted=[], sent=[];
+      const row={id:'a'.repeat(32), title:'Secret work', revision:'b'.repeat(32), short:'Secret',
+        branch:'task', merge:'Open',source:'manual',agents:[{name:'Example',revision:'generation',state:'work'}]};
+      window.fetch=async (url,opts)=>{
+        if(!url.startsWith('/view/worktrees'))return original(url,opts);
+        if(url.endsWith('/title')){
+          const v=JSON.parse(opts.body);submitted.push(v);
+          if(submitted.length===1) {
+            row.revision='d'.repeat(32);row.title='Another title';return new Response(null,{status:409});
+          }
+          row.title=v.title;row.revision='e'.repeat(32);
+          if(window.loseReply) throw Error('Lost response');
+          return Response.json(row);
+        }
+        if(url.includes('/detail'))return Response.json({revision:row.revision,agents:row.agents});
+        return Response.json({can_edit:true,repos:[{id:'r',name:'Atlas',trees:[row]}]});
+      };
+      window.OrreryDemo={on:true,mask:t=>t.replace(/Secret/g,'***')};
+      document.documentElement.dataset.demo='on';
+      document.querySelector('.wt-switch button:last-child').click()""")
+    wait("q('title')?.textContent==='*** work'")
+    js("q('title').click()")
+    assert js("q('input').value==='' && !q('view').outerHTML.includes('Secret')")
+    js("""const editor=q('input'), save=()=>editor.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter'}));
+       save();editor.value='Revised';save();save()""")
+    wait("q('hint')?.textContent.includes('Another title')")
+    assert js("q('input')===editor && editor.value==='Revised' && submitted.length===1")
+    js("save()")
+    wait("q('title')?.textContent==='Revised'")
+    assert js("submitted.length===2 && submitted[1].revision==='d'.repeat(32)")
+    js("""const host=document.createElement('div'), toolbar=document.createElement('div');
+      document.body.append(host,toolbar);
+      const local=OrreryWorktrees.mount({host,toolbar,phone:true,change:()=>{},avatarKey:()=>null,jump:name=>sent.push(name)});
+      local.switchTo(true)""")
+    wait("!!host.querySelector('.wt-agent')")
+    js("host.querySelector('.wt-agent').click()")
+    wait("sent.length===1")
+    assert js("sent[0]") == "Example"

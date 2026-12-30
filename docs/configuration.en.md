@@ -29,3 +29,15 @@ export ORRERY_MODEL_COMMAND='["/opt/example/model-control", "--json"]'
 ```
 
 List every model to evict in `drops`. For a loaded model use phase `ready` and include its own ID in `unload.drops`. After confirmation the controller receives `operation` (`load` or `unload`), `provider`, `url_index`, `model`, `revision` and `drops`. Recheck the revision and impact immediately before acting and reject changes. Return `{"ok":true}` on success and reflect the result in the next status response. Full access peers can also request actions.
+
+## Worktree titles
+
+In Graph → Worktrees, select a title to edit it for the local dashboard instance. Save an empty title to restore the automatic title. Mobile editing requires Reader and permission to send. Git history and configuration stay unchanged.
+
+While this view is open, an authenticated `gh` can query GitHub every 15 minutes for up to 1,000 pull requests targeting the identified default branch of each GitHub origin. It requests titles, states, base branches and head commit IDs. Manual titles stay local. Local history remains available if the query fails.
+
+All five harnesses use the same request. Find the intended row in `GET /api/worktrees` with the header `X-Orrery-Worktrees: 1` and set `ID` and `REV` from its `id` and `revision`. Use a JSON encoder for free-form input.
+
+```sh
+curl -fsS --noproxy '*' -H 'X-Orrery-Worktrees: 1' -H 'Content-Type: application/json' -d "{\"id\":\"$ID\",\"revision\":\"$REV\",\"title\":\"Full access\"}" "http://127.0.0.1:${AGENTSTACK_PORT:-8770}/api/worktrees/title"
+```

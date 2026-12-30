@@ -1419,7 +1419,7 @@ def _worktree_agents():
         if fields:
             bound.append((row, session.get("cwd"), fields))
     births = _action_process_births({pid for _, _, fields in bound for pid in fields[3:5]}, display=True)
-    return [dict(row, cwd=cwd) for row, cwd, fields in bound
+    return [dict(row, cwd=cwd, role=(row.get("annot") or {}).get("role", "")) for row, cwd, fields in bound
             if _action_launch_revision(fields, births) == row["session_action_revision"]]
 
 
@@ -20925,7 +20925,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(403, b'{}', "application/json")
         try:
             code, payload = worktrees.read(self.path, _spawn_roots(), _worktree_agents,
-                                           managed=_worktree_root(), history=_worktree_history)
+                                           managed=_worktree_root(), history=_worktree_history, runtime=RUNTIME_DIR)
         except (_DisplayBusy, TimeoutError, sqlite3.Error):
             code, payload = 503, {}
         self._send(code, json.dumps(payload).encode(), "application/json; charset=utf-8")
@@ -21559,6 +21559,25 @@ class Handler(BaseHTTPRequestHandler):
 
     def _do_post(self):
         path = urlparse(self.path).path
+        if path == "/api/worktrees/title":
+            self.close_connection = True
+            headers = self.headers
+            if (self.path != path or self.requestline.split()[1] != path
+                    or not self._local_git_request(worktrees.HEADER)
+                    or any(len(headers.get_all(k, [])) > 1 for k in ("Host", "Origin", "Sec-Fetch-Site"))):
+                return self._send(403, b'{}', "application/json")
+            lengths = headers.get_all("Content-Length", [])
+            if ("Transfer-Encoding" in headers or "Content-Encoding" in headers
+                    or headers.get_all("Content-Type") != ["application/json"]
+                    or len(lengths) != 1 or not re.fullmatch("[0-9]{1,5}", lengths[0])
+                    or not 0 < int(lengths[0]) <= 4096):
+                return self._send(400, b'{}', "application/json")
+            self.connection.settimeout(5)
+            body = self.rfile.read(int(lengths[0]))
+            if len(body) != int(lengths[0]):
+                return self._send(400, b'{}', "application/json")
+            code, result = worktrees.save(body, _spawn_roots(), _worktree_root(), RUNTIME_DIR)
+            return self._send(code, json.dumps(result).encode(), "application/json")
         if path == "/api/mobile-stickers":
             try:
                 from dashboard import mobile_stickers

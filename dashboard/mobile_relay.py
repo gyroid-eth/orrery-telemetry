@@ -570,7 +570,7 @@ class Upstream:
             timer.start()
             types=(mime,) if isinstance(mime,str) else mime
             headers={'Host':f'127.0.0.1:{self.port}','Accept':', '.join(types),'Connection':'close'}
-            if path.partition('?')[0] in ('/api/worktrees','/api/worktrees/detail'):
+            if path.partition('?')[0] in ('/api/worktrees','/api/worktrees/detail','/api/worktrees/title'):
                 headers['X-Orrery-Worktrees']='1'
             # Keep the signed path and response schema. Older dashboards
             # ignore this hint and return the ordinary roster.
@@ -1007,6 +1007,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 operation=self.path.removeprefix('/view/terminal/')
                 limit=(MAX_CHILD_HANDOFF_BYTES if self.path=='/view/spawn'
+                       else 4096 if self.path=='/view/worktrees/title'
                        else 256*1024 if self.path=='/voice/pdf/split'
                        else 3200 if self.path in {'/voice/pdf/say','/voice/pdf/voices'}
                        else 64*1024 if self.path in ('/view/conversation/path','/view/conversation/path?click=1')
@@ -1047,6 +1048,9 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 data=Upstream(config.upstream_port)._read('/api'+self.path[5:],'application/json',
                                                         MAX_UPSTREAM_BYTES,timeout=6)
+                if self.path=='/view/worktrees':
+                    data=json.loads(data)
+                    data['can_edit']=bool(data.get('can_edit') and self.server.mobile_can_send())
             except (OSError,ValueError):
                 self._send(503,{});return
             self._send(200,data);return
@@ -1560,6 +1564,23 @@ class Handler(BaseHTTPRequestHandler):
         self._send(status, result)
 
     def do_POST(self):
+        if self.path=='/view/worktrees/title':
+            self.close_connection=True
+            config=self.server.mobile_config
+            if (not config.history_enabled or not self._admitted(write=True)
+                    or not self.server.mobile_can_send() or self.requestline.split()[1]!=self.path):
+                self._send(403,{});return
+            try:
+                body=self._request_json(4096,5)
+                json.dumps(body,ensure_ascii=False,allow_nan=False).encode()
+            except (ValueError,RecursionError,OSError):
+                self._send(400,{});return
+            try:
+                status,data=Upstream(config.upstream_port)._read('/api/worktrees/title','application/json',
+                    MAX_UPSTREAM_BYTES,timeout=6,payload=body,statuses=(200,400,403,404,409,503),include_status=True)
+            except (ValueError,OSError):
+                self._send(503,{});return
+            self._send(status,data);return
         if self.path == '/view/model-control':
             if not self._admitted(write=True):
                 self.close_connection = True
