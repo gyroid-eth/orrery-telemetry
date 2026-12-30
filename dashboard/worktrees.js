@@ -34,10 +34,12 @@ window.OrreryWorktrees = (() => {
     toolbar.prepend(toggle);
     pane.hidden = true;
     search.type = 'search';
-    search.placeholder = 'Find work, branch or agent';
+    search.placeholder = 'Search worktrees';
     search.setAttribute('aria-label', search.placeholder);
+    const find = node('label','wt-find');
+    find.append(search);
     message.setAttribute('role', 'status');
-    pane.append(search, message, list);
+    pane.append(find, message, list);
     host.append(pane);
     let session, detail, timer, selected, data, masked, away = false;
     const fictional = !phone && (window.AGENTSTACK_DEMO_FORCE ||
@@ -258,7 +260,8 @@ window.OrreryWorktrees = (() => {
       const drawing = svg(chart,'svg',{width:w,height:h,'aria-hidden':true});
       const trunk = small ? 48 : 144;
       const dot = (g,x,y) => svg(g,'circle',{cx:x,cy:y,r:4.2,fill:'currentColor'});
-      svg(drawing,'path',{d:'M0 '+y0+' H'+w});
+      svg(drawing,'path',{class:'wt-trunk',d:'M0 '+y0+' H'+trunk*scale});
+      svg(drawing,'path',{class:'wt-extension',d:'M'+trunk*scale+' '+y0+' H'+w});
       for (let i=0;i<4;i++) dot(drawing,(trunk-(3-i)*(small?13:40))*scale,y0);
       const base = node('span','wt-base',masked(repo.base?.replace(/^origin\//,'') || ''));
       base.style.top = (y0+10)+'px';
@@ -270,9 +273,7 @@ window.OrreryWorktrees = (() => {
         const x = first + (count-1)*step + 28;
         const g = svg(drawing,'g',{class:active?'wt-active-line':''});
         const path = small ? [80,88,108] : [222,232,328];
-        svg(g,'path',{d:'M'+trunk*scale+' '+y0+' C'+path[0]*scale+' '+y0+' '+path[1]*scale+' '+y+' '+path[2]*scale+' '+y});
-        const start = path[2]*scale;
-        svg(g,'line',{x1:start,y1:y,x2:x,y2:y,stroke:'currentColor','stroke-width':1.7});
+        svg(g,'path',{d:'M'+trunk*scale+' '+y0+' C'+path[0]*scale+' '+y0+' '+path[1]*scale+' '+y+' '+path[2]*scale+' '+y+' H'+x});
         for (let j=0;j<count;j++) dot(g,first+j*step,y);
         const pick = button('wt-lane','',() => choose(t));
         const stack = node('span','wt-stack');
