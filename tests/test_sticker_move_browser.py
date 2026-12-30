@@ -15,7 +15,7 @@ VOICE = """
   window.AudioContext=class{audioWorklet={addModule:async()=>{}};resume(){} async close(){}
     createMediaStreamSource(){return {connect(){},disconnect(){}}}};
   window.AudioWorkletNode=class{constructor(context){this.context=context} port={postMessage(){}};connect(){} disconnect(){}};
-  window.WebSocket=class{constructor(){setTimeout(()=>this.emit({ready:true}),0)}
+  window.WebSocket=class{constructor(){window.lastVoice=this;setTimeout(()=>{this.emit({ready:true});this.ready=true},0)}
     emit(data){this.onmessage({data:JSON.stringify(data)})}
     send(value){if(value==='tts:on')setTimeout(()=>this.emit({tts:'ready'}),0)} close(){}};
 """
@@ -104,6 +104,59 @@ def open_page(size=PHONE, **state):
 
 def inside(box, size, top=0):
     return box['left'] >= 0 and box['right'] <= size[0] and box['top'] >= top and box['bottom'] <= size[1]
+
+
+@pytest.mark.parametrize('size', [PHONE, (834, 1112)])
+def test_preview_pill(size):
+    name = 'Field notes.md'
+    events = [
+        dict(id='shown', role='assistant', kind='tool', text='show_files', shown=True, ts='',
+             files=[dict(label=name, kind='file', ref='b'*32)]),
+        dict(id='question', role='assistant', kind='text', text='Ready', ts='')]
+    text = '# Field notes\n\n## Riverside walk\n\n| Stop | Time |\n| --- | --- |\n| North gate | 09:30 |\n| Garden | 10:15 |\n\n## Packing list\n\n- Sketchbook\n- Water bottle'
+    file = dict(ok=True, kind='text', label=name, document='d'*32, document_path='/work/'+name,
+                text=text, previous={'text':text.replace('North','South')})
+    with open_page(size, events=events, file_preview=file) as view:
+        page = view.page
+        if view.page.locator('.sticker-pill [title="Collapse"]').count():
+            view.page.locator('.sticker-pill [title="Collapse"]').tap()
+            view.settle()
+        rest = view.box()
+        def preview():
+            page.locator('.conversation-chip').tap()
+            page.locator('.conversation-preview-markdown td').first.wait_for()
+            view.settle()
+        preview()
+        before = view.box()
+        assert before['top'] < 180 and before['bottom']-before['top'] >= 44
+        assert view.js("""()=>{const head=document.querySelector('.conversation-preview-head');
+          const buttons=[...head.querySelectorAll('button')].filter(b=>b.offsetWidth);
+          return head.offsetHeight<=100 && buttons.every(b=>{
+            const r=b.getBoundingClientRect();
+            return b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))
+          })}""")
+        dx = size[0]-110-before['left']
+        view.drag(dx, 340)
+        moved = view.box()
+        assert not view.opened()
+        assert abs(moved['left']-before['left']-dx)<2 and abs(moved['top']-before['top']-340)<2
+        page.locator('.conversation-preview-close').tap()
+        view.settle()
+        assert view.box()==rest
+        preview()
+        assert view.box()==moved
+        shot = os.getenv('ORRERY_SHOT_DIR')
+        if shot:
+            page.screenshot(path=str(Path(shot)/f'pill{size[0]}.png'))
+        page.set_viewport_size(dict(width=size[1],height=size[0]))
+        view.settle()
+        assert inside(view.box(),size[::-1])
+        assert view.box()['top']>=view.box('.conversation-preview-head')['bottom']
+        page.set_viewport_size(dict(width=size[0],height=size[1]))
+        view.settle()
+        assert view.box()==moved
+        view.drag(0,0)
+        assert view.opened()
 
 
 def test_drag_leaves_it_where_released_and_remembers():
@@ -231,6 +284,72 @@ def test_keyboard_only_lends_it_a_place():
         view.js(shrink, 0)
         view.settle()
         assert view.box() == chosen
+
+
+@pytest.mark.parametrize('size', [PHONE, (834, 1112)])
+def test_sticker_reply_voice(size):
+    with open_page(size) as v:
+        v.js("""() => {
+          const fetch=window.fetch;
+          window.fetch=async (url,...args)=>{
+            const res=await fetch(url,...args);
+            if(!String(url).startsWith('/view/stickers'))return res;
+            const list=await res.json();
+            list.items.push({...list.items[0],key:'b'.repeat(32),question:'Second question'});
+            if(window.answered)list.items.shift();
+            return new Response(JSON.stringify({...list,count:list.items.length,revision:window.answered?4:3}));
+          };
+          OrreryStickers.observe({revision:3,count:2,origin_instance:'f'.repeat(32)});
+        }""")
+        v.page.locator('.sticker-pill [title="Open stickers"]').tap()
+        mic = v.page.locator('section:not([inert]) > .sticker-answer .sticker-field [aria-pressed=false]')
+        mic.wait_for()
+        assert v.js("""() => {const buttons=[...document.querySelectorAll('.sticker-field button')];
+            return buttons.length===3 && buttons.every(b=>b.offsetTop===buttons[0].offsetTop&&b.getBoundingClientRect().right<=innerWidth)}""")
+        mic.tap()
+        wait_until(v.page, "window.lastVoice?.ready")
+        v.js("lastVoice.emit({text:'First words',generation:0})")
+        field = v.page.locator('.sticker-field input')
+        wait_until(v.page, "document.querySelector('.sticker-field input').value==='First words'")
+        v.page.locator('.sticker-field [aria-pressed=true]').tap()
+        v.js("lastVoice.emit({finished:true,generation:0})")
+        field.fill('Revised')
+        mic.tap()
+        assert v.js("readerVoiceBusy()")
+        v.page.locator('[title="Next"]').tap()
+        wait_until(v.page, "!readerVoiceBusy()")
+        v.page.locator('[title="Previous"]').tap()
+        wait_until(v.page, "document.querySelector('.sticker-field input').value==='Revised'")
+        mic.tap()
+        assert v.js("readerVoiceBusy()")
+        v.page.locator('[title="Back to Reader"]').tap()
+        wait_until(v.page, "!readerVoiceBusy()")
+        v.page.locator('.sticker-pill [title="Open stickers"]').tap()
+        mic.tap()
+        assert v.js("readerVoiceBusy()")
+        v.js("window.answered=true")
+        v.js("OrreryStickers.observe({revision:4,count:1,origin_instance:'f'.repeat(32)})")
+        wait_until(v.page, "!readerVoiceBusy()")
+
+
+def test_home_sticker_voice_stops_when_hidden():
+    with open_page() as v:
+        v.js("OrreryMobileTerminal.close()")
+        wait_until(v.page, "!OrreryMobileTerminal.current()")
+        v.page.locator('.sticker-pill [title="Open stickers"]').tap()
+        v.page.get_by_role('button', name='Dictate reply').tap()
+        wait_until(v.page, "window.lastVoice?.ready")
+        assert v.js("readerVoiceBusy()")
+        v.js("lastVoice.emit({text:'Keep these words',generation:0})")
+        wait_until(v.page, "document.querySelector('.sticker-field input').value==='Keep these words'")
+        assert v.js("readerVoiceBusy()")
+        for hidden in (True, False):
+            v.js("""hidden=>{
+                Object.defineProperty(document,'hidden',{configurable:true,value:hidden});
+                document.dispatchEvent(new Event('visibilitychange'));
+            }""", hidden)
+            assert not v.js("readerVoiceBusy()")
+        assert v.page.locator('.sticker-field input').input_value() == 'Keep these words'
 
 
 def test_new_question_grows_inward_and_folds_back():

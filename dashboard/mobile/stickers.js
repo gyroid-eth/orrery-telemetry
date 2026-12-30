@@ -4,7 +4,7 @@
 'use strict';
 if(location.pathname!=='/')return;
 const make=(tag,cls,text)=>{const e=document.createElement(tag);e.className=cls;if(text!=null)e.textContent=text;return e;};
-const icons={expand:'M4 10V4h6M14 4h6v6M20 14v6h-6M10 20H4v-6',note:'M4 4h16v11l-5 5H4zM15 20v-5h5M8 9h8M8 13h3',down:'M5 9l7 7 7-7',
+const icons={mic:'M9 6a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0zM5 11a7 7 0 0 0 14 0M12 18v4',expand:'M4 10V4h6M14 4h6v6M20 14v6h-6M10 20H4v-6',note:'M4 4h16v11l-5 5H4zM15 20v-5h5M8 9h8M8 13h3',down:'M5 9l7 7 7-7',
  close:'M6 6l12 12M6 18L18 6',send:'M12 20V4M5 11l7-7 7 7',back:'M15 5l-7 7 7 7',
  check:'M5 12.5l4.5 4.5L19 7.5',next:'M9 5l7 7-7 7',file:'M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h6',copy:'M9 9h11v11H9zM5 15H4V4h11v1',reader:'M3 5h7l2 2 2-2h7v14h-7l-2 2-2-2H3zM12 7v14',list:'M4 6h16M4 12h16M4 18h16',clip:'M9 13.8l6.3-6.3a2.1 2.1 0 0 1 3 3l-8 8a4 4 0 1 1-5.7-5.7l8.2-8.2a2.8 2.8 0 0 1 4 0'};
 function drawn(icon){
@@ -46,7 +46,13 @@ const total=()=>Array.from(sources.values()).reduce((n,s)=>n+s.count+s.rows.filt
 const stale=()=>Array.from(sources.values()).some(s=>s.stale&&s.count);
 const title=()=>String(total())+(stale()?' · Stale':'');
 function mount(){
- const head=reader.open&&!pill.hidden&&reader.querySelector('.conversation-preview-head');
+ const head=reader.open&&!pill.hidden?reader.querySelector('.conversation-preview-head'):null;
+ if(head!==preview){
+  if(preview)resized?.unobserve(preview);
+  preview=head;
+  spot=preview?previewSpot:readerSpot;
+  if(preview)resized?.observe(preview);
+ }
  const host=head||(reader.open?reader:document.body);
  if(pill.parentNode!==host){
   if(head)head.insertBefore(pill,head.querySelector('.conversation-preview-close'));
@@ -59,11 +65,15 @@ function mount(){
 new MutationObserver(mount).observe(reader,{attributes:true,attributeFilter:['open'],childList:true});
 /* A dock can borrow space from the saved position without changing it. */
 const SPOT='orrery.mobile.sticker-spot';
-let spot=null,drag=null,dragged=false,composer=null,comment=null;
-try{
- const saved=JSON.parse(localStorage.getItem(SPOT));
- if(['left','right'].includes(saved?.side)&&Number.isFinite(saved.gap)&&Number.isFinite(saved.top))spot=saved;
-}catch{}
+function savedSpot(key){
+ try{
+  const s=JSON.parse(localStorage.getItem(key));
+  if(['left','right'].includes(s?.side)&&Number.isFinite(s.gap)&&Number.isFinite(s.top))return s;
+ }catch{}
+ return null;
+}
+let readerSpot=savedSpot(SPOT),previewSpot=savedSpot(SPOT+'.preview'),preview=null;
+let spot=readerSpot,drag=null,dragged=false,composer=null,comment=null;
 const clamp=(value,low,high)=>Math.max(low,Math.min(value,high));
 function room(){
  const v=window.visualViewport,root=document.documentElement,css=getComputedStyle(pill);
@@ -96,19 +106,22 @@ function watchDrop(left,top,width,height){
  for(const el of draftCard.querySelectorAll('button,textarea'))overlap.observe(el);
 }
 function place(){
- // The preview toolbar reserves its own space. Leave the saved drop untouched.
- if(pill.parentElement?.classList.contains('conversation-preview-head')){
-  overlap?.disconnect();overlap=null;pill.style.visibility='';return;
+ // Stay in the toolbar until the first drag. Keep the touch target mounted.
+ pill.classList.toggle('floating',!!(preview&&spot));
+ if(preview&&!spot){
+  overlap?.disconnect();overlap=null;pill.classList.remove('clear-pins');
+  pill.style.left=pill.style.right=pill.style.top=pill.style.bottom=pill.style.visibility='';return;
  }
  if(!pill.offsetWidth){overlap?.disconnect();overlap=null;return;}
  const area=room(),s=pill.style;
+ if(preview)area.top=Math.max(area.top,preview.getBoundingClientRect().bottom+6);
  // In ordinary conversation an intentional drop on the composer wins.
  const dock=(!spot||draftCard)&&composer?.isConnected?composer:null;
  const menu=dock?.querySelector('.terminal-send-menu:not([hidden])');
  const width=pill.offsetWidth;
  const left=spot?clamp(spot.side==='left'?spot.gap:document.documentElement.clientWidth-width-spot.gap,
   area.left,area.right):draftCard?area.left:pill.getBoundingClientRect().left;
- s.visibility='';
+ s.visibility=preview&&area.top>area.bottom?'hidden':'';
  let bottom=area.bottom;
  for(const el of [dock,menu,comment]){
   if(!el?.offsetWidth)continue;
@@ -144,13 +157,13 @@ function watch(){
  if(!resized||next===composer)return;
  resized.disconnect();menuObserver?.disconnect();composer=next;
  if(comment?.isConnected)resized.observe(comment);
+ if(preview)resized.observe(preview);
  if(next){
   resized.observe(next);resized.observe(reader);
   menuObserver?.observe(next,{attributes:true,attributeFilter:['class']});
  }else place();
 }
 pill.addEventListener('pointerdown',event=>{
- if(pill.parentElement?.classList.contains('conversation-preview-head')){dragged=false;return;}
  if(!event.isPrimary||event.button)return;  // A second finger does not end the drag.
  dragged=false;drag=null;
  const box=pill.getBoundingClientRect();
@@ -159,7 +172,10 @@ pill.addEventListener('pointerdown',event=>{
 // A Reader redraw may move the pill in the page, so follow the finger from the window.
 function drop(cancelled){
  if(dragged&&cancelled){spot=drag.before;place();}
- else if(dragged)try{localStorage.setItem(SPOT,JSON.stringify(spot));}catch{}
+ else if(dragged){
+  if(preview)previewSpot=spot;else readerSpot=spot;
+  try{localStorage.setItem(preview?SPOT+'.preview':SPOT,JSON.stringify(spot));}catch{}
+ }
  drag=null;
  if(dragged&&draftCard)place();
 }
@@ -207,11 +223,45 @@ function rows(){
  const all=Array.from(sources.values()).flatMap(s=>s.rows);
  return Array.from(new Map(all.map(r=>[r.uid,r])).values()).sort((a,b)=>(b.created??0)-(a.created??0)||b.revision-a.revision);
 }
-let retryTimer;
+let retryTimer,recording;
+function stopReplyVoice(){
+ if(recording)window.OrreryMobileTerminal.stopCommentDictation();
+}
+function replyMic(input){
+ const terminal=window.OrreryMobileTerminal,warning=make('small','sticker-notice');
+ warning.setAttribute('role','status');
+ const active=()=>deck.open&&face?.contains(input)&&!document.hidden&&!input.disabled&&!input.readOnly;
+ const mic=button('mic','Dictate reply',()=>{
+  if(recording===mic){
+   mic.disabled=true;mic.title=mic.ariaLabel='Transcribing…';
+   return terminal.finishTaskDictation();
+  }
+  const write=text=>{
+   if(!active())return false;
+   const at=input.selectionStart,words=(at&&!/\s/.test(input.value[at-1])?' ':'')+text;
+   if(input.value.length+words.length>input.maxLength){
+    report('Too long · Shorten the text');return false;
+   }
+   input.setRangeText(words,at,at,'end');
+   input.dispatchEvent(new Event('input',{bubbles:true}));return true;
+  };
+  const end=reason=>{
+   if(recording!==mic)return;
+   recording=null;mic.disabled=false;mic.ariaPressed='false';mic.title=mic.ariaLabel='Dictate reply';
+   if(reason&&mic.isConnected)report(reason);
+  };
+  warning.remove();warning.textContent='';
+  const report=msg=>{warning.textContent=msg;input.closest('.sticker-answer').before(warning);};
+  recording=mic;mic.ariaPressed='true';mic.title=mic.ariaLabel='Finish dictation';
+  if(!terminal?.startCommentDictation(write,end,()=>{},active))end('Voice input unavailable.');
+ });
+ mic.disabled=input.disabled;mic.ariaPressed='false';
+ return mic;
+}
 function refreshDeck(){
  const r=rows().find(item=>item.uid===selected);
  if(!r||r.closed||face?.row?.uid!==r.uid||face.row.revision!==r.revision||
-    face.querySelector('.sticker-field input:focus:enabled')===null)return render();
+    !recording&&face.querySelector('.sticker-field input:focus:enabled')===null)return render();
  // Keep the keyboard, caret and composition on an unchanged question.
  face.querySelector('.sticker-stale').textContent=r.source.stale?' · Stale':'';
 }
@@ -371,7 +421,7 @@ function unpack(uid,only){
 }
 /* Without files this only asks whether the sender can take any. A choice made meanwhile goes ahead. */
 document.addEventListener('visibilitychange',()=>{
- if(document.hidden)for(const p of parcels.values())p.busy?.pause();
+ if(document.hidden){stopReplyVoice();for(const p of parcels.values())p.busy?.pause();}
  else files.get(selected)?.view.resumeBook?.();
 });
 async function pack(r,chosen,source){
@@ -736,7 +786,7 @@ function card(r,compact){
  input.oncompositionstart=()=>{composing=true;sync();};input.oncompositionend=()=>{composing=false;sync();};
  input.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing)e.preventDefault();};
  input.oninput=()=>{drafts.set(r.uid,input.value);operations.delete(r.uid+'reply');sync();};
- p.paint();field.append(...(closed?[]:[add]),input,send);box.append(pocket);
+ p.paint();field.append(...(closed?[]:[add]),input,...(input.readOnly?[]:[replyMic(input)]),send);box.append(pocket);
  const answer=make('div','sticker-answer');
  if(pick){
   const list=make('div','sticker-choices');list.setAttribute('role','group');list.setAttribute('aria-label',pick.many?'Pick any':'Pick one');
@@ -752,6 +802,7 @@ function card(r,compact){
 }
 function render(){
  if(!deck.open)return;
+ stopReplyVoice();
  const line=make('div','sticker-line'),next=button('note','New sticker',open);next.classList.add('sticker-new');next.hidden=!fresh;
  line.append(make('strong','','Stickers'),make('b','sticker-count',title()),make('span','sticker-grow'),next,
   button('down','Back to Reader',()=>deck.close()));
@@ -908,7 +959,7 @@ function fit(){
  deck.style.height=covered||reading&&v.offsetTop?v.height*.94+'px':'';
 }
 for(const type of ['resize','scroll'])window.visualViewport?.addEventListener(type,()=>{fit();requestAnimationFrame(place);});
-deck.addEventListener('close',()=>{if(deck.open)return;swipe=face=under=null;shown={uid:null,at:0};rest();deck.replaceChildren();badge();});
+deck.addEventListener('close',()=>{if(deck.open)return;stopReplyVoice();swipe=face=under=null;shown={uid:null,at:0};rest();deck.replaceChildren();badge();});
 function fromPush(){
  if(location.hash==='#stickers'){history.replaceState(history.state,'',location.pathname);open();}
 }
