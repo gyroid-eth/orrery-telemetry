@@ -281,7 +281,12 @@ network=new window.OrreryMobileNetwork(null,(a,b)=>openPair(a,b),openGraphAgent,
 });
 const treesView=window.OrreryWorktrees?.mount({
  host:$('#graph-panel'),toolbar:$('#graph-panel .graph-toolbar'),phone:true,
- portrait:a=>face(a,2,localPortraitURL),
+ portrait:(a,historical)=>{
+  if(!historical)return face(a,2,localPortraitURL);
+  // Retired names have no roster permission. Use only bundled scientist portraits.
+  const key=window.OrreryNetworkNode.scientistOf(a.name);
+  return key?face(a,2,()=>'/portraits/'+key+'.png'):node('span','face');
+ },
  jump:openGraphAgent,visible:()=>!network.covered,
  change:on=>{
   setGraphSearch(false);network.worktrees=on;
@@ -329,7 +334,10 @@ function face(a,initialLength=2,url=window.AGENTSTACK_DEMO.portraitURL){
  const label=a.displayName||a.baseName||a.name;
  const targetName=a.qualified_name||a.name;
  const wrap=node('span','face'),img=node('img');img.loading='lazy';img.decoding='async';img.src=url(targetName);img.alt='';
- attachPortraitFallback(img,targetName,()=>{img.remove();wrap.prepend(node('span','initials',label.slice(0,initialLength)));});wrap.appendChild(img);
+ const missing=()=>{img.remove();wrap.prepend(node('span','initials',label.slice(0,initialLength)));};
+ if(img.getAttribute('src').startsWith('/portraits/'))img.onerror=missing;
+ else attachPortraitFallback(img,targetName,missing);
+ wrap.appendChild(img);
  const badge=window.OrreryNetworkNode.providerMark(a);if(badge)wrap.appendChild(badge);
  return wrap;
 }

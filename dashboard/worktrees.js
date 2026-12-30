@@ -72,8 +72,8 @@ window.OrreryWorktrees = (() => {
       if (root) observer.observe(root, {attributes:true, attributeFilter:['data-demo','data-demo-sync']});
     }
     const agentName = a => masked(a.name);
-    function face(a) {
-      const wrap = portrait ? portrait({...a,displayName:agentName(a)}) : node('span','');
+    function face(a, historical=false) {
+      const wrap = portrait ? portrait({...a,displayName:agentName(a)}, historical) : node('span','');
       wrap.classList.add('wt-face',stateClass(a));
       wrap.setAttribute('aria-hidden','true');
       if (!portrait) {
@@ -309,7 +309,7 @@ window.OrreryWorktrees = (() => {
         if (ev.bundle_count || actors.length>1) stack.classList.add('wh-group');
         if (masked===plain) {
           for (const a of actors.slice(0,cap)) {
-            const head=face(a);
+            const head=face(a,true);
             head.classList.remove('wt-idle','wt-work','wt-ask');
             if (!head.querySelector('img:not(.badge)')) { absent.push(agentName(a)); continue; }
             const img=head.querySelector('img:not(.badge)');
@@ -338,6 +338,7 @@ window.OrreryWorktrees = (() => {
         if (ev.bundle_count) text.append(node('small','wh-count',ev.bundle_count+' changes '+(open?'⌄':'›')));
         if (open) {
           const when=node('small','wh-when');
+          text.append(when);
           if (ev.kind==='merge') {
             const dates=ev.fork_day && ev.fork_day!==ev.day;
             if (ev.fork_at!=null) {
@@ -348,7 +349,6 @@ window.OrreryWorktrees = (() => {
             }
             when.append(node('span','wt-merged','✓ Merged '+(dates?ev.day+' ':'')+ev.clock));
           } else when.textContent='On '+masked(base)+' · '+ev.clock;
-          text.append(when);
           for (const a of actors) text.append(node('small','',explain(a)));
           if (ev.error) text.append(node('small','','Details unavailable. Select again to retry.'));
         }

@@ -88,7 +88,7 @@ def _log(git, revision, count, *, children=False, titles=True):
         parents = parents.split()
         if not all(_SHA.fullmatch(s) for s in [sha, *parents]):
             raise ValueError
-        pr = _PR.fullmatch(subject)
+        pr = _PR.fullmatch(subject) if len(parents) == 2 else None
         branch = _BRANCH.fullmatch(subject)
         title = next((s for s in body[0].splitlines() if s.strip()), subject) if pr and body else subject
         result.append(dict(sha=sha, parents=parents, ts=int(ts), title=_title(title) if titles else "",
@@ -182,6 +182,9 @@ class Snapshot:
             if not unique:
                 return [], external
             if branch and rows:
+                # Only local branches can inherit a pre-edit reservation at the fork.
+                if owner and owner.lower() != self.owner:
+                    base = None
                 # Identify the previous same-name merge by ancestry, never by title similarity.
                 if self.previous is None:
                     prior = {}
@@ -190,9 +193,10 @@ class Snapshot:
                         sha, stamp, subject = line.split("\0", 2)
                         pr, local = _PR.fullmatch(subject), _BRANCH.fullmatch(subject)
                         if pr or local:
-                            prior.setdefault(pr[2] if pr else local[1], []).append((sha, int(stamp)))
+                            source = (pr[1].lower(), pr[2]) if pr else (self.owner, local[1])
+                            prior.setdefault(source, []).append((sha, int(stamp)))
                     self.previous = prior
-                history = self.previous.get(branch, [])
+                history = self.previous.get((owner.lower() if owner else self.owner, branch), [])
                 try:
                     position = history.index((row["sha"], row["ts"]))
                 except ValueError:

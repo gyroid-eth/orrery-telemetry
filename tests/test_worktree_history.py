@@ -209,6 +209,39 @@ def test_history_layout(demo_page, width, height):
     assert js("!q('.wh-header') && field.value==='Guide' && !!q('.wt-repo')")
 
 
+def test_history_retired_phone_faces(phone):
+    _, js, wait, _ = phone
+    js("""OrreryMobileTerminal.close(); OrreryMobileGraph.show();
+      const q=s=>document.querySelector(s), all=s=>Array.from(document.querySelectorAll(s)),
+        orig=window.fetch, id='1'.repeat(32), kinds=['codex','claude','dsh','hermes','antigravity'],
+        people=['Bell','Bohr','Watt','Kepler','Fabre'].map((key,i)=>({
+          name:'Test'+key,kind:'reserved',harness_kind:kinds[i],program:kinds[i]})),
+        group={id,actors:people,summary_complete:true,bundle_count:5,fork_at:1,
+          fork_clock:'12:00',fork_day:'2026-12-30',kind:'merge',title:'Bundle',day:'2026-12-30',clock:'13:00'};
+      window.fetch=async (url,opts)=>{
+        if(!url.startsWith('/view/worktrees'))return orig(url,opts);
+        if(url.includes('&entry='))return Response.json({...group,children:people.map((a,i)=>({
+          ...group,id:String(i+2).repeat(32),actors:[a],bundle_count:0}))});
+        if(url.includes('history?'))return Response.json({page:id,repo:id,base:'main',events:[group]});
+        return Response.json({repos:[{id,name:'Sample',history_available:true,trees:[{id,agents:[],title:'Example'}]}]});
+      };
+      const loaded=(s,n)=>all(s+' .wh-stack img:not(.badge)').filter(img=>
+        img.naturalWidth && img.getAttribute('src').startsWith('/portraits/')).length===n;
+      q('.wt-switch button:last-child').click()""")
+    wait("!!q('.wt-history-link')")
+    js("q('.wt-history-link').click()")
+    wait("loaded('.wh-row',3)")
+    assert js("q('.wh-rest').textContent") == "+2"
+    js("q('.wh-count').click()")
+    wait("loaded('.wh-child',5)")
+    assert js("!!q('.wh-count + .wh-when') && q('.wh-when').nextElementSibling.textContent.startsWith('Time of')")
+    for theme in ("light", "dark"):
+        js("document.documentElement.dataset.colorTheme='"+theme+"'")
+        assert js("""all('.wh-child .badge').length===5 && all('.wh-child .badge').every(b=>
+          getComputedStyle(b).backgroundColor==='rgb(23, 25, 31)' && getComputedStyle(b).boxShadow.includes('1.5px')
+          && (b.tagName==='IMG'?b.naturalWidth:getComputedStyle(b.querySelector('.provider-logo')).filter==='none'))""")
+
+
 def test_history_phone_mask(phone):
     _, js, wait, _ = phone
     js("""OrreryMobileTerminal.close(); OrreryMobileGraph.show();
@@ -252,12 +285,15 @@ def test_partial_timeout_and_deleted_tracking(repos, request_card, monkeypatch):
 
 def test_shallow_and_forged_subject(repos, request_card):
     _, main, _ = repos
-    git(main, "commit", "--allow-empty", "-qm", "Merge pull request #22 from outsider/sample")
+    for number in (21, 22):
+        git(main, "commit", "--allow-empty", "-qm", f"Merge pull request #{number} from outsider/sample",
+            "-m", "Private note")
     git(main, "update-ref", "refs/remotes/origin/main", "HEAD")
     (main / ".git/shallow").write_bytes(git(main, "rev-parse", "HEAD~1"))
     path = API + listing(request_card)
     page = read(request_card, path)
     assert [e["kind"] for e in page["events"]] == ["single", "root"]
+    assert "Private note" not in json.dumps(page)
     assert not page["next"]
     assert not read(request_card, path+"&page="+page["page"])["events"][0].get("external")
 
@@ -280,12 +316,32 @@ def test_visit_only_and_multiple_generations(repos):
     place, common = wt._locate(repo, (root,))
     snap = history.Snapshot((((root,), None), common, place, "main", "a"*40, "example"))
     old, new = "b"*40, "c"*40
-    snap.previous = {"feature": [(new, 20), (old, 10)]}
+    snap.previous = {("example", "feature"): [(new, 20), (old, 10)]}
     row = dict(parents=["a"*40, "d"*40], owner=None, branch="feature", sha=new, ts=20)
     visit = dict(repo="sample", branch="feature", head_sha="d"*40, kind="visited", first_ts=13, last_ts=17)
     earlier = dict(visit, first_ts=5, last_ts=6)
     context = actors, "sample", [earlier, visit, dict(visit, repo="different")]
     assert snap.evidence(lambda *_: "d"*40, row, context)[0] == [visit]
+
+
+@pytest.mark.parametrize("origin", ["example", None])
+def test_pr_owner_limits_reservations(repos, origin):
+    root, repo, _ = repos
+    place, common = wt._locate(repo, (root,))
+    snap = history.Snapshot((((root,), None), common, place, "main", "a"*40, origin))
+    base, tip = "a"*40, "b"*40
+    row = dict(parents=[base, tip], owner="outside", branch="task", sha="c"*40, ts=20)
+    reserved = dict(repo="sample", branch="task", place="one", head_sha=base, kind="reserved",
+                    first_ts=5, last_ts=6)
+    def log(*args):
+        if "--merges" in args:
+            return (row["sha"]+"\00020\0Merge pull request #2 from outside/task\n"
+                    +"d"*40+"\00010\0Merge pull request #1 from example/task")
+        return tip+"\0outside"
+    context = actors, "sample", [reserved]
+    assert snap.evidence(log, row, context, base)[0] == []
+    reserved["end_sha"] = tip
+    assert snap.evidence(log, row, context, base)[0] == [reserved]
 
 
 def test_expired_and_missing_evidence_do_not_survive_cache(repos):
