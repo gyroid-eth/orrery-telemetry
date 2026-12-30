@@ -322,12 +322,11 @@ def test_bar_markers_and_percent_coloring_only_when_over_pace() -> None:
             assert re.search(r"[+-]\d+%", w["text"]) is None
 
 
-def test_mobile_css_caret_overflow_and_pct_coloring_only_on_low_tier() -> None:
+def test_mobile_css_shared_usage_palette() -> None:
     css = MOBILE_CSS.read_text(encoding="utf-8")
     assert ".usage-bar-meter" in css
     assert "overflow:visible" in css
     assert ".usage-dial-svg" not in css
-    # Numeric % colored ONLY when tier is low when pace is known
-    assert ".usage-window[data-pace-known=\"1\"]:not([data-usage-tier=low]) .usage-window-pct { color:var(--ink); }" in css
-    assert ".usage-window[data-pace-known=\"1\"][data-usage-tier=low] .usage-window-pct { color:var(--usage-value,var(--alert)); }" in css
+    for tier in ('good', 'warn', 'low'):
+        assert f':is(.provider-reading,.usage-window)[data-usage-tier={tier}]' in css
     assert "--theme-ink-rgb" in css

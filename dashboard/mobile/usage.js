@@ -107,7 +107,7 @@
     node.dataset.state = reading.state;
     if (percent !== null) {
       if (pacePct !== null) {
-        node.dataset.usageTier = paceTier(percent, pacePct);
+        node.dataset.usageTier = percent <= 20 ? 'low' : paceTier(percent, pacePct);
         node.dataset.paceKnown = '1';
       } else {
         node.dataset.usageTier = percent <= 20 ? 'low' : percent <= 50 ? 'warn' : 'good';
@@ -185,16 +185,16 @@
   function acknowledge() { info?.removeAttribute('data-low'); }
   function summary(grid) {
     if (!grid) return;
-    const byProvider = new Map(Array.from(readings.children, item => [item.dataset.provider, item]));
-    grid.replaceChildren(...['claude','codex','antigravity','opencode-go','dsh'].map(key => {
-      const item = byProvider.get(key);
-      if (!item) {
-        const placeholder = element('span', 'provider-reading');
-        placeholder.dataset.name = providers[key][0];
-        placeholder.setAttribute('aria-label', providers[key][0] + ' unavailable');
-        placeholder.append(logo(providers[key][1]), element('b', '', snapshot === undefined ? '…' : '—'));
-        return placeholder;
-      }
+    if (!readings.children.length) {
+      grid.classList.remove('two-rows');
+      grid.style.removeProperty('--columns');
+      grid.textContent = readings.textContent;
+      return;
+    }
+    const available = new Map(Array.from(readings.children, item => [item.dataset.provider, item]));
+    const order = ['claude','codex','antigravity','opencode-go','dsh'];
+    grid.replaceChildren(...order.filter(key => available.has(key)).map(key => {
+      const item = available.get(key);
       const cell = item.cloneNode(true);
       if (cell.title) {
         cell.dataset.name = providers[key][0];
@@ -218,7 +218,11 @@
     const style = grid.ownerDocument.defaultView.getComputedStyle(values[0]);
     measure.font = style.fontWeight + ' ' + style.fontSize + ' ' + style.fontFamily;
     const width = Math.max(...values.map(b => measure.measureText(b.textContent).width));
-    const columns = width*5+48 <= grid.clientWidth+1 ? 5 : width*3+24 <= grid.clientWidth ? 3 : 1;
+    const count = values.length;
+    const fits = n => width*n+12*(n-1) <= grid.clientWidth+1;
+    const columns = fits(count) ? count : count===5 && fits(3) ? 3 : count===4 && fits(2) ? 2 : 1;
+    grid.style.setProperty('--columns', columns);
+    grid.classList.toggle('two-rows', count===5 && columns===3);
     if (Number(grid.dataset.columns)!==columns) grid.dataset.columns=columns;
   }
   const sizes = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(entries => {
@@ -272,7 +276,7 @@
         : label + '. ' + observationLabel(main.state, main.observed_at, now);
       if (entry.balance_available === false) item.title += '. Account unavailable';
       item.append(logo(asset), element('b', '', value));
-      applyState(item, main, percent);
+      applyState(item, main, percent, binding ? windowPacePct(binding, now, entry.provider) : null);
       if (percent !== null && !entry.updating) {
         if (main.state === 'available') {
           const low = item.dataset.usageTier === 'low';

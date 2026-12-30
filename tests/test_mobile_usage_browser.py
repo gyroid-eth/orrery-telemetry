@@ -118,7 +118,7 @@ def test_usage_card_keeps_unavailable_readings_inside_phone_width(phone):
         const strip = document.querySelector('[data-home=info]').getBoundingClientRect();
         const entries = Array.from(document.querySelectorAll('[data-home=info] .provider-reading'), el => el.getBoundingClientRect());
         return innerWidth === 390 && document.body.scrollWidth === 390
-          && entries.length===5 && entries[0].height>0
+          && entries.length===4 && entries[0].height>0
           && entries.every(entry => entry.right <= strip.right && entry.bottom <= strip.bottom);
     })()""")
 

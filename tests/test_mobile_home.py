@@ -478,10 +478,10 @@ def test_usage_geometry_and_theme(phone):
     wait("aligned('#orbit-usage')")
     js("tap('#orbit-usage')")
     assert js("""[...document.querySelectorAll('.usage-window-pct,.usage-balance b,.usage-provider-head>span')]
-        .every(e=>Math.abs(box(e).right-innerWidth+20)<=1)""")
-    assert js("Math.abs(box(q('.usage-bar-meter')).width-innerWidth+236)<=1")
+        .every(e=>Math.abs(box(e).right-innerWidth+28)<=1)""")
+    assert js("Math.abs(box(q('.usage-bar-meter')).width-innerWidth+252)<=1")
     js("document.documentElement.dataset.colorTheme='light'")
-    wait("getComputedStyle(q('#usage-sheet')).backgroundColor==='rgb(255, 249, 237)'")
+    wait("getComputedStyle(q('#usage-sheet')).backgroundColor===getComputedStyle(panel).backgroundColor && getComputedStyle(panel).backgroundColor.includes('255, 249, 235')")
 
 
 def test_person_search_and_composition(phone):
@@ -552,3 +552,82 @@ def test_legacy_entry_and_long_currency(phone):
     js("grid.style.width='165px'")
     wait("grid.dataset.columns==='1'")
     assert js("grid.scrollWidth===grid.clientWidth && grid.textContent.includes('123,456.78')")
+
+
+
+@pytest.mark.parametrize('picker',[False,True])
+def test_same_demo_sync_preserves_search_during_and_after_ime(phone,picker):
+    _,js,wait,state=phone
+    graph(js,wait,state,3)
+    start(js,wait)
+    if picker:
+        js("tap('#home-more');tap('[data-home=split]')")
+        wait("q('.workspace-picker').open")
+    else:
+        js("tap('#graph-search-toggle')")
+    field='.workspace-picker-search' if picker else '#agent-search'
+    rows='.workspace-agent-choice' if picker else '.agent-result-open'
+    wait("document.documentElement.dataset.demoSync==='ready'")
+    js(f"window.field=q('{field}');window.rows=()=>document.querySelectorAll('{rows}')")
+    js("""window.readyAgain=()=>{document.documentElement.dataset.demoSync='ready'};
+        field.focus();field.value='Agent1';field.dispatchEvent(new Event('input'));
+        field.dispatchEvent(new CompositionEvent('compositionstart'));
+        field.value='Agent2';readyAgain()""")
+    js("OrreryMobileDemo.refresh()")
+    js("field.dispatchEvent(new Event('input'));testNetwork.search();OrreryMobileWorkspace.refresh()")
+    assert js("field.value==='Agent2' && rows().length===1 && rows()[0].textContent.includes('Agent1')")
+    js("field.dispatchEvent(new CompositionEvent('compositionend'));readyAgain()")
+    assert js("field.value==='Agent2' && rows().length===1 && rows()[0].textContent.includes('Agent2')")
+
+
+def test_demo_clears_roster_attributes_and_attention_targets(phone):
+    from test_mobile_graph_no_redraw import peer_snapshot
+    _,js,wait,state=phone
+    state['snapshot']['agents'][0].update(act_state='question',role='Private role')
+    state['peer_snapshot']=peer_snapshot()
+    js("location.reload()")
+    wait("window.OrreryMobileGraph?.agents().some(a=>a.isRemote)")
+    start(js,wait)
+    js("""window.safeRows=()=>['#attention','#orbit-detail','#home-notice','.graph-status-agents','.workspace-roster']
+         .every(s=>[...document.querySelectorAll(s)].every(e=>!/SampleAgent|Private role|RemoteFeynman|node-b/i.test(e.outerHTML)));
+         tap('#entry-wait')""")
+    wait("!!q('#attention .terminal-entry') && !!q('#orbit-detail .person-row')")
+    assert not js("safeRows()")
+    js("document.documentElement.dataset.demo='on'")
+    wait("safeRows()")
+    assert js("q('#attention .terminal-entry').ariaLabel.includes('Agent')")
+    js("tap('#orbit-back');tap('#home-more');tap('[data-home=split]')")
+    wait("!!q('.workspace-agent-choice input')")
+    assert js("safeRows() && !q('.workspace-agent-choice [data-agent]')")
+    js("document.documentElement.dataset.demo='off'")
+    wait("!!q('.workspace-agent-choice [data-agent]')")
+    js("document.documentElement.dataset.demoSync='pending'")
+    wait("safeRows()")
+
+
+@pytest.mark.parametrize('count',range(1,6))
+def test_provider_columns_and_pace_colors(phone,count):
+    _,js,wait,state=phone
+    data=quotas()
+    data['providers']=data['providers'][:count]
+    state['usage']=data
+    js('location.reload()')
+    wait(f"document.querySelectorAll('.usage-compact').length==={count}")
+    start(js,wait)
+    js("tap('#home-more');window.grid=q('[data-home=info] .provider-grid')")
+    wait(f"grid.children.length==={count} && grid.dataset.columns==='{count}'")
+    assert js("grid.scrollWidth===grid.clientWidth")
+    js("""window.colors=el=>[...el.querySelectorAll('.provider-reading b')].map(e=>getComputedStyle(e).color);
+        window.menuColors=colors(grid);tap('[data-home=info]')""")
+    wait("!panel.hidden")
+    assert js("colors(q('#orbit-usage'))")==js("menuColors")
+    js("tap('#orbit-usage')")
+    assert js("""[...document.querySelectorAll('.usage-provider')].every((p,i)=>{
+        const row=p.querySelector('.is-binding');
+        if(!row)return !!p.querySelector('.usage-balance');
+        return getComputedStyle(row.querySelector('.usage-window-pct')).color===menuColors[i]
+          && getComputedStyle(row.querySelector('.usage-bar-fill')).backgroundColor===menuColors[i];
+    })""")
+    assert js("menuColors[0] === 'rgb(255, 175, 134)'")
+    if count>1:
+        assert js("menuColors[1]!==menuColors[0]")

@@ -64,6 +64,23 @@ function draw(row,a,term='',reason=''){
  if(role){const sub=document.createElement('span');sub.className='person-role';sub.textContent=role;copy.append(sub);}
  row.append(face,copy);
 }
+function onDemoChange(refresh){
+ const html=document.documentElement;
+ const state=()=>[html.dataset.demo,html.dataset.demoSync].join(':');
+ let previous=state();
+ new MutationObserver(()=>{
+  const next=state();
+  if(next===previous)return;
+  previous=next;
+  refresh();
+ }).observe(html,{attributes:true,attributeFilter:['data-demo','data-demo-sync']});
+}
+// Identity is independent of the display text and stays out of masked markup.
+const targets=new WeakMap();
+function identify(element,name,attribute){
+ targets.set(element,name);
+ if(attribute&&!masked())element.dataset[attribute]=name;
+}
 function bindSearch(input,update){
  input.placeholder='Search by name, role, or model…';
  input.setAttribute('aria-label',input.placeholder);
@@ -82,11 +99,10 @@ function bindSearch(input,update){
    e.stopImmediatePropagation();
   }
  },true);
- new MutationObserver(()=>{composing=false;input.value='';update();})
-  .observe(document.documentElement,{attributes:true,attributeFilter:['data-demo','data-demo-sync']});
+ onDemoChange(()=>{composing=false;committed=undefined;input.value='';update();});
  return ()=>composing;
 }
-window.OrreryPeople={describe,matches,draw,bindSearch,masked,fitNames};
+window.OrreryPeople={describe,matches,draw,bindSearch,masked,fitNames,onDemoChange,identify,target:element=>targets.get(element)};
 const compare=(a,b)=>a<b?-1:a>b?1:0;
 const edgeKey=({source,target,kind,source_agent_id,target_agent_id})=>
  JSON.stringify([source,target,kind,source_agent_id,target_agent_id]);
@@ -875,7 +891,7 @@ class NetworkView{
    // Removed peers must stop being selectable even during composition.
    const available=new Set(this.agents.map(a=>a.name));
    for(const row of document.querySelectorAll('#agent-results .agent-result')){
-    if(!available.has(row.person))row.remove();
+    if(!available.has(targets.get(row)))row.remove();
    }
    return;
   }
@@ -883,7 +899,7 @@ class NetworkView{
   const query=folded(input.value);
   const scroll=results.scrollTop;
   const focus=results.contains(document.activeElement)?document.activeElement:null;
-  const selected=focus?.closest('.agent-result')?.person;
+  const selected=targets.get(focus?.closest('.agent-result'));
   document.getElementById('search-clear').hidden=!query;
   results.hidden=!query;results.replaceChildren();if(!query)return;
   const matches=this.agents.filter(a=>OrreryPeople.matches(a,query));
@@ -896,11 +912,11 @@ class NetworkView{
    focus.title='Focus on '+describe(a).label;focus.setAttribute('aria-label',focus.title);
    focus.innerHTML='<svg class="mobile-icon" aria-hidden="true"><use href="#icon-focus"></use></svg>';
    focus.onclick=()=>{this.focus(a.name);document.querySelector('[data-mode=focus]').focus();};
-   row.person=a.name;row.append(open,focus);results.append(row);
+   identify(row,a.name);row.append(open,focus);results.append(row);
   }
   const note=document.createElement('p');note.className='agent-search-note';note.setAttribute('role','status');
   if(selected){
-   const row=Array.from(results.children).find(e=>e.person===selected);
+   const row=Array.from(results.children).find(e=>targets.get(e)===selected);
    row?.querySelector(focus.matches('.agent-result-focus')?'.agent-result-focus':'.agent-result-open').focus({preventScroll:true});
   }
   results.scrollTop=scroll;

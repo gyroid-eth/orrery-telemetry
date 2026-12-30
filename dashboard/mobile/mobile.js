@@ -128,7 +128,7 @@ function noteUiVersion(version){
  showUpdateBar(version);
 }
 const mailRef=a=>a&&typeof a.mail_instance_id==='string'&&/^(?:[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/.test(a.mail_instance_id)&&Number.isSafeInteger(a.mail_agent_id)&&a.mail_agent_id>0?{mail_instance_id:a.mail_instance_id.replaceAll('-',''),mail_agent_id:a.mail_agent_id}:null;
-function markRef(element,value){if(typeof value?.name==='string')element.dataset.agentName=value.name;const ref=mailRef(value);if(ref){element.dataset.mailInstanceId=ref.mail_instance_id;element.dataset.mailAgentId=String(ref.mail_agent_id);}}
+function markRef(element,value){if(typeof value?.name==='string')OrreryPeople.identify(element,value.name);const ref=mailRef(value);if(ref){element.dataset.mailInstanceId=ref.mail_instance_id;element.dataset.mailAgentId=String(ref.mail_agent_id);}}
 let network=null;
 function findRemotePeerAgent(name){
  if(!name)return null;
@@ -952,7 +952,7 @@ new ResizeObserver(()=>{
 
 function paintGroupMeters(group,remainingByName){
  for(const button of group.menu.querySelectorAll('.graph-status-agent')){
-  const remaining=remainingByName.get(button.dataset.name);
+  const remaining=remainingByName.get(OrreryPeople.target(button));
   let meter=button.querySelector('.agent-context-meter');
   if(remaining===null||remaining===undefined){
    if(meter){meter.remove();button.removeAttribute('aria-description');}
@@ -1029,11 +1029,11 @@ function renderGraphCounts(data,observed,fresh){
    continue;
   }
   group.signature=signature;group.meterKey=meterKey;
-  const focus=group.menu.contains(document.activeElement)?document.activeElement.dataset.name:'';
+  const focus=group.menu.contains(document.activeElement)?OrreryPeople.target(document.activeElement):'';
   group.menu.replaceChildren();
   const buildRow=a=>{
    const displayLabel=OrreryPeople.describe(a).label;
-   const button=node('button','graph-status-agent');button.type='button';button.dataset.name=a.name;
+   const button=node('button','graph-status-agent');button.type='button';OrreryPeople.identify(button,a.name,'name');
    OrreryPeople.draw(button,a);
    if(a.running===true&&a.access_mode==='full')button.querySelector('.graph-status-name').append(accessMark());
    const meter=contextMeter(a);
@@ -1071,7 +1071,7 @@ function renderGraphCounts(data,observed,fresh){
    for(const {agents} of groupedItems)for(const a of agents)group.menu.append(buildRow(a));
   }
   if(!groupedItems.length)group.menu.append(node('p','',observed?'No '+label.toLowerCase()+' agents':'Agent observations unavailable'));
-  if(focus)(Array.from(group.menu.querySelectorAll('.graph-status-agent')).find(item=>item.dataset.name===focus)||group.trigger).focus({preventScroll:true});
+  if(focus)(Array.from(group.menu.querySelectorAll('.graph-status-agent')).find(item=>OrreryPeople.target(item)===focus)||group.trigger).focus({preventScroll:true});
  }
  const label=observed?(fresh?'':'Last known: ')+labels.join(', '):'Agent counts unavailable';
  const status=$('#graph-count-label');
@@ -1910,22 +1910,22 @@ function roster(working,refresh=false){
  const version=JSON.stringify([group.signature,$('#graph-past').title,exited.map(a=>[a.name,OrreryPeople.describe(a)])]);
  if(refresh&&version===rosterVersion)return;
  rosterVersion=version;
- const focused=detail.contains(document.activeElement)?document.activeElement.dataset.name:null;
+ const focused=detail.contains(document.activeElement)?OrreryPeople.target(document.activeElement):null;
  const scroll=controls.scrollTop;
  panelPage(working?'Working':'Waiting',directRoster?[]:undefined);
  activeRoster=working;
  for(const item of group.menu.children){
-  if(!item.dataset.name){detail.append(item.cloneNode(true));continue;}
+  if(!OrreryPeople.target(item)){detail.append(item.cloneNode(true));continue;}
   const b=homeButton('',()=>{
    closeHome();
-   const name=item.dataset.name;
+   const name=OrreryPeople.target(item);
    if(mailOnly(findAgentEntry(name)?.agent))openGraphAgent(name,orbit);
    else network.focus(name);
   });
   b.classList.add('person-row');
   b.append(...Array.from(item.children,e=>e.cloneNode(true)));
   OrreryPeople.fitNames.observe(b.querySelector('.graph-status-name'));
-  b.dataset.name=item.dataset.name;
+  OrreryPeople.identify(b,OrreryPeople.target(item),'name');
   b.setAttribute('aria-label',item.getAttribute('aria-label')||item.textContent);
  }
  homeButton($('#graph-past').title,()=>{$('#graph-past').click();roster(working);});
@@ -1933,9 +1933,9 @@ function roster(working,refresh=false){
  for(const a of exited){
   const b=homeButton('',()=>{closeHome();network.focus(a.name);});
   OrreryPeople.draw(b,a);
-  b.dataset.name=a.name;
+  OrreryPeople.identify(b,a.name,'name');
  }
- if(focused)([...detail.children].find(e=>e.dataset.name===focused)||$('#orbit-back')).focus({preventScroll:true});
+ if(focused)([...detail.children].find(e=>OrreryPeople.target(e)===focused)||$('#orbit-back')).focus({preventScroll:true});
  controls.scrollTop=scroll;
 }
 // Membership changes need not change the totals. The source lists are
@@ -1996,13 +1996,12 @@ function syncComputer(){
  const address=detail.querySelector('.home-address');
  if(address)address.textContent=label==='•••'?label:location.host;
 }
-new MutationObserver(()=>{
+OrreryPeople.onDemoChange(()=>{
  syncComputer();
  if(!snapshot)return;
  renderGraphCounts(snapshot,lastRosterObserved,lastRosterFresh);
  renderAttention(snapshot,lastRosterObserved,lastRosterFresh);
-}).observe(document.documentElement,{
- attributes:true,attributeFilter:['data-demo','data-demo-sync']
+ if(activeRoster!==null)roster(activeRoster);
 });
 function returnToMore(){
  closeHome(false);extras.onclick();
@@ -2942,10 +2941,12 @@ function close(fromBack=false,keepView=false){
 window.addEventListener('popstate',event=>{if(!sheet.open||!backEntry||window.history.state?.orreryEntry===backEntry.id)return;event.stopImmediatePropagation();backEntry=null;close(true);},true);
 function updateEntry(b){
  const profile=window.OrreryMobileProfile;
- const onlyMail=profile?.mailOnly?.(profile.agent(b.dataset.terminalName));
+ const target=OrreryPeople.target(b);
+ if(!target)return;
+ const onlyMail=profile?.mailOnly?.(profile.agent(target));
  const label=onlyMail?'Mail':history?'History':'Terminal';
  b.disabled=!onlyMail&&!(enabled||history);
- const actionLabel='Open '+label+' for '+b.dataset.terminalName;
+ const actionLabel='Open '+label+' for '+OrreryPeople.describe({name:target}).name;
  b.title=b.disabled?'Reader unavailable':actionLabel;
  b.setAttribute('aria-label',actionLabel);
  if(b.dataset.entryKind===label)return;
@@ -2954,14 +2955,14 @@ function updateEntry(b){
  b.innerHTML='<svg class="mobile-icon" aria-hidden="true"><use href="#icon-'+symbol+'"></use></svg>';
 }
 function entry(n,cls='',identity=null){
- const b=make('button','terminal-entry icon-button '+cls);b.type='button';b.dataset.terminalName=n;
+ const b=make('button','terminal-entry icon-button '+cls);b.type='button';OrreryPeople.identify(b,n);
  updateEntry(b);
  b.onclick=()=>open(n,identity);return b;
 }
 function entries(){
  if(pane)return;
- q('#attention').querySelectorAll(':scope > .attention-row').forEach(row=>{const n=row.dataset.agentName;if(!n)return;const wrap=make('div','terminal-attention');row.replaceWith(wrap);wrap.append(row,entry(n,'',rowRef(row)));});
- q('#events').querySelectorAll('.status-line').forEach(row=>{const n=row.dataset.agentName;if(n&&!row.querySelector('.terminal-entry'))row.append(entry(n,'',rowRef(row)));});
+ q('#attention').querySelectorAll(':scope > .attention-row').forEach(row=>{const n=OrreryPeople.target(row);if(!n)return;const wrap=make('div','terminal-attention');row.replaceWith(wrap);wrap.append(row,entry(n,'',rowRef(row)));});
+ q('#events').querySelectorAll('.status-line').forEach(row=>{const n=OrreryPeople.target(row);if(n&&!row.querySelector('.terminal-entry'))row.append(entry(n,'',rowRef(row)));});
  document.querySelectorAll('.terminal-entry:not(#terminal-graph-entry)').forEach(updateEntry);
  restoreSavedView();
 }

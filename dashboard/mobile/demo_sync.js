@@ -3,12 +3,15 @@
   'use strict';
   const html=document.documentElement;
   const POLL_MS=4000;
-  html.dataset.demoSync='pending';
+  function setSync(value){
+    if(html.dataset.demoSync!==value)html.dataset.demoSync=value;
+  }
+  setSync('pending');
   let running=null,last='',loaded=false;
   let wasOn=false,confirmedSupport=false,graceTimer=null;
   try{wasOn=localStorage.getItem('orrery.mobile.demo-active.v1')==='1';}catch(_){}
   function panel(error){
-    html.dataset.demoSync='failed';
+    setSync('failed');
     let box=document.querySelector('.mobile-demo-status');
     if(!box){
       box=document.createElement('dialog');box.className='mobile-demo-status';box.setAttribute('role','alertdialog');box.setAttribute('aria-label','Checking Demo mode');
@@ -46,8 +49,8 @@
   async function apply(state){
     clearTimeout(graceTimer);graceTimer=null;
     const key=JSON.stringify(state);
-    if(key===last){html.dataset.demoSync='ready';document.querySelector('.mobile-demo-status')?.remove();return;}
-    html.dataset.demoSync='pending';
+    if(key===last){setSync('ready');document.querySelector('.mobile-demo-status')?.remove();return;}
+    setSync('pending');
     // A paired desktop may still serve the older per-text-node masker.
     if(state.on&&!window.OrreryDemo?.on){
       for(const run of document.querySelectorAll('.conversation-wrap'))run.replaceWith(run.textContent);
@@ -64,7 +67,7 @@
       confirmedSupport=true;wasOn=state.on;
       try{if(wasOn)localStorage.setItem('orrery.mobile.demo-active.v1','1');else localStorage.removeItem('orrery.mobile.demo-active.v1');}catch(_){}
     }
-    last=key;html.dataset.demoSync='ready';document.querySelector('.mobile-demo-status')?.remove();
+    last=key;setSync('ready');document.querySelector('.mobile-demo-status')?.remove();
   }
   function refresh(){
     if(running)return running;

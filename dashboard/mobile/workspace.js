@@ -172,16 +172,16 @@
   };
   function refreshPicker() {
     const scroll = roster.scrollTop;
-    const focused = document.activeElement?.dataset.agent;
+    const focused = OrreryPeople.target(document.activeElement);
     populatePicker();
     roster.scrollTop = scroll;
-    if (focused) [...roster.querySelectorAll('input')].find(input=>input.dataset.agent===focused)?.focus({preventScroll:true});
+    if (focused) [...roster.querySelectorAll('input')].find(input=>OrreryPeople.target(input)===focused)?.focus({preventScroll:true});
   }
   function populatePicker() {
     if (composing()) {
       const allowed = new Set(graphView().agents().map(agent => agent.name));
       for (const row of roster.querySelectorAll('.workspace-agent-choice[data-peer]')) {
-        if (!allowed.has(row.querySelector('input').dataset.agent)) row.remove();
+        if (!allowed.has(OrreryPeople.target(row.querySelector('input')))) row.remove();
       }
       return;
     }
@@ -220,7 +220,7 @@
       const mark = node('input');
       mark.type = 'checkbox';
       mark.checked = draft.has(agent.name);
-      mark.dataset.agent = agent.name;
+      OrreryPeople.identify(mark,agent.name,'agent');
       mark.onchange = () => {
         if (mark.checked) {
           draft.add(agent.name);
@@ -445,9 +445,9 @@
     return card;
   }
 
-  new MutationObserver(() => {
+  OrreryPeople.onDemoChange(() => {
     for (const card of cards.values()) bindings.get(card.firstElementChild)?.title();
-  }).observe(document.documentElement,{attributes:true,attributeFilter:['data-demo','data-demo-sync']});
+  });
 
   const composeBackdrop = node('div', 'workspace-compose-backdrop');
   composeBackdrop.hidden = true;
@@ -715,7 +715,7 @@
   pickerGraph.onclick = () => startGraphPick(draft);
   graphSearch.onclick = () => {stopGraphPick(true);render();openPicker(draft,readerSelection);};
   graphCancel.onclick = () => {readerSelection=null;stopGraphPick(true);render();focusOrigin();};
-  const composing = OrreryPeople.bindSearch(search, () => { if (picker.open) populatePicker(); });
+  const composing = OrreryPeople.bindSearch(search, () => { if (picker.open) populatePicker(); else roster.replaceChildren(); });
   landscape.addEventListener('change', render);
   window.visualViewport?.addEventListener('resize', queueViewport);
   window.visualViewport?.addEventListener('scroll', queueViewport);
