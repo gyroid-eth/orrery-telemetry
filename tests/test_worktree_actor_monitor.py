@@ -156,12 +156,16 @@ def test_scratch_has_no_observation_target(tmp_path):
     source = (ROOT / "scripts/install.sh").read_text()
     script = source.split("emit_native_mail_env() {", 1)[1].split("\nPY\n}", 1)[0] + "\nPY\n"
     assert "AGENTSTACK_MAIL_ACTOR_RUNTIME" in script
-    for extra in ([], [str(tmp_path), str(tmp_path), str(tmp_path)]):
-        target = tmp_path / ("service" if extra else "scratch")
+    for name, extra in (("scratch", []), ("unset", ["", "roots", "managed"]),
+                        ("service", [str(tmp_path), "roots", "managed"])):
+        target = tmp_path / name
         subprocess.run(["bash", "-c", script, "render", str(target), "localhost", "1", "/",
                         str(tmp_path), "", *extra], check=True, env={"PYTHON_BIN": sys.executable})
         values = dict(line.split("=", 1) for line in target.read_text().splitlines())
-        assert values["AGENTSTACK_MAIL_ACTOR_RUNTIME"] == (str(tmp_path) if extra else "")
+        keys = ("RUNTIME", "ROOTS", "WORKTREES")
+        actors = {k: v for k, v in values.items() if k.startswith("AGENTSTACK_MAIL_ACTOR_")}
+        expected = dict(zip(("AGENTSTACK_MAIL_ACTOR_" + key for key in keys), extra))
+        assert actors == (expected if name == "service" else {})
 
 
 def test_pending_before_screen_detection(tmp_path, monkeypatch):
