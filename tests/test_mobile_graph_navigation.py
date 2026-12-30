@@ -228,6 +228,7 @@ def test_search_uses_raw_identity_and_drag_does_not_open_reader(phone):
     assert js('opened')==[]
 
 
+@pytest.mark.parametrize('phone', [(900, 800)], indirect=True)
 def test_graph_tools_fold_into_one_goo_menu_and_outside_press_closes(phone):
     client,js,wait,state=phone
     graph(js,wait,state)
@@ -369,7 +370,7 @@ def test_mail_only_remote_detail_keeps_machine(phone, side):
     state['mail_page'] = [dict(event, key='d'*32)]
     js('testNetwork.peerSnap='+json.dumps(snap)+';testNetwork.update(testNetwork.snapshot)')
     client.call('Emulation.setTouchEmulationEnabled', enabled=True)
-    tap_mail_target(client, js, wait, '[data-view=activity]')
+    tap_mail_target(client, js, wait, '#home-activity')
     wait("!!document.querySelector('#mobile-main[data-mobile-view=activity]:not(.view-sliding)')")
     tap_mail_target(client, js, wait, '[data-event="'+event['key']+'"]')
     wait("document.querySelector('#message-subject').textContent==='Peer message'")
@@ -392,25 +393,27 @@ def test_mail_only_entry_points(phone, route):
         tap_mail_target(client, js, wait, selector)
 
     if route == 'roster':
-        tap('.graph-count.working')
-        tap('#graph-working-agents [data-name=Agent0]')
+        tap('#home-orbit')
+        tap('#orbit-work')
+        tap('#orbit-detail button')
     elif route == 'workspace':
-        tap('[aria-label="Open agent workspace"]')
+        tap('#home-more')
+        tap('[data-home=split]')
         wait("document.querySelector('.workspace-picker').open")
         capture(client, 'workspace-mail-picker')
         assert js("!document.querySelector('.workspace-agent-choice')")
         assert js("document.querySelector('.workspace-scopes button').getAttribute('aria-label')") == 'Live agents: 0'
         tap('[aria-label="Select from the graph"]')
+        wait("document.querySelector('#mobile-main').classList.contains('workspace-picking')")
+        js("testNetwork.userView=false;testNetwork.fit()")
         point = node_point(js, wait, 'Agent0')
         client.call('Input.dispatchTouchEvent', type='touchStart', touchPoints=[dict(point, id=1)])
         client.call('Input.dispatchTouchEvent', type='touchEnd', touchPoints=[])
     elif route == 'notification':
         js("location.hash='notify=Agent0'")
     else:
-        tap('.goo-trigger')
-        wait("document.querySelector('.graph-toolbar-actions').classList.contains('is-open')")
-        js("Promise.all(document.querySelector('.graph-toolbar-actions').getAnimations({subtree:true}).map(a=>a.finished))")
-        tap('#graph-search-toggle')
+        tap('#home-more')
+        tap('[data-home=find]')
         client.call('Input.insertText', text='Agent0')
         tap('.agent-result-open')
     wait("!document.querySelector('#activity').hidden && !document.querySelector('#agent-filter').hidden")

@@ -29,7 +29,7 @@ function shortenRole(ctx,full){
  return shown;
 }
 const mobileDefaults=()=>{
- const out={...core.defaults};
+ const out={...core.defaults,LWMUL:.6};
  for(const[k,p]of Object.entries(core.parameters)){
   if(typeof p.mobileDefault==='number'&&Number.isFinite(p.mobileDefault))out[k]=p.mobileDefault;
  }
@@ -99,7 +99,10 @@ class NetworkView{
   const r=this.measure();
   if(r.w>0&&r.h>0){
    const ratio=Math.max(0.45,Math.min(2.2,r.h/r.w));
-   const area=baseW*baseH;
+   // A desktop-sized simulation leaves small phone rosters far apart.
+   // Grow the field with the roster rather than shrinking every portrait.
+   const phone=document.body.classList.contains('phone-layout');
+   const area=phone&&this.mode==='all'?Math.min(baseW*baseH,Math.max(18,size)*10000):baseW*baseH;
    return {w:Math.round(Math.sqrt(area/ratio)),h:Math.round(Math.sqrt(area*ratio))};
   }
   return {w:baseW,h:baseH};
@@ -358,6 +361,7 @@ class NetworkView{
  }
  crowdedFocus(){return this.edges.length>this.map.size*2;}
  compactFocus(){
+  if(this.phoneBounds&&!this.userView)return true;
   return this.mode==='focus'&&(this.view.k<.75||
    this.crowdedFocus()&&this.portraitSpacing()*this.view.k<60);
  }
@@ -420,11 +424,34 @@ class NetworkView{
  }
  placeFocusNames(){
   const {k,vx}=this.view,radius=this.portraitRadius()*k;
+  const occupied=[];
   for(const [name,label] of this.focusNames){
    const node=this.map.get(name);
    if(!node)continue;
    const screenX=(node.x-vx)*k;
    const width=this.viewport?.w??this.dimensions().w;
+   if(this.phoneBounds){
+    const {top,bottom,labels}=this.phoneBounds,screenY=(node.y-this.view.vy)*k;
+    const half=(label.textWidth??=label.querySelector('span').offsetWidth)/2;
+    const r=radius+4,h=NAME_HEIGHT/2;
+    const free=([x,y])=>{
+     if(x-half<12||x+half>width-12||y-h<top||y+h>bottom)return false;
+     const hits=(a,b,w,l)=>Math.abs(a-x)<half+w+4&&Math.abs(b-y)<h+l+4;
+     for(const p of this.map.values())if(hits((p.x-vx)*k,(p.y-this.view.vy)*k,r,r))return false;
+     return !occupied.some(box=>hits(...box))&&!labels.some(([a,b,w,l])=>hits((a-vx)*k,(b-this.view.vy)*k,w*k,l*k));
+    };
+    const choices=[[screenX,screenY-r-h-8],[screenX,screenY+r+h+8],[screenX+r+half+8,screenY],[screenX-r-half-8,screenY]];
+    if(name===this.selected)for(const x of [width/2,half+13,width-half-13])choices.push([x,bottom-h],[x,top+h]);
+    const spot=choices.find(free);
+    label.style.visibility=spot?'':'hidden';
+    if(!spot)continue;
+    const [x,y]=spot;occupied.push([x,y,half,h]);
+    label.setAttribute('x',x-screenX-NAME_WIDTH/2);
+    label.setAttribute('y',y-screenY-h);
+    label.setAttribute('transform',`translate(${node.x} ${node.y}) scale(${1/k})`);
+    continue;
+   }
+   label.style.visibility='';
    const left=Math.max(4,Math.min(width-NAME_WIDTH-4,screenX-NAME_WIDTH/2));
    label.setAttribute('x',left-screenX);
    label.setAttribute('y',name===this.selected?-radius-NAME_HEIGHT-4:radius+4);
@@ -655,11 +682,35 @@ class NetworkView{
   this.raf=requestAnimationFrame(frame);
  }
  pause(){this.cancelPointers();if(this.raf)cancelAnimationFrame(this.raf);this.raf=0;this.comets.pause();}
+ // Fit visible geometry in graph coordinates. Passing machineId to core.fit
+ // would reserve a second margin for the diffuse cloud around each group.
+ fitPhone(){
+  const size=this.dimensions(),points=new Map(),labels=[];
+  const box=(x,y,w,h)=>{
+   points.set(points.size,{x:x-w,y:y-h});points.set(points.size,{x:x+w,y:y+h});
+  };
+  const radius=this.params.NSIZE*1.85;
+  for(const p of this.map.values())box(p.x,p.y,radius,radius);
+  for(const cloud of this.elements.clouds||[]){
+   const t=cloud.labelGrp.transform.baseVal;
+   if(!t.numberOfItems)continue;
+   const {e,f}=t.getItem(0).matrix;
+   const label=[e,f,Number(cloud.pill.getAttribute('width'))/2,Number(cloud.pill.getAttribute('height'))/2];
+   labels.push(label);box(...label);
+  }
+  const top=document.getElementById('usage-strip').getBoundingClientRect().bottom+10;
+  const bottom=this.panelTop!=null?this.panelTop-12:document.getElementById('phone-home').getBoundingClientRect().bottom-86;
+  if(!size.w||bottom<=top)return;
+  this.phoneBounds={top,bottom,labels};
+  return core.fit(points,size,{pad:0,insetX:8,insetTop:top,insetBottom:size.h-bottom,minK:.01,maxK:33/(2*this.params.NSIZE)});
+ }
  fit(){
+  this.phoneBounds=null;
   const options=this.mode==='focus'
    ?{pad:this.portraitRadius(),insetX:this.crowdedFocus()?14:28,insetY:64,nsize:this.params.NSIZE,clouds:this.elements?.clouds}
    :{nsize:this.params.NSIZE,clouds:this.elements?.clouds};
-  const view=core.fit(this.map,this.dimensions(),options);
+  const phone=document.body.classList.contains('phone-layout');
+  const view=(phone&&this.fitPhone())||core.fit(this.map,this.dimensions(),options);
   if(view)this.view=view;
   this.applyView();
  }
@@ -913,6 +964,7 @@ class NetworkView{
    if(old.moved||e.type!=='pointerup')return;
    if(old.node)this.activateNode(old.node);
    else if(old.edge)this.onMailPair?.(...old.edge);
+   else this.onEmptyTap?.();
   };
   for(const type of ['pointerup','pointercancel','lostpointercapture'])this.svg.addEventListener(type,end);
   this.svg.addEventListener('pointerleave',()=>{if(!draggedNodes.size&&!bgPointers.size)highlight('');});

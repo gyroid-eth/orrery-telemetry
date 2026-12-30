@@ -125,6 +125,39 @@
   <span id="usage-strip-copy" aria-hidden="true"><span id="usage-readings">Loading usage…</span><span id="usage-read-time" hidden></span></span>
   <svg class="mobile-icon" aria-hidden="true"><use href="#icon-chevron"/></svg>
 </button>
+<div id="phone-home" hidden>
+  <div id="home-notice" class="home-glass" hidden></div>
+  <nav id="home-tabs" class="home-glass" aria-label="Home">
+    <button id="home-orbit" aria-controls="orbit-controls" aria-expanded="false">Orbit</button>
+    <button id="home-trees">Worktrees</button>
+    <button id="home-activity">Activity</button>
+  </nav>
+  <button id="home-more" class="home-glass" aria-label="More" aria-expanded="false" aria-controls="home-menu">⋯</button>
+  <div id="home-shade" hidden></div>
+  <section id="home-menu" class="home-glass home-sheet" aria-label="More" hidden>
+    <button class="home-handle" aria-label="Close"></button>
+    <button data-home="new">+ New agent</button>
+    <button data-home="find">Find agent</button>
+    <button data-home="split">Split view</button>
+    <button data-home="resources">Machine resources</button>
+    <button data-home="computer">Computer <small></small></button>
+    <button data-home="theme">Theme <small></small></button>
+    <button data-home="info">Usage &amp; Info</button>
+  </section>
+  <section id="orbit-controls" class="home-glass home-sheet" aria-label="Orbit controls" hidden>
+    <button class="home-handle" aria-label="Close"></button>
+    <div class="home-row"><button id="orbit-back">Orbit</button><button id="orbit-done">Done</button></div>
+    <div id="orbit-main">
+      <div class="home-row"><label for="orbit-range">Time range　<output id="orbit-value"></output></label><button id="orbit-history">All history</button></div>
+      <input id="orbit-range" type="range" min="0" max="1000" step="1">
+      <div class="home-row ticks"><span>15 min</span><span>24h</span><span>30 days</span></div>
+      <div class="home-row pair"><button id="orbit-focus">Focus</button><button id="orbit-all">All active</button></div>
+      <div class="home-row pair"><button id="orbit-work">Working <b></b></button><button id="orbit-wait">Waiting <b></b></button></div>
+      <button id="orbit-adjust">Graph parameters</button>
+    </div>
+    <div id="orbit-detail" hidden></div>
+  </section>
+</div>
 <main id="mobile-main" data-mobile-view="graph">
   <section id="graph-panel" aria-label="Graph">
     <div class="graph-toolbar">

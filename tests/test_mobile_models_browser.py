@@ -8,6 +8,11 @@ from mobile_reader_browser import phone
 
 
 def tap(client, js, selector):
+    if selector in ('#model-open', '#mobile-theme') and js("!document.querySelector('#phone-home').hidden"):
+        if js("document.querySelector('#home-menu').hidden"):
+            tap(client, js, '#home-more')
+            js("Promise.all(document.querySelector('#home-menu').getAnimations().map(a=>a.finished))")
+        selector = '[data-home=resources]' if selector == '#model-open' else '[data-home=theme]'
     x, y = js("""(()=>{
       const el=document.querySelector(%s);
       el.scrollIntoView({block:'nearest'});

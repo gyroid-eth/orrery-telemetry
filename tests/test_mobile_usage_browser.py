@@ -42,7 +42,7 @@ def test_usage_opens_from_header_and_labels_stale_unavailable_and_reset(phone):
     js('location.reload()')
     wait("document.querySelectorAll('.usage-compact').length===4&&!document.getElementById('terminal-sheet').open")
     assert js('innerWidth') == 390
-    assert js("document.getElementById('usage-strip').innerText.includes('Stale')")
+    assert js("document.getElementById('usage-strip').getAttribute('aria-label').includes('Stale')")
     assert js("document.getElementById('usage-strip').getAttribute('aria-label').includes('OpenCode Go Unavailable')")
     assert js("Array.from(document.querySelectorAll('.usage-compact')).every(el=>el.offsetTop===document.querySelector('.usage-compact').offsetTop)")
     js("document.getElementById('usage-strip').click()")
