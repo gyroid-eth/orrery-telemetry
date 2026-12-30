@@ -7856,7 +7856,7 @@ def _claude_resume_tools_capability(session: str, sid: str, transcript: str, *, 
         _note_resume_refusal(chrome_error)
         return "config_unrestorable"
     spec, _plan, error = _claude_resume_tools(session, sid, _transcript_cwd(transcript) or "", chrome,
-                                             read_settings=read_settings, probe=probe)
+                                             read_settings=read_settings, **({} if probe else {"probe": False}))
     if error:
         _note_resume_refusal(error)
         return "config_unrestorable"
