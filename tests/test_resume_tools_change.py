@@ -550,6 +550,7 @@ def test_ego_permission_rechecks_before_staging(stopped, monkeypatch):
 @pytest.mark.parametrize("message, reason", [
     ("MCP tool unavailable", "tools_unavailable"), ("bad credential", "authentication"),
     ("sandbox error", "sandbox"), ("unexpected", "config_unrestorable"),
+    ("ego_relay: relay failure", "ego_relay"),
 ])
 def test_resume_failure_never_echoes_internal_detail(stopped, monkeypatch, message, reason):
     def refuse(*args, **kwargs):
@@ -557,6 +558,8 @@ def test_resume_failure_never_echoes_internal_detail(stopped, monkeypatch, messa
     monkeypatch.setattr(server, "_jump_with_tools", refuse)
     result = server.do_jump(NAME, tools={})
     assert result["resume_reason"] == reason
+    if reason == "ego_relay":
+        assert "non-elevated Windows terminal" in result["error"] and "Browser Off" in result["error"]
     assert "/private" not in str(result) and "secret-text" not in str(result)
 
 

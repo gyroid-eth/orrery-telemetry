@@ -784,6 +784,64 @@ def test_wsl_shim_refreshes_interop_on_exec_failure(wsl_ego, tmp_path, monkeypat
     assert invalidated == [str(stale)]
 
 
+@pytest.mark.parametrize("available", [True, False])
+def test_relay_fallback_binds_only_the_verified_desktop(wsl_ego, tmp_path, monkeypatch, available):
+    binary, anchor, origin, invalidated = wsl_ego
+    paths = [str(origin), "other-user", "other-session", "service", "matching"]
+    identities = {path: (1, i, 3) for i, path in enumerate(paths)}
+    monkeypatch.setattr(child_tools, "_interop_id", identities.get)
+    anchor["_powershell"] = lambda: "powershell"
+    anchor["_interop_sockets"] = lambda *_: [(-i, path, identities[path]) for i, path in enumerate(paths)]
+    calls = []
+
+    def run(argv, *, env, timeout, **kw):
+        assert 0 < timeout <= 3
+        path = env["WSL_INTEROP"]
+        if argv[0] == "powershell":
+            sid = "S-1-5-22" if path == "other-user" else "S-1-5-11"
+            session = {"other-session": 3, "service": 0}.get(path, 2)
+            return subprocess.CompletedProcess(argv, 0, f"{sid}\r\n{session}\r\n", "")
+        assert argv[0] == str(binary) and "await profiles()" in argv[-1]
+        calls.append(path)
+        if path == "matching" and available:
+            return subprocess.CompletedProcess(argv, 0, '[{"id":"Profile 5"}]', "")
+        return subprocess.CompletedProcess(argv, 10, "", "medium-integrity relay failed. cannot enable SE_IMPERSONATE (0x514)")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    if not available:
+        with pytest.raises(child_tools.EgoError, match="non-elevated Windows terminal"):
+            child_tools.browser_profiles(strict=True)
+    else:
+        shim = child_tools.prepare_ego_shim(_ego_spec(), tmp_path, provider="claude", sandbox="off",
+                                            standalone=True, managed_resume=True)
+        try:
+            command = shlex.split((Path(shim.path) / "ego-browser").read_text().splitlines()[1])
+            argv = command[command.index("ego-exec-bound") - 1:-1] + ["nodejs", "-e", "one action"]
+            executed = []
+
+            def execute(exe, args, env):
+                executed.append((env["WSL_INTEROP"], args))
+                raise SystemExit(0)
+
+            monkeypatch.setattr(os, "execve", execute)
+            with pytest.raises(SystemExit):
+                child_tools.main(argv)
+            identities["matching"] = (1, 4, 99)
+            assert child_tools.main(argv) == 1
+            assert executed == [("matching", [str(binary), "nodejs", "-e", "one action"])]
+        finally:
+            child_tools.discard_ego_shim(shim)
+    assert calls == [str(origin), "matching"] and not invalidated
+
+
+@pytest.mark.parametrize("code, error", [(10, "different error (0x514)"),
+                                        (1, "medium-integrity relay failed. cannot enable SE_IMPERSONATE (0x514)")])
+def test_other_ego_errors_do_not_search_desktops(wsl_ego, monkeypatch, code, error):
+    monkeypatch.setattr(subprocess, "run", lambda argv, **kw: subprocess.CompletedProcess(argv, code, "", error))
+    with pytest.raises(child_tools.EgoError, match="ego_not_running"):
+        child_tools.browser_profiles(strict=True)
+
+
 def test_wsl_disappeared_profile_does_not_create_a_shim(wsl_ego, tmp_path, monkeypatch):
     monkeypatch.setattr(child_tools, "_ego_profiles", lambda binary: [])
     with pytest.raises(child_tools.ToolsError, match="ego_profile_missing"):

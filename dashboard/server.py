@@ -8468,6 +8468,7 @@ _RESUME_GUIDANCE = {
     "ego_profile_missing": "The saved ego lite profile is unavailable. Choose another profile or Browser Off.",
     "ego_interop_unavailable": "Windows interop is unavailable. Open WSL from Windows or choose Browser Off.",
     "ego_unavailable": "Cannot reach ego lite. Check the Windows app or choose Browser Off.",
+    "ego_relay": "Restart WSL from a non-elevated Windows terminal or choose Browser Off.",
     "ego_managed_only": "ego lite requires a managed launch. Start a new managed agent or choose Browser Off.",
     "tools_unavailable": "Saved tools cannot be restored. Check their settings or remove the unavailable tools.",
     "authentication": "Mail identity could not be verified. Restore the original registration before resuming.",
@@ -8480,6 +8481,8 @@ def _public_resume_failure(result, notes):
     # forward error but strip additional fields, so keep the advice there.
     if (reason := result.get("resume_reason")) in _LAUNCH_ERRORS:
         return dict(result, error=_LAUNCH_ERRORS[reason])
+    if isinstance(result.get("error"), _UnavailableModel):
+        return dict(result, error=str(result["error"]), resume_reason="model_unavailable")
     code = result.get("resume_capability")
     if code in {"credential_missing", "credential_permission", "registration_missing", "identity_mismatch"}:
         return dict(result, resume_reason=code, error=RESUME_CAPABILITY_MESSAGES[code] +
@@ -8498,6 +8501,7 @@ def _public_resume_failure(result, notes):
         "Persistent agents cannot change permissions on resume",
         "This operator-managed resident cannot change permissions on resume",
         "Update the installed hooks to resume a WSL2 ego lite launch.",
+        "Antigravity's workspace MCP configuration changed outside its launcher",
     }:
         return dict(result, resume_reason="launch_policy", error=message)
     if message and any(message == chrome_readiness.legacy_chrome_reason(state, wsl=wsl)[0]
@@ -8510,7 +8514,9 @@ def _public_resume_failure(result, notes):
         if "managed local hermes" in detail:
             return dict(result, resume_reason="ego_backend",
                         error="ego lite requires the managed local Hermes terminal backend. Choose Browser Off.")
-        if "sandbox" in detail:
+        if "ego_relay:" in detail:
+            reason = "ego_relay"
+        elif "sandbox" in detail:
             reason = "ego_sandbox"
         elif "ego_profile" in detail or "ego_public_profile" in detail:
             reason = "ego_profile_missing"
@@ -13883,6 +13889,10 @@ def _ask_model_servers(provider):
                     + (f" ({', '.join(silent)})" if silent else "") + ". Try again")
 
 
+class _UnavailableModel(ValueError):
+    """Only the validated model selector may supply this public refusal."""
+
+
 def _launch_model_choice(session, state, document, model, effort=None, url_key=None):
     """Check a stopped agent's next model exactly as New agent does, without launching."""
     program = state["program"]
@@ -13903,8 +13913,9 @@ def _launch_model_choice(session, state, document, model, effort=None, url_key=N
     if not checked.get("ok"):
         unavailable = checked.get("error") in (
             "configured URL/model selection is unavailable", "model and harness are unavailable")
-        raise ValueError(f"{model} is not available for {session}. Choose a model that New agent lists for the same harness"
-                         if unavailable else checked.get("error") or "This model is not available")
+        if unavailable and re.fullmatch(r"[\w.-]{1,128}", model) and re.fullmatch(r"[\w.-]+", session):
+            raise _UnavailableModel(f"{model} is not available for {session}. Choose a model that New agent lists for the same harness")
+        raise ValueError(checked.get("error") or "This model is not available")
     chosen = {"model": checked["model"], "effort": checked.get("effort") or None}
     if native:
         manifest = os.environ.get("AGENTSTACK_MANAGED_SPAWN_CONFIG") or document["manifest_file"]
@@ -14029,6 +14040,8 @@ def do_jump(session: str, *, open_terminal: bool | None = None, model=_TOOLS_UNS
             return _do_jump(session, open_terminal=open_terminal, **resume_options)
     except _ResumeCapabilityError as exc:
         return report(_resume_unavailable(exc.code))
+    except _UnavailableModel as exc:
+        return report({"ok": False, "error": exc, "resume_capability": "config_unrestorable"})
     except (subprocess.TimeoutExpired, TimeoutError):
         return report(_launch_failure("launch_timeout"))
     except (ValueError, OSError, RuntimeError, subprocess.SubprocessError) as exc:
