@@ -612,6 +612,137 @@ def test_shared_child_guard_uses_launch_plan(managed, monkeypatch, capsys, sandb
         assert calls[-1][1]["cwd"] == str(outside)
 
 
+def _antigravity_brain(tmp_path, monkeypatch):
+    """A fake HOME with this conversation's scratch folder, as Antigravity lays it out."""
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    brain = tmp_path / "home/.gemini/antigravity-cli/brain"
+    (brain / SID / "scratch").mkdir(parents=True)
+    return brain
+
+
+@pytest.mark.parametrize("linked", [False, True], ids=["plain", "linked-data-folder"])
+@pytest.mark.parametrize("instance", [False, True])
+def test_worktree_child_writes_its_own_conversation_scratch(tmp_path, monkeypatch, instance, linked):
+    if linked:
+        (tmp_path / "data").mkdir()
+        (tmp_path / "home/.gemini").mkdir(parents=True)
+        (tmp_path / "home/.gemini/antigravity-cli").symlink_to(tmp_path / "data", target_is_directory=True)
+    brain = _antigravity_brain(tmp_path, monkeypatch)
+    cwd = tmp_path / "child"
+    cwd.mkdir()
+    calls = []
+
+    def hook(argv, **kw):
+        calls.append(Path(argv[1]).name)
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(agy.subprocess, "run", hook)
+    for tool, (_, key) in agy.WRITE_TOOLS.items():
+        calls.clear()
+        event = {"conversationId": SID,
+                 "toolCall": {"name": tool, "args": {key: str(brain / SID / "scratch/notes/task.md")}}}
+        reply = agy.guard(event, cwd, runtime=tmp_path / "runtime", instance=instance)
+        assert reply == {"decision": "allow"}
+        assert calls == list(GUARD_CHECKS)
+
+
+@pytest.mark.parametrize("managed", [False, True], indirect=True, ids=["delegated", "standalone"])
+def test_guard_command_opens_scratch_only_for_a_parented_child(managed, monkeypatch, capsys):
+    runtime, cwd, state = managed
+    monkeypatch.setenv("AGENTSTACK_RUNTIME_DIR", str(runtime))
+    monkeypatch.setenv("AGENTSTACK_PROJECT_KEY", PROJECT)
+    monkeypatch.setenv("AGENT_NAME", NAME)
+    monkeypatch.setattr(agy, "_instance_active", lambda: False)
+    monkeypatch.setattr(agy.subprocess, "run", lambda *args, **kw: SimpleNamespace(returncode=0))
+    monkeypatch.setattr(sys, "argv", ["agy", "guard"])
+    note = _antigravity_brain(cwd.parent, monkeypatch) / SID / "scratch/note.md"
+    event = {"conversationId": SID, "toolCall": {"name": "write_file", "args": {"Path": str(note)}}}
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(json.dumps(event).encode())))
+    assert agy.main() == 0
+    expected = "deny" if state["gemini_launch"].get("standalone") else "allow"
+    assert json.loads(capsys.readouterr().out)["decision"] == expected
+
+
+OTHER_SID = "11111111-2222-3333-4444-555555555555"
+LINKED_SID = "22222222-3333-4444-5555-666666666666"
+ALIAS_SID = "33333333-4444-5555-6666-777777777777"
+
+
+@pytest.mark.parametrize(("conversation", "target"), [
+    (SID, "{brain}/" + OTHER_SID + "/scratch/note.md"),
+    (SID, "{brain}/" + SID + "/note.md"),
+    (SID, "{brain}/" + SID + "/scratch/../note.md"),
+    (SID, "{brain}/" + SID + "/scratch/out/note.md"),
+    (SID, "{tmp}/home/.gemini/antigravity/brain/" + SID + "/scratch/note.md"),
+    (SID, "{tmp}/brain/" + SID + "/scratch/note.md"),
+    (LINKED_SID, "{brain}/" + LINKED_SID + "/scratch/note.md"),
+    (ALIAS_SID, "{brain}/" + ALIAS_SID + "/scratch/note.md"),
+    (None, "{brain}/" + SID + "/scratch/note.md"),
+    ("", "{brain}/scratch/note.md"),
+    ("not-a-conversation", "{brain}/not-a-conversation/scratch/note.md"),
+])
+def test_child_writes_stay_denied_outside_its_own_scratch(tmp_path, monkeypatch, conversation, target):
+    brain = _antigravity_brain(tmp_path, monkeypatch)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (brain / OTHER_SID / "scratch").mkdir(parents=True)
+    (brain / SID / "scratch/out").symlink_to(outside, target_is_directory=True)
+    (brain / LINKED_SID).mkdir()
+    (brain / LINKED_SID / "scratch").symlink_to(outside, target_is_directory=True)
+    (brain / ALIAS_SID).symlink_to(brain / SID, target_is_directory=True)
+    cwd = tmp_path / "child"
+    cwd.mkdir()
+    calls = []
+    monkeypatch.setattr(agy.subprocess, "run", lambda *args, **kw: calls.append(args))
+    event = {"toolCall": {"name": "write_file", "args": {"Path": target.format(brain=brain, tmp=tmp_path)}}}
+    if conversation is not None:
+        event["conversationId"] = conversation
+    reply = agy.guard(event, cwd, runtime=tmp_path / "runtime")
+    assert reply["decision"] == "deny"
+    assert reply["reason"].startswith("Edit files only in the child worktree")
+    assert not calls
+
+
+@pytest.mark.parametrize("target", ["note.md", ".git/config", ".agents/hooks.json", ".agents/mcp_config.json"])
+def test_child_scratch_keeps_the_protected_places(tmp_path, monkeypatch, target):
+    """Only "outside the worktree" is lifted. ORRERY's own folders and hook settings stay closed."""
+    brain = _antigravity_brain(tmp_path, monkeypatch)
+    cwd = tmp_path / "child"
+    cwd.mkdir()
+    calls = []
+    monkeypatch.setattr(agy.subprocess, "run", lambda *args, **kw: calls.append(args))
+    event = {"conversationId": SID, "toolCall": {"name": "write_file", "args": {
+        "Path": str(brain / SID / "scratch" / target)}}}
+    if target == "note.md":  # Antigravity's data folder lies inside the installation.
+        monkeypatch.setenv("AGENTSTACK_HOME", str(brain.parent))
+    reply = agy.guard(event, cwd, runtime=tmp_path / "runtime")
+    assert reply["decision"] == "deny"
+    assert not calls
+
+
+def test_child_scratch_leaves_the_other_refusals(tmp_path, monkeypatch):
+    scratch = _antigravity_brain(tmp_path, monkeypatch) / SID / "scratch"
+    cwd = tmp_path / "child"
+    cwd.mkdir()
+    calls = []
+    monkeypatch.setattr(agy.subprocess, "run", lambda *args, **kw: calls.append(args))
+    monkeypatch.setenv("AGENTSTACK_CHILD_SANDBOX", "on")
+
+    def decide(tool, *, worktree=True, instance=False, **args):
+        event = {"conversationId": SID, "toolCall": {"name": tool, "args": args}}
+        reply = agy.guard(event, cwd, runtime=tmp_path / "runtime", worktree=worktree, instance=instance)
+        return reply["decision"]
+
+    note = str(scratch / "note.md")
+    for instance in (False, True):
+        assert decide("write_to_file", instance=instance, TargetFile=note, IsArtifact=True) == "deny"
+        assert decide("write_to_file", instance=instance, TargetFile=note,
+                      ArtifactMetadata={"kind": "fixture"}) == "deny"
+    assert decide("run_command", Cwd=str(scratch), CommandLine="printf OK") == "deny"
+    assert decide("write_to_file", worktree=False, TargetFile=note) == "deny"
+    assert not calls
+
+
 @pytest.mark.parametrize("worktree", [True, None, 0, "false"])
 def test_external_paths_require_explicit_false(tmp_path, worktree):
     cwd = tmp_path / "child"
