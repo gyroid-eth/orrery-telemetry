@@ -201,3 +201,116 @@ def test_new_agent_top_edge_opens_form(phone):
         client.call('Input.dispatchMouseEvent', type=event, button='left', clickCount=1, **point)
     wait("q('#spawn-sheet').open&&!q('#spawn-editor').hidden")
     assert not state.get('spawn_requests')
+
+
+@pytest.mark.parametrize('phone', [(390, 867)], indirect=True)
+def test_home_picker_and_selected_tab_clearance(phone):
+    client, js, wait, _ = phone
+    start(js, wait)
+    js("""window.rect=e=>e.getBoundingClientRect();
+        window.pill=()=>q('.sticker-pill');
+        OrreryStickers.observe({revision:41,count:12,origin_instance:'f'.repeat(32)})""")
+    wait("pill()?.offsetWidth===44")
+    for tab in ('trees', 'activity', 'orbit'):
+        js(f"tap('#home-{tab}')")
+        wait(f"q('#home-{tab}').getAttribute('aria-pressed')==='true'")
+        gaps = js("""(()=>{
+          const b=q('#home-tabs [aria-pressed=true]'), r=document.createRange();
+          r.selectNodeContents(b.lastChild);
+          const box=rect(b), text=rect(r), icon=rect(b.querySelector('svg'));
+          return [Math.min(icon.left,text.left)-box.left-2,box.right-text.right-2]
+        })()""")
+        assert min(gaps) >= 4 and abs(gaps[0]-gaps[1]) < 2, gaps
+        assert js("""rect(pill()).right<=rect(q('#usage-strip')).left &&
+            rect(pill()).bottom<=rect(q('#net')).top+56 &&
+            !localStorage.getItem('orrery.mobile.sticker-spot')""")
+    js("tap('#home-more');tap('[data-home=split]')")
+    wait("q('.workspace-picker').open")
+    assert js("!q('#phone-home').getClientRects().length")
+    js("tap('[aria-label=\"Close agent picker\"]')")
+    wait("document.activeElement===q('#home-more') && q('#home-tabs').offsetHeight===56")
+
+    x, y = js("[rect(pill()).left+22,rect(pill()).top+22]")
+    for kind, dx, dy in [('mousePressed', 0, 0), ('mouseMoved', 100, 200), ('mouseReleased', 100, 200)]:
+        client.call('Input.dispatchMouseEvent', type=kind, x=x+dx, y=y+dy,
+                    button='left', buttons=int(kind!='mouseReleased'), clickCount=1)
+    wait("localStorage.getItem('orrery.mobile.sticker-spot') && !pill().classList.contains('auto-slot')")
+    assert js("rect(pill()).top>180")
+
+
+def test_single_pane_first_frame_and_unavailable(phone):
+    _, js, wait, _ = phone
+    js("""window.q=s=>document.querySelector(s);
+      OrreryStickers.observe({revision:1,count:1,origin_instance:'f'.repeat(32)})""")
+    wait("q('.reader-bar .sticker-pill')?.offsetWidth===44")
+    assert js("""q('.sticker-pill').getBoundingClientRect().bottom<=
+        q('.reader-bar').getBoundingClientRect().bottom""")
+    js("""q('#terminal-sheet [aria-label="Add SampleAgent to the workspace"]').click()""")
+    assert js("""(()=>{
+      document.documentElement.dataset.demoSync='pending';
+      q('.workspace-picker .workspace-commit').click();
+      const c=q('.workspace-card'), f=c.firstElementChild;
+      return f.tagName==='IFRAME' && c.getAttribute('aria-busy')==='true' &&
+        c.querySelector('.workspace-loading strong').textContent==='Agent' &&
+        c.querySelector('.workspace-loading').offsetWidth>0 && !f.title.includes('SampleAgent')
+    })()""")
+    js("""document.documentElement.dataset.demoSync='ready';
+        window.first=q('.workspace-card iframe');
+        window.oldBinding=OrreryMobileWorkspace.viewFor(first);
+        oldBinding.unavailable()""")
+    wait("!!q('.workspace-unavailable')")
+    js("q('.workspace-unavailable button').click();oldBinding.ready()")
+    assert js("q('.workspace-card iframe')!==first && !!q('.workspace-loading')")
+    wait("!q('.workspace-loading') && !!q('.workspace-card iframe').contentDocument.querySelector('.reader-bar')")
+
+
+def test_two_panes_keep_header_inside_visual_viewport(phone):
+    _, js, wait, state = phone
+    state['snapshot']['agents'][0].update(model_display='Sample Model', harness='codex')
+    peer = dict(state['snapshot']['agents'][0], name='Peer')
+    state['snapshot']['agents'].append(peer)
+    state['snapshot']['graph']['nodes'].append(peer)
+    state['snapshot']['graph']['edges'] = [dict(source='SampleAgent', target='Peer', kind='to', count=4)]
+    state['workspace'] = True
+    js("""window.q=s=>document.querySelector(s);
+        document.dispatchEvent(new Event('visibilitychange'))""")
+    wait("!!q('#gsvg [data-name=Peer]')")
+    js("""q('#terminal-sheet [aria-label="Add SampleAgent to the workspace"]').click()""")
+    wait("!!q('.workspace-roster [data-agent=Peer]')")
+    assert js("""(()=>{
+        q('.workspace-roster [data-agent=Peer]').click();
+        q('.workspace-picker .workspace-commit').click();
+        return document.querySelectorAll('.workspace-card[aria-busy=true] .workspace-loading').length===2
+    })()""")
+    wait("!q('.workspace-loading') && document.querySelectorAll('.workspace-card').length===2")
+    js("""window.framesForTest=[...document.querySelectorAll('.workspace-reader-frame')];
+        window.tick=()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))));
+        window.vv=window.visualViewport;
+        window.heightForTest=h=>{
+          Object.defineProperty(vv,'height',{value:h,configurable:true});
+          vv.dispatchEvent(new Event('resize'));
+          return tick()
+        };
+        window.bounds=f=>{
+          const doc=f.contentDocument, box=s=>doc.querySelector(s)?.getBoundingClientRect(),
+            outer=f.getBoundingClientRect(), bar=box('.reader-bar'), input=box('.reader-input-bar'),
+            send=box('.terminal-send-options')?.height ? box('.terminal-send-options') : box('.voice-mic'),
+            title=box('h2'), model=box('.reader-summary');
+          return [outer.top,outer.bottom,bar.top,bar.bottom,input.top,title.top,
+             model.top,send.bottom,doc.documentElement.clientHeight,f.getAnimations().length,
+             model.width>0 && (model.top>=title.bottom || model.left>=title.right),model.bottom]
+        }""")
+    for i in range(2):
+        js(f"window.f=framesForTest[{i}];window.doc=f.contentDocument")
+        wait("!!doc.querySelector('.workspace-compose-button')")
+        js("doc.querySelector('.workspace-compose-button').click()")
+        for height in (None, 844, 420, 305, 260, 190, 355, 844):
+            if height:
+                js(f"heightForTest({height})")
+            top, bottom, bar, end, entry, title, model, send, inner, motions, clear, model_end = js("bounds(f)")
+            assert clear and model_end <= end, js("bounds(f)")
+            assert top >= 11 and bottom <= (height or 844) - 11 and motions == 0, js("bounds(f)")
+            assert min(bar, title, model) >= 0 and end <= entry + 1 and send <= inner + 1, js("bounds(f)")
+        assert bottom-top >= 270
+        js("doc.querySelector('.workspace-collapse-button').click()")
+        wait("!f.hasAttribute('data-composer-overlay')")

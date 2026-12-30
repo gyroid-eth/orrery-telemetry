@@ -1820,6 +1820,29 @@ html[data-color-theme=light] .mobile .conversation-preview{border-color:var(--th
 .mobile .conversation-preview-head>.sticker-pill.floating{animation:none}
 .mobile .conversation-preview-head>.sticker-pill:not([hidden],.floating){position:static;margin-block:-4px;flex-direction:row;width:max-content;max-width:100%;animation:none}
 .mobile .sticker-pill[hidden],.mobile .sticker-action[hidden]{display:none}
+/* Reserve a slot outside the graph and scrolling text, until the first drag. */
+.mobile.phone-layout>.sticker-pill.auto-slot{
+  inset:calc(var(--top) + 6px) auto auto calc(var(--side) + 36px)
+}
+.mobile.phone-layout:has(>.auto-slot:not([hidden])) #usage-strip{
+  left:calc(var(--side) + 88px);margin-inline:0
+}
+.mobile.phone-layout:has(>.auto-slot:not([hidden])) #usage-readings{column-gap:2px}
+.mobile.phone-layout:has(>.auto-slot:not([hidden])) .usage-compact{gap:2px}
+.mobile.phone-layout:has(>.auto-slot:not([hidden])) .usage-compact b{font-size:clamp(10px,3vw,13px)}
+.mobile :is(.reader-bar,.workspace-toolbar)>.sticker-pill.auto-slot{position:relative;inset:auto;order:0}
+.mobile :is(.reader-bar,.workspace-toolbar)>.sticker-pill.auto-slot,
+.mobile.phone-layout>.sticker-pill.auto-slot{width:44px;height:44px;flex:none;padding:0;border:none;background:none;box-shadow:none}
+.mobile .auto-slot .sticker-action[title="Open stickers"]{position:relative;width:44px;flex:none}
+.mobile .auto-slot .sticker-action[title="Open stickers"] svg{margin-right:8px}
+.mobile .auto-slot .sticker-count{position:absolute;right:0;top:2px;min-width:16px;max-width:32px;padding:0 3px;font:0/16px system-ui}
+.mobile .auto-slot .sticker-count:after{content:attr(data-count);font:600 10px/16px system-ui}
+.mobile .auto-slot :is(.sticker-summary,[title="Collapse"]){display:none}
+.mobile .auto-slot:has([title="Previous Reader"]){width:auto!important}
+.mobile:has(.workspace-reader-frame[data-composer-overlay],.workspace-picking) .sticker-pill{visibility:hidden}
+@media(max-width:450px){
+  .mobile:has(.workspace-toolbar>.auto-slot:not([hidden]))>header .mobile-brand{display:none}
+}
 .mobile .sticker-deck{position:fixed;inset:auto 0 0;margin:auto;width:min(100%,520px);max-width:none;
  max-height:85dvh;overflow:hidden auto;overscroll-behavior:contain;border-radius:24px 24px 0 0;
  padding:8px var(--gap) max(16px,env(safe-area-inset-bottom))}
@@ -1911,7 +1934,7 @@ html[data-color-theme=light] .mobile .conversation-preview{border-color:var(--th
 .mobile .sticker-field output{flex:1;min-width:0;padding:8px 0;font:16px/1.5 var(--sticker-font);color:var(--ink);white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;-webkit-user-select:text}
 .mobile .sticker-field button{color:var(--bg);background:var(--note)}
 @media(prefers-reduced-motion:no-preference){
- .mobile .sticker-deck[open],.mobile .sticker-pill:not([hidden]){animation:sticker-rise 245ms cubic-bezier(.2,.8,.25,1)}
+ .mobile .sticker-deck[open],.mobile .sticker-pill:not([hidden],.auto-slot){animation:sticker-rise 245ms cubic-bezier(.2,.8,.25,1)}
  @keyframes sticker-rise{from{transform:translateY(38px);opacity:.45}to{transform:none;opacity:1}}
 }
 
@@ -2037,7 +2060,12 @@ html[data-demo=on] .phone-layout .mobile-brand:after{position:absolute;top:43px;
 #phone-home button:disabled{opacity:.5}
 #phone-home .home-glass{position:absolute;pointer-events:auto;border-radius:28px;background:var(--glass);backdrop-filter:blur(18px) saturate(112%);box-shadow:inset 0 0 0 .75px var(--rim),inset 0 1px 0 var(--hi),0 6px 20px var(--shade)}
 #phone-home:has(.home-sheet:not([hidden])) :is(#home-tabs,#home-more,#home-notice){display:none}
-#home-tabs{display:grid;grid-template-columns:80fr 106fr 92fr;bottom:18px;left:var(--side);right:calc(var(--side) + 68px);height:56px;padding:4px;color:var(--home-sub);touch-action:none}
+body.mobile:has(dialog[open]) #phone-home :is(#home-tabs,#home-more,#home-notice),
+body.mobile:has(#mobile-main.workspace-picking,.workspace-picker[open]) #phone-home{display:none!important}
+#home-tabs{display:grid;grid-template-columns:64fr 94fr 80fr;bottom:18px;left:var(--side);right:calc(var(--side) + 68px);height:56px;padding:4px;color:var(--home-sub);touch-action:none}
+#home-tabs:has(#home-orbit[aria-pressed=true]){grid-template-columns:86fr 101fr 91fr}
+#home-tabs:has(#home-trees[aria-pressed=true]){grid-template-columns:72fr 123fr 83fr}
+#home-tabs:has(#home-activity[aria-pressed=true]){grid-template-columns:72fr 98fr 108fr}
 #phone-home #home-tabs button{font:600 clamp(12px,3.85vw,15px)/20px var(--serif,Georgia),serif;letter-spacing:.018em;isolation:isolate}
 #phone-home #home-more{bottom:18px;right:var(--side);width:56px;height:56px;color:var(--gold);font:700 23px system-ui}
 #phone-home [aria-pressed=true]{color:var(--gold)}

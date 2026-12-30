@@ -328,13 +328,37 @@
     for (const weights of weightByLayout.values()) weights.delete(name);
   }
 
+  function loadingName(name) {
+    const {demoSync, demo} = document.documentElement.dataset;
+    if (demoSync !== 'ready' || demo === 'on' || window.OrreryDemo?.on) return 'Agent';
+    const agent = graphView().agents().find(a => a.name === name);
+    return agent?.displayName || agent?.name || 'Agent';
+  }
+
   function cardFor(name) {
     if (cards.has(name)) return cards.get(name);
     const card = node('section', 'workspace-card');
     card.dataset.name = name;
-    card.setAttribute('aria-label', name);
+    const loading = node('div', 'workspace-loading');
+    const label = node('strong');
+    const status = node('span', '', 'Loading conversation…');
+    status.setAttribute('role','status');
+    loading.append(label,status);
+    card.setAttribute('aria-busy','true');
     const frame = node('iframe', 'workspace-reader-frame');
-    frame.title = 'Reading View for ' + name;
+    function title() {
+      label.textContent = loadingName(name);
+      frame.title = 'Reading View for ' + label.textContent;
+      card.setAttribute('aria-label', label.textContent);
+    }
+    title();
+    const current = () => cards.get(name) === card && card.firstElementChild === frame;
+    const delay = setTimeout(() => {status.textContent='Still loading conversation…';}, 8000);
+    function complete() {
+      clearTimeout(delay);
+      card.removeAttribute('aria-busy');
+      loading.remove();
+    }
     frame.src = '/reader-pane';
     frame.allow = 'clipboard-write';
     bindings.set(frame, {
@@ -351,29 +375,67 @@
         }
         cardFor(agent).firstElementChild.focus({preventScroll:true});
       },
+      title,
+      ready: () => requestAnimationFrame(() => {
+        if (current() && loading.isConnected) complete();
+      }),
       unavailable: () => {
+        if (!current() || !loading.isConnected) return;
+        complete();
         const note = node('p', 'workspace-unavailable', 'Reader unavailable');
         note.setAttribute('role', 'status');
+        const retry = node('button', '', 'Retry');
+        retry.onclick = () => {
+          if (!current()) return;
+          bindings.delete(frame);
+          cards.delete(name);
+          card.remove();
+          render();
+        };
+        const close = node('button', '', 'Close');
+        close.onclick = () => closePane(frame);
+        note.append(retry,close);
         card.append(note);
       },
     });
-    card.append(frame);
+    frame.addEventListener('load', () => {
+      if (!frame.contentDocument?.defaultView?.OrreryMobilePane) bindings.get(frame)?.unavailable();
+    });
+    card.append(frame,loading);
     cards.set(name, card);
     panes.append(card);
     return card;
   }
+
+  new MutationObserver(() => {
+    for (const card of cards.values()) bindings.get(card.firstElementChild)?.title();
+  }).observe(document.documentElement,{attributes:true,attributeFilter:['data-demo','data-demo-sync']});
 
   const composeBackdrop = node('div', 'workspace-compose-backdrop');
   composeBackdrop.hidden = true;
   document.body.append(composeBackdrop);
   let composeFrame, inertWorkspace = [];
 
+  let viewportFrame;
   function resizeWorkspaceViewport() {
-    const viewport = window.visualViewport;
-    const height = viewport?.height ?? innerHeight;
-    document.body.style.setProperty('--workspace-visible-height', height + 'px');
-    document.body.style.setProperty('--workspace-compose-bottom',
-      Math.max(0, innerHeight - height - (viewport?.offsetTop ?? 0)) + 'px');
+    const v = window.visualViewport;
+    const {width, height, offsetTop:y, offsetLeft:x} = v || {
+      width:innerWidth, height:innerHeight, offsetLeft:0, offsetTop:0,
+    };
+    if (!height || !width) return;
+    const style = document.body.style;
+    style.setProperty('--workspace-visible-height', height + 'px');
+    style.setProperty('--workspace-y', y + 'px');
+    style.setProperty('--workspace-x', x + 'px');
+    style.setProperty('--workspace-right', Math.max(0,innerWidth-x-width) + 'px');
+    style.setProperty('--workspace-bottom', Math.max(0,innerHeight-y-height) + 'px');
+  }
+  function queueViewport() {
+    if (!viewportFrame) viewportFrame = requestAnimationFrame(() => {
+      viewportFrame = 0;
+      resizeWorkspaceViewport();
+      if (main.dataset.splitAxis !== outerAxis()) render();
+    });
   }
 
   function leaveComposer(frame) {
@@ -413,7 +475,7 @@
     opened = opened.filter(item => item !== name);
     active = opened.length > 0;
     render();
-    (active ? add : open).focus({preventScroll:true});
+    focusOrigin();
   }
 
   const length = (element, axis) => element.getBoundingClientRect()[axis === 'x' ? 'width' : 'height'];
@@ -598,15 +660,20 @@
   chooseFromGraph.onclick = () => {readerSelection=null;startGraphPick();};
   pickerGraph.onclick = () => startGraphPick(draft);
   graphSearch.onclick = () => {stopGraphPick(true);render();openPicker(draft,readerSelection);};
-  graphCancel.onclick = () => {readerSelection=null;stopGraphPick(true);render();(active ? add : open).focus({preventScroll:true});};
+  graphCancel.onclick = () => {readerSelection=null;stopGraphPick(true);render();focusOrigin();};
   search.oninput = populatePicker;
   landscape.addEventListener('change', render);
-  window.visualViewport?.addEventListener('resize', resizeWorkspaceViewport);
-  window.visualViewport?.addEventListener('scroll', resizeWorkspaceViewport);
-  window.addEventListener('resize', () => {
-    resizeWorkspaceViewport();
-    if (main.dataset.splitAxis !== outerAxis()) render();
+  window.visualViewport?.addEventListener('resize', queueViewport);
+  window.visualViewport?.addEventListener('scroll', queueViewport);
+  window.addEventListener('resize', queueViewport);
+  picker.addEventListener('close', () => {
+    if (picking || readerSelection || $('#terminal-sheet').open) return;
+    focusOrigin();
   });
+  function focusOrigin() {
+    const origin = active ? add : $('#home-more');
+    (origin?.offsetWidth ? origin : open).focus({preventScroll:true});
+  }
   window.OrreryMobileWorkspace = Object.freeze({
     viewFor(frame){return bindings.get(frame);},
     bindSticker(frame,pane){
@@ -663,13 +730,17 @@
     command.setAttribute('aria-controls', 'workspace-compose-panel');
 
     let compact = workspace.compact(), expanded = false;
-    let pressMotion, openMotion, fadeMotion, closing, observedPanel, observedBar;
+    let pressMotion, observedPanel, observedBar;
     const frame = window.frameElement;
     const overlay = () => frame.dataset.composerOverlay === 'true';
     const measure = () => {
       if (overlay() && observedPanel && observedBar) {
-        const height = observedPanel.offsetHeight + observedBar.offsetHeight;
-        if (height) frame.style.setProperty('--workspace-compose-height', height + 'px');
+        // Restore the preferred text height even after the keyboard compressed it.
+        const text = field();
+        const extra = text?.offsetHeight ? Math.max(0,116-text.offsetHeight) : 0;
+        const height = observedBar.offsetHeight + observedPanel.scrollHeight + extra;
+        if (height && height !== parseFloat(frame.style.getPropertyValue('--workspace-compose-height')))
+          frame.style.setProperty('--workspace-compose-height', height + 'px');
       }
     };
     const metrics = new ResizeObserver(measure);
@@ -706,10 +777,9 @@
       input.id = 'workspace-compose-panel';
       const open = expanded || locked();
       const draft = hasDraft();
-      const folding = closing === input;
-      input.inert = folding;
-      root.dataset.workspaceComposer = compact ? (open || folding ? 'expanded' : 'collapsed') : 'standard';
-      command.hidden = !compact || open || folding;
+
+      root.dataset.workspaceComposer = compact ? (open ? 'expanded' : 'collapsed') : 'standard';
+      command.hidden = !compact || open;
       collapse.hidden = !compact || !open || locked();
       command.dataset.draft = String(draft);
       command.title = draft ? 'Open draft' : 'Write a message';
@@ -724,46 +794,17 @@
         observedBar = bar;
         if (bar) metrics.observe(bar);
         metrics.observe(input);
+        for (const child of input.children) metrics.observe(child);
       }
       measure();
-    }
-
-    function morph(opening, commandBounds) {
-      openMotion?.cancel();
-      fadeMotion?.cancel();
-      const rect = frame.getBoundingClientRect();
-      if (reduced.matches || !frame.animate || !rect.width || !rect.height) return;
-      const card = frame.closest('.workspace-card').getBoundingClientRect();
-      const anchor = commandBounds ?? {left:card.right-57, top:card.bottom-57, width:44,height:44};
-      const x = anchor.width / rect.width, y = anchor.height / rect.height;
-      const dx = anchor.left - rect.left, dy = anchor.top - rect.top;
-      openMotion = frame.animate(springFrames(500,300,28,1,opening ? 0 : 1,opening ? 1 : 0,t => ({
-        transform:`translate(${dx*(1-t)}px,${dy*(1-t)}px) scale(${x+(1-x)*t},${y+(1-y)*t})`,
-        transformOrigin:'top left',
-      })), {duration:500});
-      if (opening) {
-        const animation = openMotion;
-        setTimeout(() => {if (openMotion === animation) animation.cancel();}, 540);
-      }
-      const input = panel();
-      fadeMotion = input.animate([{opacity:0,filter:'blur(4px)'},{opacity:1,filter:'blur(0)'}], {
-        duration:180,delay:opening ? 60 : 0,easing:'cubic-bezier(.23,1,.32,1)',
-        direction:opening ? 'normal' : 'reverse',fill:opening ? 'backwards' : 'forwards',
-      });
-      return openMotion;
     }
 
     function open(focus) {
       const input = panel();
       if (!compact || !input) return;
-      const button = command.getBoundingClientRect(), card = frame.getBoundingClientRect();
-      const origin = {left:button.left+card.left, top:button.top+card.top, width:button.width || 44,height:button.height || 44};
       if (!workspace.expand()) return;
-      closing = null;
-      const previous = expanded;
       expanded = true;
       sync();
-      if (!previous) morph(true,origin);
       if (focus) {
         const text = field();
         (text?.disabled ? input.querySelector('.reader-input-target,.reader-pane-recovery') : text)?.focus({preventScroll:true});
@@ -776,33 +817,9 @@
       const input = panel();
       if (input?.contains(document.activeElement)) document.activeElement.blur();
       expanded = false;
-      if (!restoreFocus || !input || reduced.matches) {
-        openMotion?.cancel();
-        fadeMotion?.cancel();
-        workspace.fold();
-        sync();
-        if (restoreFocus) command.focus({preventScroll:true});
-        return;
-      }
-      closing = input;
+      workspace.fold();
       sync();
-      const animation = morph(false);
-      function finish() {
-        if (closing !== input) return;
-        closing = null;
-        animation?.cancel();
-        fadeMotion?.cancel();
-        workspace.fold();
-        sync();
-        if (!command.hidden) {
-          command.focus({preventScroll:true});
-        }
-      }
-      if (animation) {
-        animation.finished.then(finish,finish);
-        setTimeout(finish,540);
-      }
-      else finish();
+      if (restoreFocus && !command.hidden) command.focus({preventScroll:true});
     }
 
     command.onclick = () => open(true);
@@ -835,9 +852,6 @@
         if (value) window.OrreryMobileTerminal.stopVoice?.();
         compact = value;
         expanded = false;
-        closing = null;
-        openMotion?.cancel();
-        fadeMotion?.cancel();
         workspace.fold();
         sync();
       },

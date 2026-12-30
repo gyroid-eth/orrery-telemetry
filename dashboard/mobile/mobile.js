@@ -4122,7 +4122,7 @@ function checkReaderViewport(){
  });
 }
 function resizeSheet(){
- if(!sheet.open)return;
+ if(!sheet.open||document.documentElement.hasAttribute('data-workspace-compose-overlay'))return;
  const v=window.visualViewport,bounds=history&&standaloneViewport?standaloneReaderBounds():null;
  const h=bounds?.height||v?.height||innerHeight;
  sheet.style.height=(history?h:Math.min(1040,Math.max(120,h-(h<610?8:12))))+'px';sheet.style.maxHeight=(history?h:Math.max(120,h-8))+'px';
@@ -5076,6 +5076,10 @@ function render({restoreFocus=true}={}){
  if(!kept)sheet.append(scroll);
  if(reading){
   const view=active||conversation()?.mount(name,{baseName,relayPrefix,machine:remoteMachine});if(view){if(!kept)scroll.append(view);queueMicrotask(()=>{conversation()?.restore();if(focus?.isConnected&&hadFocus)focus.focus({preventScroll:true});});}
+  if(view&&pane&&!pane.sticker&&pane.ready){
+   const ready=pane.ready;pane.ready=null;
+   ready();
+  }
   if(pane?.sticker&&pane.ready){
    const ready=pane.ready;pane.ready=null;
    queueMicrotask(()=>ready(conversation(),baseName,relayPrefix));
