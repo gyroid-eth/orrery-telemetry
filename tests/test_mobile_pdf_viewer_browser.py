@@ -42,7 +42,7 @@ def _build_pdf(objects: list[bytes], root_obj: int = 1, encrypt_obj: int | None 
 def make_text_pdf(page_count: int = 3, *, title_prefix: str = 'Synthetic PDF page',
                   extra_page_annots: list[bytes] | None = None,
                   extra_page_drawing: str = '',
-                  open_action: bytes | None = None) -> bytes:
+                  open_action: bytes | None = None, landscape=()) -> bytes:
     # obj 1: Catalog, obj 2: Pages, obj 3: Font
     # pages start at obj 4 (pair: page, content)
     objs: list[bytes] = []
@@ -78,8 +78,9 @@ def make_text_pdf(page_count: int = 3, *, title_prefix: str = 'Synthetic PDF pag
             + (extra_page_drawing if i == 0 else '')
         ).encode('latin-1')
         annots = f' /Annots [{" ".join(annot_refs)}]' if (i == 0 and annot_refs) else ''
+        size = '960 540' if i + 1 in landscape else '595 842'
         objs.append(
-            f'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] '
+            f'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {size}] '
             f'/Resources << /Font << /F1 3 0 R >> >> /Contents {content_id} 0 R{annots} >>'.encode('ascii')
         )
         objs.append(f'<< /Length {len(stream)} >>\nstream\n'.encode('ascii') + stream + b'\nendstream')
@@ -912,6 +913,100 @@ def test_pdf_left_open_while_the_phone_turns_is_drawn_again(pdf_browser, first):
             page.evaluate("document.querySelector('.pdf-page[data-page=\"1\"]').scrollIntoView()")
             wait_until_page_1_is_drawn_for(page, second)
             assert_link_on_drawn_box(page)
+            assert not errors, errors
+            assert not csp_errors, csp_errors
+        finally:
+            ctx.close()
+
+
+@pytest.mark.parametrize('start, zoom, scroll, pages, number, down', [
+    (PORTRAIT, 1, '', 12, 6, 0.7),
+    (LANDSCAPE, 1, '', 12, 6, 0.3),
+    (LANDSCAPE, 2, '', 12, 6, 0.3),
+    (PORTRAIT, 2, 'turn', 12, 6, 0.3),
+    (LANDSCAPE, 1, 'late page', 12, 8, 0.6),
+    (LANDSCAPE, 1, '', 12, 12, 0.6),
+    (LANDSCAPE, 1, '', 5, 5, 0.2),
+], ids=['portrait', 'landscape', 'zoomed', 'scroll-during-turn', 'scroll-before-late-page', 'near-end', 'mixed-sizes'])
+def test_pdf_keeps_reading_position_on_rotation(pdf_browser, start, zoom, scroll, pages, number, down):
+    landscape = range(2, 6) if pages == 5 else [7] if scroll == 'late page' else []
+    state = _make_state(make_text_pdf(pages, landscape=landscape), label='turn.pdf')
+    with serve_pdf_reader(state) as url:
+        ctx, page, errors, csp_errors = _new_page(
+            pdf_browser, url, width=start[0], height=start[1], user_agent=ANDROID_UA)
+        try:
+            page.evaluate('OrreryMobileTerminal.open("SampleAgent")')
+            wait_until(page, "!!document.querySelector('.conversation-chip')")
+            page.click('.conversation-chip')
+            wait_until(page, "!!document.querySelector('.pdf-page canvas')")
+            if zoom == 2:
+                for _ in range(3):
+                    page.get_by_label('Zoom in', exact=True).click()
+            sheet = page.locator(f'.pdf-page[data-page="{number}"]')
+            sheet.evaluate("""(el, [x, y]) => {
+              const view = el.closest('.pdf-viewer-scroll');
+              const box = el.getBoundingClientRect(), frame = view.getBoundingClientRect();
+              view.scrollBy(box.left - frame.left + x * box.width, box.top - frame.top + y * box.height);
+            }""", [0.25 if zoom > 1 else 0, down])
+            # Near a page break the toolbar already counts the next page.
+            shown = number + 1 if down == 0.7 else number
+            sheet.locator('canvas').wait_for()
+            wait_until(page, f"document.querySelector('.pdf-viewer-page-info').textContent === '{shown} / {pages}'")
+
+            def position():
+                return sheet.evaluate("""el => {
+                  const frame = el.closest('.pdf-viewer-scroll').getBoundingClientRect();
+                  const box = el.getBoundingClientRect();
+                  return [Math.max(0, (frame.left - box.left) / box.width), (frame.top - box.top) / box.height];
+                }""")
+
+            def turn(size):
+                page.set_viewport_size({'width': size[0], 'height': size[1]})
+                wait_until(page, f"document.querySelector('.pdf-page').offsetWidth / {zoom} "
+                                 f"{'>' if size[0] == LANDSCAPE[0] else '<'} 390")
+                page.evaluate("new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
+
+            expected = position()
+            if scroll == 'turn':
+                # The last scroll can arrive before ResizeObserver sees the new width.
+                box = sheet.bounding_box()
+                expected[0] += 40 / box['width']
+                expected[1] += 60 / box['height']
+                page.evaluate("""addEventListener('resize', () =>
+                    document.querySelector('.pdf-viewer-scroll').scrollBy(40, 60), {once: true})""")
+            elif scroll == 'late page':
+                # Scroll right after the turn. The viewer records that scroll only when record() is called.
+                page.evaluate("""() => {
+                  const view = document.querySelector('.pdf-viewer-scroll');
+                  const frame = requestAnimationFrame, width = view.clientWidth;
+                  new ResizeObserver((_, observer) => {
+                    if (view.clientWidth === width) return;
+                    observer.disconnect();
+                    addEventListener('scroll', () => {
+                      window.requestAnimationFrame = run => (window.record = run, 1);
+                    }, {capture: true, once: true});
+                    view.addEventListener('scroll', () => { window.requestAnimationFrame = frame; }, {once: true});
+                    view.scrollBy(0, -100);
+                  }).observe(view);
+                }""")
+            turn(LANDSCAPE if start == PORTRAIT else PORTRAIT)
+            if scroll == 'late page':
+                expected[1] -= 100 / sheet.bounding_box()['height']
+                page.locator('.pdf-page[data-page="7"] canvas').wait_for()
+                page.evaluate('record()')
+            if number == pages:
+                if pages == 5:
+                    # Earlier pages get their actual heights as they come into view.
+                    page.locator('.pdf-page[data-page="2"] canvas').wait_for()
+                # The last paragraph cannot reach the top until the height settles on the return turn.
+                assert position()[1] < expected[1]
+                turn((LANDSCAPE[0], PORTRAIT[1]))
+                assert position()[1] < expected[1]
+                turn(LANDSCAPE)
+            assert position() == pytest.approx(expected, abs=0.004)
+            if zoom > 1:
+                assert sheet.evaluate("el => el.closest('.pdf-viewer-scroll').scrollWidth - el.offsetWidth") <= 40
+            assert page.locator('.pdf-viewer-page-info').text_content() == f'{number} / {pages}'
             assert not errors, errors
             assert not csp_errors, csp_errors
         finally:

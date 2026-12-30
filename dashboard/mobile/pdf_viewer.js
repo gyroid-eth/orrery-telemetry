@@ -280,6 +280,7 @@ export function mountPdfViewer(container, options = {}) {
   const resume = options.resume;
   let zoom = resume?.zoom ?? 1;
   let fitWidth = 0;
+  let place = null;
   let defaultRatio = 1.414;
   let currentPage = 1;
   let initialPage = /^[1-9]\d{0,8}$/.test(String(initialPageRaw ?? '')) ? Number(initialPageRaw) : 1;
@@ -339,10 +340,16 @@ export function mountPdfViewer(container, options = {}) {
     root.dataset.renderedCount = String(count);
   };
 
+  const availableWidth = () => scroller.clientWidth - (window.innerWidth >= 700 ? 40 : 20);
   const computeFitWidth = () => {
-    const pad = window.innerWidth >= 700 ? 40 : 20;
-    const avail = scroller.clientWidth - pad;
+    const avail = availableWidth();
     return Math.max(180, Math.min(avail > 0 ? avail : 360, 1100));
+  };
+
+  // Keep horizontal scrolling possible until ResizeObserver sizes the zoomed pages for a wider screen.
+  const keepScrollRange = () => {
+    const extra = Math.max(0, Math.round(fitWidth * zoom) - availableWidth());
+    pagesHost.style.minWidth = `calc(100% + ${extra}px)`;
   };
 
   const applyEntrySize = entry => {
@@ -458,11 +465,13 @@ export function mountPdfViewer(container, options = {}) {
   const updateCurrentPage = () => {
     if (!entries.length) return;
     const viewMid = scroller.scrollTop + scroller.clientHeight * 0.35;
+    let first;
     let best = entries[0];
     let bestDist = Infinity;
     for (const entry of entries) {
       const top = entry.el.offsetTop;
       const bottom = top + entry.el.offsetHeight;
+      if (!first && bottom > scroller.scrollTop) first = entry.el;
       if (viewMid >= top && viewMid <= bottom) {
         best = entry;
         break;
@@ -472,6 +481,12 @@ export function mountPdfViewer(container, options = {}) {
         bestDist = dist;
         best = entry;
       }
+    }
+    // Remember the top left of the view on the first visible page, independent of the toolbar's page.
+    const { scrollTop: top, scrollLeft: left } = scroller;
+    if (first && Math.abs(computeFitWidth() - fitWidth) < 4 && (top !== place?.top || left !== place?.left)) {
+      const view = scroller.getBoundingClientRect(), box = first.getBoundingClientRect();
+      place = { el: first, top, left, x: (view.left - box.left) / box.width, y: (view.top - box.top) / box.height };
     }
     if (best && best.num !== currentPage) {
       currentPage = best.num;
@@ -604,8 +619,12 @@ export function mountPdfViewer(container, options = {}) {
       const baseViewport = pageObj.getViewport({ scale: 1 });
       const actualRatio = baseViewport.height / Math.max(1, baseViewport.width);
       if (Math.abs(entry.ratio - actualRatio) > 0.005) {
+        // The last scroll may not be recorded yet. If the width has changed again, onResize takes it in and shows the place.
+        const turned = place?.turned && Math.abs(computeFitWidth() - fitWidth) < 4;
+        if (turned) updateCurrentPage();
         entry.ratio = clamp(actualRatio, 0.2, 5);
         applyEntrySize(entry);
+        if (turned) showPlace(); // A newly drawn page can move the pages below it.
       }
       if (entry.cssWidth !== targetWidth) return;
 
@@ -698,6 +717,7 @@ export function mountPdfViewer(container, options = {}) {
 
     zoom = clamped;
     for (const entry of entries) applyEntrySize(entry);
+    keepScrollRange();
     pagesHost.style.transform = '';
     pagesHost.style.transformOrigin = '';
 
@@ -796,16 +816,35 @@ export function mountPdfViewer(container, options = {}) {
     setZoom(zoom * factor, e.clientX, e.clientY);
   };
 
+  const showPlace = () => {
+    // Height can settle later. Keep the requested point even if the view is temporarily too tall.
+    const view = scroller.getBoundingClientRect(), box = place.el.getBoundingClientRect();
+    scroller.scrollBy(box.left - view.left + place.x * box.width, box.top - view.top + place.y * box.height);
+    place.top = scroller.scrollTop;
+    place.left = scroller.scrollLeft;
+    place.turned = true;
+  };
+
   const onResize = () => {
-    clearTimeout(resizeTimer);
-    resizeTimer = setTimeout(() => {
-      if (destroyed || !numPages || !scroller.clientWidth) return; // No width: another view is shown.
-      const nextFit = computeFitWidth();
-      if (Math.abs(nextFit - fitWidth) < 4) return;
+    if (destroyed || !numPages || !scroller.clientWidth) return;
+    const nextFit = computeFitWidth();
+    const turned = Math.abs(nextFit - fitWidth) >= 4;
+    if (!turned && !place?.turned) return;
+    if (place) {
+      // Include a last scroll in this frame, except when a taller view made the browser move back from the end.
+      place.x += (scroller.scrollLeft - place.left) / place.el.offsetWidth;
+      if (place.top <= scroller.scrollHeight - scroller.clientHeight) {
+        place.y += (scroller.scrollTop - place.top) / place.el.offsetHeight;
+      }
+    }
+    if (turned) {
       fitWidth = nextFit;
       for (const entry of entries) applyEntrySize(entry);
-      rerenderNear();
-    }, 120);
+      keepScrollRange();
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(rerenderNear, 120);
+    }
+    if (place) showPlace();
   };
 
   zoomOut.addEventListener('click', onZoomOut);
