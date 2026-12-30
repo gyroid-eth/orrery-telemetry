@@ -1905,8 +1905,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             self._send(200, mobile_history.encode(self.server.mobile_history.image_region(name, payload)))
-        except LookupError:
-            self._send(410, {'ok': False, 'error': 'reference_expired'})
+        except mobile_history.ReferenceExpired as exc:
+            self._send(exc.status, {'ok': False, 'error': 'reference_expired', 'code': 'reference_expired'})
         except mobile_history.HistoryUnavailable as exc:
             code = exc.code
             status = (503 if code in {'history_slow', 'history_unavailable'}
@@ -2447,6 +2447,7 @@ def make_server(config:Config, *, store=None, mail_store=None, input_client=None
     if server.mobile_history and server.mobile_stickers:
         server.mobile_history.sticker_file=lambda key:server.mobile_stickers('file',key=key).get('file')
         server.mobile_history.sticker_sender=lambda key:server.mobile_stickers('expand',key=key)
+        server.mobile_history.sticker_image_check=lambda key:server.mobile_stickers('image-check',key=key)
         server.mobile_history.sticker_proof=upstream.sticker_bridge.header
     push_root=Path(os.environ.get('AGENTSTACK_HOME') or Path.home()/'.agentstack')/'runtime/mobile-push'
     server.mobile_push=push_service if push_service is not None else mobile_push.PushService(

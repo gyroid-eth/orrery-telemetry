@@ -2,7 +2,6 @@
 import base64
 import json
 import os
-
 import pytest
 
 from mobile_reader_browser import ROOT, cdp_reader, phone, serve_reader
@@ -72,9 +71,10 @@ def test_pin_card_survives_new_window():
     with serve_reader() as (origin, state):
         shown(state)
         state['events'][-1]['id'] = 'question'
-        state.update(images=True, files=True, crop=dict(ok=True, kind='image-crop',
+        state['events'][1]['files'][0]['image_origin'] = 'f'*64
+        state.update(images=True, files=True, crop=dict(ok=True, kind='image-crop', image_version='a'*64,
                      data=state['file_preview']['data'], pixels=[10, 15, 60, 80], orig_width=640, orig_height=320))
-        state['file_preview'].update(image_version='a'*64, document_path='/work/chart.png')
+        state['file_preview'].update(image_version='a'*64, orig_width=640, orig_height=320, document_path='/work/chart.png')
         identity = dict(mail_instance_id='12345678-1234-1234-1234-123456789abc', mail_agent_id=42)
 
         def open_agent(agent_id):
@@ -218,6 +218,15 @@ def test_pin_card_survives_new_window():
                 wait("document.querySelector('.pin-card .doc-comment-status').textContent.includes('Image changed')")
                 assert not any(op=='prepare' for op, _ in state['calls'])
                 state.update(crop=good,crop_status=200,crops=[])
+                # The original phone references no longer exist. Re-read the same delivery.
+                state['events'][1]['files'][0]['ref'] = 'e'*32
+                js("""window.originalFetch=window.fetch; window.refreshes=0;
+                   window.fetch=async(url,opts)=>{
+                     if(String(url).includes('/conversation?name='))refreshes++;
+                     if(String(url).endsWith('/image-region')&&JSON.parse(opts.body).ref==='b'.repeat(32))
+                       return Response.json({code:'reference_expired'},{status:410});
+                     return originalFetch(url,opts);
+                   }""")
                 state['commit_state'] = 'unknown'
                 tap('#terminal-review')
                 wait("!!document.querySelector('.reader-receipt.unknown')")
@@ -225,6 +234,7 @@ def test_pin_card_survives_new_window():
                 assert state['draft'].startswith('Overall: ')
                 assert 'Note 6:' in state['draft'] and '比較の条件' in state['draft']
                 assert len(state['crops']) == 5 and '/work/notes.md' in state['draft']
+                assert all(p['ref']=='e'*32 and p['image_version']=='a'*64 for p in state['crops'])
                 wait("!!document.querySelector('.pin-check')")
                 assert not js("document.querySelector('.pin-card').textContent.includes('比較の条件')")
                 assert js("document.querySelectorAll('.pin-body p').length===6")
@@ -277,9 +287,11 @@ def test_draft_recovery(phone, case):
         wait("document.querySelector('#terminal-text')?.value==='Overall text'")
         assert not any(op=='commit' for op,_ in state['calls'])
     elif case == 'expired':
-        wait("document.querySelector('.pin-preview img')?.naturalWidth>0")
+        # A legacy pin cannot prove that the current path is the same delivery.
         js("document.querySelector('.pin-number').click()")
-        wait("document.querySelector('.doc-comment-input')?.value==='Fix chart'")
+        wait("document.querySelector('.conversation-preview-status')?.textContent.includes('expired')")
+        assert not state.get('path_calls')
+        assert js("JSON.parse(localStorage[key]).notes[0].comment") == 'Fix chart'
     elif case == 'bundle':
         client.call('Emulation.setTouchEmulationEnabled',enabled=True)
         touch_button(client,js,wait,'#terminal-review')
@@ -695,3 +707,30 @@ def test_folded_pins_leave_stop_and_plain_send_available(phone):
     tap('#terminal-review')
     wait("!!document.querySelector('.conversation-pending[data-state=accepted]') && !document.querySelector('.pin-card')")
     assert 'Show units' in state['draft'] and 'Separate message' not in state['draft'] and '[image:' not in state['draft']
+
+
+def test_expired_image_explicit_position_send(phone):
+    _, js, wait, state = phone
+    identity = dict(mail_instance_id='a'*32, mail_agent_id=42)
+    state.update(live_identity=identity, crop_status=410,
+                 crop=dict(error='reference_expired', code='reference_expired'))
+    js("""OrreryMobileTerminal.close();
+       window.savedKey='orrery.mobile.pins.v1:'+'a'.repeat(32)+':42';
+       localStorage[savedKey]=JSON.stringify({version:'saved',notes:[
+         {id:'one',path:'/example/chart.png',text:'Frame',comment:'Check units',imageVersion:'a'.repeat(64),
+          source:{ref:'b'.repeat(32)},box:[10,20,1000,2000]},
+         {id:'two',path:'separate.md',text:'Other file',comment:'Keep this'}]});
+       window.confirm=value=>{window.confirmation=value;return true};
+       OrreryMobileTerminal.open('SampleAgent',"""+json.dumps(identity)+")")
+    wait("!!document.querySelector('.pin-card')&&!!document.querySelector('#terminal-text:enabled')")
+    js("document.querySelector('#terminal-review').click()")
+    wait("!!document.querySelector('.pin-card .doc-comment-status button')")
+    assert not any(op in ('prepare','commit') for op,_ in state['calls'])
+    js("document.querySelector('.pin-card .doc-comment-status button').click()")
+    wait("!!document.querySelector('.reader-receipt.accepted')")
+    assert len(state['crops']) == 1
+    assert 'Check units' in state['draft'] and '10, 20, 1000, 2000' in state['draft']
+    assert 'chart.png' not in state['draft'] and 'Keep this' not in state['draft']
+    assert js("confirmation.includes('SampleAgent')&&confirmation.includes('Check units')")
+    assert js("JSON.parse(localStorage[savedKey]).notes.map(n=>n.id)") == ['two']
+    assert sum(op == 'commit' for op,_ in state['calls']) == 1

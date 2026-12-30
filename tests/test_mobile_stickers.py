@@ -202,6 +202,17 @@ def test_keyset_and_generation(tmp_path,monkeypatch):
             assert client.stickers('file',key=request['key'])==dict(status=200,file='/example/excluded')
             assert client.stickers('file',key='0'*32)==dict(status=200,file=None)
             assert first['items'][0]['file']=='excluded'
+            grant=client.stickers('expand',key=request['key'])
+            assert grant['image_origin']==first['items'][0]['image_origin']
+            assert client.stickers('image-check',key=request['key'])['image_origin']==grant['image_origin']
+            assert client.stickers('image-check',key=grant['reopen'])['status']==409
+            for state in ('dismissed', 'replied'):
+                conn.execute('UPDATE sticker_requests SET state=? WHERE handle=?',(state,request['key']))
+                conn.commit()
+                assert client.stickers('image-check',key=request['key'])['status']==409
+                assert client.stickers('expand',key=grant['reopen'])['status']==200
+            conn.execute("UPDATE sticker_requests SET state='pending' WHERE handle=?",(request['key'],))
+            conn.commit()
         assert notes.page(conn,summary=True)['items'][0]['name']==''
         conn.commit()
         def dismiss(project, name, request_id, resolution):

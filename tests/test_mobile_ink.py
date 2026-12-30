@@ -110,8 +110,9 @@ def test_annotated_page(kind, width):
         state['events'][-1]['id'] = 'question'
         identity = dict(mail_instance_id='12345678-1234-1234-1234-123456789abc', mail_agent_id=42)
         state.update(block_quota=True, images=True, files=True, live_identity=identity,
-                     crop=dict(ok=True, kind='image-crop', data=state['file_preview']['data']))
-        state['file_preview'].update(image_version='a'*64, document_path='/work/chart.png')
+                     crop=dict(ok=True, kind='image-crop', image_version='a'*64,
+                               orig_width=640, orig_height=320, data=state['file_preview']['data']))
+        state['file_preview'].update(image_version='a'*64, orig_width=640, orig_height=320, document_path='/work/chart.png')
         document = kind in ('html','md')
         if document:
             label = 'sample.' + kind

@@ -157,6 +157,7 @@ def phone(tmp_path, monkeypatch):
         phone_server.mobile_stickers = upstream.stickers
         cockpit.sticker_proof = upstream.sticker_bridge.header
         cockpit.sticker_sender = lambda key: upstream.stickers('expand', key=key)
+        cockpit.sticker_image_check = lambda key: upstream.stickers('image-check', key=key)
         cockpit.sticker_file = lambda key: phone_server.mobile_stickers('file', key=key).get('file')
         with serving(phone_server) as port:
             def get(url, **headers):
@@ -299,9 +300,15 @@ def test_expanded_crop_uses_the_ledger_file_and_rechecks_sender(phone):
         client.image_region('Example', dict(request, ref=row['file']['ref']))
     calls = len(client.asked)
     by_desktop('reply')(phone.path)
+    # Reopening remains allowed, but a resolved sticker no longer authorizes a crop.
+    with pytest.raises(mobile_history.HistoryUnavailable, match='sticker_closed'):
+        client.image_region('Example', request)
+    assert len(client.asked) == calls
+    assert client.preview('Example', grant['ref'])['document_path'] == str(image)
+    calls = len(client.asked)
     with sqlite3.connect(phone.path) as db:
         db.execute('UPDATE agents SET credential_generation=2')
-    with pytest.raises(LookupError):
+    with pytest.raises(mobile_history.HistoryUnavailable, match='sticker_closed'):
         client.image_region('Example', request)
     with pytest.raises(LookupError):
         client.preview('Example', grant['ref'])
