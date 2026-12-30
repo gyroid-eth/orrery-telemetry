@@ -287,10 +287,12 @@ def test_mobile_history_image_region_validates_response_refs_paths_and_errors():
             client.image_region('SampleAgent', {'path': bad_path, 'image_version': sha})
         assert exc.value.code == 'invalid_reference'
 
-    # reference_expired maps to LookupError (HTTP 410 in relay)
-    with patch.object(client, '_get', return_value=(400, {'ok': False, 'error': 'reference_expired'})):
-        with pytest.raises(LookupError):
+    # Only explicit expiry carries the upstream status.
+    with patch.object(client, '_get', return_value=(400, {'ok': False, 'error': 'reference_expired', 'code': 'reference_expired'})):
+        with pytest.raises(LookupError) as expired:
             client.image_region('SampleAgent', {'path': '/w/a.png', 'image_version': sha})
+
+        assert expired.value.status == 400
 
     # Animated GIF and history_slow preserve exact codes
     for code in ('image_animated', 'history_slow', 'history_unavailable'):
@@ -629,7 +631,7 @@ eval(source+`
 """)
 
 
-def test_crop_retry_preserves_image_and_box():
+def test_crop_without_proof_never_retries_or_substitutes_path():
     _run_node(r"""
 const assert=require('node:assert/strict'),js=require('fs').readFileSync('dashboard/mobile/mobile.js','utf8');
 eval(js.slice(js.indexOf('async function cropRegion'),js.indexOf('async function sendDocNotes'))+`
@@ -637,20 +639,19 @@ eval(js.slice(js.indexOf('async function cropRegion'),js.indexOf('async function
  const note={imageVersion:'a'.repeat(64),box:[1,2,3,4]};
  const target={prefix:'/peer',body:{name:'A',ref:'old'},documentPath:'/img.png'};
  for(const [status,error,count,reason] of [
-  [404,'not_found',1,'Update ORRERY'],[410,'reference_expired',2,'expired'],[503,'peer_relay_unavailable',2,'Cannot reach'],
-  [503,'history_slow',2,'timed out'],[400,'preview_changed',1,'Image changed'],
-  [400,'image_animated',1,'Animated'],[502,'recover',2,null]]){
+  [404,'not_found',1,'Update ORRERY'],[410,'reference_expired',1,'Could not verify'],[503,'peer_relay_unavailable',1,'Cannot reach'],
+  [503,'history_slow',1,'timed out'],[400,'preview_changed',1,'Image changed'],
+  [400,'image_animated',1,'Animated'],[502,'recover',1,'Could not verify']]){
   const calls=[];
   global.fetch=async(url,opts)=>{
    calls.push(JSON.parse(opts.body));
-   if(error==='recover'&&calls.length===2)return {ok:true,status:200,json:async()=>({ok:true,kind:'image-crop',data:'png'})};
    return {status,json:async()=>({error})};
   };
   const result=await cropRegion(target,note,{},()=>true);
-  if(reason)assert.ok(result.error.includes(reason));else assert.equal(result.data,'png');
+  assert.ok(result.error.includes(reason));
   assert.equal(calls.length,count);
   for(const [i,body] of calls.entries())assert.deepEqual(body,{
-   ...(i&&status===410?{name:'A',path:'/img.png'}:target.body),image_version:note.imageVersion,box:note.box});
+   ...target.body,image_version:note.imageVersion,box:note.box});
  }
 })()`);
 """)

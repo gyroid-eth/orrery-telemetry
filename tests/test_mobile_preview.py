@@ -466,7 +466,7 @@ def test_image_preview_passes_only_a_plain_bounded_png():
     (image(png()[:-4] + b'\0\0\0\0'), 'preview_unavailable'),
     (image(png(), mime='text/html'), 'preview_type_denied'),
     ({**image(), 'data': '<svg onload=x>'}, 'preview_unavailable'),
-    (image(png(4000, 2001), width=4000, height=2001), 'preview_too_large'),
+    (image(png(4001, 2000), width=4001, height=2000), 'preview_pixel_limit'),
     (image(png(SIDE + 1, 1), width=SIDE + 1, height=1), 'preview_too_large'),
     ({'ok': True, 'kind': 'html', 'text': '<b>x</b>'}, 'preview_type_denied'),
 ])
@@ -985,3 +985,7 @@ def test_a_recorded_claude_write_call_reaches_the_phone_as_a_previewable_chip():
       await c.onclick();await settle();assert.ok(panel(root));
       C.unmount();
     ''' % json.dumps(events))
+
+
+def test_pixel_limit_inclusive():
+    assert preview_of((200, image(png(4000, 2000), width=4000, height=2000)))['width'] == 4000

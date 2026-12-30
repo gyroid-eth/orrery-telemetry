@@ -35,7 +35,7 @@ def validate(action, value):
         if set(value) - {'before'} or type(value.get('before', 0)) is not int or not 0 <= value.get('before', 0) < 2**63:
             raise ValueError
         return
-    if action in ('pending', 'file', 'expand') and set(value) == {'key'} and isinstance(value['key'], str) and _KEY.fullmatch(value['key']):
+    if action in ('pending', 'file', 'expand', 'image-check') and set(value) == {'key'} and isinstance(value['key'], str) and _KEY.fullmatch(value['key']):
         return
     fields = {'key', 'revision', 'operation_id', 'origin_instance'}
     if action == 'reply':
@@ -75,6 +75,10 @@ def _note(path):
     return None
 
 
+def _image_origin(key, name, sender, instance, generation, path, revision):
+    return hashlib.sha256(json.dumps([key, name, sender, instance, generation, path, revision]).encode()).hexdigest()
+
+
 def page(db, *, summary=False, before=0):
     if not db.in_transaction:
         db.execute('BEGIN')
@@ -89,7 +93,7 @@ def page(db, *, summary=False, before=0):
     pending = _CURRENT + " AND s.state='pending'"
     count = db.execute('SELECT count(*)' + pending).fetchone()[0]
     limit = 1 if summary else 50
-    rows = db.execute("""SELECT s.handle AS key,s.revision,s.created,s.sender_name AS name,
+    rows = db.execute("""SELECT s.handle AS key,s.revision,s.created,s.sender_name AS name,s.sender_id,s.generation,s.origin_instance AS instance,
         s.question,s.detail,s.color,s.request_id,""" + _file(db) + pending +
         ' AND s.revision<? ORDER BY s.revision DESC LIMIT ?', (before or 2**63-1, limit+1)).fetchall()
     items = [dict(r) for r in rows[:limit]]
@@ -103,9 +107,11 @@ def page(db, *, summary=False, before=0):
         if _HUMAN_WAIT.fullmatch(item.pop('request_id')) and not summary:
             item['human_wait'] = True
         # Only the name leaves here, and a note's place in its vault. The relay asks again with the key to open it.
+        sender, generation, instance = (item.pop(k) for k in ('sender_id','generation','instance'))
         path = item.pop('file')
         if path and not summary:
             item['file'] = Path(path).name[:160]
+            item['image_origin'] = _image_origin(item['key'], item['name'], sender, instance, generation, path, item['revision'])
             if note := _note(path):
                 item['note'] = note
     return dict(origin_instance=identity, revision=revision, count=count, items=items,
@@ -278,15 +284,15 @@ def internal(handler, path, read_db, deliver):
         return reply(400)
     try:
         with read_db() as db:
-            if action in ('pending', 'file', 'expand'):
+            if action in ('pending', 'file', 'expand', 'image-check'):
                 # Only a signed expansion creates a one-hour read for this relay.
                 bridge, key = headers['X-Orrery-Stickers'].split('.')[0], body['key']
                 with _reads_lock:
                     reads = vars(handler.server).setdefault('_sticker_reads', {})
                     while reads and next(iter(reads.values()))[0] <= _clock():
                         del reads[next(iter(reads))]
-                    saved = reads.get((bridge, key)) if action != 'pending' else None
-                row = db.execute('SELECT a.name,a.id,m.instance_id,s.generation,s.state,' + _file(db) +
+                    saved = reads.get((bridge, key)) if action in ('file', 'expand') else None
+                row = db.execute('SELECT a.name,a.id,m.instance_id,s.generation,s.state,' + _file(db) + ',s.revision' +
                                  _CURRENT + ' AND s.handle=?', (saved[1] if saved else key,)).fetchone()
                 if action == 'pending':
                     return reply(200, pending=bool(row and row[4] == 'pending'))
@@ -298,13 +304,17 @@ def internal(handler, path, read_db, deliver):
                     return reply(200, file=path)
                 if not path:
                     return reply(409)
+                # Reopen tokens remain valid for viewing only. Bind crops to the live ledger.
+                proof = {} if saved else dict(image_origin=_image_origin(key, *row[:4], path, row[6]))
+                if action == 'image-check':
+                    return reply(200, **proof)
                 token = key if saved else secrets.token_hex(16)
                 if not saved:
                     with _reads_lock:
                         reads[bridge, token] = (_clock()+3600, key, row[:4], path)
                         if len(reads) > 512:
                             del reads[next(iter(reads))]
-                return reply(200, name=row[0], mail_agent_id=row[1], mail_instance_id=row[2], file=path, reopen=token)
+                return reply(200, name=row[0], mail_agent_id=row[1], mail_instance_id=row[2], file=path, reopen=token, **proof)
             if action in ('list', 'summary'):
                 db.row_factory = sqlite3.Row
                 return reply(200, **page(db, summary=action == 'summary', **body))

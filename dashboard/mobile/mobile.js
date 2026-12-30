@@ -2058,39 +2058,62 @@ function addReference(value,beforeFocus){
  field?.focus({preventScroll:true});field?.setSelectionRange(field.value.length,field.value.length);
  return true;
 }
-async function cropRegion({prefix,body,documentPath},note,signal,current){
- // Retry only the read. Never repeat an upload or a send.
+async function cropRegion({prefix='',body},note,signal,current,renewals=new Map()){
+ const origin=note.source?.origin;
+ const changed='Image changed since framing. Draft and ink kept.';
+ const expired='Image link expired. Could not verify the original. Draft kept.';
+ const offline='Cannot reach the agent. Check the connection and try again.';
+ const failure=code=>({
+  preview_changed:changed,preview_pixel_limit:'Preview exceeds the 8-megapixel limit.',
+  preview_too_large:'Image too large. Try a smaller region.',image_animated:'Animated images cannot be framed.',
+  preview_not_found:'Original image missing. Draft kept.',sticker_closed:'Sticker closed or changed. Draft kept.',
+  denied:'Image access denied. Draft kept.',preview_permission_denied:'Image access denied. Draft kept.',
+  preview_path_denied:'Image access denied. Draft kept.',history_slow:'Image request timed out. Draft kept.',
+  peer_relay_unavailable:offline,unavailable:offline
+ })[code]||'Could not verify or crop this image region. Nothing was sent.';
+ if(origin&&(origin.owner&&!conversation()?.ownsImage(origin)||origin.prefix!==prefix||origin.name!==body.name))return {error:expired};
+ const key=JSON.stringify([origin,note.imageVersion]);
  for(let attempt=0;attempt<2;attempt++){
   if(signal.aborted||!current())throw Error('cancelled');
-  let status=0,value;
+  let response,value;
   try{
-   const response=await fetch((prefix||'')+'/view/conversation/image-region',{
+   response=await fetch(prefix+'/view/conversation/image-region',{
     method:'POST',credentials:'same-origin',cache:'no-store',referrerPolicy:'no-referrer',signal,
     headers:{'Content-Type':'application/json'},
     body:JSON.stringify({...body,image_version:note.imageVersion,box:note.box}),
    });
-   status=response.status;
    value=await response.json();
-   if(response.ok&&value?.ok===true&&value.kind==='image-crop'&&typeof value.data==='string')return value;
-  }catch(error){if(signal.aborted)throw error;}
-  const code=value?.error;
-  if(prefix&&status===404&&code==='not_found')return {error:'Update ORRERY on the other computer to send image regions.'};
-  if(code==='preview_changed')return {error:'Image changed since framing. Redraw the box and try again.'};
-  if(code==='image_animated')return {error:'Animated images cannot be framed.'};
-  if(status===410||code==='reference_expired'){
-   // Only use a path supplied by the preview. The server checks the original SHA again.
-   if(!attempt&&body.ref&&documentPath){body={name:body.name,path:documentPath};continue;}
-   return {error:'Image link expired. Reopen the image and try again.'};
+  }catch(error){if(signal.aborted)throw error;return {error:offline};}
+  if(signal.aborted||!current())throw Error('cancelled');
+  if(response.ok&&value?.ok===true&&value.kind==='image-crop'&&typeof value.data==='string'){
+   if(value.image_version!==note.imageVersion||origin&&
+     (origin.width!==value.orig_width||origin.height!==value.orig_height))return {error:changed};
+   return value;
   }
-  const slow=status===504||status===408||code==='history_slow'||code==='timeout';
-  if(!attempt&&(slow||!status||status>=500))continue;
-  if(slow)return {error:'Image request timed out. Try again.'};
-  if(!status||code==='peer_relay_unavailable'||status===503)return {error:'Cannot reach the agent. Check the connection and try again.'};
-  if(code==='preview_too_large')return {error:'Image too large. Try a smaller region.'};
-  return {error:'Could not verify or crop this image region. Nothing was sent.'};
+  const status=response.status,code=value?.error;
+  if(prefix&&status===404&&code==='not_found')return {error:'Update ORRERY on the other computer to send image regions.'};
+  if((status===400||status===410)&&value?.code==='reference_expired'){
+   if(attempt||!origin||!(body.ref||body.document))return {error:expired};
+   if(!renewals.has(key))renewals.set(key,conversation().renewImage(origin,signal));
+   try{body=await renewals.get(key);}catch(err){return {error:failure(err.message)};}
+   if(!body||body.name!==origin.name||!(body.ref||body.document)||body.path)return {error:expired};
+   continue;
+  }
+  if(status===401||status===403)return {error:failure('denied')};
+  if(status===408||status===504)return {error:failure('history_slow')};
+  return {error:failure(code)};
  }
 }
-async function sendDocNotes(notes,{agent,path,storageKey,unchanged,isCurrent,imageRegionTarget,pngBytes,onError,pins}){
+function positionNotes(notes){
+ const numbers=new Map();
+ return notes.map(n=>{
+  const key=JSON.stringify([n.source?.origin||n.source||n.path,n.imageVersion]);
+  if(!numbers.has(key))numbers.set(key,numbers.size+1);
+  return {path:'Image '+numbers.get(key),text:'Original position (top left, 0–10000): '+n.box.join(', '),
+   comment:n.comment};
+ });
+}
+async function sendDocNotes(notes,{agent,path,storageKey,unchanged,isCurrent,imageRegionTarget,pngBytes,onError,pins,withoutImages=false}){
  if(!Array.isArray(notes)||(!notes.length&&!pins))return false;
  if(pane?.sticker&&pinKey()!==pane.sticker){
   onError?.('Sender unavailable. Draft kept.');return false;
@@ -2106,29 +2129,78 @@ async function sendDocNotes(notes,{agent,path,storageKey,unchanged,isCurrent,ima
  if(attachmentController||pendingAttachmentSelection){onError?.('Another upload is in progress. Wait and try again.');return false;}
  const quoteApi=window.OrreryDocumentQuote;
  if(!quoteApi){onError?.('Note formatter unavailable.');return false;}
- const cropCount=notes.filter(n=>n.ink||n.visual||n.imageVersion&&Array.isArray(n.box)&&(n.region||imageRegionTarget)?.body).length;
+ const cropCount=withoutImages?0:notes.filter(n=>n.ink||n.visual||n.imageVersion&&Array.isArray(n.box)&&(n.region||imageRegionTarget)?.body).length;
  const held=draftText(),destination=replyDestination();
  if(pins){
   const stale=window.OrreryMobileDocComments.expiredAttachment({notes,attachments});
   if(stale){onError(stale);return false;}
  }
  const totalFiles=attachments.length+notes.reduce((sum,n)=>sum+(n.attachments?.length||0),0)+cropCount;
- if(totalFiles>MAX_ATTACHMENTS){onError?.('Up to '+MAX_ATTACHMENTS+' attachments per batch. Remove one first.');return false;}
- const g=generation,controller=new AbortController(),stillOk=()=>g===generation&&sheet.open&&!document.hidden&&agent===name&&destination===replyDestination()&&held===draftText()&&(!pins||!!pinCard())&&(!isCurrent||isCurrent());
+ if(!withoutImages&&totalFiles>MAX_ATTACHMENTS){onError?.('Up to '+MAX_ATTACHMENTS+' attachments per batch. Remove one first.');return false;}
+ const g=generation,start=target,controller=new AbortController();
+ const stillOk=()=>g===generation&&!controller.signal.aborted&&start.choice===target?.choice&&
+  start.revision===target?.revision&&sheet.open&&!document.hidden&&identityVerified()&&previewOK&&
+  agent===name&&destination===replyDestination()&&(!unchanged||unchanged())&&held===draftText()&&
+  (!pins||!!pinCard())&&(!isCurrent||isCurrent());
  attachmentController=controller;
  const prepared=notes.map(n=>({...n,agent,path:n.path||path,attachments:Array.isArray(n.attachments)?n.attachments.map(({kind,marker,label})=>({kind,marker,label})):[]}));
  const cropPreviews=[];
  const sentIds=prepared.map(n=>n.id).filter(Boolean);
- const pdfCache={};
+ const pdfCache={},renewals=new Map(),crops=[];
+ let bytes=0;
+ const imageNotes=notes.filter(n=>n.imageVersion&&Array.isArray(n.box)&&n.box.length===4&&
+   n.box.every(v=>Number.isInteger(v)&&v>=0&&v<=10000)&&n.box[0]<n.box[2]&&n.box[1]<n.box[3]);
+ const checkStickers=async signal=>{
+  const seen=new Set();
+  for(const n of imageNotes){
+   const origin=n.source?.origin;
+   if(origin?.owner&&!conversation()?.ownsImage(origin))return false;
+   if(!origin?.sticker){if(n.source?.expand)return false;continue;}
+   if(seen.has(origin.sticker.digest))continue;
+   if(!await conversation().pendingImage(origin,signal))return false;
+   seen.add(origin.sticker.digest);
+  }
+  return true;
+ };
+ const failed=reason=>{
+  onError?.(reason,pins&&imageNotes.length&&stillOk()?()=>{
+   if(!stillOk())return onError('Draft or recipient changed. Check again.');
+   return sendDocNotes(notes,{agent,path,storageKey,unchanged,isCurrent,imageRegionTarget,pngBytes,onError,pins,withoutImages:true});
+  }:null);
+  return false;
+ };
+ const where=()=>{
+  if(!stillOk())throw Error('cancelled');
+  return {epoch:capability.epoch,choice:target.choice,revision:target.revision};
+ };
  try{
   if(pins){
    const same=await stillAgent(sessionIdentity(),controller).catch(()=>false);
    if(!same||!stillOk()){onError('Could not verify recipient. Reopen the conversation.');return false;}
   }
-  // Re-verify SHA-256 and crop+upload once right before sending (handles reopen & stale images).
+  if(withoutImages){
+   if(!pins||!imageNotes.length||attachments.length||(!canSubmit()&&phase!=='accepted')){
+    onError('Remove composer attachments and check the recipient first. Draft kept.');return false;
+   }
+   const {body}=quoteApi.formatPins({notes:positionNotes(imageNotes),summary:text});
+   if(inputError(body)){onError(inputError(body));return false;}
+   if(!await checkStickers(controller.signal)||!stillOk()){onError('Sticker or recipient changed. Draft kept.');return false;}
+   const demo=window.OrreryDemo,flags=document.documentElement?.dataset;
+   if(['pending','failed'].includes(flags?.demoSync)||flags?.demo==='on'&&!demo?.on)return false;
+   const review='Send to '+agent+' without images? Ink and other pins stay in the draft.\n\n'+body;
+   if(!window.confirm(demo?.on?demo.mask(review):review)||!stillOk())return false;
+   attachmentController=null;
+   if(phase==='accepted'){phase='editing';receipt=null;}
+   await prepareInput(undefined,false,null,null,body,{key:storageKey,batch:pins,isCurrent:stillOk,cropPreviews,
+    positions:imageNotes.map(n=>n.id),checkStickers});
+   return phase==='accepted';
+  }
+  // Finish all bounded reads before the first upload.
   for(const note of prepared){
    const region=note.region||imageRegionTarget;
-   if(!note.ink&&!note.visual&&(!note.imageVersion||!Array.isArray(note.box)||!region?.body))continue;
+   if(!note.ink&&!note.visual&&!note.imageVersion)continue;
+   if(note.imageVersion&&(!region?.body||!imageNotes.some(n=>n.id===note.id)||note.ink?.shot))
+    return failed('Could not verify the original image. Draft kept.');
    if(!stillOk()){onError?.('Target changed before sending.');return false;}
    let cropped;
    if(note.ink){
@@ -2156,16 +2228,23 @@ async function sendDocNotes(notes,{agent,path,storageKey,unchanged,isCurrent,ima
      if(!page){onError?.('PDF changed. Check the notes before sending.');return false;}
      cropped=await window.OrreryInk.compose(note.ink,page);
     }else{
-     const base=await cropRegion(region,note,controller.signal,stillOk);
-     if(base.error){onError?.(base.error);return false;}
+     const base=await cropRegion(region,note,controller.signal,stillOk,renewals);
+     if(base.error)return failed(base.error);
      cropped=await window.OrreryInk.compose(note.ink,base.data);
     }
     note.comment=window.OrreryInk.instruction(note.ink,note.comment);
-   }else cropped=note.visual?await window.OrreryMobileVisual.prepare({...note,region},controller.signal):await cropRegion(region,note,controller.signal,stillOk);
-   if(!stillOk())return false;
-   if(cropped.error){onError?.(cropped.error);return false;}
+   }else cropped=note.visual?await window.OrreryMobileVisual.prepare({...note,region},controller.signal):await cropRegion(region,note,controller.signal,stillOk,renewals);
+   if(!stillOk()){onError?.('Draft or recipient changed. Nothing sent.');return false;}
+   if(cropped.error)return failed(cropped.error);
    const cropFile=new File([pngBytes(cropped.data)],note.visual?'frame.png':'crop.png',{type:'image/png'});
-   const marker=await storeAttachment(cropFile,{kind:'image'},()=>({epoch:capability.epoch,choice:target.choice,revision:target.revision}),controller);
+   bytes+=cropFile.size;
+   if(cropFile.size>10*1024*1024||bytes>MAX_ATTACHMENTS*10*1024*1024)return failed('Image batch too large. Draft kept.');
+   const {data,...geometry}=cropped;
+   crops.push({note,cropFile,cropped:geometry});
+  }
+  for(const {note,cropFile,cropped} of crops){
+   if(!stillOk()){onError?.('Draft or recipient changed. Nothing sent.');return false;}
+   const marker=await storeAttachment(cropFile,{kind:'image'},where,controller);
    if(!stillOk()){onError?.('Target changed before sending.');return false;}
    const px=Array.isArray(cropped.pixels)&&cropped.pixels.length===4?cropped.pixels:null;
    if(px&&cropped.orig_width>0&&cropped.orig_height>0){
@@ -2183,19 +2262,19 @@ async function sendDocNotes(notes,{agent,path,storageKey,unchanged,isCurrent,ima
   const candidate=()=>[wire,reply].filter(Boolean).join(' ');
   if(inputError(candidate())){
    const file=new File([body],'orrery-document-notes.txt',{type:'text/plain;charset=utf-8'});
-   bundleMarker=await storeAttachment(file,{kind:'file',format:'txt'},()=>({epoch:capability.epoch,choice:target.choice,revision:target.revision}),controller);
+   bundleMarker=await storeAttachment(file,{kind:'file',format:'txt'},where,controller);
    wire=['Document notes:',bundleMarker,...markers].join(' ');
   }
   if(inputError(candidate())||!stillOk()){onError?.(inputError(candidate())||'Draft changed. Try again.');return false;}
   let inkTicket;
   if(prepared.some(n=>n.ink)&&typeof window.OrreryInk?.claim==='function'){
    inkTicket=await window.OrreryInk.claim(prepared.map(n=>n.ink),agent);
-   if(!stillOk())return false;
+   if(!stillOk()){onError?.('Draft or recipient changed. Nothing sent.');return false;}
   }
   if(pins){
    attachmentController=null;
    if(phase==='accepted'){phase='editing';receipt=null;}
-   await prepareInput(undefined,false,null,null,wire,{inkTicket,key:storageKey,batch:pins,isCurrent:()=>isCurrent()&&held===draftText()&&!!pinCard(),cropPreviews});
+   await prepareInput(undefined,false,null,null,wire,{inkTicket,key:storageKey,batch:pins,isCurrent:stillOk,cropPreviews,checkStickers});
    return phase==='accepted';
   }
   const refValue={kind:'document-notes',agent,path,storageKey,sentIds,wire,inkTicket,bundleMarker,notes:prepared,isCurrent:isCurrent||(()=>true)};
@@ -3525,6 +3604,8 @@ async function prepareInput(option,fromApproval=null,mode=null,voiceGuard=null,v
   const queueCapability=!pins&&!voiceGuard&&!steer&&!answer&&canQueueNatively(draft)&&
    await request('queue',{epoch:data.epoch,action:'capability'},controller,2500).catch(()=>null);
   if(g!==generation||!sheet.open||document.hidden)return;
+  if(pins?.checkStickers&&!await pins.checkStickers(controller.signal))throw Error('changed');
+  if(g!==generation||controller.signal.aborted||!sheet.open||document.hidden)return;
   const prompt=preview?.question||preview?.approval;
   if(!previewOK||!identityVerified()||destination!==replyDestination()||data.epoch!==t.epoch||
      reference!==replyReference||!referenceCurrent(reference)||pins&&!pins.isCurrent()||
@@ -3568,10 +3649,12 @@ async function send(voiceSend=false){
   const {key,batch}=pins;
   const api=window.OrreryMobileDocComments;
   const stale=api.expiredAttachment({notes:batch.notes,attachments});
-  const pending={epoch:prepared.epoch,intent:prepared.intent,revision:prepared.target.revision};
-  if(stale||!pins.isCurrent()||batch.pending||!api.writeDraft(key,{...batch,pending},false)){
+  const pending={epoch:prepared.epoch,intent:prepared.intent,revision:prepared.target.revision,positions:pins.positions};
+  const saved={...batch,pending};
+  if(stale||!pins.isCurrent()||batch.pending||!api.writeDraft(key,saved,false)){
    cancelIntent();phase='editing';message=stale||'Draft changed or storage unavailable. Nothing sent.';render();conversation()?.refreshPins();return;
   }
+  pins.savedVersion=saved.version;
  }
  sendFeedback?.begin(q('#terminal-review'));
  const box=q('#terminal-text')?.getBoundingClientRect();
@@ -3628,7 +3711,12 @@ async function send(voiceSend=false){
 function settlePins(key,intent,state,version){
  const api=window.OrreryMobileDocComments,batch=api.readDraft(key);
  if(batch.pending?.intent!==intent||version!==undefined&&batch.version!==version)return;
- if(state==='accepted')api.writeDraft(key,{...batch,notes:[],pending:undefined});
+ if(state==='accepted'){
+  const ids=batch.pending.positions;
+  const notes=ids?batch.notes.flatMap(n=>!ids.includes(n.id)?[n]:
+   n.ink||n.attachments?.length?[{...n,comment:''}]:[]):[];
+  api.writeDraft(key,{...batch,notes,pending:undefined});
+ }
  else if(['refused','cancelled','expired'].includes(state)){
   delete batch.pending;api.writeDraft(key,batch);
  }
@@ -3665,7 +3753,7 @@ async function checkPins(key,pending,report,automatic=false){
  }catch(_){if(!automatic)report('Receipt unavailable. Check the terminal.');}
 }
 function showSendReceipt(p){
- if(p.pins)settlePins(p.pins.key,p.intent,phase);
+ if(p.pins)settlePins(p.pins.key,p.intent,phase,p.pins.savedVersion);
  const accepted=phase==='accepted';
  if(accepted&&p.inkTicket)window.dispatchEvent(new CustomEvent('ink-taken',{detail:p.inkTicket}));
  const rv=p.draft?.reference?.value;

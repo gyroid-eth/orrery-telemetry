@@ -354,15 +354,17 @@
     const warningEl=make('div','doc-comment-status pin-warning');
     warningEl.setAttribute('role','alert');host.append(warningEl);
     let batch=readDraft(storageKey);
-    let notes=durable(storageKey)?batch.notes.filter(n=>n.storagePath===storagePath):batch.notes;
+    // Never paint old marks over a replacement at the same path.
+    const belongs=n=>n.storagePath===storagePath&&(!source?.imageVersion||n.imageVersion===source.imageVersion);
+    let notes=durable(storageKey)?batch.notes.filter(belongs):batch.notes;
     let sheetEl=null,edits=0;
     const store=()=>{
       edits++;
       if(durable(storageKey)&&terminal.pinKey()!==storageKey){warningEl.textContent='Recipient changed. Draft not saved.';return false;}
       if(batch.pending){warningEl.textContent="Check the previous send before editing.";return false;}
       if(durable(storageKey)){
-        const index=batch.notes.findIndex(n=>n.storagePath===storagePath);
-        batch.notes=batch.notes.filter(n=>n.storagePath!==storagePath);
+        const index=batch.notes.findIndex(belongs);
+        batch.notes=batch.notes.filter(n=>!belongs(n));
         batch.notes.splice(index<0?batch.notes.length:index,0,...notes);
       }else batch.notes=notes;
       const ok=writeDraft(storageKey,batch);
@@ -371,7 +373,7 @@
     };
     if(durable(storageKey)&&!notes.length){
       const old=readDraft(legacy);
-      if(old.notes.length){
+      if(old.notes.length&&old.notes.every(n=>!source?.imageVersion||source.imageVersion===n.imageVersion)){
         notes=old.notes.map(n=>({...n,storagePath}));
         if(store())writeDraft(legacy,{notes:[]});
       }
@@ -712,7 +714,7 @@
     function identify(key){
       if(!key||durable(storageKey))return;
       storageKey=key;batch=readDraft(key);
-      const existing=batch.notes.filter(n=>n.storagePath===storagePath);
+      const existing=batch.notes.filter(belongs);
       const local=notes;
       notes=existing.concat(local.filter(n=>!existing.some(old=>old.id===n.id)));
       if(local.length&&store())writeDraft(legacy,{notes:[]});
@@ -747,7 +749,19 @@
     const card=make('section','pin-card'),header=make('div','pin-head'),body=make('div','pin-body');
     card.setAttribute('aria-label','Comment draft');
     const error=make('div','doc-comment-status');error.setAttribute('role','status');
-    const report=msg=>{error.textContent=msg;};
+    const report=(msg,withoutImages)=>{
+      error.textContent=msg;
+      if(typeof withoutImages!=='function')return;
+      const b=make('button','doc-comment-act','Send comments and positions without images');
+      b.type='button';
+      b.onclick=async()=>{
+        if(b.disabled)return;
+        if(!current())return report('Draft changed. Check again.');
+        b.disabled=true;
+        try{await withoutImages();}finally{b.disabled=false;}
+      };
+      error.append(b);
+    };
     const current=()=>card.isConnected&&key===terminal.pinKey()&&readDraft(key).version===batch.version;
     const save=()=>{
       if(!card.isConnected||key!==terminal.pinKey()||!writeDraft(key,batch)){report(warning);return false;}

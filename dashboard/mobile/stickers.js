@@ -608,6 +608,7 @@ async function load(r,view,signal){
     (value.kind==='text'||['preview_type_denied','preview_not_text','preview_text_too_large'].includes(value.error)))
   return view.replaceChildren(make('p','sticker-notice','Open this file in the conversation view.'));
  const png=value.ok&&tools.pngSource(value);
+ if(!png&&tools.pixelLimit?.(value))value.error='preview_pixel_limit';
  if(png){
   const image=make('img','conversation-preview-image');image.alt=label;image.src=png;view.replaceChildren(image);
   tools.zoomImage(image,signal,document.body);
@@ -679,7 +680,9 @@ function expandFile(r,view){
    sticker:key,
    ready:(reader,agent,prefix)=>{
     if(agent!==r.name||prefix!==r.source.prefix)return fail();
-    const file={...r.file,ref:identity.ref,expand:true,format:data.kind==='html'?'html':undefined};
+    const sticker={key:r.key,revision:r.revision,instance:r.origin_instance,
+     digest:identity.image_origin===r.image_origin?identity.image_origin:null};
+    const file={...r.file,ref:identity.ref,expand:true,sticker,format:data.kind==='html'?'html':undefined};
     if(!reader.stickerPreview(file,{...data,document_path}))return fail();
     clearTimeout(timer);status.remove();exit.remove();frame.style.visibility='visible';
    }
