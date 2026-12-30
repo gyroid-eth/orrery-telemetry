@@ -1881,7 +1881,7 @@ const voiceIdle=()=>voiceReady()&&!attachmentController&&
 let voiceProvider,providerNow,providerMoves=0,sendPlace='',heldUntil=0;
 function voiceTarget(){
  if(commentDictation?.taskOpen)return commentDictation.taskOpen()?'spawn-task':'';
- const commentOpen=!!document.querySelector('.doc-comment-popover:not([hidden])');
+ const commentOpen=!!document.querySelector('.doc-comment-popover:not([hidden]),.doc-comment-sheet .doc-comment-pop-bar:not([hidden])');
  if(!identityVerified()||(!commentOpen&&(document.documentElement?.dataset?.workspaceComposer==='collapsed'||
     window.OrreryMobileComposer?.voiceVisible?.()===false)))return '';
  if(switching()||document.hidden||!sheet.open||tab!=='conversation'||!history||!enabled||!target||!choice||
@@ -2125,6 +2125,9 @@ async function sendDocNotes(notes,{agent,path,storageKey,unchanged,isCurrent,ima
    let cropped;
    if(note.ink){
     await import('/view/visual/conversation_ink.js');
+    if(typeof window.OrreryInk?.claim!=='function'&&note.ink.items?.some(item=>item.uid)){
+     onError?.('Update Cockpit to send shared ink. Drafts kept.');return false;
+    }
     if(note.ink.shot){
      cropped=await window.OrreryInk.compose(note.ink,note.ink.shot.png);
     }else if(note.visual){
@@ -2176,13 +2179,18 @@ async function sendDocNotes(notes,{agent,path,storageKey,unchanged,isCurrent,ima
    wire=['Document notes:',bundleMarker,...markers].join(' ');
   }
   if(inputError(candidate())||!stillOk()){onError?.(inputError(candidate())||'Draft changed. Try again.');return false;}
+  let inkTicket;
+  if(prepared.some(n=>n.ink)&&typeof window.OrreryInk?.claim==='function'){
+   inkTicket=await window.OrreryInk.claim(prepared.map(n=>n.ink),agent);
+   if(!stillOk())return false;
+  }
   if(pins){
    attachmentController=null;
    if(phase==='accepted'){phase='editing';receipt=null;}
-   await prepareInput(undefined,false,null,null,wire,{key:storageKey,batch:pins,isCurrent:()=>isCurrent()&&held===draftText()&&!!pinCard(),cropPreviews});
+   await prepareInput(undefined,false,null,null,wire,{inkTicket,key:storageKey,batch:pins,isCurrent:()=>isCurrent()&&held===draftText()&&!!pinCard(),cropPreviews});
    return phase==='accepted';
   }
-  const refValue={kind:'document-notes',agent,path,storageKey,sentIds,wire,bundleMarker,notes:prepared,isCurrent:isCurrent||(()=>true)};
+  const refValue={kind:'document-notes',agent,path,storageKey,sentIds,wire,inkTicket,bundleMarker,notes:prepared,isCurrent:isCurrent||(()=>true)};
   if(replyReference||unchanged&&!unchanged()){onError?.('Draft changed. Return to draft again.');return false;}
   const added=window.OrreryMobileTerminal.reference(refValue,()=>conversation()?.closePreview?.());
   if(!added){onError?.('Target changed before sending.');return false;}
@@ -2445,6 +2453,7 @@ function cancelIntent(){
 }
 function stop(why='reader'){activePicker=null;stopCommentDictation();moved=null;clearTimeout(movedTimer);if(voice?.active())voice.close('Recipient changed',why);sendOptions?.close();keyOperation++;keyBusy='';clearTimeout(pollTimer);pollTimer=0;previewController?.abort();previewController=null;olderController?.abort();olderController=null;historyView=false;historyPossible=false;pagingSupported=true;historySnapshot=null;historyOffset=0;historyAtTop=true;historyClipped=false;historyText='';historyPreview=null;forceTail=false;operationController?.abort();operationController=null;attachmentController?.abort();attachmentController=null;attachmentProbeController?.abort();attachmentProbeController=null;attachmentAccess={image:false,file:false};attachmentProbe='';pendingAttachmentSelection?.batch.cancel();pendingAttachmentSelection?.comment?.progress(null);pendingAttachmentSelection?.comment?.onError('Recipient changed.');pendingAttachmentSelection=null;paused=false;checkingView=false;generation++;}
 function clear(){
+ checkedPinIntent=null;
  questionSelection={token:null,choices:new Set()};
  effortTurn=permissionTurn=null;stopCommentDictation();if(!voice?.active())voice?.close();keyOperation++;keyBusy='';sessionControls?.close(true);window.OrreryMobilePush?.close();sendFeedback?.reset();replyReference=preparedReference=null;inputObserver?.disconnect();inputObserver=null;readerSwipe=null;composer=false;fastIdentityController?.abort();fastIdentityController=null;fastIdentityAttempted=null;pendingSavedIdentity=null;verifiedByLive=null;stop();cancelIntent();conversation()?.unmount();tab='terminal';name='';baseName='';relayPrefix='';remoteMachine=null;capability=localCapability;selector=null;choices=[];choice=null;target=null;dropDraft();output='';preview=null;previewOK=false;message='';phase='loading';failures=0;closeDetailAtRest=null;closeAnyOpenDetail();clearTimeout(readerToast._hide);readerToast.classList.remove('on');readerToast.textContent='';sheet.replaceChildren();}
 function close(fromBack=false,keepView=false){
@@ -3434,7 +3443,7 @@ function canQueueNatively(draft){
 }
 async function nativeQueueRequest(action,p,choice,controller){
  try{
-  const result=await request('queue',{epoch:p.epoch,action,choice,revision:p.target.revision,text:p.text},controller,6000);
+  const result=await request('queue',{epoch:p.epoch,action,choice,revision:p.target.revision,text:p.text,inkTicket:action==='queue'?p.inkTicket:undefined},controller,6000);
   if(action==='queue'&&result.state==='refused')p.error=result.error;
   if(action==='queue'&&(p.voiceSend||p.converse)&&p.pending)p.pending.commitMs=result.commit_received_ms;
   return ['accepted','refused'].includes(result.state)?result.state:'unknown';
@@ -3562,7 +3571,7 @@ async function send(voiceSend=false){
  const plain=lineEndings(text).replace(/\n+$/u,'');
  const display=pins?{direct:true,text:prepared.text,attachments:[...attachments,...pins.cropPreviews]}:{choice:prepared.target.choice,direct:true,text:steer||voiceSend===true?attachments.reduceRight((all,{marker})=>all.slice(0,-marker.length-1),prepared.text):inputText(plain,isNotesDraft()?plain:draftText()),attachments:attachments.map(({kind,label,file,marker})=>({kind,label,file,marker}))};
  const draft={text,reference:replyReference,attachments:attachments.map(({url,...attachment})=>attachment)};
- const p={pins,epoch:prepared.epoch,intent:prepared.intent,confirmation:prepared.confirmation,target:prepared.target,
+ const p={pins,inkTicket:pins?.inkTicket||preparedReference?.value?.inkTicket,epoch:prepared.epoch,intent:prepared.intent,confirmation:prepared.confirmation,target:prepared.target,
   text:prepared.text,mode:prepared.mode,voiceSend:voiceSend===true,converse:voiceSend!==true&&!!voice?.conversing(),nativeQueue:prepared.nativeQueue,origin,at:Date.now(),display,draft,pending:null,question:prepared.question,
   approvalTell:prepared.approvalTell};
  if(!prepared.keepText)dropDraft();
@@ -3582,7 +3591,7 @@ async function send(voiceSend=false){
    if(g!==generation||!sheet.open||document.hidden)return;
    phase=result;showSendReceipt(p);return;
   }
-  const result=await request('commit',{epoch:p.epoch,intent:p.intent,confirmation:p.confirmation},controller,7000,p.mode==='steer');
+  const result=await request('commit',{epoch:p.epoch,intent:p.intent,confirmation:p.confirmation,inkTicket:p.inkTicket},controller,7000,p.mode==='steer');
   if(g!==generation||!sheet.open||document.hidden)return;
   if(result.intent!==p.intent||result.mode!==p.mode||result.target?.revision!==p.target.revision)throw Error('unavailable');
   // A status lookup must never dispatch. Only the original, pre-paste
@@ -3608,9 +3617,9 @@ async function send(voiceSend=false){
  }catch(_){if(g===generation&&sheet.open){phase=commitStarted?'unknown':'refused';showSendReceipt(p);}}
  finally{if(g===generation){operationController=null;if(!document.hidden&&sheet.open)poll();}}
 }
-function settlePins(key,intent,state){
+function settlePins(key,intent,state,version){
  const api=window.OrreryMobileDocComments,batch=api.readDraft(key);
- if(batch.pending?.intent!==intent)return;
+ if(batch.pending?.intent!==intent||version!==undefined&&batch.version!==version)return;
  if(state==='accepted')api.writeDraft(key,{...batch,notes:[],pending:undefined});
  else if(['refused','cancelled','expired'].includes(state)){
   delete batch.pending;api.writeDraft(key,batch);
@@ -3626,19 +3635,31 @@ function restorePins(key,pending){
  }
  settlePins(key,pending.intent,'cancelled');
 }
-async function checkPins(key,pending,report){
+let checkedPinIntent=null;
+async function checkPins(key,pending,report,automatic=false){
+ if(automatic){
+  // One lookup per open, never race a send in this window.
+  if(!pending.intent||!pending.revision||receipt?.intent===pending.intent||checkedPinIntent===pending.intent||
+     !enabled||document.hidden||key!==pinKey()||!canCheckPins(pending))return;
+  checkedPinIntent=pending.intent;
+ }
  if(phase==='unknown'&&receipt?.pins?.key===key&&receipt.intent===pending.intent&&!pending.nativeQueue)return status();
  if(key!==pinKey()||pending.nativeQueue||pending.epoch!==capability?.epoch)return report('Check the terminal. Nothing was sent again.');
  try{
+  const version=window.OrreryMobileDocComments.readDraft(key).version;
+  if(automatic&&!version)return;
   const result=await request('status',{epoch:pending.epoch,intent:pending.intent},new AbortController(),8000,pending.mode==='steer');
-  if(key!==pinKey()||result.intent!==pending.intent||result.target?.revision!==pending.revision)throw Error();
+  if(key!==pinKey()||result.intent!==pending.intent||result.target?.name!==(baseName||name)||
+     result.target.revision!==pending.revision||result.mode!==pending.mode)throw Error();
+  if(automatic&&result.state!=='accepted')return;
   if(!['accepted','refused','expired','cancelled'].includes(result.state))throw Error();
-  settlePins(key,pending.intent,result.state);
- }catch(_){report('Receipt unavailable. Check the terminal.');}
+  settlePins(key,pending.intent,result.state,version);
+ }catch(_){if(!automatic)report('Receipt unavailable. Check the terminal.');}
 }
 function showSendReceipt(p){
  if(p.pins)settlePins(p.pins.key,p.intent,phase);
  const accepted=phase==='accepted';
+ if(accepted&&p.inkTicket)window.dispatchEvent(new CustomEvent('ink-taken',{detail:p.inkTicket}));
  const rv=p.draft?.reference?.value;
  if(accepted&&rv?.storageKey){
   window.OrreryMobileDocComments?.removeStoredIds?.(rv.storageKey,rv.sentIds);
@@ -4372,30 +4393,30 @@ function attachmentPicker(panel,row,available){
   input.oncancel=()=>{if(activePicker?.input===input)activePicker=null;choosing=false;show(false,true);};
   choices[kind]={input,label};label.append(input);sources.append(label);
  }
- let mic=null,voiceActive=false;
- panel.placeMic=()=>{
-  if(!mic)return;
-  // Keep voice reachable if attachments are unavailable or at capacity.
-  const move=!!draftText().trim()&&!voiceActive&&!add.hidden&&!add.disabled;
-  if(move===(mic.parentNode===sources))return;
-  add.title=move?'Attach or start voice':'Attach';
+ let mic,call;
+ panel.placeCall=()=>{
+  // Dictation stays beside Send. Only Call yields its spot to a draft.
+  const move=!!call&&!!draftText().trim()&&!add.hidden&&!add.disabled;
+  if(call&&move===(call.parentNode===sources))return;
+  add.title=move?'Attach or start call':'Attach';
   add.setAttribute('aria-label',add.title);
-  sources.setAttribute('aria-label',move?'Attachments and voice':'Choose an attachment source');
-  if(move)sources.append(mic);
-  else{
-   row.insertBefore(mic,row.querySelector('.terminal-send-options'));
-   if(voiceActive)show(false);
+  sources.setAttribute('aria-label',move?'Attachments and call':'Choose an attachment source');
+  if(call){
+   (move?sources:mic).append(call);
+   call.hidden=!move; // Only refreshPrimary may offer Call in the send slot.
   }
  };
  panel.voiceControl=(node,active)=>{
-  mic=node;voiceActive=active;
-  panel.placeMic();if(panel.isConnected)panel.refreshPrimary?.();
+  sources.querySelector('.voice-call')?.remove();
+  mic=node;call=mic.querySelector('.voice-call');
+  if(active&&!sources.hidden)show(false);
+  panel.placeCall();if(panel.isConnected)panel.refreshPrimary?.();
  };
  panel.refreshAttachmentPicker=()=>{
   const {image,file}=attachmentAccess;
   add.hidden=!image&&!file;
   add.disabled=!available||!previewOK||!!attachmentController||!!pendingAttachmentSelection||attachments.length>=MAX_ATTACHMENTS;
-  panel.placeMic();
+  panel.placeCall();
   if(add.hidden||add.disabled){sources.hidden=true;add.setAttribute('aria-expanded','false');}
   choices.photo.label.hidden=!image;choices.photo.input.accept=imageTypes.join(',');
   if(file)choices.file.input.removeAttribute('accept');
@@ -4574,7 +4595,7 @@ function readerInputBar(){
   panel.refreshInput=()=>{
    const value=inputText();count.textContent=new TextEncoder().encode(value).length+' / 4096 bytes';count.hidden=!value;
    refreshReference();
-   panel.refreshPrimary();panel.placeMic();layoutInputBar(panel);
+   panel.placeCall();panel.refreshPrimary();layoutInputBar(panel);
   };
   field.onfocus=()=>{composer=true;};field.onblur=()=>{composer=false;};
   field.oninput=()=>{

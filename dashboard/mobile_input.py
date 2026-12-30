@@ -368,7 +368,7 @@ class InputClient:
             raise InputUnavailable('input_response_invalid')
         return target
 
-    def _send_request(self,operation,payload,*,steer,preview_header,instance_identity=False):
+    def _send_request(self,operation,payload,*,steer,preview_header,instance_identity=False,ink_ticket=None):
         request=dict(payload,contract=CONTRACT,owner=self.owner,reader_epoch=self.reader_epoch)
         name=request.pop('label',None)
         try:
@@ -379,11 +379,15 @@ class InputClient:
         options={'attachment_label':label} if label else {}
         if steer:options['steer']=True
         if instance_identity:options['instance_identity']=True
+        if ink_ticket:options['ink_ticket']=ink_ticket
         if preview_header:return self._post(operation,data,**options)
         return self._post(operation,data,preview_header=False,**options)
 
-    def call(self,operation,payload=None,*,steer=False,instance_identity=None):
+    def call(self,operation,payload=None,*,steer=False,instance_identity=None,ink_ticket=None):
         payload={} if payload is None else payload
+        if ink_ticket is not None and (not isinstance(ink_ticket,str) or not re.fullmatch('[0-9a-f]{48}',ink_ticket)
+                or not (operation=='commit' or operation=='queue' and isinstance(payload,dict) and payload.get('action')=='queue')):
+            raise InputUnavailable('input_request_invalid')
         choice_entry=None
         intent_entry=None
         reserved_slot=False
@@ -442,7 +446,7 @@ class InputClient:
                 if not request_fields(operation,payload,steer=steer,instance_identity=allow_identity):
                     raise InputUnavailable('input_request_invalid')
             try:
-                value=self._send_request(operation,payload,steer=steer,preview_header=not legacy,instance_identity=send_identity)
+                value=self._send_request(operation,payload,steer=steer,preview_header=not legacy,instance_identity=send_identity,ink_ticket=ink_ticket)
             except InputUnavailable as error:
                 if (operation!='preview' or legacy or error.status!=403
                         or error.code!='input_request_denied'):raise
@@ -666,7 +670,7 @@ class InputClient:
                     if reserved_slot and self._epoch_seq==start_epoch_seq:
                         self._reserved_intents-=1
 
-    def _post(self,operation,data,*,attachment_label=None,steer=False,preview_header=True,instance_identity=False):
+    def _post(self,operation,data,*,attachment_label=None,steer=False,preview_header=True,instance_identity=False,ink_ticket=None):
         # Every operation has one fixed path. This is not the cockpit proxy or
         # terminal WebSocket. No redirects, environment proxy or auto-retry.
         timeout=235 if operation=='session' else 25 if operation in ATTACHMENT_JSON_LIMITS else 7
@@ -681,6 +685,7 @@ class InputClient:
             timer=threading.Timer(max(.001,deadline-time.monotonic()),expire); timer.daemon=True; timer.start()
             headers={'X-ORRERY-Mobile-Preview':f'{MAX_PREVIEW_LINES}/{MAX_PREVIEW_BYTES}'} if operation=='preview' and preview_header else {}
             if steer:headers[STEER_HEADER]='1'
+            if ink_ticket:headers['X-ORRERY-Ink-Ticket']=ink_ticket
             if instance_identity and operation in INSTANCE_IDENTITY_OPERATIONS:headers[INSTANCE_IDENTITY_HEADER]='1'
             if operation in RECEIPT_OPERATIONS:headers[RECEIPT_HEADER]='1'
             # Old adapters reject the commit receipt header on queue, but ignore new headers.
