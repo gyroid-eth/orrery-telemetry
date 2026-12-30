@@ -757,6 +757,130 @@ def test_an_interrupted_switch_restores_the_previous_build(tmp_path, how):
         stack.teardown()
 
 
+def test_wal_snapshot_and_candidate_restart(tmp_path, monkeypatch):
+    live = tmp_path / "live.sqlite3"
+    scratch = tmp_path / "copy.sqlite3"
+    schema = tmp_path / "schema.json"
+    db = sqlite3.connect(live)
+    try:
+        db.executescript("PRAGMA journal_mode=WAL; CREATE TABLE agents(id); INSERT INTO agents VALUES(7);")
+        result = _schema_helper(tmp_path, "snapshot", live, scratch, schema)
+        assert result.returncode == 0, result.stderr
+        assert db.execute("PRAGMA journal_mode").fetchone() == ("wal",)
+        assert live.read_bytes()[18:20] == b"\x02\x02"
+    finally:
+        db.close()
+    assert scratch.read_bytes()[18:20] == b"\x01\x01"
+    reader = sqlite3.connect(scratch.as_uri() + "?mode=ro", uri=True)
+    try:
+        assert reader.execute("SELECT id FROM agents").fetchone() == (7,)
+    finally:
+        reader.close()
+    assert not list(tmp_path.glob("copy.sqlite3-*"))
+    candidate = sqlite3.connect(scratch)
+    try:
+        candidate.executescript("PRAGMA journal_mode=WAL; ALTER TABLE agents ADD COLUMN name;")
+    finally:
+        candidate.close()
+    assert scratch.read_bytes()[18:20] == b"\x02\x02"
+    assert not list(tmp_path.glob("copy.sqlite3-*"))
+    # Reproduce the system SQLite restriction even on permissive builds.
+    _restrict_scratch_reads(tmp_path, monkeypatch, "mode=ro")
+    checked = _schema_helper(tmp_path, "schema-kept", schema, scratch)
+    assert checked.returncode == 0, checked.stderr
+    assert "agents.name" in checked.stdout
+
+
+def _restrict_scratch_reads(tmp_path, monkeypatch, denied):
+    (tmp_path / "sitecustomize.py").write_text(
+        "import sqlite3\n"
+        "connect = sqlite3.connect\n"
+        "def guarded(path, *args, **kwargs):\n"
+        f"    if 'copy.sqlite3' in str(path) and {denied!r} in str(path):\n"
+        "        raise sqlite3.OperationalError('unable to open database file')\n"
+        "    return connect(path, *args, **kwargs)\n"
+        "sqlite3.connect = guarded\n"
+    )
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+
+
+def test_snapshot_distinguishes_backup_from_scratch_read_failure(tmp_path, monkeypatch):
+    live = tmp_path / "live.sqlite3"
+    args = ("snapshot", live, tmp_path / "copy.sqlite3", tmp_path / "schema.json")
+    failed = _schema_helper(tmp_path, *args)
+    assert failed.returncode and f"backup of {live} failed" in failed.stderr
+    assert not live.exists()
+    args[2].unlink()
+    sqlite3.connect(live).close()
+    _restrict_scratch_reads(tmp_path, monkeypatch, "file:")
+    failed = _schema_helper(tmp_path, *args)
+    assert failed.returncode and "reading scratch snapshot schema failed" in failed.stderr
+    assert str(live) not in failed.stderr
+
+
+@pytest.fixture
+def build_candidate(tmp_path):
+    _write_command(tmp_path, "uv", """#!/bin/bash
+set -eu
+if [[ $1 == venv ]]; then
+    [[ $2 == --relocatable ]] || exit 1
+    mkdir "$5/bin"
+    [[ $FAIL != venv ]] || exit 1
+else
+    [[ $FAIL != pip ]] || exit 1
+    [[ $FAIL != missing-entrypoint ]] || exit 0
+    if [[ $FAIL == concurrent ]]; then
+        mkdir "$PWD/venv"
+        echo winner > "$PWD/venv/owner"
+    fi
+    for name in agentstack-mail agentstack-mail-service agentstack-mail-migrate agentstack-enroll; do
+        ln -s "$PYTHON_BIN" "${4%/*}/$name"
+    done
+fi
+""")
+    source = INSTALLER.read_text()
+    functions = source[source.index("native_mail_service_binaries_ready()"):source.index("write_native_mail_env()")]
+    script = """set -euo pipefail
+die() { echo "$*" >&2; exit 1; }
+plan() { :; }
+find_uv() { UV_BIN="$PWD/uv"; }
+NATIVE_MAIL_VENV="$PWD/venv"
+NATIVE_MAIL_VENV_EXPLICIT=
+NATIVE_MAIL_SOURCE_ID=test
+REPO_ROOT="$PWD"
+NATIVE_MAIL_PACKAGE_SOURCE="$PWD/packages/agentstack_mail"
+DRY_RUN=false
+""" + functions + "\nensure_native_mail_candidate"
+
+    def build(stage):
+        return subprocess.run(["/bin/bash", "-c", script], cwd=tmp_path, text=True, capture_output=True,
+                              env=dict(os.environ, FAIL=stage, PYTHON_BIN=sys.executable))
+
+    return build
+
+
+def test_candidate_cleanup_preserves_concurrent_destination(tmp_path, build_candidate):
+    result = build_candidate("concurrent")
+    assert result.returncode and "candidate already exists" in result.stderr
+    assert (tmp_path / "venv/owner").read_text().strip() == "winner"
+    assert not list(tmp_path.glob("venv.tmp.*"))
+
+
+@pytest.mark.parametrize("failure", ["venv", "pip", "missing-entrypoint"])
+def test_candidate_failure_is_retryable_and_preserves_existing_venv(tmp_path, failure, build_candidate):
+    target = tmp_path / "venv"
+    assert build_candidate(failure).returncode
+    assert not target.exists() and not list(tmp_path.glob("venv.tmp.*"))
+    retry = build_candidate("")
+    assert retry.returncode == 0, retry.stderr
+    origin = target / ".orrery-venv-origin.json"
+    assert json.loads(origin.read_text())["source_id"] == "test"
+    (target / "bin/agentstack-enroll").unlink()
+    refused = build_candidate("")
+    assert refused.returncode and "candidate venv exists but is incomplete" in refused.stderr
+    assert origin.exists() and not (target / "bin/agentstack-enroll").exists()
+
+
 def _schema_helper(tmp_path: pathlib.Path, *args: str) -> subprocess.CompletedProcess[str]:
     script = (
         "set -euo pipefail\n"
