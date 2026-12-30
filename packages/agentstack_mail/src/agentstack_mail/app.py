@@ -8951,6 +8951,22 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
         await ctx.info(f"Fetched {len(items)} stored summaries for project '{project.human_key}'.")
         return items
 
+    async def observe_reservations(project, agent, entries, *, release=False):
+        try:
+            settings = get_settings()
+            if not settings.actor_runtime or not settings.actor_roots:
+                return
+            from . import worktree_actors
+
+            await asyncio.to_thread(
+                worktree_actors.reservations, settings.actor_runtime, settings.actor_roots,
+                settings.actor_worktrees, project.human_key, agent.id, agent.name,
+                agent.program, agent.model, list(entries), release,
+            )
+        except Exception:
+            # Recording is optional. Cancellation still propagates.
+            pass
+
     @mcp.tool(name="file_reservation_paths")
     @_instrument_tool("file_reservation_paths", cluster=CLUSTER_FILE_RESERVATIONS, capabilities={"file_reservations", "repository"}, project_arg="project_key", agent_arg="agent_name")
     async def file_reservation_paths(
@@ -9206,6 +9222,8 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
                     for row, grant, payload in zip(issued, granted, payloads, strict=True):
                         grant["id"] = payload["id"] = row.id
                 await write_file_reservation_records(archive, payloads)
+        if granted:
+            await observe_reservations(project, agent, ((g["id"], g["path_pattern"]) for g in granted))
         await ctx.info(f"Issued {len(granted)} file_reservations for '{agent.name}'. Conflicts: {len(conflicts)}")
         return {"granted": granted, "conflicts": conflicts}
 
@@ -9363,6 +9381,7 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
                     project,
                     [(reservation, agent) for reservation in reservations],
                 )
+                await observe_reservations(project, agent, ((r.id, r.path_pattern) for r in reservations), release=True)
             await ctx.info(f"Released {affected} file_reservations for '{agent.name}'.")
             return {"released": affected, "released_at": _iso(now)}
         except Exception as exc:
