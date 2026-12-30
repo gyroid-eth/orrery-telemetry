@@ -348,6 +348,8 @@ def _apply(token, snapshot):
                 'capacity': 'Not enough memory to load the model.',
                 'changed': 'Server configuration changed. Review again.',
                 'load_failed': 'Model failed to load. Check server logs.',
+                'server_unavailable': 'Cannot reach the model server. Result unknown.',
+                'model_not_found': 'Model not found on the server.',
             }.get(reason, 'Controller refused the change. Check server activity.'))
         update('verifying', 'Checking result')
         differences = _differences(command, before, fresh())

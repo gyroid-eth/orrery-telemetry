@@ -18,6 +18,15 @@
 
 通常は既存の Local 接続から対応する操作を検出します。管理用プログラムを使う場合は、モデルのある PC でダッシュボードの起動環境に次のように設定し、再起動します。実行ファイルは絶対パスで指定します。設定中は直接の HTTP 検出を使いません。解除するには変数を削除して再起動します。
 
+Ollama 1 台なら、[Python 標準ライブラリだけで動く例](../examples/ollama_control.py)を次の 1 行で使えます。Python とスクリプトのパスは実際の絶対パスに置き換えてください。
+
+```sh
+export ORRERY_MODEL_COMMAND='["/usr/bin/python3", "/opt/orrery-telemetry/examples/ollama_control.py"]'
+```
+
+操作を有効にするには、`OLLAMA_CONTROL_PROVIDER`（既定 `ollama`）を Local の登録名に、`OLLAMA_CONTROL_URL`（既定 `http://127.0.0.1:11434`）をその先頭の接続先（`url_index=0`）から末尾の `/v1` を除いた URL に合わせます。
+Ollama は処理中の要求数を返さないため、確認画面では外部からの利用状況は不明と表示されます。
+
 標準入力が `{"operation":"status"}` の場合の標準出力例を設定例の下に示します。
 
 ```sh
