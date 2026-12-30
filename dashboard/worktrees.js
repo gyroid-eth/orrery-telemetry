@@ -61,6 +61,7 @@ window.OrreryWorktrees = (() => {
       if (masked === next) return;
       masked = next;
       pane.classList.toggle('wt-masked', masked !== plain);
+      expanded.clear();
       edit = null;
       search.disabled = false;
       search.value = '';
@@ -70,21 +71,28 @@ window.OrreryWorktrees = (() => {
     for (const root of new Set([document.documentElement, parentRoot])) {
       if (root) observer.observe(root, {attributes:true, attributeFilter:['data-demo','data-demo-sync']});
     }
-    const agentName = a => masked(a.name);
-    function face(a) {
-      const wrap = portrait ? portrait({...a,displayName:agentName(a)}) : node('span','');
+    const agentName = a => masked(a.name)+(a.machine?' · '+masked(a.machine):'');
+    function face(a, historical=false) {
+      const {portURL, portraitFallback, providerMark, peerPortraitURL, scientistOf} = window.OrreryNetworkNode;
+      const peer = a.machine && !historical && !fictional && masked === plain;
+      const local = portrait && !a.machine && !historical;
+      const wrap = local ? portrait({...a,displayName:agentName(a)}, false) : node('span','');
       wrap.classList.add('wt-face',stateClass(a));
       wrap.setAttribute('aria-hidden','true');
-      if (!portrait) {
-        const {portURL, portraitFallback, providerMark} = window.OrreryNetworkNode;
-        const key = avatarKey(a.name);
-        if (key) {
+      if (!local) {
+        const key = historical || a.machine ? scientistOf(a.name) : avatarKey?.(a.name);
+        const fallback = key ? (phone ? '/portraits/'+key+'.png' : portURL(key,true)) : '';
+        const prefix = phone ? '/view/peer-relay/' :
+          location.pathname.startsWith('/network/') ? '/telemetry/peer-relay/' : '/api/peer-relay/';
+        const initials = () => wrap.prepend(node('span','initials',masked(a.name).slice(0,2)));
+        if (peer || fallback) {
           const img = node('img','');
           img.alt = '';
-          img.onerror = () => portraitFallback(img);
-          img.src = portURL(key,true);
+          if (peer && fallback) img.dataset.portraitFallbackUrl = fallback;
+          img.onerror = () => { if (portraitFallback(img)) { img.remove(); initials(); } };
+          img.src = peer ? peerPortraitURL(a.machine,a.name,prefix) : fallback;
           wrap.append(img);
-        }
+        } else initials();
         const mark = providerMark(a);
         if (mark) wrap.append(mark);
       }
@@ -103,13 +111,22 @@ window.OrreryWorktrees = (() => {
       return label === 'Needs you' ? 'wt-ask' : label === 'Working' ? 'wt-work' : 'wt-idle';
     }
     const branch = t => masked(t.branch && !t.branch.startsWith('exp/') ? t.branch : '');
+    let loading=0;
     async function read(suffix, signal) {
+      const tracked=signal===session?.signal && (suffix===''||suffix==='/peers'||
+        suffix.startsWith('/history?')||suffix.startsWith('/peers?'));
+      if(tracked&&!loading++)redraw();
+      try{return await request(suffix,signal);}
+      finally{if(tracked&&signal===session?.signal&&!--loading)redraw();}
+    }
+    async function request(suffix, signal) {
       if (fictional) {
         const fixture = window.OrreryDemoWorktrees;
-        return suffix ? fixture.detail(new URLSearchParams(suffix.split('?')[1])) : fixture.list();
+        if (suffix.startsWith('/history?')) return fixture.history(new URLSearchParams(suffix.split('?')[1]));
+        return suffix.startsWith('/detail') ? fixture.detail(new URLSearchParams(suffix.split('?')[1])) : fixture.list();
       }
       const res = await fetch(url + suffix, {signal, cache:'no-store', headers:{'X-Orrery-Worktrees':'1'}});
-      if (!res.ok) throw Error();
+      if (!res.ok) throw Object.assign(Error(),{status:res.status});
       return res.json();
     }
     function matches(d, a) {
@@ -130,18 +147,8 @@ window.OrreryWorktrees = (() => {
       }
       message.textContent = 'Agent unavailable';
     }
-    let small, edit, epoch = 0, loaded, moving;
+    let small, edit, loaded;
     const titleOf = t => t.title || (t.branch && !t.branch.startsWith('exp/') ? t.branch : 'Untitled');
-    const opened = new Set();
-    const segmenter = Intl.Segmenter && new Intl.Segmenter();
-    function label(t) {
-      const full = masked(titleOf(t));
-      const hideIndex = t.branch && masked(t.branch) !== t.branch;
-      const text = t.source === 'manual' || hideIndex || full !== t.title ? full : masked(t.short || full);
-      const chars = segmenter ? Array.from(segmenter.segment(text), c => c.segment) : Array.from(text);
-      const limit = /^[\x00-\x7f]+$/.test(text) ? 20 : 8;
-      return chars.length > limit ? chars.slice(0,limit-1).join('') + '…' : text;
-    }
     function cancelEdit(e) {
       if (!edit || (e && (e.isComposing || e.keyCode === 229 || (e.key !== 'Escape' && e.keyCode !== 27)))) return false;
       e?.preventDefault();
@@ -154,7 +161,6 @@ window.OrreryWorktrees = (() => {
     function startEdit(t, control, original) {
       if (edit) return;
       detail?.abort();
-      ++epoch;
       search.disabled = true;
       const current = edit = {id:t.id,revision:t.revision};
       const input = node('input','wt-input');
@@ -210,7 +216,7 @@ window.OrreryWorktrees = (() => {
           input.readOnly = save.disabled = reset.disabled = true;
           hint.textContent = 'Save not confirmed. Check the title and try again.';
           try {
-            const next = await read('',signal);
+            const next = await read(t.inventory?'/inventory':'',signal);
             if (signal.aborted || edit !== current) return;
             current.check = null;
             const row = next.repos.flatMap(r => r.trees).find(r => r.id === current.id);
@@ -218,7 +224,7 @@ window.OrreryWorktrees = (() => {
               hint.textContent = 'Worktree unavailable. Copy your title before closing.';
               return;
             }
-            data = next;
+            if(t.inventory)inventory=next;else data=next;
             loaded = null;
             if (row.source === 'manual' ? title === row.title : !title) return cancelEdit();
             const changed = row.head !== t.head;
@@ -236,67 +242,17 @@ window.OrreryWorktrees = (() => {
     function activity(a) {
       return node('span','wt-state '+stateClass(a),status.get(a.state) || 'Idle');
     }
-    function visibleRows(rows, count, all) {
-      if (!count || all || rows.length <= count) return rows;
-      const result = rows.slice(0,count);
-      const chosen = rows.find(t => t.id === selected);
-      if (chosen && !result.includes(chosen)) result[count-1] = chosen;
-      return result;
-    }
-    function graph(group, rows, repo, cap) {
-      const candidates = rows.filter(t => !t.is_base && !t.base_branch &&
-        !['Merged','Closed'].includes(t.merge) && (t.branch || t.related === true));
-      const visible = candidates.slice(0,cap);
-      const focus = candidates.find(t => t.id === selected);
-      if (!visible.length) return;
-      if (focus && !visible.includes(focus)) visible[cap-1] = focus;
-      const chart = node('div','wt-graph');
-      group.append(chart);
-      const w = width, scale = w / (small ? 358 : 1128);
-      const y0 = small ? 92 : visible.length === 4 ? 143 : 96;
-      const lanes = small ? [40,150,208] : visible.length === 4 ? [36,93,201,258] : [36,154,211];
-      const h = Math.max(y0+38, lanes[visible.length-1]+24);
-      chart.style.height = h+'px';
-      const drawing = svg(chart,'svg',{width:w,height:h,'aria-hidden':true});
-      const trunk = small ? 48 : 144;
-      const dot = (g,x,y) => svg(g,'circle',{cx:x,cy:y,r:4.2,fill:'currentColor'});
-      svg(drawing,'path',{class:'wt-trunk',d:'M0 '+y0+' H'+trunk*scale});
-      svg(drawing,'path',{class:'wt-extension',d:'M'+trunk*scale+' '+y0+' H'+w});
-      for (let i=0;i<4;i++) dot(drawing,(trunk-(3-i)*(small?13:40))*scale,y0);
-      const base = node('span','wt-base',masked(repo.base?.replace(/^origin\//,'') || ''));
-      base.style.top = (y0+10)+'px';
-      chart.append(base);
-      visible.forEach((t,i) => {
-        const y = lanes[i], a = t.agents[0], active = selected === t.id;
-        const count = Math.max(2,4-i), first = (small ? 112 : 342)*scale;
-        const step = small ? Math.min(26,(w-first-121)/3) : 38;
-        const x = first + (count-1)*step + 28;
-        const g = svg(drawing,'g',{class:active?'wt-active-line':''});
-        const path = small ? [80,88,108] : [222,232,328];
-        svg(g,'path',{d:'M'+trunk*scale+' '+y0+' C'+path[0]*scale+' '+y0+' '+path[1]*scale+' '+y+' '+path[2]*scale+' '+y+' H'+x});
-        for (let j=0;j<count;j++) dot(g,first+j*step,y);
-        const pick = button('wt-lane','',() => choose(t));
-        const stack = node('span','wt-stack');
-        const people = t.agents.slice(0,small?2:3);
-        for (const person of people) stack.append(face(person));
-        if (t.agents.length > people.length)
-          stack.append(node('span','wt-extra','+'+(t.agents.length-people.length)));
-        Object.assign(pick.style,{left:first+'px',top:(y-34)+'px'});
-        stack.style.marginLeft = (x-first)+'px';
-        pick.setAttribute('aria-pressed',String(active));
-        pick.title = masked(titleOf(t));
-        pick.append(node('span','wt-short',label(t)),stack);
-        if (active && !small) pick.append(activity(a));
-        chart.append(pick);
-        if (moving && active && !matchMedia('(prefers-reduced-motion: reduce)').matches)
-          stack.animate([{opacity:.65},{opacity:1}],{duration:180,easing:'ease-out'});
-      });
+    function checkoutState(t) {
+      if (t.dirty) return 'Local edits';
+      if (t.merge==='Merged' && t.dirty===null) return 'Edits unknown';
+      return t.merge || 'Merge unknown';
     }
     function evidence(t, repo) {
       const base = masked(repo.comparison_base || repo.base?.replace(/^origin\//,'') || 'base');
       const {equivalent:n,distinct:d,ahead,behind} = t;
       const parts = [];
-      if (n != null && d != null && n+d) {
+      if (t.merge==='Merged' && t.dirty) parts.push('Earlier version merged.');
+      else if (t.merge!=='Merged' && n != null && d != null && n+d) {
         parts.push(n+' of '+(n+d)+(n+d===1?' change matches ':' changes match ')+base+'.');
         if (n+d<ahead) parts.push('Checked '+(n+d)+' of '+ahead+' commits.');
       } else if (ahead === 0 && behind === 0) parts.push('Same version as '+base+'.');
@@ -305,21 +261,25 @@ window.OrreryWorktrees = (() => {
       if (t.title_changed) parts.push('Version changed since this title was saved.');
       return parts.join(' ');
     }
-    function card(t, repo) {
+    const personal = t => ['mail','role','name'].includes(t.source);
+    const activityTitle = (t, a) => personal(t) ? a.subject || a.role || a.name :
+      a.prefer_role && a.role && t.source!=='manual' ? a.role : titleOf(t);
+    function card(t, repo, person) {
       const box = node('div','wt-detail');
       const left = node('div','wt-text');
-      const d = loaded?.id === t.id && loaded.revision === t.revision ? {...t,...loaded} : t;
-      const title = data.can_edit && d.revision ?
-        button('wt-title',masked(titleOf(d)),() => startEdit(t,title,d.title)) : node('strong','wt-title',masked(titleOf(d)));
+      const d = loaded?.id === t.id && loaded.revision === t.revision ? {...t,...loaded} : {...t};
+      const label = masked(person ? activityTitle(d, person) : titleOf(d));
+      const title = data?.can_edit && d.revision && !personal(d) ?
+        button('wt-title',label,() => startEdit(t,title,d.title)) : node('strong','wt-title',label);
       if (d.title_changed) title.title = 'Version changed since this title was saved.';
       else if (d.auto_title) title.title = masked(d.auto_title);
       left.append(title,node('div','wt-proof',evidence(d,repo)),
-        node('div','wt-meta',[branch(d),d.merge || 'Merge unknown'].filter(Boolean).join(' · ')));
+        node('div','wt-meta',[branch(d),checkoutState(d)].filter(Boolean).join(' · ')));
       box.append(left);
       if (t.agents.length) {
         const people = node('div','wt-people');
         for (const a of t.agents) {
-          const link = jump && !fictional;
+          const link = jump && !fictional && !t.unplaced && !roster;
           const person = link ? button('wt-agent','',() => openAgent(t,a,person)) : node('div','wt-agent');
           const name = node('span','',agentName(a)+(link?' ↗':''));
           if (!d.has_pr && a.role) name.append(node('small','',masked(a.role)));
@@ -330,158 +290,637 @@ window.OrreryWorktrees = (() => {
       }
       return box;
     }
-    function choose(t) {
-      if (edit) return;
-      if (selected === t.id) return;
-      moving = selected;
-      selected = t.id;
-      render();
-      moving = null;
-      list.querySelector('.wt-detail')?.scrollIntoView({block:'nearest'});
+    const life=new AbortController(), channels=new Map(), expanded=new Set();
+    const keyOf=a=>JSON.stringify([a.machine||'',a.name]);
+    const localDay=date=>[date.getFullYear(),String(date.getMonth()+1).padStart(2,'0'),String(date.getDate()).padStart(2,'0')].join('-');
+    const formatDay=d=>new Date(d+'T12:00').toLocaleDateString('en-US',{month:'short',day:'numeric'});
+    let peers, roster, generation, inventory, inventoryJob, debounce, filter='', frame, days=7, today=fictional?'2026-12-30':localDay(new Date());
+    let retry=false, composing=false, disposed=false;
+    const history=node('section','wt-history'), active=node('section','wt-repo');
+    list.append(active,history);
+    function redraw(){
+      if(!disposed && session && !frame) frame=requestAnimationFrame(()=>{frame=0;render();});
     }
-    function section(group,repo,name,rows,count) {
-      if (!rows.length) return;
-      const key = repo.id+name, all = opened.has(key);
-      const area = node('section','wt-section');
-      group.append(area);
-      const focus = rows.find(t => t.id === selected);
-      function toggleRows() {
-        if (edit) return;
-        if (all) {
-          opened.delete(key);
-          if (!count && focus) selected = null;
-        } else opened.add(key);
+    function choose(t,key=t.id){
+      if(edit)return;
+      detail?.abort();
+      selected=selected===key?null:key;
+      loaded=null;
+      render();
+      if(!selected||t.unplaced)return;
+      const {signal}=detail=new AbortController();
+      read('/detail?id='+t.id,signal).then(d=>{
+        if(signal.aborted||edit||selected!==key||d.id!==t.id)return;
+        loaded=d;
         render();
+      }).catch(()=>{if(!signal.aborted)message.textContent='Details unavailable';});
+    }
+    function activities(query){
+      const rows=[], seen=new Set();
+      const add=(t,repo,machine='')=>{
+        for(const person of t.agents){
+          const k=keyOf({...person,machine}), current=roster?.get(k);
+          const a={...person,...current,machine};
+          if(roster&&!current) continue;
+          seen.add(k);
+          rows.push({a,t,repo});
+        }
+      };
+      for(const r of data?.repos||[])for(const t of r.trees)add(t,r);
+      for(const a of data?.unassigned||[])add({id:'local-'+a.name,source:'role',agents:[a],unplaced:true},{});
+      for(const t of peers?.activities||[])add({...t,unplaced:true,agents:t.agents.map(a=>({...a,machine:t.machine}))},peers.repos.find(r=>r.id===t.repo)||{},t.machine);
+      if(roster)for(const [k,a] of roster)if(!seen.has(k))
+        rows.push({a,t:{id:k,title:a.role||a.name,agents:[a],unplaced:true},repo:{}});
+      const rank=a=>({ask:0,question:0,work:1})[a.state]??2;
+      const priority=({a,repo})=>rank(a)===2?4:(repo.id?0:2)+rank(a);
+      rows.sort((x,y)=>priority(x)-priority(y));
+      const head=node('h3','','Active now');
+      const state=Object.entries(peers?.status||{}).map(([pc,s])=>masked(pc)+' '+
+        (s==='unsupported'?'needs update':s)).join(' · ');
+      head.append(node('small','',state));
+      active.replaceChildren(head);
+      const matches=rows.filter(({t,a,repo})=>(repo.id||rank(a)<2)&&[activityTitle(t,a),branch(t),agentName(a),a.role,repo.name,data?.machine]
+        .some(v=>masked(v||'').toLowerCase().includes(query)));
+      const cap=Math.max(small?3:4,matches.filter(({a})=>rank(a)<2).length);
+      const all=query||expanded.has('agents');
+      for(const {a,t,repo} of matches.slice(0,all?matches.length:cap)){
+        const direct=jump&&roster?.has(keyOf(a))&&!fictional;
+        const key=JSON.stringify([t.id,keyOf(a)]);
+        const pick=button('wt-pick','',()=>choose(t,key));
+        const who=direct?button('wt-who',masked(a.name),()=>jump(a.name,who,a.machine,generation)):
+          node('span','wt-who',masked(a.name));
+        const line=node('div','wt-current');
+        pick.textContent=masked(activityTitle(t,a));
+        line.append(face(a),who,pick,node('small','wt-place',[repo.name,a.machine||data?.machine].filter(Boolean).map(v=>masked(v)).join(' · ')),activity(a));
+        active.append(line);
+        if(key===selected)active.append(card(t,repo,a));
       }
-      if (!count && !search.value.trim() && !all) {
-        area.append(button('wt-more',name+' · '+rows.length+'  ›',toggleRows));
+      if(!query&&matches.length>cap)active.append(button('wt-more',all?'Show less':'Show all',()=>{
+        if(all)expanded.delete('agents');else expanded.add('agents');render();
+      }));
+      if(query&&inventory)for(const r of inventory.repos){
+        for(const t of r.trees){
+          t.inventory=true;
+          if(t.agents.length||![titleOf(t),branch(t),r.name].some(v=>masked(v).toLowerCase().includes(query)))continue;
+          active.append(button('wt-pick',masked(titleOf(t))+' · '+masked(r.name),()=>choose(t)));
+          if(t.id===selected)active.append(card(t,r));
+        }
+      }
+    }
+    function cutoff(){
+      const d=new Date(today+'T12:00');d.setDate(d.getDate()-days+1);return localDay(d);
+    }
+    function stamp(e){
+      if(Number.isFinite(e.at)){
+        const d=new Date(e.at*1000);
+        e.day=localDay(d);e.clock=d.toTimeString().slice(0,5);
+      }
+      if(Number.isFinite(e.fork_at)&&e.at){
+        const d=new Date(e.fork_at*1000);
+        e.fork_day=localDay(d);e.fork_clock=d.toTimeString().slice(0,5);
+      }
+      return e;
+    }
+    function current(c){return !c.signal.aborted && channels.get(c.id)===c;}
+    // A single peer history worker serves all repos. Keep local requests independent.
+    const remoteQueue=[];
+    let running;
+    function drain(){
+      while(!running&&remoteQueue.length){
+        const job=remoteQueue.shift();
+        if(!current(job.c)){job.resolve(null);continue;}
+        running=job;
+        read('/peers'+job.query,job.c.signal).then(job.resolve,job.reject).finally(()=>{
+          if(running===job){running=null;drain();}
+        });
+      }
+    }
+    function get(c,part){
+      const query='?repo='+c.repo.id+part;
+      if(!c.remote)return read('/history'+query,c.signal);
+      return new Promise((resolve,reject)=>{
+        remoteQueue.push({c,query,resolve,reject});
+        drain();
+      });
+    }
+    function problem(c,err){
+      if(!current(c))return;
+      c.error=true;
+      if(err.status===409&&!retry){
+        retry=true;
+        channels.delete(c.id);
+        update(c.remote,session.signal,true);
+      }
+      redraw();
+    }
+    async function expand(c,e){
+      if(e.loading||e.children||e.attempted||!current(c))return;
+      e.attempted=true;
+      e.loading=true;
+      try{
+        const d=await get(c,'&entry='+e.id);
+        if(current(c)&&d.id===e.id){
+          Object.assign(e,d);e.children?.forEach(stamp);stamp(e);
+          redraw();
+        }
+      }catch(err){problem(c,err);}
+      finally{e.loading=false;}
+    }
+    async function enrich(c,page){
+      try{
+        const extra=await get(c,'&page='+page.page);
+        if(!current(c)||extra.page!==page.page)return;
+        const byKey=new Map(extra.events.map(e=>[e.eventKey||e.id,e]));
+        for(const e of page.events){
+          const d=byKey.get(e.eventKey||e.id);
+          if(d)stamp(Object.assign(e,d,{id:e.id}));
+          if(expanded.has(eventId(c,e))&&e.bundle_count)expand(c,e);
+        }
+        redraw();
+      }catch(err){problem(c,err);}
+    }
+    const eventId=(c,e)=>JSON.stringify([c.group,e.eventKey||e.id]);
+    async function load(c){
+      if(c.busy||!current(c)||c.next===null)return;
+      c.busy=true;c.error=false;
+      try{
+        do{
+          const page=await get(c,c.next?'&before='+c.next:'');
+          if(!current(c)||page.repo!==c.repo.id)return;
+          if(!page.events.length||page.next&&c.seen.has(page.next))throw Error();
+          c.seen.add(page.next);
+          c.next=page.next||null;
+          for(const alt of page.alternates||[])c.other.set(alt.repo,alt.machine);
+          if(page.tracks?.length){
+            const rows=new Map(page.events.map(e=>[e.eventKey,e]));
+            const track=c.rows.length?page.tracks.find(t=>t.keys[0]===c.rows.at(-1).parentKey):page.tracks[0];
+            for(const t of page.tracks)if(t!==track)c.other.set(t.repo,t.machine);
+            if(!track){c.next=null;break;}
+            page.events=track.keys.map(k=>rows.get(k));
+          }
+          c.rows.push(...page.events.map(stamp));
+          c.pages.push(page);
+          c.partial ||= page.partial;
+          redraw();
+          c.pending=c.pending.then(()=>current(c)&&enrich(c,page));
+        }while(c.next&&c.rows.at(-1).day>=cutoff()&&current(c));
+      }catch(err){problem(c,err);}
+      finally{c.busy=false;redraw();}
+    }
+    function source(repo,remote,signal,group){
+      const id=(remote?'peer':'local')+repo.id;
+      const old=channels.get(id);
+      const tip=JSON.stringify(repo.tips||repo.tip);
+      if(old&&old.tip===tip&&current(old)){
+        old.pending=old.pending.then(async()=>{for(const p of old.pages)if(current(old))await enrich(old,p);});
         return;
       }
-      area.append(node('h4','',name+' · '+rows.length));
-      if (focus) area.append(card(focus,repo));
-      for (const t of visibleRows(rows,count,all)) {
-        if (t === focus) continue;
-        const pick = button('wt-pick','',() => choose(t));
-        pick.dataset.wt = t.id;
-        const a = t.agents[0];
-        if (a) pick.append(face(a));
-        const info = node('span','wt-info');
-        if (a) info.append(activity(a),' · ');
-        info.append(t.merge === 'Merged' ? node('span','wt-merged','✓ Merged') : t.merge || 'Merge unknown');
-        pick.append(node('span','wt-job',masked(titleOf(t))),info);
-        area.append(pick);
-      }
-      if (rows.length > count && (count || !search.value.trim()))
-        area.querySelector('h4').after(button('wt-more wt-expand',all?'Show less':'Show all '+rows.length,toggleRows));
+      const c={id,repo,remote,signal,tip,group:group||JSON.stringify([repo.repoKey||id,repo.tracking]),
+        next:'',rows:[],pages:[],other:new Map(),seen:new Set(),pending:Promise.resolve()};
+      channels.set(id,c);
+      load(c);
     }
-    let width;
-    function render() {
-      if (!data || edit) return;
-      const scroll = pane.scrollTop;
-      width = list.clientWidth;
-      small = width < 730;
-      list.classList.toggle('wt-small',small);
-      const cap = small ? 3 : 4;
-      const query = search.value.trim().toLowerCase();
-      const groups = data.repos.map(repo => {
-        const active=[], merged=[], other=[];
-        for (const t of repo.trees) {
-          if (query && ![masked(titleOf(t)),branch(t),...t.agents.map(agentName)]
-              .some(value => value.toLowerCase().includes(query))) continue;
-          (t.agents.length ? active : t.merge==='Merged' ? merged : other).push(t);
+    function histories(){
+      const groups=new Map(), others=new Map();
+      for(const c of channels.values()){
+        if(!groups.has(c.group))groups.set(c.group,[]);
+        groups.get(c.group).push(c);
+        for(const [id,machine] of c.other)others.set(id,{id,machine,repo:c.repo});
+      }
+      const tracks=[];
+      for(const [group,cs] of groups){
+        const local=cs.find(c=>!c.remote), remote=cs.find(c=>c.remote);
+        const a=local?.rows||[], b=remote?.rows||[];
+        let rows=a.length?a:b;
+        if(a.length&&b.length){
+          const overlap=b.findIndex(e=>e.eventKey===a[0].eventKey);
+          if(overlap>=0)rows=[...b.slice(0,overlap),...a];
+          else if(b.at(-1).parentKey===a[0].eventKey)rows=[...b,...a];
+          else if(!a.some(e=>e.eventKey===b[0].eventKey)&&a.at(-1).parentKey!==b[0].eventKey)
+            tracks.push({id:remote.id,repo:remote.repo,rows:b,cs:[remote],alternate:true});
         }
-        const rank = t => ({Open:0,Closed:1})[t.merge] ?? 2;
-        other.sort((a,b) => rank(a)-rank(b));
-        return {repo,active,merged,other,total:active.length+merged.length+other.length};
-      }).filter(g => g.total);
-      const choices = groups.flatMap(g => [...g.active,...g.merged,...(query || opened.has(g.repo.id+'Other worktrees')?g.other:[])]);
-      const current = choices.find(t => t.id === selected) || groups.find(g => g.active.length)?.active[0] || choices[0];
-      selected = current?.id;
-      list.replaceChildren();
-      for (const {repo,active,merged,other,total} of groups) {
-        const group = node('div','wt-repo');
-        list.append(group);
-        const name = node('h3','',masked(repo.name));
-        name.append(node('small','',String(total)));
-        group.append(name);
-        graph(group,visibleRows(active,cap,opened.has(repo.id+'With agents')),repo,cap);
-        if (!group.querySelector('.wt-graph') && repo.base)
-          name.append(node('small','',masked(repo.base.replace(/^origin\//,''))));
-        section(group,repo,'With agents',active,cap);
-        section(group,repo,'Merged',merged,1);
-        section(group,repo,'Other worktrees',other,0);
+        tracks.push({id:group,repo:(local||remote).repo,rows,cs,alternate:cs[0].alternate});
       }
-      message.textContent = !groups.length ? (query?'No matches':'No worktrees') :
-        data.partial ? 'Some repositories unavailable' : data.titles_unavailable ? 'Title editing unavailable' : '';
-      pane.scrollTop = scroll;
-      if (current && (loaded?.id !== selected || loaded.revision !== current.revision)) {
-        detail?.abort();
-        detail = new AbortController();
-        const {signal} = detail;
-        loaded = {id:selected,revision:current.revision};
-        read('/detail?id='+selected,signal).then(d => {
-          if (signal.aborted || edit || selected !== current.id || d.revision !== current.revision) return;
-          loaded = {...d,id:selected,agents:current.agents};
-          const repo = groups.find(g => g.repo.trees.includes(current)).repo;
-          list.querySelector('.wt-detail')?.replaceWith(card(current,repo));
-        }).catch(() => { if (!signal.aborted) message.textContent = 'Details unavailable'; });
+      return {tracks,others};
+    }
+    function actors(rows){
+      const unique=new Map();
+      for(const r of rows)for(const a of r.actors||[])
+        if(!unique.has(a.id)||a.kind==='reserved')unique.set(a.id,a);
+      return [...unique.values()];
+    }
+    function stack(people){
+      const el=node('span','wh-stack');
+      if(masked!==plain)return el;
+      for(const a of people.slice(0,3)){
+        const pic=face(a,true);
+        pic.classList.remove('wt-work','wt-ask');
+        pic.title=agentName(a)+' · '+(a.kind==='reserved'?'Planned to edit files here':'Seen here');
+        el.append(pic);
+      }
+      if(people.length>3)el.append(node('small','wh-rest','+'+(people.length-3)));
+      return el;
+    }
+    function jobs(tracks,query){
+      const days=new Map(), seen=new Set(), singles=new Map();
+      for(const track of tracks){
+        const copies=new Map();
+        for(const c of track.cs)for(const e of c.rows){
+          const id=eventId(c,e);
+          if(!copies.has(id))copies.set(id,[]);
+          copies.get(id).push([c,e]);
+        }
+        for(const e of track.rows){
+          if(!fictional&&e.day<cutoff())continue;
+          const key=eventId(track.cs[0],e);
+          const id=e.pr?track.id+'#'+e.pr:key;
+          if(seen.has(id))continue;
+          seen.add(id);
+          const sources=copies.get(key);
+          const values=sources.map(([,row])=>row);
+          const people=actors(values);
+          if(query&&![e.title,e.external,e.clock,e.day,track.repo.name,...people.map(agentName)]
+            .some(v=>masked(v||'').toLowerCase().includes(query)))continue;
+          const single=e.kind!=='merge'&&!e.pr;
+          const bucket=track.id+'@'+e.day;
+          if(single&&singles.has(bucket)){
+            const job=singles.get(bucket);
+            job.commits.push(e);job.people=actors([{actors:job.people},{actors:people}]);continue;
+          }
+          const job={e,key,track,sources,people,commits:single?[e]:null};
+          if(single)singles.set(bucket,job);
+          if(!days.has(e.day))days.set(e.day,[]);
+          days.get(e.day).push(job);
+        }
+      }
+      return [...days].sort(([a],[b])=>b.localeCompare(a)).map(([day,rows])=>
+        [day,rows.sort((a,b)=>(b.e.at-a.e.at)||b.e.clock.localeCompare(a.e.clock))]);
+    }
+    let traced;
+    function showJob(job,container,anchors){
+      const {e,key,track,sources,people,commits}=job, open=expanded.has(key);
+      const el=button('wh-row','',()=>{
+        if(open)expanded.delete(key);else expanded.add(key);
+        traced=open?null:key;
+        render(traced);
+      });
+      el.setAttribute('aria-expanded',String(open));
+      el.anchorKey=key;
+      const time=node('span','wh-time',e.clock), repo=node('span','wh-name',masked(track.repo.name));
+      const lane=node('span','wh-lanes '+track.lane);
+      const dot=node('i','wh-dot');
+      lane.append(dot);
+      if(track.lane)anchors.push({job,dot,el});
+      const copy=node('span','wh-copy'), title=node('span','wh-title',
+        commits?commits.length+(commits.length===1?' commit':' commits'):masked(e.title));
+      title.title=title.textContent;
+      copy.append(title);
+      if(e.bundle_count)copy.append(node('small','wh-count',e.bundle_count+' changes '+(open?'⌄':'›')));
+      if(e.external)copy.append(node('small','wh-external',masked(e.external)));
+      const number=node('small','wh-pr',e.pr?'#'+e.pr:'');
+      el.append(time,lane,stack(people),copy,repo,number);
+      container.append(el);
+      if(!open)return;
+      el.classList.add('wh-active');
+      if(!commits){
+        const fork=e.fork_clock?'Forked '+(e.fork_day!==e.day?e.fork_day+' ':'')+e.fork_clock+' · ':'';
+        const when=node('small','wh-when',fork+'✓ Merged '+e.clock);
+        if(fork)when.title='Time of the last shared version, not branch creation.';
+        copy.append(when);
+        for(const a of people)copy.append(node('small','',agentName(a)+(a.kind==='reserved'?' · Planned to edit files here':' · Seen here')));
+        for(const [c,r] of sources)if(r.bundle_count||r.summary_complete===false)expand(c,r);
+      }
+      const children=new Map();
+      for(const r of commits||sources.flatMap(([,row])=>row.children||[])){
+        const id=r.eventKey||r.id;
+        if(!children.has(id))children.set(id,[]);
+        children.get(id).push(r);
+      }
+      for(const rows of children.values()){
+        const child=node('div','wh-child');
+        child.append(stack(actors(rows)),node('span','',[(rows[0].clock||''),masked(rows[0].title)].join(' · ')));
+        container.append(child);
       }
     }
-    new ResizeObserver(() => {
-      if (session && data && width !== list.clientWidth) render();
-    }).observe(list);
-    async function refresh(signal) {
-      const version = epoch;
-      try {
-        if (edit) return;
-        const next = await read('',signal);
-        if (signal.aborted || version !== epoch) return;
-        data = next;
-        loaded = null;
-        render();
-      } catch {
-        if (!signal.aborted && version === epoch) message.textContent = 'Worktrees unavailable';
-      } finally {
-        if (!signal.aborted) timer = setTimeout(() => refresh(signal),16000);
+    const axis=lane=>lane==='silver'?(small?12:120):(small?36:209);
+    function plot(group,anchors,pulse){
+      const height=group.offsetHeight, top=group.getBoundingClientRect().top;
+      const lines=svg(group,'svg',{height,'class':'wh-lines','aria-hidden':true});
+      for(const lane of ['silver','gold']){
+        const x=axis(lane);
+        const dots=anchors.filter(a=>a.job.track.lane===lane);
+        if(!dots.length)continue;
+        const ys=new Map();
+        const path=d=>svg(lines,'path',{d,'class':lane,fill:'none',stroke:'currentColor','stroke-width':1.4});
+        for(const {job:{e},dot} of dots){
+          const y=dot.getBoundingClientRect().top-top+4;
+          ys.set(e.eventKey||e.id,y);
+        }
+        path('M'+x+' 0 V'+height);
+        // Work upward so nested arcs use the inside slots first. Reuse a slot
+        // only when the next interval ends at or above the previous start.
+        const starts=[], arcs=[];
+        for(const {job:{e,key},el} of dots.reverse()){
+          const y=ys.get(e.eventKey||e.id), end=ys.get(e.baseKey||e.base_event);
+          if(!(end>y))continue;
+          let slot=starts.findIndex(start=>end<=start);
+          if(slot<0)slot=starts.length;
+          starts[slot]=y;
+          arcs.push({y,end,slot,el,key});
+        }
+        if(!arcs.length)continue;
+        const step=(lane==='silver'?-1:1)*(small?10:32)/starts.length;
+        for(const {y,end,slot,el,key} of arcs){
+          const outer=x+step*(slot+1), bend=Math.min((end-y)/2,small?14:24);
+          const arc=path(`M${x} ${y} Q${outer} ${y} ${outer} ${y+bend} V${end-bend} Q${outer} ${end} ${x} ${end}`);
+          arc.classList.add('wh-arc');
+          if(traced===key&&el.classList.contains('wh-active')){
+            arc.classList.add('wh-traced');
+            if(pulse===key)arc.classList.add('wh-pulse');
+          }
+          const highlight=()=>arc.classList.toggle('wh-hover',el.matches(':hover,:focus-visible'));
+          el.onpointerenter=el.onpointerleave=el.onfocus=el.onblur=highlight;
+          highlight();
+        }
       }
     }
-    function sync() {
-      if (pane.hidden || host.hidden || document.hidden || away || !visible()) {
-        clearTimeout(timer);
-        session?.abort();
-        detail?.abort();
-        session = null;
-        // Retain the original input and revision through backgrounding or BFCache.
-        if (!pane.hidden && (document.hidden || away) && edit) return;
-        data = null;
-        list.replaceChildren();
-        opened.clear();
-        loaded = edit = null;
-        search.disabled = false;
-      } else if (!session) {
+    let lastScroll=0;
+    const more=new IntersectionObserver(entries=>{
+      if(entries.some(e=>e.isIntersecting&&e.target.isConnected)&&pane.scrollTop>lastScroll){lastScroll=pane.scrollTop;older();}
+    },{root:pane});
+    function older(){
+      if(!session||edit)return;
+      days+=7;
+      for(const c of channels.values())if(!c.rows.length||c.rows.at(-1).day>=cutoff())load(c);
+      render();
+    }
+    function timeline(query,pulse){
+      const {tracks,others}=histories();
+      const filterBox=node('select','wh-filter');
+      filterBox.setAttribute('aria-label','Repository');
+      filterBox.append(new Option('All repos',''));
+      const order=t=>/telemetry/i.test(t.repo.name)?0:t.repo.name==='orrery'?1:2;
+      tracks.sort((a,b)=>order(a)-order(b));
+      let index=0;
+      for(const t of tracks){
+        filterBox.append(new Option(masked(t.repo.name)+(t.alternate?' · Separate history':''),String(filterBox.options.length)));
+        if(!t.alternate){
+          if(t.repo.name==='orrery'&&index===0)index=1;
+          t.lane=['silver','gold'][index++]||'';
+        }
+      }
+      if(!tracks.some(t=>t.id===filter))filter='';
+      filterBox.selectedIndex=tracks.findIndex(t=>t.id===filter)+1;
+      filterBox.onchange=()=>{filter=tracks[filterBox.selectedIndex-1]?.id||'';render();};
+      const chosen=tracks.filter(t=>filter?t.id===filter:!t.alternate);
+      if(filter&&chosen.length)chosen[0].lane ||= 'silver';
+      const groups=jobs(chosen,query);
+      const sources=chosen.flatMap(t=>t.cs);
+      const partial=data?.partial||peers?.partial||sources.some(c=>c.busy||c.error||c.partial);
+      const header=node('div','wh-header');
+      const period=formatDay(cutoff())+' – '+(cutoff().slice(0,7)===today.slice(0,7)?Number(today.slice(-2)):formatDay(today));
+      const heading=node('h3','','History');
+      if(loading)heading.append(node('span','wh-sync','Syncing…'));
+      header.append(heading,filterBox,node('small','',period+(partial?'':' · '+groups.reduce((n,[,r])=>n+r.length,0))));
+      history.replaceChildren(header);
+      for(const t of tracks.filter(t=>t.alternate))
+        header.after(button('wt-history-link','Separate history · '+masked(t.repo.name),()=>{filter=t.id;render();}));
+      for(const {repo,machine,id} of others.values())if(!channels.has('peer'+id)){
+        header.after(button('wt-history-link','Separate history · '+masked(machine),()=>{
+          filter='alternate'+id;
+          source({...repo,id,name:repo.name+' · '+machine},true,session.signal,filter);
+          channels.get('peer'+id).alternate=true;
+        }));
+      }
+      const legend=node('div','wh-legend');
+      for(const {lane,repo} of chosen)if(lane){
+        const name=masked(repo.name);
+        const label=node('span',lane,name==='orrery-telemetry'?'telemetry':name);
+        label.style.left=axis(lane)+'px';
+        label.title=name;
+        legend.append(label);
+      }
+      if(legend.childElementCount)history.append(legend);
+      const plots=[], yesterday=new Date(today+'T12:00');
+      yesterday.setDate(yesterday.getDate()-1);
+      for(const [day,rows] of groups){
+        const name=formatDay(day)+(partial?'':' · '+rows.length);
+        const folded=!query&&day!==today&&(small||localDay(yesterday)!==day);
+        const dayKey='day'+day;
+        if(folded&&!expanded.has(dayKey)){
+          const line=button('wh-fold','',()=>{expanded.add(dayKey);render();});
+          const ranked=[...rows].sort((a,b)=>!!b.e.pr-!!a.e.pr);
+          const sample=ranked.filter((r,i,all)=>all.findIndex(v=>v.track.id===r.track.id)===i);
+          if(sample.length===1&&ranked.length>1)sample.push(ranked[1]);
+          line.append(node('strong','',name),stack(actors(rows.map(j=>({actors:j.people})))),
+            node('span','',sample.slice(0,small?1:2).map(j=>masked(j.e.title)).join(' · ')+(small&&!partial&&rows.length>1?' +'+(rows.length-1):'')),node('b','','›'));
+          history.append(line);continue;
+        }
+        const heading=button('wh-day',name+(folded?' ⌄':''),()=>{expanded.delete(dayKey);render();});
+        if(!folded)heading.disabled=true;
+        const body=node('div','wh-body'), anchors=[];
+        history.append(heading,body);
+        const cap=query||expanded.has(day)?rows.length:day===today?(small?4:6):2;
+        for(const job of rows.slice(0,cap))showJob(job,body,anchors);
+        if(!query)plots.push([body,anchors,pulse]);
+        if(rows.length>cap)history.append(button('wt-more',partial?'Show more ›':'Show '+(rows.length-cap)+' more ›',()=>{expanded.add(day);render();}));
+      }
+      for(const args of plots)plot(...args);
+      more.disconnect();
+      if(!query&&sources.some(c=>c.next||c.rows.at(-1)?.day<cutoff())){
+        const tail=button('wt-more wh-tail','Load older',older);
+        history.append(tail);
+        if(!sources.some(c=>c.busy||c.error))more.observe(tail);
+      }
+      if(sources.some(c=>c.error))history.append(button('wt-more','History unavailable · Retry',()=>{
+        for(const c of sources)if(c.error)channels.delete(c.id);
+        refresh(session.signal,true);
+      }));
+    }
+    function render(pulse){
+      if(!session||disposed||edit)return;
+      const old=pane.scrollTop;
+      const anchor=old>0&&[...history.querySelectorAll(".wh-row")].find(r=>r.getBoundingClientRect().bottom>=pane.getBoundingClientRect().top);
+      const y=anchor&&anchor.getBoundingClientRect().top;
+      small=list.clientWidth<730;
+      pane.classList.toggle('wt-small',small);
+      const query=search.value.trim().toLowerCase();
+      activities(query);
+      timeline(query,pulse);
+      const restore=anchor&&[...history.querySelectorAll('.wh-row')].find(r=>r.anchorKey===anchor.anchorKey);
+      pane.scrollTop=restore?old+restore.getBoundingClientRect().top-y:old;
+    }
+    const sizes=new ResizeObserver(redraw);
+    sizes.observe(list);
+    async function update(remote,signal,force){
+      const endpoint=remote?'/peers':'', previous=remote?peers:data;
+      try{
+        if(!force&&previous?.unsupported)return;
+        if(!force&&previous?.revision){
+          const version=await read(endpoint+'/revision',signal);
+          if(signal.aborted||version.revision===previous.revision)return;
+        }
+        const next=await read(endpoint,signal);
+        if(signal.aborted||edit)return;
+        if(next.v!==2){
+          if(remote)peers={unsupported:true,repos:[],activities:[],status:{Peers:'unsupported'}};
+          else {data={unsupported:true,repos:[]};message.textContent='Worktrees needs update';}
+          for(const c of channels.values())if(c.remote===remote)channels.delete(c.id);
+          redraw();return;
+        }
+        if(!next.revision&&!fictional)next.unsupported=true;
+        if(remote)peers=next;
+        else {data=next;message.textContent=next.unsupported?'Worktrees needs update':'';}
+        const available=next.repos.filter(r=>r.history_available);
+        for(const c of channels.values())if(c.remote===remote&&!available.some(r=>r.id===c.repo.id))
+          channels.delete(c.id);
+        for(const r of available)source(r,remote,signal);
+        redraw();
+      }catch{
+        if(signal.aborted)return;
+        if(remote)peers={repos:[],activities:[],status:{Peers:'unavailable'}};
+        else {data=null;message.textContent='Worktrees unavailable';}
+        for(const c of channels.values())if(c.remote===remote)channels.delete(c.id);
+        redraw();
+      }
+    }
+    async function refresh(signal,force=false){
+      if(signal.aborted)return;
+      clearTimeout(timer);
+      if(!edit){
+        retry=false;
+        const now=fictional?today:localDay(new Date());
+        if(now!==today){today=now;force=true;channels.clear();}
+        await Promise.all([update(false,signal,force),!fictional&&update(true,signal,force)]);
+      }
+      if(!signal.aborted&&!fictional)timer=setTimeout(()=>refresh(signal),30000);
+    }
+    function findRows(){
+      clearTimeout(debounce);
+      if(!search.value.trim()){
+        inventoryJob?.abort();inventoryJob=null;inventory=null;
+      }else if(!inventoryJob&&!composing){
+        debounce=setTimeout(async()=>{
+          const {signal}=inventoryJob=new AbortController();
+          try{
+            const result=await read('/inventory',signal);
+            if(!signal.aborted){inventory=result;redraw();}
+          }catch{if(!signal.aborted)message.textContent='Inventory unavailable';}
+        },300);
+      }
+      render();
+    }
+    function stop(){
+      clearTimeout(timer);clearTimeout(debounce);cancelAnimationFrame(frame);frame=0;
+      more.disconnect();session?.abort();session=null;loading=0;
+      running=null;
+      for(const job of remoteQueue.splice(0))job.resolve(null);
+      inventoryJob?.abort();inventoryJob=null;inventory=null;
+      detail?.abort();channels.clear();
+    }
+    function sync(){
+      if(disposed)return;
+      if(pane.hidden||host.hidden||document.hidden||away||!visible()){
+        stop();
+        if(!pane.hidden&&(document.hidden||away)&&edit)return;
+        data=peers=loaded=edit=null;selected=null;
+        search.disabled=false;
+        history.replaceChildren();active.replaceChildren();
+      }else if(!session){
         mask();
-        session = new AbortController();
-        if (edit) edit.check?.(session.signal);
-        else message.textContent = 'Reading worktrees…';
-        refresh(session.signal);
+        session=new AbortController();
+        if(edit)edit.check?.(session.signal);
+        refresh(session.signal,true);
+        if(search.value)findRows();
       }
     }
-    function switchTo(on) {
-      orbit.setAttribute('aria-pressed', String(!on));
-      trees.setAttribute('aria-pressed', String(on));
-      if (pane.hidden === on) {
-        pane.hidden = !on;
-        host.classList.toggle('wt-active', on);
-        change(on);
-        sync();
-      }
+    function switchTo(on){
+      orbit.setAttribute('aria-pressed',String(!on));
+      trees.setAttribute('aria-pressed',String(on));
+      if(pane.hidden===on){pane.hidden=!on;host.classList.toggle('wt-active',on);change(on);sync();}
     }
+    function dispose(){
+      disposed=true;stop();life.abort();observer.disconnect();sizes.disconnect();pane.remove();toggle.remove();
+    }
+    const opts={signal:life.signal};
     switchTo(false);
-    search.oninput = () => { opened.clear(); render(); };
-    document.addEventListener('visibilitychange', sync);
-    window.addEventListener('pagehide', () => { away = true; sync(); });
-    window.addEventListener('pageshow', () => { away = false; sync(); });
-    return {sync, cancelEdit, switchTo, orbit:() => switchTo(false), get open() { return !pane.hidden; }};
+    search.oninput=findRows;
+    search.oncompositionstart=()=>{composing=true;clearTimeout(debounce);};
+    search.oncompositionend=()=>{composing=false;findRows();};
+    document.addEventListener('visibilitychange',sync,opts);
+    window.addEventListener('pagehide',()=>{away=true;sync();},opts);
+    window.addEventListener('pageshow',()=>{away=false;sync();},opts);
+    return {sync,cancelEdit,switchTo,dispose,render,orbit:()=>switchTo(false),get open(){return !pane.hidden;},
+      roster(agents,version){
+        generation=version;
+        roster=new Map(agents.map(a=>[keyOf(a),a]));
+        render();
+      }};
   }
   return {mount};
+})();
+
+// The standalone document never boots Orbit.
+if(document.body.classList.contains('wt-page')) (async()=>{
+  const params=new URLSearchParams(location.search);
+  const embedded=parent!==window&&params.get('embed')==='1';
+  const demo=!!window.AGENTSTACK_DEMO_FORCE||params.get('demo')==='1';
+  const controller=new AbortController(), {signal}=controller;
+  const send=(type,fields)=>parent.postMessage({type,...fields},location.origin);
+  const os=matchMedia('(prefers-color-scheme: light)');
+  let frame, covered=false, custom={}, linked=false, root;
+  try{if(embedded)root=parent.document.documentElement;}catch{return;}
+  function theme(){
+    let pref=root?(root.dataset.colorTheme||'dark'):null;
+    try{pref ||= localStorage.getItem('agentdash.colorTheme');}catch{}
+    document.documentElement.dataset.colorTheme=['light','dark'].includes(pref)?pref:os.matches?'light':'dark';
+  }
+  const observer=new MutationObserver(theme);
+  if(root)observer.observe(root,{attributes:true,attributeFilter:['data-color-theme']});
+  os.addEventListener('change',theme,{signal});
+  theme();
+  window.disposeWorktrees=()=>{controller.abort();observer.disconnect();frame?.dispose();};
+  if(demo&&!window.OrreryDemoWorktrees){
+    for(const name of ['story_bugreport','story_research','demo_api']){
+      if(signal.aborted)return;
+      await new Promise(resolve=>{
+        const tag=document.createElement('script');
+        tag.src='demo/'+name+'.js';tag.onload=tag.onerror=resolve;document.head.append(tag);
+      });
+    }
+  }
+  if(signal.aborted)return;
+  function orbit(){
+    if(embedded&&!demo)send('orrery-worktrees-orbit');
+    if(!embedded||!linked)location.replace('./?view=net'+(embedded?'&embed=1':'')+(demo?'&demo=1':''));
+  }
+  frame=OrreryWorktrees.mount({host:document.querySelector('#net'),toolbar:document.querySelector('.nettool'),
+    visible:()=>!covered,change:on=>{if(!on)orbit();},
+    avatarKey:name=>custom[name.toLowerCase()]||OrreryNetworkNode.scientistOf(name),
+    jump:embedded&&!demo?(name,_,machine,generation)=>send('orrery-jump',{name,machine,generation}):null});
+  if(!demo)fetch('/api/custom-portraits',{signal,cache:'no-store'}).then(r=>r.ok?r.json():{}).then(d=>{
+    if(!signal.aborted&&d){custom=d;frame.render();}
+  }).catch(()=>{});
+  window.addEventListener('keydown',e=>{
+    if(covered||e.isComposing||e.keyCode===229||(e.key!=='Escape'&&e.keyCode!==27))return;
+    if(frame.cancelEdit(e)||!embedded)return;
+    e.preventDefault();e.stopImmediatePropagation();send('orrery-network-close');
+  },{capture:true,signal});
+  if(embedded){
+    window.addEventListener('message',e=>{
+      if(e.source!==parent||e.origin!==location.origin)return;
+      const d=e.data;
+      if(d?.type==='orrery-worktrees-roster'&&!demo&&Number.isSafeInteger(d.generation)&&Array.isArray(d.agents)){
+        linked=true;
+        frame.roster(d.agents.filter(a=>a&&['machine','name','state','role'].every(k=>typeof a[k]==='string')),d.generation);
+      }
+      if(d?.type==='net-pause'||d?.type==='net-resume'){
+        covered=d.type==='net-pause';
+        if(!covered&&d.view==='net')return orbit();
+        frame.sync();
+      }
+    },{signal});
+    send('orrery-worktrees-ready',{version:2});
+  }
+  frame.switchTo(true);
 })();

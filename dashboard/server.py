@@ -99,7 +99,7 @@ try:
         _DisplayBusy, _DisplayReuse, _TimedReuse, _VersionedDisplayCache, directory_identity, file_version,
     )
     from dashboard.local_model_makers import LOCAL_MAKER_ASSETS
-    from dashboard import context_observation, context_rotation_evidence, declared_waits, unpushed_work, worktrees
+    from dashboard import context_observation, context_rotation_evidence, declared_waits, unpushed_work, worktrees, worktree_peers
 except ModuleNotFoundError:  # direct `python dashboard/server.py`
     import decode_rate
     from network_similarity import similarity
@@ -118,6 +118,7 @@ except ModuleNotFoundError:  # direct `python dashboard/server.py`
     import declared_waits
     import unpushed_work
     import worktrees
+    import worktree_peers
     import harness_activity
     import exit_after_turn
     import dsh_history
@@ -1403,24 +1404,88 @@ def _worktree_history(deadline):
     yield from dict.fromkeys(path for path, in paths)
 
 
-def _worktree_agents():
+def _worktree_agents(*, version_only=False):
     """Bind roster rows to one fresh batch of pane and provider observations."""
     rows = json.loads(_roster_response_body(_AGENTS_REUSE, HISTORY_DAYS_DEFAULT, "live"))["agents"]
     sessions = tmux_state()
-    tree = _process_tree_snapshot(fresh=True)
+    tree = None if version_only else _process_tree_snapshot(fresh=True)
     bound = []
+    agents = []
     for row in rows:
         session = sessions.get(row["name"])
         if (not session or not row.get("running") or row.get("surface") != "tmux"
                 or not row.get("mail_linked") or row.get("retired_but_alive")
                 or not row.get("session_action_revision") or row.get("created") != session.get("created")):
             continue
+        # A live roster can outlast a project switch or a lost pane binding.
+        if (not row.get("project_key") or row["project_key"] != _project_key()
+                or (_INSTANCE_SCOPE is not None and not row.get("mail_agent_id"))):
+            row["instruction"] = None
+        row["parent_agent"] = session.get("parent_agent") or row.get("parent_agent")
+        if version_only:
+            agents.append(dict(row, cwd=session.get("cwd"), role=(row.get("annot") or {}).get("role", "")))
+            continue
         fields = _action_launch_fields(session, row.get("program"), tree)
         if fields:
             bound.append((row, session.get("cwd"), fields))
-    births = _action_process_births({pid for _, _, fields in bound for pid in fields[3:5]}, display=True)
-    return [dict(row, cwd=cwd, role=(row.get("annot") or {}).get("role", "")) for row, cwd, fields in bound
-            if _action_launch_revision(fields, births) == row["session_action_revision"]]
+    if bound:
+        births = _action_process_births({pid for _, _, fields in bound for pid in fields[3:5]}, display=True)
+        agents = [dict(row, cwd=cwd, role=(row.get("annot") or {}).get("role", "")) for row, cwd, fields in bound
+                  if _action_launch_revision(fields, births) == row["session_action_revision"]]
+    try:
+        if agents and _project_key():
+            _worktree_grants(agents, _project_key(), time.monotonic() + .4)
+    except (sqlite3.Error, OSError, ImportError, ValueError, RuntimeError):
+        pass  # Missing proof never removes an agent or promotes an old reservation.
+    return agents
+
+
+_worktree_agents.revision = lambda: _worktree_agents(version_only=True)
+
+
+def _worktree_grants(agents, project, deadline):
+    recorder = _actor_module()
+    _, observations = recorder.observations(RUNTIME_DIR)
+    evidence = {}
+    for r in observations:
+        if r["kind"] == "reserved":
+            evidence.setdefault((r["actor"], r["repo"], r["place"]), []).append(r)
+    index = _RegistrationIndex()
+    if not evidence or not index.load():
+        return
+    live = {index.by_name[a["name"]]: a for a in agents
+            if index.project_by_name.get(a["name"]) == project
+            and a.get("mail_agent_id", index.by_name[a["name"]]) == index.by_name[a["name"]]}
+    if not live:
+        return
+    with _db() as db:
+        db.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
+        grants = db.execute(
+            "SELECT r.agent_id,r.path_pattern,r.created_ts FROM file_reservations r "
+            "JOIN projects p ON p.id=r.project_id JOIN agents a ON a.id=r.agent_id AND a.project_id=p.id "
+            "WHERE p.human_key=? AND r.released_ts IS NULL AND r.expires_ts > ? "
+            "AND r.created_ts >= a.inception_ts AND r.agent_id IN (" + ",".join("?" for _ in live) + ") "
+            "ORDER BY r.created_ts DESC,r.id DESC LIMIT 256",
+            (project, datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f"), *live)).fetchall()
+    roots, managed = worktrees._scope(_spawn_roots(), _worktree_root())
+    cache = {}
+    for aid, raw, created in grants:
+        if time.monotonic() >= deadline:
+            break
+        ts, agent = _iso_to_epoch(created), live[aid]
+        if ts < agent["created"]:
+            continue
+        loc = recorder._locate(raw, project, roots, managed, cache)
+        if not loc:
+            continue
+        matches = evidence.get((recorder._digest(project, aid), loc["repo"], loc["place"]), ())
+        if not any(r["agent"] == agent["name"] and r["branch"] == loc["branch"]
+                   and (loc["branch"] or r["head_sha"] == loc["head_sha"])
+                   and r["first_ts"] <= ts + 2 and r["last_ts"] >= ts for r in matches):
+            continue
+        path = Path(project) / raw
+        folder = path if path.is_dir() else path.parent
+        agent.setdefault("grants", []).append((folder, loc["branch"], loc["head_sha"]))
 
 
 def _expected_action_launch(session, expected, program, *, allow_stopped=False, sessions=None):
@@ -2282,7 +2347,8 @@ def _instruction_chunks(names, limit):
     return tuple(names[start:start + size] for start in range(0, len(names), size))
 
 
-def agentmail_state(*, instruction_names=None, name: str | None = None, registration_names=None) -> tuple[dict, dict]:
+def agentmail_state(*, instruction_names=None, name: str | None = None, registration_names=None,
+                    instruction_project=None) -> tuple[dict, dict]:
     """Return registrations and latest instructions for requested session names.
 
     `name` limits the registrations to that agent. Its instruction does not go
@@ -2302,20 +2368,25 @@ def agentmail_state(*, instruction_names=None, name: str | None = None, registra
         con.row_factory = sqlite3.Row
         cur = con.cursor()
 
-        if registration_names is not None:
+        recipients = {}
+        if instruction_project is not None:
+            agents.update(_mail_registrations(con, name, registration_names, recipients=recipients))
+        elif registration_names is not None:
             agents.update(_mail_registrations(con, name, registration_names))
         else:
             agents.update(_mail_registrations(con, *(() if name is None else (name,))))
 
         names = None if instruction_names is None else tuple(sorted(set(instruction_names)))
-        if names == ():
+        if names == () or instruction_project == "":
             return agents, instr
+        # Re-registration can change the recipient without any new messages.
+        bindings = tuple((n, recipients.get(n)) for n in names or recipients)
         # The heaviest read of a live roster. Mail is never edited, so only new
         # or removed rows change the answer. Every agent's activity also writes
         # to this file, so a file version would almost never match.
         if name is None:
             info = os.stat(DB_PATH)
-            cache_key = (DB_PATH, info.st_dev, info.st_ino, names, *cur.execute(
+            cache_key = (DB_PATH, info.st_dev, info.st_ino, names, instruction_project, bindings, *cur.execute(
                 "SELECT (SELECT MAX(id) FROM messages), (SELECT COUNT(*) FROM messages),"
                 " (SELECT MAX(message_id) FROM message_recipients),"
                 " (SELECT COUNT(*) FROM message_recipients)").fetchone())
@@ -2333,6 +2404,7 @@ def agentmail_state(*, instruction_names=None, name: str | None = None, registra
         except (AttributeError, sqlite3.Error):
             limit = 999
         requested = None if names is None else set(names)
+        project = "JOIN projects p ON p.id = a.project_id" if instruction_project else ""
         for params in _instruction_chunks(names, limit):
             recipient_join = (
                 "JOIN agents a2 ON a2.id = mr2.agent_id" if params else ""
@@ -2342,10 +2414,12 @@ def agentmail_state(*, instruction_names=None, name: str | None = None, registra
             )
             cur.execute(
                 f"""
-                SELECT a.name AS aname, m.subject, m.created_ts, m.importance,
+                SELECT a.name AS aname, mr.agent_id, {"p.human_key," if project else ""}
+                       m.subject, m.created_ts, m.importance,
                        sn.name AS sender
                 FROM message_recipients mr
                 JOIN agents a   ON a.id  = mr.agent_id
+                {project}
                 JOIN messages m ON m.id  = mr.message_id
                 JOIN agents sn  ON sn.id = m.sender_id
                 JOIN (
@@ -2361,6 +2435,9 @@ def agentmail_state(*, instruction_names=None, name: str | None = None, registra
             )
             for r in cur:
                 if requested is not None and r["aname"] not in requested:
+                    continue
+                if project and (r["human_key"] != instruction_project
+                                or recipients.get(r["aname"]) != r["agent_id"]):
                     continue
                 instr[r["aname"]] = {
                     "subject": r["subject"],
@@ -2941,7 +3018,7 @@ def _apply_codex_app_runtime(row: dict, runtime: dict, *, now: int | None = None
         row.update(category="finished")
 
 
-def _mail_registrations(con, name: str | None = None, names=None) -> dict[str, dict]:
+def _mail_registrations(con, name: str | None = None, names=None, *, recipients=None) -> dict[str, dict]:
     """The registration each name stands for: its unretired row with the
     latest activity, and on a tie the one registered last (highest id).
 
@@ -2970,6 +3047,8 @@ def _mail_registrations(con, name: str | None = None, names=None) -> dict[str, d
             "task": r["task_description"] or "",
             "last_active": _iso_to_epoch(r["last_active_ts"]),
         }
+        if recipients is not None:
+            recipients[r["name"]] = r["id"]
         if _INSTANCE_SCOPE is not None:
             chosen[r["name"]]["mail_agent_id"] = r["id"]
     return chosen
@@ -4675,7 +4754,7 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
         selection = {"registration_names": panes} if defer_history else {}
         if only is not None:
             selection["name"] = only
-        mail_agents, mail_instr = agentmail_state(instruction_names=panes, **selection)
+        mail_agents, mail_instr = agentmail_state(instruction_names=panes, instruction_project=_project_key() or "", **selection)
     except TypeError:
         mail_agents, mail_instr = agentmail_state()
     checkpoint()
@@ -19397,10 +19476,11 @@ def _mtls_peer_relay(
                 head_len = upstream_len
             raw = b""
         else:
-            raw = resp.read(_PEER_RELAY_MAX_RESPONSE_BYTES + 1)
+            limit = worktree_peers.LIMIT if relay_path == worktree_peers.EXPORT else _PEER_RELAY_MAX_RESPONSE_BYTES
+            raw = resp.read(limit + 1)
             if relay_path == "/view/conversation/document-media" and resp.length:
                 raise http.client.IncompleteRead(raw)
-            if len(raw) > _PEER_RELAY_MAX_RESPONSE_BYTES:
+            if len(raw) > limit:
                 raise _PeerSnapshotError(502, "peer relay response too large")
         return status, content_type, raw, extra_headers, head_len
     finally:
@@ -21038,12 +21118,29 @@ class Handler(BaseHTTPRequestHandler):
         return True
 
     def _worktrees(self):
-        if not self._local_git_request(worktrees.HEADER):
+        path = self.path.partition("?")[0]
+        exporting = path in (worktree_peers.EXPORT, worktree_peers.EXPORT+"/revision")
+        if not self._local_git_request(worktree_peers.HEADER if exporting else worktrees.HEADER):
+            return self._send(403, b'{}', "application/json")
+        if exporting and any(k.lower().startswith("sec-fetch-") or k.lower() in ("origin","referer", "cookie")
+                             for k in self.headers):
             return self._send(403, b'{}', "application/json")
         try:
-            code, payload = worktrees.read(self.path, _spawn_roots(), _worktree_agents,
-                                           managed=_worktree_root(), history=_worktree_history, runtime=RUNTIME_DIR)
-        except (_DisplayBusy, TimeoutError, sqlite3.Error):
+            if path in (worktree_peers.PEERS, worktree_peers.PEERS+"/revision"):
+                code, payload = worktree_peers.collect(self.path, _load_peer_snapshot_config,
+                    (_project_key(), worktrees._scope(_spawn_roots(), _worktree_root())),
+                    _with_peer_relay_deadline, _mtls_peer_relay)
+            else:
+                target = worktree_peers.local_path(self.path) if exporting else self.path
+                if not target:
+                    return self._send(400, b'{}', "application/json")
+                code, payload = worktrees.read(target, _spawn_roots(), _worktree_agents,
+                    managed=_worktree_root(), history=_worktree_history, runtime=RUNTIME_DIR, export=exporting)
+                if exporting and code == 200:
+                    payload = worktree_peers.project(payload)
+                elif code == 200 and target == "/api/worktrees":
+                    payload["machine"] = _local_sticker_machine_label()
+        except (_DisplayBusy, OSError, ValueError, sqlite3.Error):
             code, payload = 503, {}
         self._send(code, json.dumps(payload).encode(), "application/json; charset=utf-8")
 
@@ -21170,7 +21267,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self._send(200, json.dumps(model_load_payload()).encode(), "application/json")
             return
-        if path in ("/api/worktrees", "/api/worktrees/detail"):
+        if path in ("/api/worktrees", "/api/worktrees/detail", "/api/worktrees/history",
+                    "/api/worktrees/inventory", "/api/worktrees/revision", "/api/worktrees/peers/revision",
+                    "/api/worktrees/export/revision", worktree_peers.EXPORT, worktree_peers.PEERS):
             return self._worktrees()
         if path == "/api/unpushed-work":
             return self._unpushed_work()
@@ -21204,9 +21303,11 @@ class Handler(BaseHTTPRequestHandler):
                     payload = {**payload, "commits": commits}
                 self._send(200, json.dumps(payload).encode(), "application/json; charset=utf-8")
             return
-        if path == "/":
+        if path in ("/", "/worktrees.html"):
             try:
-                with open(INDEX_HTML, "rb") as f:
+                legacy = self.path in ("/?embed=1&view=worktrees", "/?view=worktrees&embed=1")
+                page = os.path.join(HERE,"worktrees.html") if path != "/" or legacy else INDEX_HTML
+                with open(page, "rb") as f:
                     self._send(
                         200,
                         _render_dashboard_index(f.read()),

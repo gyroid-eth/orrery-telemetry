@@ -1,6 +1,7 @@
 """Optional GitHub metadata. Only active Worktrees list reads schedule work."""
 from concurrent.futures import ThreadPoolExecutor
 import json
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -25,6 +26,33 @@ def repository(url):
     if not name.strip(".") or len(name) > 100 or owner.endswith("-"):
         return None
     return f"github.com/{owner}/{name}".lower()
+
+
+def digest(*fields):
+    return hashlib.sha256(json.dumps(["v1", *fields], separators=(",", ":")).encode()).hexdigest()
+
+
+def repository_key(url):
+    """Never coalesce local paths, aliases, credentials or ambiguous transports."""
+    github = repository(url)
+    if github:
+        return digest(github)
+    match = re.fullmatch(r"(https://|ssh://git@|git@)([\w.-]+\.[a-zA-Z]{2,})(?::([0-9]+))?([:/])"
+                         r"([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+)/?", url, re.ASCII)
+    if not match:
+        return None
+    scheme, host, port, sep, path = match.groups()
+    if (scheme == "git@") != (sep == ":") or (scheme == "git@" and port):
+        return None
+    path = path.removesuffix(".git")
+    if any(not p.strip(".") for p in path.split("/")) or not re.fullmatch(r"[0-9a-zA-Z.-]+", host):
+        return None
+    if port and (len(port) > 5 or not 0 < int(port) <= 65535):
+        return None
+    suffix = ":"+port if port and port != ("443" if scheme == "https://" else "22") else ""
+    if host.lower() == "github.com" and not suffix:
+        return digest("github.com/"+path.lower()) if repository("https://github.com/"+path) else None
+    return digest(host.lower()+suffix+"/"+path)
 
 
 def _fetch(repo, base):

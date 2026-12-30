@@ -532,7 +532,7 @@
   // Without a story, keep fetch intact. The worktree view can still use
   // the same synthetic rows directly, without consulting the local repo.
   var demoTitles = new Map(), titleRevision = 100;
-  window.OrreryDemoWorktrees = { list: worktrees, detail: worktreeDetail, save: function (body) {
+  window.OrreryDemoWorktrees = { list: worktrees, history: worktreeHistory, detail: worktreeDetail, save: function (body) {
     var row = worktrees().repos[0].trees.find(function (t) { return t.id === body.id; });
     if (!row || body.revision !== row.revision) throw Error();
     demoTitles.set(body.id, {title:body.title, revision:String(++titleRevision).padStart(32,'0')});
@@ -667,7 +667,30 @@
         agents: a ? [{ name: a.name, state: a.act_state, harness_kind: a.harness_kind || a.program || a.cmd,
           program: a.program || a.cmd, provider: a.provider, model: a.model_raw || a.model, locality: a.locality || null }] : [] };
     });
-    return { can_edit:true, repos: [{ id: '0'.repeat(32), name: 'Atlas', base: 'main', trees: trees }] };
+    return { v:2,revision:'demo',can_edit:true, repos: [{ id: '0'.repeat(32), name: 'Atlas', base: 'main', history_available:true, trees: trees }] };
+  }
+  function worktreeHistory(q) {
+    const people = (CAST || []).slice(0,5).map(a=>agentRow(a,phase())).map((a,i) => ({
+      id:String(i), name:a.name, program:a.program || a.cmd, harness_kind:a.harness_kind || a.program || a.cmd,
+      provider:a.provider, model:a.model, kind:i===4?'visited':'reserved'
+    }));
+    const jobs = ['Find notes across notebooks','Improve map contrast','Write the field guide','Fit routes to the map','Keep notes in sync'];
+    const titles = ['Save the last reading position','Update the illustrated guide','Bring five notebook improvements together',
+      'Make shared maps easier to read','Show distances along a trail','Adjust the legend','Restore saved markers','Index the field notes'];
+    const times = ['16:32','16:10','15:57','15:26','15:11','14:21','13:23','12:40'];
+    const id = i => String(i+1).padStart(32,'0');
+    const event = (title,i) => ({id:id(i),title,day:'2026-12-30',clock:times[i]||'15:44',zone:'UTC',
+      kind:i===1||i===7?'single':'merge'});
+    const events = titles.map(event);
+    const details = events.map((e,i) => {
+      const fork=[3,null,5,5,5,6,7,null][i];
+      return {id:e.id, summary_complete:true, actors:i===2?people:i===0||i===4?[people[i]].filter(Boolean):[],
+        external:i===3?'@map-maker':null,bundle_count:i===2?jobs.length:0,
+        base_event:fork?id(fork):null,fork_at:fork?1:null,fork_day:e.day,fork_clock:times[fork]};
+    });
+    if(q.has('entry'))return {...details[2],children:jobs.map((t,i)=>({...event(t,i+8),actors:[people[i]].filter(Boolean)}))};
+    if(q.has('page'))return {page:q.get('page'),events:details};
+    return {repo:q.get('repo'),page:id(20),next:null,zone:'UTC',base:'main',events};
   }
   function worktreeDetail(q) {
     var i = Number(q.get('id')) - 1;
@@ -676,6 +699,7 @@
   }
   var ROUTES = {
     '/api/worktrees': worktrees,
+    '/api/worktrees/history': worktreeHistory,
     '/api/worktrees/detail': worktreeDetail,
     '/api/agents': agentsPayload,
     '/api/graph': graphPayload,

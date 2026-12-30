@@ -199,6 +199,18 @@ def _load(path):
     return doc["rows"] if isinstance(doc, dict) and isinstance(doc.get("rows"), list) else None
 
 
+def observations(runtime, generation=None):
+    """Read without creating files. The caller filters expiry even on cache hits."""
+    path = _physical(Path(runtime)) / FILE
+    _private(path.parent.stat(), directory=True)
+    st = path.lstat()
+    _private(st)
+    version = (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
+    if version == generation:
+        return version, None
+    return version, [r for r in (_load(path) or [])[-ROWS:] if _valid(r)]
+
+
 def _save(path, rows):
     if not rows:
         path.unlink(missing_ok=True)
