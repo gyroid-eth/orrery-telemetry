@@ -79,11 +79,15 @@ def test_phone_activity_and_tablet_split_use_the_same_views(phone):
         wait(f"innerWidth === {width} && innerHeight === {height}")
         js("window.dispatchEvent(new Event('resize'))")
         wait("""(() => {
+            const panel = document.querySelector('#graph-panel').getBoundingClientRect();
+            const toolbar = document.querySelector('.graph-toolbar').getBoundingClientRect();
             const graph = document.querySelector('#net').getBoundingClientRect();
             const sidebar = document.querySelector('.mobile-sidebar').getBoundingClientRect();
             return !document.querySelector('#activity').hidden &&
                 document.querySelector('.sidebar-head > .activity-head') !== null &&
-                graph.width > 480 && Math.abs(sidebar.top - graph.top) < 1 &&
+                graph.width > 480 && Math.abs(sidebar.top - panel.top) < 1 &&
+                Math.abs(panel.top - toolbar.top) < 1 && toolbar.bottom <= graph.top &&
+                toolbar.right <= sidebar.left && graph.height > 0 &&
                 graph.right <= sidebar.left && sidebar.right <= innerWidth &&
                 document.documentElement.scrollWidth <= innerWidth;
         })()""")

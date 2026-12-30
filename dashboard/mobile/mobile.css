@@ -263,6 +263,14 @@ html[data-color-theme=light] .mobile #net .edge.spawn.hl{stroke:var(--theme-acce
 .mobile .net-loading[hidden]{display:none}
 .graph-toolbar{position:absolute;top:11px;right:11px;z-index:4}
 .mobile #graph-panel .graph-toolbar{position:relative;top:auto;right:auto;display:flex;align-items:center;justify-content:space-between;margin:0 11px 6px 0}
+/* A short Orbit panel has room beside the status counters, but not for a separate toolbar row. */
+@media (orientation:landscape) and (max-height:540px){
+  #graph-panel:not(.wt-active){container:orbit / size}
+}
+@container orbit (min-width:610px) and (max-height:165px){
+  .mobile #graph-panel .graph-toolbar{position:absolute;top:11px;right:0;gap:6px}
+  .mobile #net .graph-footer{justify-content:center}
+}
 .mobile .wt-switch button{min-height:36px;padding:6px 9px}
 .mobile .wt-view{z-index:3;top:50px;padding-top:12px;border:1px solid var(--hair);border-radius:16px}
 .mobile .wt-active #net,.mobile .wt-active .graph-toolbar-actions{visibility:hidden}
