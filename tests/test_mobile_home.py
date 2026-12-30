@@ -631,3 +631,32 @@ def test_provider_columns_and_pace_colors(phone,count):
     assert js("menuColors[0] === 'rgb(255, 175, 134)'")
     if count>1:
         assert js("menuColors[1]!==menuColors[0]")
+
+
+@pytest.mark.parametrize('word', ['node-b', 'RemoteFeynman'])
+def test_partial_demo_mask_hides_both_sides_of_activity_target(phone, word):
+    import os
+    from test_mobile_demo_sync import ON, OFF
+    if not os.environ.get('ORRERY_DEMO_BRIDGE_ROOT'):
+        pytest.skip('paired desktop scripts required')
+    _, js, wait, state = phone
+    snap = state['snapshot']
+    target = 'RemoteFeynman@node-b'
+    snap['agents'][0].update(name=target, act_state='question')
+    snap['timeline']['states'] = [dict(name=target, observed_at=snap['observed_at'], to='question')]
+    start(js, wait)
+    js("document.dispatchEvent(new Event('visibilitychange'))")
+    visible = """['#attention','#events'].every(s=>q(s+' .terminal-entry')?.title.includes('RemoteFeynman@node-b'))"""
+    wait(visible)
+    state['demo'] = dict(ON, words=[word])
+    js("OrreryMobileDemo.refresh()")
+    wait("window.OrreryDemo?.on && document.documentElement.dataset.demoSync==='ready'")
+    assert js("OrreryDemo.mask('RemoteFeynman@node-b')") == target.replace(word, '*' * len(word))
+    wait("""['#attention','#events'].every(s=>{
+        const button=q(s+' .terminal-entry');
+        return button?.title.endsWith(' for Agent') && button.ariaLabel===button.title;
+    })""")
+    assert js("['#attention','#events'].every(s=>!/RemoteFeynman|node-b/i.test(q(s).outerHTML))")
+    state['demo'] = OFF
+    js("OrreryMobileDemo.refresh()")
+    wait(visible)

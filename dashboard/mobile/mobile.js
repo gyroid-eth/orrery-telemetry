@@ -781,7 +781,8 @@ function activityRow(e,merged,repeat,messages){
  }else{
   article.appendChild(stamp);
   const row=node('div','status-line'+(e.to==='ask'||e.to==='question'?' review':''));
-  const displayName=e._agentName||shortAgentName(e.name);
+  const masked=OrreryPeople.masked();
+  const displayName=masked?'Agent':e._agentName||shortAgentName(e.name);
   const targetName=e._targetName||e.name;
   markRef(row,targetName===e.name?e:{...e,name:targetName});
   const status=messages[e.to]||'Status changed',who=findAgentEntry(targetName)?.agent||snapshot.agents.find(a=>a.name===targetName)||{name:displayName,qualified_name:targetName};
@@ -789,18 +790,18 @@ function activityRow(e,merged,repeat,messages){
   state.append(icon(stateIcons[e.to]||'info'),node('span','sr-only',status));
   const nameEl=node('span','name',displayName);
   if(e._machineColor)nameEl.style.setProperty('color',String(e._machineColor));
-  if(e._machineName){
+  if(!masked&&e._machineName){
    row.title=displayName+' · '+e._machineName+' · '+status;
    nameEl.title=displayName+' · '+e._machineName;
    nameEl.setAttribute('aria-label',displayName+' ('+e._machineName+')');
   }
-  row.append(face(who),nameEl,state);article.appendChild(row);
+  row.append(face(masked?{name:displayName}:who),nameEl,state);article.appendChild(row);
  }
  return article;
 }
 let activityRows=new Map();
-function renderActivity(){
- if(activitySlide.dragging()){deferredActivity=true;return;}
+function renderActivity(privacyChange=false){
+ if(!privacyChange&&activitySlide.dragging()){deferredActivity=true;return;}
  if(!snapshot)return;
  const merged=remoteMail.active;
  const mail=merged?remoteMail.events:(mailPage?.events||snapshot.timeline.mail);
@@ -812,7 +813,7 @@ function renderActivity(){
  const container=$('#events');
  const messages={work:'Started working',wait:'Now waiting',ask:'Awaiting review',question:'Needs an answer',finished:'Finished',gone:'Stopped',retired:'Retired',idle:'Idle'};
  const down=merged?remoteMail.sources.filter(s=>s.machine&&remoteMail.errors[s.key]).map(s=>String(s.machine.name||s.machine.slug||s.key)):[];
- const mergedNote=merged?[down.length?'Other machine unavailable: '+down.join(', '):'',remoteMail.errors.local?'This machine’s Mail unavailable':''].filter(Boolean).join(' · '):'';
+ const mergedNote=merged?[down.length?'Other machine unavailable: '+(OrreryPeople.masked()?'Computer':down.join(', ')):'',remoteMail.errors.local?'This machine’s Mail unavailable':''].filter(Boolean).join(' · '):'';
  // Rows keep their element while their event and the agents it names stay
  // the same, so an unchanged poll touches no list DOM and a new Mail event
  // only builds one row.
@@ -823,7 +824,7 @@ function renderActivity(){
  for(const a of snapshot.agents)visuals.set(a.name,
   [a.displayName||'',a.provider||'',a.model||'',a.isRemote?1:0,a.machineSlug||'',a.machineName||'',a.machineColor||'',a.qualified_name||''].join('\u0000'));
  const visual=name=>visuals.get(name)||'';
- const base=JSON.stringify([merged,snapshot.window,mailPage?.window||'',kind,agentFilter,mergedNote]);
+ const base=JSON.stringify([OrreryPeople.masked(),merged,snapshot.window,mailPage?.window||'',kind,agentFilter,mergedNote]);
  // The roster can drop a past agent while its Mail filter is still active.
  const exactMail=agentFilter&&mailParty(agentFilter);
  const rows=[];let previousMailMinute=null;const seenKeys=new Set();
@@ -888,7 +889,7 @@ function renderActivity(){
  const cacheNote=$('#mail-cache-note');
  cacheNote.hidden=!cache;
  cacheNote.textContent=cache?'Mac 24h cache: '+cache.status+' · '+cache.messages+' messages. Cache coverage does not limit older message viewing.':'';
- $('#agent-filter').hidden=!agentFilter;$('#agent-filter').textContent=agentFilter+' ×';
+ $('#agent-filter').hidden=!agentFilter;$('#agent-filter').textContent=(OrreryPeople.masked()?'Agent':agentFilter)+' ×';
 }
 function showNotices(notices,data,label){
  lastNotices=notices;
@@ -1999,6 +2000,7 @@ function syncComputer(){
 OrreryPeople.onDemoChange(()=>{
  syncComputer();
  if(!snapshot)return;
+ renderActivity(true);
  renderGraphCounts(snapshot,lastRosterObserved,lastRosterFresh);
  renderAttention(snapshot,lastRosterObserved,lastRosterFresh);
  if(activeRoster!==null)roster(activeRoster);
@@ -2946,7 +2948,7 @@ function updateEntry(b){
  const onlyMail=profile?.mailOnly?.(profile.agent(target));
  const label=onlyMail?'Mail':history?'History':'Terminal';
  b.disabled=!onlyMail&&!(enabled||history);
- const actionLabel='Open '+label+' for '+OrreryPeople.describe({name:target}).name;
+ const actionLabel='Open '+label+' for '+(OrreryPeople.masked()?'Agent':target);
  b.title=b.disabled?'Reader unavailable':actionLabel;
  b.setAttribute('aria-label',actionLabel);
  if(b.dataset.entryKind===label)return;

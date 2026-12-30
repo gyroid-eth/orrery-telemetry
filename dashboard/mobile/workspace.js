@@ -371,7 +371,7 @@
   function cardFor(name) {
     if (cards.has(name)) return cards.get(name);
     const card = node('section', 'workspace-card');
-    card.dataset.name = name;
+    OrreryPeople.identify(card,name);
     const loading = node('div', 'workspace-loading');
     const label = node('strong');
     const status = node('span', '', 'Loading conversation…');
@@ -380,6 +380,8 @@
     card.setAttribute('aria-busy','true');
     const frame = node('iframe', 'workspace-reader-frame');
     function title() {
+      if (OrreryPeople.masked()) delete card.dataset.name;
+      else card.dataset.name = name;
       label.textContent = loadingName(name);
       frame.title = 'Reading View for ' + label.textContent;
       card.setAttribute('aria-label', label.textContent);
@@ -445,7 +447,14 @@
     return card;
   }
 
+  function labelPin(pin) {
+    const agent = OrreryPeople.masked() ? 'Agent' : OrreryPeople.target(pin);
+    pin.title = 'Add ' + agent + ' to the workspace';
+    pin.setAttribute('aria-label',pin.title);
+  }
+
   OrreryPeople.onDemoChange(() => {
+    document.querySelectorAll('.workspace-add-agent').forEach(labelPin);
     for (const card of cards.values()) bindings.get(card.firstElementChild)?.title();
   });
 
@@ -507,8 +516,8 @@
 
   function closePane(frame) {
     const card = frame.closest('.workspace-card');
-    if (cards.get(card?.dataset.name) !== card || !canRemove(card.dataset.name)) return;
-    const name = card.dataset.name;
+    const name = OrreryPeople.target(card);
+    if (!card || cards.get(name) !== card || !canRemove(name)) return;
     removeCard(name);
     opened = opened.filter(item => item !== name);
     active = opened.length > 0;
@@ -643,14 +652,14 @@
       current.firstElementChild.contentWindow?.OrreryMobileComposer?.setCompact(opened.length > 1);
       current.style.order = 2 * index;
       if (index > 0) {
-        const before = cardFor(opened[index-1]);
+        const previous = opened[index-1], before = cardFor(previous);
         const minimum = axis === 'x' ? 212 : 164;
-        const handle = divider('Resize ' + before.dataset.name + ' and ' + name, axis, () => {
+        const handle = divider('Resize panes', axis, () => {
           const size = length(before, axis), total = size + length(current, axis);
           return {current:size, total, min:minimum, max:total-minimum};
         }, (pixels, state) => {
-          const totalWeight = (weights.get(before.dataset.name) ?? 1) + (weights.get(name) ?? 1);
-          weights.set(before.dataset.name, totalWeight * pixels / state.total);
+          const totalWeight = (weights.get(previous) ?? 1) + (weights.get(name) ?? 1);
+          weights.set(previous, totalWeight * pixels / state.total);
           weights.set(name, totalWeight * (1-pixels/state.total));
           paintWeights();
         });
@@ -751,7 +760,10 @@
       }
     },
     readerEntry(name,identity){
-      const pin = button('Add ' + name + ' to the workspace', 'plus');
+      const pin = button('Add Agent to the workspace', 'plus');
+      OrreryPeople.identify(pin,name);
+      pin.classList.add('workspace-add-agent');
+      labelPin(pin);
       pin.classList.add('reader-icon');
       pin.onclick = () => {
         if (!window.OrreryMobileTerminal.canLeave()) return;

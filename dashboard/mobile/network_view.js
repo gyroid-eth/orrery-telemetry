@@ -9,13 +9,8 @@ function masked(){
  return demoSync!=='ready'||demo==='on'||window.OrreryDemo?.on;
 }
 function describe(a){
- if(masked()){
-  const raw=a.displayName||a.name;
-  const alias=document.documentElement.dataset.demoSync==='ready'&&window.OrreryDemo?.on
-   ?window.OrreryDemo.mask?.(raw):null;
-  const name=alias&&!folded(alias).includes(folded(raw))?alias:'Agent';
-  return {name,label:name,role:'',pc:'',models:[],terms:[folded(name)]};
- }
+ // A partial match on name@machine can expose the other half.
+ if(masked())return {name:'Agent',label:'Agent',role:'',pc:'',models:[],terms:['agent']};
  const local=a.isRemote?null:window.OrreryMobileProfile?.localMachine?.();
  const slug=a.machineSlug||a.machine_slug||local?.slug||'';
  const pc=slug==='local'?'':slug||a.machineName||a.machine_name||'';
