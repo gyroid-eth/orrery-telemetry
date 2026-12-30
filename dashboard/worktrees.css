@@ -50,6 +50,7 @@ html[data-color-theme=light] .wt-repo{--wt-accent:var(--working,#225c78);--wt-se
 .wt-state{flex:none;margin-left:auto}
 .wt-agent small{display:block;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
 .wt-agent>span,.wt-text,.wt-people,.wt-job{min-width:0}
+.wt-view .wt-more,.wt-view .wh-day{display:block}
 .wt-view .wt-more,.wt-text button:not(.wt-title){color:var(--ink-dim);min-height:44px;padding:0 12px 0 0}
 .wt-view .wt-more:hover,.wt-text button:not(.wt-title):hover{color:var(--ink)}
 .wt-expand:after{content:"  ›"}
@@ -72,7 +73,8 @@ html[data-color-theme=light] .wt-repo{--wt-accent:var(--working,#225c78);--wt-se
   background:var(--amber);color:var(--bg);width:14px;border-radius:50%}
 @media(max-width:600px){.wt-view .wt-find .wt-search{font-size:16px}}
 #net .wh-stack .wt-face>.badge,.wt-view .wh-stack .wt-face>.badge{inset:auto -2px -2px auto;box-shadow:0 0 0 1.5px #fff;background:#17191f;border:0}
-.wh-stack .wt-face .provider-seat{fill:#17191f!important;stroke:none!important}
+.wh-stack .wt-face .provider-seat:not(.provider-local-ring){fill:#17191f!important;stroke:none!important}
+.wt-view .wt-face .provider-local-ring{fill:#17191f!important;stroke:#d8dee9!important;stroke-width:1.4!important}
 .wh-stack .wt-face .provider-logo{filter:none!important;opacity:1!important}
 
 .wt-list{font:14px/1.45 system-ui;--silver:#a0bad5;--gold:#ceb193;--wt-seat:#17191f}
@@ -116,7 +118,7 @@ html[data-color-theme=light] .wt-view .wt-work{color:#196096}
 .wt-view .wh-fold,.wt-view .wh-day,.wt-view .wt-history-link{min-height:44px;padding:0;color:var(--ink-dim)}
 .wh-fold{width:100%;display:grid;align-items:center;grid-template-columns:252px 100px 1fr 16px;text-align:left}
 .wh-fold strong,.wt-view .wh-day{font-weight:500;color:var(--ink)}
-.wt-small .wt-current{grid-template-columns:36px minmax(0,max-content) 1fr auto;grid-template-rows:28px 25px;gap:0 6px;padding:3px 0}
+.wt-small .wt-current{grid-template-columns:36px minmax(0,max-content) 1fr auto;grid-template-rows:28px 25px;gap:0 6px;padding:3px 10px 3px 0}
 .wt-small .wt-current:before{display:none}
 .wt-small .wt-current .wt-face{grid-row:1/3}
 .wt-small .wt-current .wt-pick{grid-column:2/5;grid-row:1;min-height:30px}

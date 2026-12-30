@@ -413,3 +413,41 @@ def test_mixed_squash_and_merge_jobs(repos, phone):
     wait("q('.wh-day')?.textContent.endsWith(' · 3')")
     assert js("[...document.querySelectorAll('.wh-title')].map(t=>t.textContent)") == [
         "3 commits", "Small fix (#1251)", "Merge title"]
+
+
+@pytest.mark.parametrize("phone", [(390, 844)], indirect=True)
+def test_history_local_ring_day_break_and_scrollbar(phone):
+    _, js, wait, _ = phone
+    js("""OrreryMobileTerminal.close(); OrreryMobileGraph.show();
+      const q=s=>document.querySelector(s), orig=window.fetch,
+        agent={name:'TestBell',provider:'local',state:'work'},
+        repo={id:'r',name:'Project',history_available:true,trees:[{id:'t',title:'Job',agents:[agent]}]};
+      const events=Array.from({length:18},(_,i)=>{
+        const date=new Date();date.setHours(12,0,0,0);date.setDate(date.getDate()-(i<5?0:1));
+        return {id:String(i),kind:'merge',at:date.getTime()/1000,title:'Change '+i,
+                actors:[{...agent,id:'a',kind:'reserved'}]};
+      });
+      window.fetch=async(url,opts)=>{
+        if(!url.startsWith('/view/worktrees'))return orig(url,opts);
+        if(url.endsWith('/peers'))return Response.json({v:2,revision:'v',repos:[],activities:[]});
+        if(url.includes('history?'))return Response.json({repo:'r',page:'p',events});
+        return Response.json({v:2,revision:'v',repos:[repo]});
+      };
+      q('.wt-switch button:last-child').click()""")
+    wait("!!q('.wh-fold')")
+    js("q('.wh-fold').click()")
+    assert js("""const more=q('.wt-history .wt-more'), next=more.nextElementSibling;
+      next.matches('.wh-day') && more.getBoundingClientRect().bottom<=next.getBoundingClientRect().top""")
+    js("q('.wt-history .wt-more:last-child').click()")
+    wait("q('.wt-view').scrollHeight>q('.wt-view').clientHeight")
+    for theme in ("light", "dark"):
+        js("document.documentElement.dataset.colorTheme='"+theme+"'")
+        assert js("""['.wh-stack','.wt-current'].every(s=>{
+          const ring=getComputedStyle(q(s+' .provider-local-ring'));
+          return ring.stroke==='rgb(216, 222, 233)' && parseFloat(ring.strokeWidth)>=1.4;
+        })""")
+        assert js("""(()=>{
+          const pane=q('.wt-view'), label=q('.wt-current .wt-state');
+          return label.textContent==='Working' && pane.scrollWidth<=pane.clientWidth &&
+            pane.getBoundingClientRect().left+pane.clientLeft+pane.clientWidth-label.getBoundingClientRect().right>=10;
+        })()""")
