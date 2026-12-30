@@ -1478,6 +1478,54 @@ def test_parentless_sticker_dismissed_by_user_does_not_reopen_or_fail_close(tmp_
     assert all("sticker" not in entry for entry in saved.values())
 
 
+def test_sticker_replacement_backlog_is_bounded_and_drains(tmp_path, caplog):
+    journal = tmp_path / "human-waits.json"
+    opened, attempts = [], []
+    healthy = False
+
+    def close(project, name, req):
+        attempts.append(req)
+        return "closed" if healthy else "unconfirmed"
+
+    worker = human_wait.Monitor(
+        journal, None, sticker_close=close,
+        sticker_send=lambda row, screen, req: opened.append(req) or "shown")
+    limit = human_wait.MAX_CLOSING_PER_KEY
+    budget = human_wait.MAX_CLOSING_PER_TICK
+    wait = human_wait.PARENTLESS_STICKER_WAIT_SECONDS
+
+    def tick(rows):
+        before = len(attempts)
+        worker.tick(rows)
+        assert len(attempts) - before <= budget
+
+    def rows(t, title):
+        return [sample(t, human_wait.Screen("approval", (str(title),)), name=name,
+                       agent_id=i, parent="")
+                for i, name in enumerate(("SoloAgent", "OtherAgent"), 1)]
+
+    for title in range(limit + 3):
+        start = title * (wait + 10)
+        for t in range(start, start + wait + 1, 10):
+            tick(rows(t, title))
+    assert len(opened) == 2 * (limit + 1)
+    assert all(req in journal.read_text() for req in opened)
+    assert set(attempts) == set(opened[:-2])
+    assert caplog.text.count("Human-wait sticker close for") == 2 * limit
+
+    healthy = True
+    attempts.clear()
+    for _ in range(2 * limit):
+        tick([])
+    assert sorted(attempts) == sorted(opened[:-2])
+    assert all("closing" not in e for e in json.loads(journal.read_text())["events"].values())
+    for t in range(start + wait + 10, start + 2 * wait + 20, 10):
+        tick(rows(t, title))
+    assert len(opened) == 2 * (limit + 2)
+    tick([])
+    assert sorted(attempts) == sorted(opened[:-2])
+
+
 def test_sticker_close_distinguishes_missing_from_empty_token(tmp_path, monkeypatch):
     monkeypatch.setattr(server, "RUNTIME_DIR", str(tmp_path))
     args = ("/fixture", "SoloAgent", "hw-001")

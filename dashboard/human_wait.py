@@ -36,6 +36,8 @@ except ImportError:  # executable dashboard/server.py
 WAIT_SECONDS = 20
 APPROVAL_WAIT_SECONDS = 120
 PARENTLESS_STICKER_WAIT_SECONDS = 240
+MAX_CLOSING_PER_KEY = 4
+MAX_CLOSING_PER_TICK = 1  # Each close RPC can take five seconds.
 STICKER_KEEP_STATUSES = frozenset({"shown", "app_offline", "display_failed", "helper_unavailable", "unconfirmed"})
 _INTERACTIVE_WAIT_KINDS = frozenset({"approval", "question"})
 _STICKER_KIND_LABELS = {
@@ -399,6 +401,7 @@ class Monitor:
         self.sticker_send = sticker_send
         self.sticker_close = sticker_close
         self._close_warnings = {}
+        self._closing_order = []
         self.pending = {}
         # Check persisted open stickers on the first tick after a restart.
         self._check_open_stickers = sticker_close is not None
@@ -445,6 +448,7 @@ class Monitor:
             return
 
         claimed, claimed_stickers, to_close = [], [], []
+        closing_ids = {}
         with locked_events(self.path) as (events, previous):
             for key, sample, screen, first, parentless in ready:
                 capture = sample["capture_id"]
@@ -469,6 +473,9 @@ class Monitor:
                         # Persist before replacing the current ID, even if the process exits before RPC.
                         closing = entry.setdefault("closing", [])
                         if old_sticker not in closing:
+                            if len(closing) >= MAX_CLOSING_PER_KEY:
+                                # Keep the current claim intact until a retry frees space.
+                                continue
                             closing.append(old_sticker)
                     req_id = "hw-" + secrets.token_hex(8)
                     entry["sticker"] = [sample["name"], req_id]
@@ -483,7 +490,8 @@ class Monitor:
                     sticker = entry.get("sticker") if isinstance(entry, dict) else None
                     if isinstance(entry, dict) and entry.get("closing"):
                         project = json.loads(key)[0]
-                        to_close.extend((key, project, name, req) for name, req in entry["closing"])
+                        for name, req in entry["closing"]:
+                            closing_ids[key, project, name, req] = None
                     if not sticker or key in claimed_keys:
                         continue
                     proj, _aid, gen, _parent = json.loads(key)
@@ -502,7 +510,16 @@ class Monitor:
                 logging.warning("Human-wait Mail for %s: %s", sample["name"], status)
 
         done = []
-        warnings = {}
+        # Retain FIFO order across ticks, rotating failed attempts behind waiting IDs.
+        queue = dict.fromkeys(item for item in self._closing_order if item in closing_ids)
+        queue.update(closing_ids)
+        ordered = list(queue)
+        batch = ordered[:MAX_CLOSING_PER_TICK]
+        self._closing_order = ordered[MAX_CLOSING_PER_TICK:] + batch
+        to_close.extend(batch)
+        warnings = {(key, req): self._close_warnings[key, req]
+                    for key, _, _, req in queue
+                    if (key, req) in self._close_warnings}
         now = time.monotonic()
         for key, project, agent_name, req_id in to_close:
             try:
@@ -511,6 +528,7 @@ class Monitor:
                 status = "unconfirmed"
             if status in {"closed", "not_found", "sender_unavailable"}:
                 done.append((key, agent_name, req_id))
+                warnings.pop((key, req_id), None)
             else:
                 deadline = self._close_warnings.get((key, req_id), now)
                 if now >= deadline:
