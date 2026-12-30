@@ -270,6 +270,7 @@ function syncModelHosts(){
 }
 network=new window.OrreryMobileNetwork(null,(a,b)=>openPair(a,b),openGraphAgent,()=>{
  if(snapshot)renderGraphCounts(snapshot,lastRosterObserved,lastRosterFresh);
+ window.OrreryMobileWorkspace?.refresh();
  syncModelHosts();
  window.OrreryStickers?.peers(remoteMailMachines().map(m=>({name:remoteMailKey(m),stats:m.stickers,online:remoteMailConnected(m)&&!m.connection?.directory_stale})));
  if(readingView==='activity'||tabletLayout)remoteMailLoad('latest');
@@ -1015,7 +1016,7 @@ function renderGraphCounts(data,observed,fresh){
    counts.multiMachine,
    groupedItems.map(({mg,agents})=>[
     mg.machineId,mg.machineName,mg.glyph,mg.emoji||'',mg.color,mg.tone_token,mg.isLocal?1:0,
-    agents.map(a=>[a.name,a.displayName||'',a.provider,a.model,a.locality,a.act_state,a.access_mode]),
+    agents.map(a=>[OrreryPeople.describe(a),a.name,a.displayName||'',a.provider,a.model,a.locality,a.act_state,a.access_mode]),
    ]),
   ]);
   // Context remaining moves on almost every poll. Building the rows again for
@@ -1031,10 +1032,9 @@ function renderGraphCounts(data,observed,fresh){
   const focus=group.menu.contains(document.activeElement)?document.activeElement.dataset.name:'';
   group.menu.replaceChildren();
   const buildRow=a=>{
-   const displayLabel=a.displayName||a.name;
+   const displayLabel=OrreryPeople.describe(a).label;
    const button=node('button','graph-status-agent');button.type='button';button.dataset.name=a.name;
-   const portrait=face(a);portrait.setAttribute('aria-hidden','true');
-   button.append(portrait,node('span','graph-status-name',displayLabel));
+   OrreryPeople.draw(button,a);
    if(a.running===true&&a.access_mode==='full')button.querySelector('.graph-status-name').append(accessMark());
    const meter=contextMeter(a);
    if(meter){
@@ -1054,7 +1054,8 @@ function renderGraphCounts(data,observed,fresh){
   if(counts.multiMachine){
    for(const {mg,agents} of groupedItems){
     const header=node('div','graph-status-machine');
-    if(core?.machineBadgeNode){
+    if(OrreryPeople.masked())header.append(node('span','machine-badge','•••'));
+    else if(core?.machineBadgeNode){
      header.append(core.machineBadgeNode(mg,mg.isLocal));
     }else{
      const badge=node('span','machine-badge',(mg.emoji?mg.emoji+' ':'')+mg.machineName);
@@ -1105,6 +1106,17 @@ function render(data){
  if(rosterObserved&&data.graph.unrepresented_edges)notices.push('Some Mail endpoints are outside the current roster.');
  if(data.period?.activity_unknown){const n=data.period.activity_unknown;notices.push(n+(n===1?' agent has an unknown activity time':' agents have unknown activity times')+(data.period.seconds===null?'.':n===1?' and is excluded from this period.':' and are excluded from this period.'));}
  showNotices(notices,data);
+ renderAttention(data,rosterObserved,rosterFresh);
+ renderActivity();network.update(data);
+ if(readingView==='activity'||tabletLayout)remoteMailLoad('latest');
+ window.OrreryMobileWorkspace?.refresh();
+ window.OrreryMobileConversation?.refreshProfiles?.();
+ window.OrreryMobileConversation?.refreshActivity?.();
+ for(const box of document.querySelectorAll('.reader-permissions[data-agent]'))paintPermissions(box);
+ for(const box of document.querySelectorAll('.reader-summary[data-agent]'))paintRuntime(box);
+ $('#snapshot-note').textContent='Snapshot observed '+time(data.observed_at)+'. Graph arcs show agent context remaining.';
+}
+function renderAttention(data,rosterObserved,rosterFresh){
  const attention=$('#attention');attention.replaceChildren();
  const needs=data.agents.filter(a=>needsReview(a)||a.state==='unknown');
  renderHomeNotice(needs);
@@ -1117,9 +1129,9 @@ function render(data){
   const row=node('button','attention-row '+(review?'review':'unknown'));row.type='button';
   markRef(row,a);
   const reason=review?attentionReasons[a.act_state]:a.last_active?'Unknown · last active '+time(a.last_active):'Observation unavailable';
-  row.title=reason;row.setAttribute('aria-label',a.name+' · '+reason);
+  row.title=reason;row.setAttribute('aria-label',OrreryPeople.describe(a).label+' · '+reason);
   const status=node('span','attention-status');status.append(icon(review?'review':'unknown'));
-  row.append(face(a),node('span','name',a.name),status);
+  OrreryPeople.draw(row,a,'',reason);row.append(status);
   row.onclick=()=>{
    showAgentActivity(a.name,mailOnly(a)?'mail':'all');
   };
@@ -1130,14 +1142,6 @@ function render(data){
   more.title=(needs.length-3)+' more agents need attention';
   attention.append(more);
  }
- renderActivity();network.update(data);
- if(readingView==='activity'||tabletLayout)remoteMailLoad('latest');
- window.OrreryMobileWorkspace?.refresh();
- window.OrreryMobileConversation?.refreshProfiles?.();
- window.OrreryMobileConversation?.refreshActivity?.();
- for(const box of document.querySelectorAll('.reader-permissions[data-agent]'))paintPermissions(box);
- for(const box of document.querySelectorAll('.reader-summary[data-agent]'))paintRuntime(box);
- $('#snapshot-note').textContent='Snapshot observed '+time(data.observed_at)+'. Graph arcs show agent context remaining.';
 }
 function syncFilters(){
  document.querySelectorAll('[data-kind]').forEach(b=>{
@@ -1676,11 +1680,9 @@ const home=$('#phone-home'),controls=$('#orbit-controls'),more=$('#home-menu'),d
 const orbit=$('#home-orbit'),extras=$('#home-more'),slider=$('#orbit-range');
 const homeAction=name=>home.querySelector('[data-home="'+name+'"]');
 let homeParents=[],activeRoster=null,rosterVersion='';
-// Trial switch is local to this device. Both layouts share the graph's range.
-const entry=$('#orbit-entry'),direct=$('#orbit-direct'),axis=$('#entry-range'),sentence=$('#orbit-sentence');
-const trialKey='orrery.mobile.orbitTrial';
-let second=false,inline=false,origin=null,fromMore=false,directRoster=false;
-try{second=localStorage.getItem(trialKey)==='2';}catch{}
+const entry=$('#orbit-entry'),direct=$('#orbit-inline'),axis=$('#entry-range'),sentence=$('#orbit-sentence');
+let inline=false,origin=null,fromMore=false,directRoster=false;
+try{localStorage.removeItem('orrery.mobile.orbitTrial');}catch{}
 function updateEntry(){
  const on=orbit.getAttribute('aria-pressed')==='true';
  entry.hidden=!on||home.hidden;
@@ -1690,15 +1692,12 @@ function updateEntry(){
  $('#entry-time').textContent=period;
  $('#entry-work b').textContent=work;
  $('#entry-wait b').textContent=wait;
- sentence.hidden=second||inline;
+ sentence.hidden=inline;
  direct.hidden=!sentence.hidden;
  axis.value=range.value;axis.disabled=range.disabled;
  axis.setAttribute('aria-valuetext',period);
  direct.querySelector('output').textContent=period;
  direct.style.setProperty('--at',axis.value/10+'%');
- $('#entry-action').textContent=inline?'Done':work+' working';
- homeAction('try').setAttribute('aria-label','Try '+(second?'1, currently 2':'2, currently 1'));
- homeAction('try').classList.toggle('second',second);
  const info=homeAction('info');
  info.querySelector('span').textContent=on?'Time range & Usage':'Usage & Info';
  info.querySelector('small').textContent=on?period:'';
@@ -1710,7 +1709,7 @@ $('#entry-time').onclick=()=>{
  if(range.disabled){showOrbit();return;}
  inline=true;updateEntry();axis.focus({preventScroll:true});window.OrreryMobileBack?.sync();
 };
-$('#entry-action').onclick=()=>inline?endInline():showOrbit();
+$('#entry-done').onclick=endInline;
 $('#entry-open').onclick=()=>showOrbit();
 for(const key of ['work','wait'])$('#entry-'+key).onclick=()=>{
  showOrbit(false,key==='work');
@@ -1724,7 +1723,6 @@ axis.oninput=()=>{slider.value=axis.value;slider.oninput();};
 direct.querySelector('label').onclick=()=>{if(range.disabled)showOrbit();};
 document.addEventListener('pointerdown',e=>{if(inline&&!entry.contains(e.target))endInline();},true);
 swipe(sentence,-1,showOrbit);
-swipe($('#entry-action'),-1,showOrbit);
 new ResizeObserver(()=>{
  home.style.setProperty('--entry-height',entry.offsetHeight+'px');
  if(!home.hidden&&more.hidden)fitPanel();
@@ -1781,9 +1779,8 @@ function renderHomeNotice(needs){
  $('#home-activity').classList.toggle('has-notice',!!first);
  notice.hidden=!first||readingView==='activity';
  if(!first)return;
- const row=node('button'),copy=node('span');
- copy.append(node('strong','',first.displayName||first.name),node('small','',attentionReasons[first.act_state]||'Observation unavailable'));
- row.append(face(first),copy);
+ const row=node('button');
+ OrreryPeople.draw(row,first,'',attentionReasons[first.act_state]||'Observation unavailable');
  row.onclick=()=>showAgentActivity(first.name,mailOnly(first)?'mail':'all');
  notice.append(row);
  if(needs.length>1){
@@ -1910,7 +1907,7 @@ function homeButton(text,action){
 function roster(working,refresh=false){
  const exited=network.showPast?network.agents.filter(window.OrreryMobileNetwork.isPast):[];
  const group=statusAgentMenus.find(g=>g.state===(working?'work':'wait'));
- const version=JSON.stringify([group.signature,$('#graph-past').title,exited.map(a=>[a.name,a.displayName])]);
+ const version=JSON.stringify([group.signature,$('#graph-past').title,exited.map(a=>[a.name,OrreryPeople.describe(a)])]);
  if(refresh&&version===rosterVersion)return;
  rosterVersion=version;
  const focused=detail.contains(document.activeElement)?document.activeElement.dataset.name:null;
@@ -1925,14 +1922,17 @@ function roster(working,refresh=false){
    if(mailOnly(findAgentEntry(name)?.agent))openGraphAgent(name,orbit);
    else network.focus(name);
   });
+  b.classList.add('person-row');
   b.append(...Array.from(item.children,e=>e.cloneNode(true)));
+  OrreryPeople.fitNames.observe(b.querySelector('.graph-status-name'));
   b.dataset.name=item.dataset.name;
   b.setAttribute('aria-label',item.getAttribute('aria-label')||item.textContent);
  }
  homeButton($('#graph-past').title,()=>{$('#graph-past').click();roster(working);});
  if(exited.length)detail.append(node('strong','','Exited'));
  for(const a of exited){
-  const b=homeButton(a.displayName||a.name,()=>{closeHome();network.focus(a.name);});
+  const b=homeButton('',()=>{closeHome();network.focus(a.name);});
+  OrreryPeople.draw(b,a);
   b.dataset.name=a.name;
  }
  if(focused)([...detail.children].find(e=>e.dataset.name===focused)||$('#orbit-back')).focus({preventScroll:true});
@@ -1996,7 +1996,12 @@ function syncComputer(){
  const address=detail.querySelector('.home-address');
  if(address)address.textContent=label==='•••'?label:location.host;
 }
-new MutationObserver(syncComputer).observe(document.documentElement,{
+new MutationObserver(()=>{
+ syncComputer();
+ if(!snapshot)return;
+ renderGraphCounts(snapshot,lastRosterObserved,lastRosterFresh);
+ renderAttention(snapshot,lastRosterObserved,lastRosterFresh);
+}).observe(document.documentElement,{
  attributes:true,attributeFilter:['data-demo','data-demo-sync']
 });
 function returnToMore(){
@@ -2023,11 +2028,7 @@ more.onclick=e=>{
  if(key==='computer'){
   morePage('Computer');detail.append(node('p','home-address'));syncComputer();return;
  }
- if(key==='try'){
-  second=!second;inline=false;
-  try{localStorage.setItem(trialKey,second?'2':'1');}catch{}
-  closeHome();updateEntry();return;
- }
+
  if(key==='info'){
   if(orbit.getAttribute('aria-pressed')==='true')showOrbit(true);else usageInfo();
   return;

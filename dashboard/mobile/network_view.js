@@ -2,6 +2,91 @@
 (function(){
 'use strict';
 const core=window.OrreryNetworkCore;
+// Both pickers use only fields already visible to the mobile client.
+const folded=value=>String(value??'').trim().toLocaleLowerCase();
+function masked(){
+ const {demo,demoSync}=document.documentElement.dataset;
+ return demoSync!=='ready'||demo==='on'||window.OrreryDemo?.on;
+}
+function describe(a){
+ if(masked()){
+  const raw=a.displayName||a.name;
+  const alias=document.documentElement.dataset.demoSync==='ready'&&window.OrreryDemo?.on
+   ?window.OrreryDemo.mask?.(raw):null;
+  const name=alias&&!folded(alias).includes(folded(raw))?alias:'Agent';
+  return {name,label:name,role:'',pc:'',models:[],terms:[folded(name)]};
+ }
+ const local=a.isRemote?null:window.OrreryMobileProfile?.localMachine?.();
+ const slug=a.machineSlug||a.machine_slug||local?.slug||'';
+ const pc=slug==='local'?'':slug||a.machineName||a.machine_name||'';
+ const name=a.displayName||a.baseName||a.name;
+ const role=String(a.role||'').trim()||String(a.annot?.role||'').trim();
+ const models=[a.model_display,a.model,a.model_id,a.model_raw].filter(Boolean);
+ const company=[a.program,a.provider,a.harness,a.harness_kind,window.OrreryMobileProfile?.harness?.(a.harness||a.program)];
+ const machine=[a.machineName,a.machine_name,local?.name,slug];
+ const fields=[name,role,...models,...company,...machine].filter(Boolean);
+ const terms=[a.name,a.baseName,a.qualified_name,pc&&name+'@'+pc,...fields,
+  (a.isRemote?[name,role,a.model,a.program,a.provider,a.machineName,slug]:[name,role]).filter(Boolean).join(' ')].filter(Boolean).map(folded);
+ return {name,role,pc,models,terms,label:[name,pc,role].filter(Boolean).join(' · ')};
+}
+function matches(a,term){return describe(a).terms.some(value=>value.includes(term));}
+// Use the actual text width, keeping both ends of long names.
+const fitNames=new ResizeObserver(entries=>{
+ for(const {target} of entries){
+  const text=target.getAttribute('aria-label');
+  if(!target.clientWidth||!text)continue;
+  const label=target.firstChild;
+  label.data=text;
+  if(target.scrollWidth<=target.clientWidth)continue;
+  const parts=roleSegmenter?Array.from(roleSegmenter.segment(text),p=>p.segment):Array.from(text);
+  let lo=1,hi=Math.ceil(parts.length/2);
+  const shorten=n=>parts.slice(0,n).join('')+'…'+parts.slice(-n).join('');
+  while(lo<hi){
+   const n=Math.ceil((lo+hi)/2);label.data=shorten(n);
+   if(target.scrollWidth>target.clientWidth)hi=n-1;else lo=n;
+  }
+  label.data=shorten(lo);
+ }
+});
+function draw(row,a,term='',reason=''){
+ const {name,role,pc,models,label}=describe(a);
+ row.classList.add('person-row');
+ const face=window.OrreryMobileProfile.face(masked()?name:a.name);
+ const copy=document.createElement('span');copy.className='person-copy';
+ const line=document.createElement('span');line.className='person-line';
+ const title=document.createElement('strong');title.className='graph-status-name name';
+ title.textContent=name;title.title=label;title.setAttribute('aria-label',name);line.append(title);fitNames.observe(title);
+ const model=term&&models.find(value=>folded(value).includes(term));
+ if(model){const hint=document.createElement('small');hint.textContent=model;line.append(hint);}
+ if(pc){const tag=document.createElement('small');tag.className='person-pc';tag.textContent=pc;line.append(tag);}
+ if(reason){const why=document.createElement('small');why.className='person-reason';why.textContent=reason;line.append(why);}
+ copy.append(line);
+ if(role){const sub=document.createElement('span');sub.className='person-role';sub.textContent=role;copy.append(sub);}
+ row.append(face,copy);
+}
+function bindSearch(input,update){
+ input.placeholder='Search by name, role, or model…';
+ input.setAttribute('aria-label',input.placeholder);
+ input.setAttribute('aria-description','Also searches provider and computer');
+ let composing=false,committed;
+ input.addEventListener('blur',()=>{composing=false;});
+ input.addEventListener('compositionstart',()=>{composing=true;});
+ input.addEventListener('compositionend',()=>{composing=false;committed=input.value;if(input.offsetWidth)update();queueMicrotask(()=>{committed=undefined;});});
+ input.addEventListener('input',e=>{
+  if(e.isComposing)composing=true;
+  if(!composing&&committed!==input.value)update();
+ });
+ input.addEventListener('keydown',e=>{
+  if((composing||e.isComposing||e.keyCode===229)&&['Escape','Enter','ArrowDown','ArrowUp','ArrowLeft','ArrowRight'].includes(e.key)){
+   if(e.key==='Escape'&&navigator.userAgent.includes('Chrome/'))e.preventDefault();
+   e.stopImmediatePropagation();
+  }
+ },true);
+ new MutationObserver(()=>{composing=false;input.value='';update();})
+  .observe(document.documentElement,{attributes:true,attributeFilter:['data-demo','data-demo-sync']});
+ return ()=>composing;
+}
+window.OrreryPeople={describe,matches,draw,bindSearch,masked,fitNames};
 const compare=(a,b)=>a<b?-1:a>b?1:0;
 const edgeKey=({source,target,kind,source_agent_id,target_agent_id})=>
  JSON.stringify([source,target,kind,source_agent_id,target_agent_id]);
@@ -179,7 +264,7 @@ class NetworkView{
    return;
   }
   const roster=[...this.agents].sort((a,b)=>compare(a.name,b.name));
-  const searchKey=JSON.stringify(roster.map(a=>[a.name,a.role]));
+  const searchKey=JSON.stringify(roster.map(a=>[a.name,describe(a)]));
   if(searchKey!==this.searchKey){this.searchKey=searchKey;this.search();}
   // Upstream sorts Mail edges by count. Use a stable topology order so even
   // a change that moves a row to the top can keep the existing SVG elements.
@@ -786,31 +871,40 @@ class NetworkView{
   document.getElementById('agent-search').value='';this.search();
  }
  search(){
+  if(this.composing?.()){
+   // Removed peers must stop being selectable even during composition.
+   const available=new Set(this.agents.map(a=>a.name));
+   for(const row of document.querySelectorAll('#agent-results .agent-result')){
+    if(!available.has(row.person))row.remove();
+   }
+   return;
+  }
   const input=document.getElementById('agent-search'),results=document.getElementById('agent-results');
-  const query=input.value.trim().toLocaleLowerCase();
+  const query=folded(input.value);
+  const scroll=results.scrollTop;
+  const focus=results.contains(document.activeElement)?document.activeElement:null;
+  const selected=focus?.closest('.agent-result')?.person;
   document.getElementById('search-clear').hidden=!query;
   results.hidden=!query;results.replaceChildren();if(!query)return;
-  const matches=this.agents.filter(a=>(a.name+' '+(a.role||'')).toLocaleLowerCase().includes(query));
-  for(const a of matches.slice(0,12)){
+  const matches=this.agents.filter(a=>OrreryPeople.matches(a,query));
+  for(const a of matches){
    const row=document.createElement('div');row.className='agent-result';
    const open=document.createElement('button');open.type='button';open.className='agent-result-open';
-   const name=document.createElement('strong');name.textContent=a.name;
-   open.append(name);
-   if(a.role){
-    const role=document.createElement('span');role.textContent=a.role;open.append(role);
-   }
-   if(a.isRemote&&a.machineName&&core.machineBadgeNode){
-    open.append(core.machineBadgeNode({name:a.machineName,glyph:a.machineGlyph,glyph_id:a.machineGlyphId,emoji:a.machineEmoji,color:a.machineColor,tone_token:a.machineTone},false));
-   }
+   draw(open,a,query);
    open.onclick=()=>this.onOpen?.(a.name);
    const focus=document.createElement('button');focus.type='button';focus.className='agent-result-focus icon-button';
-   focus.title='Focus on '+a.name;focus.setAttribute('aria-label',focus.title);
+   focus.title='Focus on '+describe(a).label;focus.setAttribute('aria-label',focus.title);
    focus.innerHTML='<svg class="mobile-icon" aria-hidden="true"><use href="#icon-focus"></use></svg>';
    focus.onclick=()=>{this.focus(a.name);document.querySelector('[data-mode=focus]').focus();};
-   row.append(open,focus);results.append(row);
+   row.person=a.name;row.append(open,focus);results.append(row);
   }
   const note=document.createElement('p');note.className='agent-search-note';note.setAttribute('role','status');
-  note.textContent=!matches.length?'No matching agents':matches.length>12?'Showing 12 of '+matches.length+' · keep typing to narrow your search':matches.length+' matching '+(matches.length===1?'agent':'agents');results.append(note);
+  if(selected){
+   const row=Array.from(results.children).find(e=>e.person===selected);
+   row?.querySelector(focus.matches('.agent-result-focus')?'.agent-result-focus':'.agent-result-open').focus({preventScroll:true});
+  }
+  results.scrollTop=scroll;
+  note.textContent=!matches.length?(this.snapshot?.sources?.agents?.status==='unavailable'?'Agent roster unavailable':'No matching agents'):matches.length+' matching '+(matches.length===1?'agent':'agents');results.append(note);
  }
  initControls(){
   const rows=document.getElementById('nctl-rows');
@@ -849,7 +943,7 @@ class NetworkView{
   }
   this.syncControls();
   document.getElementById('nc-reset').onclick=()=>{this.params=mobileDefaults();this.syncControls();save();this.drawElements();this.hot=150;this.run();};
-  document.getElementById('agent-search').addEventListener('input',()=>this.search());
+  this.composing=bindSearch(document.getElementById('agent-search'),()=>this.search());
   document.getElementById('agent-search').addEventListener('keydown',event=>{if(event.key==='Escape'){event.target.value='';this.search();}else if(event.key==='ArrowDown'){event.preventDefault();document.querySelector('.agent-result-open')?.focus();}});
   document.getElementById('search-clear').onclick=()=>{const input=document.getElementById('agent-search');input.value='';this.search();input.focus();};
   document.querySelectorAll('[data-mode]').forEach(b=>b.onclick=()=>{

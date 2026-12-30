@@ -28,14 +28,6 @@
     return node;
   }
 
-  function svgElement(tag, attrs) {
-    const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
-    for (const [key, value] of Object.entries(attrs || {})) {
-      node.setAttribute(key, String(value));
-    }
-    return node;
-  }
-
   function clampPercent(value) {
     return Math.max(0, Math.min(100, value));
   }
@@ -124,55 +116,6 @@
     }
   }
 
-  function renderDial(binding, now, provider) {
-    const dial = element('div', 'usage-dial');
-    const pct = clampPercent(binding.remaining_percent);
-    const pacePct = windowPacePct(binding, now, provider);
-    applyState(dial, binding, pct, pacePct);
-    const r = 24;
-    const c = 2 * Math.PI * r;
-    const svg = svgElement('svg', {
-      class: 'usage-dial-svg',
-      width: '56',
-      height: '56',
-      viewBox: '0 0 56 56',
-      'aria-hidden': 'true',
-    });
-    svg.appendChild(svgElement('circle', {class: 'usage-dial-track', cx: '28', cy: '28', r: String(r)}));
-    if (pct > 0) {
-      svg.appendChild(svgElement('circle', {
-        class: 'usage-dial-arc',
-        cx: '28',
-        cy: '28',
-        r: String(r),
-        'stroke-dasharray': ((c * pct) / 100).toFixed(2) + ' ' + c.toFixed(2),
-      }));
-    }
-    if (pacePct !== null) {
-      const a = (pacePct / 100) * 2 * Math.PI;
-      const ro = r + 6.2;
-      const x = 28 + ro * Math.cos(a);
-      const y = 28 + ro * Math.sin(a);
-      const deg = (a * 180) / Math.PI + 90;
-      const caret = svgElement('g', {
-        class: 'usage-dial-pace',
-        transform: `translate(${x.toFixed(2)} ${y.toFixed(2)}) rotate(${deg.toFixed(2)})`,
-      });
-      caret.appendChild(svgElement('path', {
-        d: 'M-2.4 -1.6 H2.4 L0 1.6 Z',
-        fill: 'currentColor',
-        stroke: 'currentColor',
-        'stroke-width': '.9',
-        'stroke-linejoin': 'round',
-      }));
-      svg.appendChild(caret);
-    }
-    const num = element('span', 'usage-dial-num');
-    num.append(String(Math.round(pct)), element('i', '', '%'));
-    dial.append(svg, num);
-    return dial;
-  }
-
   function renderWindow(window, now, providerReading, provider, isBinding = false) {
     const row = element('div', 'usage-window');
     const {remaining_percent: percent, window_seconds: seconds, observed_at: observed} = window;
@@ -197,16 +140,9 @@
     meter.append(fill);
     if (pacePct !== null) {
       const mark = element('i', 'usage-pace-mark');
-      mark.style.left = 'calc(' + Number(pacePct.toFixed(2)) + '% - 3px)';
-      const caretSvg = svgElement('svg', {width: '6', height: '4', viewBox: '0 0 6 4', 'aria-hidden': 'true'});
-      caretSvg.appendChild(svgElement('path', {
-        d: 'M.9 .9 H5.1 L3 3.4 Z',
-        fill: 'currentColor',
-        stroke: 'currentColor',
-        'stroke-width': '1.1',
-        'stroke-linejoin': 'round',
-      }));
-      mark.appendChild(caretSvg);
+      mark.style.left = Number(pacePct.toFixed(2)) + '%';
+      row.setAttribute('aria-label', label + ', ' + Math.round(pct) + '% remaining, pace ' +
+        Math.round(pacePct) + '%, ' + resetLabel(window.resets_at, now));
       meter.append(mark);
     }
     row.append(meter);
@@ -230,14 +166,14 @@
     if (entry.balance_usd !== undefined) {
       const balance = element('p', 'usage-balance');
       applyState(balance, mainReading, null);
-      balance.append(element('b', '', usd.format(entry.balance_usd)), ' balance');
+      balance.append('Balance', element('b', '', usd.format(entry.balance_usd)));
       if (!entry.balance_available) balance.append(element('small', '', 'Account unavailable'));
       section.append(balance);
     } else if (windows.some(window => window.state !== 'unavailable')) {
       const body = element('div', 'usage-provider-body');
       const grid = element('div', 'usage-windows');
       grid.append(...windows.map(window => renderWindow(window, now, mainReading, entry.provider, window === binding)));
-      body.append(renderDial(binding, now, entry.provider), grid);
+      body.append(grid);
       section.append(body);
     }
     return section;
@@ -249,9 +185,19 @@
   function acknowledge() { info?.removeAttribute('data-low'); }
   function summary(grid) {
     if (!grid) return;
-    grid.replaceChildren(...Array.from(readings.childNodes, item => {
+    const byProvider = new Map(Array.from(readings.children, item => [item.dataset.provider, item]));
+    grid.replaceChildren(...['claude','codex','antigravity','opencode-go','dsh'].map(key => {
+      const item = byProvider.get(key);
+      if (!item) {
+        const placeholder = element('span', 'provider-reading');
+        placeholder.dataset.name = providers[key][0];
+        placeholder.setAttribute('aria-label', providers[key][0] + ' unavailable');
+        placeholder.append(logo(providers[key][1]), element('b', '', snapshot === undefined ? '…' : '—'));
+        return placeholder;
+      }
       const cell = item.cloneNode(true);
       if (cell.title) {
+        cell.dataset.name = providers[key][0];
         cell.classList.replace('usage-compact','provider-reading');
         cell.setAttribute('aria-label', cell.title);
         const value = cell.querySelector('b');
@@ -260,7 +206,24 @@
       }
       return cell;
     }));
+    sizes?.observe(grid);
+    fitSummary(grid);
   }
+  let measure;
+  function fitSummary(grid) {
+    if (!grid.clientWidth) return;
+    const values = Array.from(grid.querySelectorAll('b'));
+    if (!values.length) return;
+    measure ??= document.createElement('canvas').getContext('2d');
+    const style = grid.ownerDocument.defaultView.getComputedStyle(values[0]);
+    measure.font = style.fontWeight + ' ' + style.fontSize + ' ' + style.fontFamily;
+    const width = Math.max(...values.map(b => measure.measureText(b.textContent).width));
+    const columns = width*5+48 <= grid.clientWidth+1 ? 5 : width*3+24 <= grid.clientWidth ? 3 : 1;
+    if (Number(grid.dataset.columns)!==columns) grid.dataset.columns=columns;
+  }
+  const sizes = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(entries => {
+    for (const {target} of entries) fitSummary(target);
+  });
   function cards() {
     for (const grid of document.querySelectorAll('.provider-grid')) {
       summary(grid);
@@ -271,7 +234,7 @@
       if (grid?.offsetWidth) { summary(grid); acknowledge(); }
     }
     const time = document.querySelector('#orbit-usage small');
-    if (time) time.textContent = readTime.hidden ? '' : readTime.textContent;
+    if (time) time.textContent = snapshot?.providers.some(entry=>entry.updating) ? 'Updating' : readTime.hidden ? '' : readTime.textContent;
   }
   function render() {
     if (!snapshot?.providers.length) {
@@ -303,14 +266,14 @@
       const value = entry.updating ? 'Updating' : main.state === 'unavailable' ? 'Unavailable'
         : percent !== null ? Math.round(percent) + '%' : usd.format(entry.balance_usd);
       const item = element('span', 'usage-compact');
+      item.dataset.provider = entry.provider;
       const label = name + ' ' + value + (percent === null ? '' : ' remaining');
       item.title = main.state === 'unavailable' ? label
         : label + '. ' + observationLabel(main.state, main.observed_at, now);
       if (entry.balance_available === false) item.title += '. Account unavailable';
       item.append(logo(asset), element('b', '', value));
-      applyState(item, main, entry.balance_available === false ? 0 : percent);
+      applyState(item, main, percent);
       if (percent !== null && !entry.updating) {
-        item.style.setProperty('--remaining', percent + '%');
         if (main.state === 'available') {
           const low = item.dataset.usageTier === 'low';
           if (low && previousTier.get(entry.provider) === false && !sheet.open)
@@ -426,7 +389,6 @@
     windowSpanSeconds,
     windowPacePct,
     paceTier,
-    renderDial,
     renderWindow,
     renderProvider,
   });

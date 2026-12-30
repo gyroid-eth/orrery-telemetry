@@ -662,6 +662,10 @@ def test_ime_keys_stay_in_field(phone, field, key, code, android):
     press()
     assert js("[imeKey.key,imeKey.isComposing,imeKey.keyCode]") == [key, False, code]
     if field == "agent-search":
+        if android:
+            assert js("document.activeElement===imeField && imeField.value==='日本'")
+            code = 27 if key == "Escape" else 40
+            press()
         if key == "Escape":
             assert js("document.querySelector('#graph-search').hidden && !imeField.value")
         else:

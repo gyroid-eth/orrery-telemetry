@@ -171,11 +171,20 @@
     historyRows = [];
   };
   function refreshPicker() {
+    const scroll = roster.scrollTop;
     const focused = document.activeElement?.dataset.agent;
     populatePicker();
+    roster.scrollTop = scroll;
     if (focused) [...roster.querySelectorAll('input')].find(input=>input.dataset.agent===focused)?.focus({preventScroll:true});
   }
   function populatePicker() {
+    if (composing()) {
+      const allowed = new Set(graphView().agents().map(agent => agent.name));
+      for (const row of roster.querySelectorAll('.workspace-agent-choice[data-peer]')) {
+        if (!allowed.has(row.querySelector('input').dataset.agent)) row.remove();
+      }
+      return;
+    }
     const term = search.value.trim().toLocaleLowerCase();
     // A resumed agent may already be back in the graph. Keep one row per
     // name, with the current observation taking precedence over history.
@@ -205,8 +214,9 @@
     }
     const rows = showPast ? previous.sort((a,b) => b.last_active - a.last_active) : current;
     for (const agent of rows) {
-      if (!(agent.name + ' ' + (agent.role || '')).toLocaleLowerCase().includes(term)) continue;
+      if (!OrreryPeople.matches(agent, term)) continue;
       const row = node('label', 'workspace-agent-choice');
+      if (agent.isRemote) row.dataset.peer = '';
       const mark = node('input');
       mark.type = 'checkbox';
       mark.checked = draft.has(agent.name);
@@ -223,7 +233,7 @@
         }
         setCount();
       };
-      row.append(OrreryMobileProfile.face(agent.name), node('span', 'name', agent.name));
+      OrreryPeople.draw(row, agent, term);
       const meter = OrreryMobileProfile.contextMeter(agent);
       if (meter) {
         mark.setAttribute('aria-description', meter.title);
@@ -231,6 +241,10 @@
       }
       row.append(mark);
       roster.append(row);
+    }
+    if (term) {
+      const count = roster.querySelectorAll('.workspace-agent-choice').length;
+      if (count) roster.prepend(node('p', 'agent-search-note', count + (count === 1 ? ' match' : ' matches')));
     }
     if (!roster.children.length) roster.append(node('p', 'empty', pendingRoster ? 'Loading…' :
       term ? 'No matching agents' : showPast ? 'No past agents' : 'No live agents'));
@@ -701,7 +715,7 @@
   pickerGraph.onclick = () => startGraphPick(draft);
   graphSearch.onclick = () => {stopGraphPick(true);render();openPicker(draft,readerSelection);};
   graphCancel.onclick = () => {readerSelection=null;stopGraphPick(true);render();focusOrigin();};
-  search.oninput = populatePicker;
+  const composing = OrreryPeople.bindSearch(search, () => { if (picker.open) populatePicker(); });
   landscape.addEventListener('change', render);
   window.visualViewport?.addEventListener('resize', queueViewport);
   window.visualViewport?.addEventListener('scroll', queueViewport);

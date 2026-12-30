@@ -131,9 +131,9 @@
     <div id="orbit-sentence">
       <button id="entry-time"></button>·<button id="entry-work"><b></b> working</button>·<button id="entry-wait"><b></b> waiting</button><button id="entry-open" aria-label="Orbit controls">›</button>
     </div>
-    <div id="orbit-direct" hidden>
+    <div id="orbit-inline" hidden>
       <label><output></output><input id="entry-range" aria-label="Time range" type="range" min="0" max="1000"><small>1h</small><small>7d</small></label>
-      <button id="entry-action"></button>
+      <button id="entry-done">Done</button>
     </div>
   </div>
   <nav id="home-tabs" class="home-glass" aria-label="Home">
@@ -152,7 +152,6 @@
     <button data-home="resources">Machine resources</button>
     <button data-home="computer">Computer <small></small></button>
     <button data-home="theme">Theme <small></small></button>
-    <button data-home="try">Try: <small><b>1</b> / <b>2</b></small></button>
   </section>
   <section id="orbit-controls" class="home-glass home-sheet" aria-label="Orbit controls" hidden>
     <button class="home-handle" aria-label="Close"></button>
@@ -179,7 +178,7 @@
       </div>
     </div>
     <div class="graph-search" id="graph-search" hidden>
-      <div class="graph-search-field"><input id="agent-search" type="search" title="Search name or role" aria-label="Search name or role" placeholder="Search name or role" autocomplete="off" spellcheck="false" aria-controls="agent-results"><button id="search-clear" class="icon-button" type="button" title="Clear agent search" aria-label="Clear agent search" hidden><svg class="mobile-icon" aria-hidden="true"><use href="#icon-close"/></svg></button></div>
+      <div class="graph-search-field"><input id="agent-search" type="search" title="Search by name, role, or model…" aria-label="Search by name, role, or model…" placeholder="Search by name, role, or model…" autocomplete="off" spellcheck="false" aria-controls="agent-results"><button id="search-clear" class="icon-button" type="button" title="Clear agent search" aria-label="Clear agent search" hidden><svg class="mobile-icon" aria-hidden="true"><use href="#icon-close"/></svg></button></div>
       <div id="agent-results" aria-label="Matching agents" hidden></div>
     </div>
     <p id="graph-reader-status" class="quiet" role="status" hidden></p>
