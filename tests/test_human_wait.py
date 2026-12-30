@@ -1526,6 +1526,40 @@ def test_sticker_replacement_backlog_is_bounded_and_drains(tmp_path, caplog):
     assert sorted(attempts) == sorted(opened[:-2])
 
 
+@pytest.mark.parametrize("retired", [False, True])
+def test_current_and_superseded_stickers_share_one_close_budget(tmp_path, retired):
+    journal = tmp_path / "human-waits.json"
+    rows = [sample(100, "clear", name=name, agent_id=i, parent="")
+            for i, name in enumerate(("SoloAgent", "OtherAgent"), 1)]
+    events = {}
+    for row in rows:
+        key = json.dumps([row["project_key"], row["agent_id"], row["generation"], ""])
+        events[key] = dict(screen=["approval", "B"], capture=90,
+                           sticker=[row["name"], f"hw-{row['agent_id']}"])
+    next(iter(events.values()))["closing"] = [["SoloAgent", "hw-old"]]
+    journal.write_text(json.dumps(dict(version=1, events=events)))
+    journal.chmod(0o600)
+    attempts = []
+
+    def close(project, name, req):
+        attempts.append(req)
+        return "unconfirmed" if len(attempts) <= 3 else "closed"
+
+    worker = human_wait.Monitor(journal, None, sticker_send=lambda *args: pytest.fail(), sticker_close=close)
+    if retired:
+        worker.tick([], live_generations={})
+    else:
+        worker.tick(rows)
+    assert attempts == ["hw-old"]
+    for count in range(2, 7):
+        worker.tick([])
+        assert len(attempts) == count
+    worker.tick([])
+    assert attempts == ["hw-old", "hw-1", "hw-2"] * 2
+    assert all("closing" not in entry and "sticker" not in entry
+               for entry in json.loads(journal.read_text())["events"].values())
+
+
 def test_sticker_close_distinguishes_missing_from_empty_token(tmp_path, monkeypatch):
     monkeypatch.setattr(server, "RUNTIME_DIR", str(tmp_path))
     args = ("/fixture", "SoloAgent", "hw-001")

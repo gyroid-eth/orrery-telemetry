@@ -447,7 +447,7 @@ class Monitor:
             self._check_open_stickers = False
             return
 
-        claimed, claimed_stickers, to_close = [], [], []
+        claimed, claimed_stickers = [], []
         closing_ids = {}
         with locked_events(self.path) as (events, previous):
             for key, sample, screen, first, parentless in ready:
@@ -497,7 +497,7 @@ class Monitor:
                     proj, _aid, gen, _parent = json.loads(key)
                     if entry.get("screen") is None or (live_generations is not None and live_generations.get(sticker[0]) != gen):
                         entry["screen"] = None
-                        to_close.append((key, proj, sticker[0], sticker[1]))
+                        closing_ids[key, proj, sticker[0], sticker[1]] = None
             save_events(self.path, events, previous)
             self._check_open_stickers = _has_stickers(events)
 
@@ -516,12 +516,11 @@ class Monitor:
         ordered = list(queue)
         batch = ordered[:MAX_CLOSING_PER_TICK]
         self._closing_order = ordered[MAX_CLOSING_PER_TICK:] + batch
-        to_close.extend(batch)
         warnings = {(key, req): self._close_warnings[key, req]
                     for key, _, _, req in queue
                     if (key, req) in self._close_warnings}
         now = time.monotonic()
-        for key, project, agent_name, req_id in to_close:
+        for key, project, agent_name, req_id in batch:
             try:
                 status = self.sticker_close(project, agent_name, req_id)
             except Exception:
