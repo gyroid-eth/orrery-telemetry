@@ -49,6 +49,7 @@ def test_full_peer_loopback(repos, request_card, tmp_path_factory, peer_dashboar
             events = read(path)
             assert read(path+"&page="+events["page"])["events"]
             assert read(path+"&entry="+events["events"][0]["id"])["summary_complete"]
+            assert _request(src,dst,"GET","/v1/relay"+peers.EXPORT+"?repo="+RID+"&page="+RID)[0] == 409
             _set(dst,"mail")
             assert _request(src,dst,"GET","/v1/relay"+peers.EXPORT)[0] == 403
 
@@ -215,6 +216,51 @@ def test_fanout_and_references(monkeypatch):
     read(suffix,409)
 
 
+@pytest.mark.parametrize("budget", [peers.LIMIT, 5000])
+def test_shifted_pages_keep_every_actor(monkeypatch, budget):
+    cfg = dict(peers={name:dict(mail_only=False, start=i) for i,name in enumerate(("newer","behind"))})
+    def key(i):
+        return f"{i:064x}"
+    def fetch(cfg, name, suffix, *_):
+        start = cfg["peers"][name]["start"]
+        if not suffix:
+            return dict(partial=False, activities=[], repos=[dict(id=RID, repoKey=KEY, tracking="main",
+                        tip=key(start), history_available=True)])
+        if "&" in suffix:
+            start = int(suffix.rsplit("=",1)[1],16)
+        rows = [dict(id=f"{i:032x}",eventKey=key(i),parentKey=key(i+1),title="Work "*20)
+                for i in range(start,min(83,start+40))]
+        if "&page=" in suffix:
+            for row in rows:
+                del row["title"], row["parentKey"]
+                row.update(actors=[dict(id=RID,kind="visited",name="Test")])
+        return dict(repo=RID,partial=False,events=rows,page=f"{start:032x}",
+                    next=f"{start+40:032x}" if start+40<83 else None)
+    monkeypatch.setattr(peers,"_fetch",fetch)
+    monkeypatch.setattr(peers,"LIMIT",budget)
+    def read(suffix):
+        status, data = peers.collect(peers.PEERS+suffix,lambda:cfg,(),None,None)
+        assert status == 200 and len(json.dumps(data)) <= budget
+        return data
+    path = "?repo="+read("")["repos"][0]["id"]
+    seen, cursor = [], ""
+    while True:
+        page = read(path+cursor)
+        keys = [r["eventKey"] for r in page["events"]]
+        assert 0 < len(keys) <= 40 and page["tracks"][0]["keys"] == keys
+        extra = read(path+"&page="+page["page"])
+        assert extra["page"] == page["page"]
+        assert [r["eventKey"] for r in extra["events"]] == keys
+        for row in extra["events"]:
+            assert len(row["actors"]) == (1 if row["eventKey"] == key(0) else 2)
+        seen.extend(keys)
+        assert len(seen) <= 83
+        if not page["next"]:
+            break
+        cursor = "&before="+page["next"]
+    assert seen == list(map(key,range(83)))
+
+
 def test_slow_and_unavailable():
     cfg = dict(peers={n:dict(mail_only=False,n=n) for n in ("ready","old","down","slow")})
     def relay(cfg, peer, *args, **kwargs):
@@ -284,3 +330,60 @@ def test_peer_does_not_delay_local_or_expose_actions(phone):
     js("document.documentElement.dataset.demo='pending'")
     wait("!q('.wt-view').innerHTML.includes('Desk')")
     assert js("calls.filter(url=>url.includes('id=checkout')).length") == 0
+
+
+@pytest.mark.parametrize("local", [True, False])
+def test_late_catalog_and_newer_peer(phone, local):
+    _, js, wait, _ = phone
+    js("const available="+json.dumps(local)+""";
+      OrreryMobileTerminal.close(); OrreryMobileGraph.show();
+      const q=s=>document.querySelector(s), orig=window.fetch, calls=[];
+      const repo={name:'Project',repoKey:'a'.repeat(64),tracking:'main'};
+      const a={id:'a',eventKey:'A',at:1787000000,title:'Together',kind:'merge'};
+      const b={...a,id:'b',eventKey:'B',parentKey:'A',title:'Newer'};
+      const c={...a,id:'c',eventKey:'C',title:'Separate'};
+      let finish;
+      window.fetch=async (url,opts)=>{
+        if(!url.startsWith('/view/worktrees'))return orig(url,opts);
+        calls.push(url);
+        if(url.endsWith('/peers'))return new Promise(resolve=>finish=()=>{
+          if(!opts.signal.aborted)resolve(Response.json({v:1,activities:[],
+            repos:[{...repo,id:'remote',history_available:true}]}));
+        });
+        if(url.includes('?repo=')){
+          const remote=url.includes('repo=remote');
+          if(url.includes('before='))return Response.json({repo:'remote',page:'q',events:[a],
+            tracks:[{repo:'one',machine:'First',keys:['A']}]});
+          if(url.includes('page=q'))return Response.json({page:'q',events:[{...a,bundle_count:1}]});
+          if(url.includes('entry='))return Response.json({id:'a',eventKey:'A',summary_complete:true,
+            children:[{...a,id:'child',eventKey:'child',title:'Inside',actors:remote?
+              [{id:'actor',kind:'reserved',name:'TestBell',machine:'Desk'}]:[]}]});
+          if(remote && available && url.includes('page='))return Response.json({page:'p',events:[b]});
+          if(remote && available)return Response.json({page:'p',repo:'remote',next:'next',events:[b,c],tracks:[
+            {repo:'one',machine:'First',keys:['B']},{repo:'two',machine:'Second',keys:['C']}]});
+          if(url.includes('page='))return Response.json({page:'p',events:[{id:'a',eventKey:'A',
+            bundle_count:1,summary_complete:true}]});
+          return Response.json(remote?{page:'p',repo:'remote',events:[b,a,c],tracks:[
+            {repo:'one',machine:'First',keys:['B','A']},{repo:'two',machine:'Second',keys:['C']}]}
+            :{page:'p',repo:'local',events:[a]});
+        }
+        if(url.includes('detail'))return Response.json({});
+        return Response.json({repos:[{...repo,history_available:available,id:'local',
+          trees:[{id:'job',title:'Job',agents:[{name:'TestBell',state:'work'}]}]}]});
+      };q('.wt-switch button:last-child').click()""")
+    wait("!!q('.wt-detail')")
+    if not local:
+        assert js("!q('.wt-history-link')")
+        js("finish()")
+    wait("!!q('.wt-history-link')")
+    js("q('.wt-history-link').click()")
+    wait("!!q('.wh-count')")
+    js("q('.wh-count').closest('button').click()")
+    wait("!!q('.wh-child')")
+    if local:
+        js("finish()")
+    wait("!!q('.wh-child .wt-face')")
+    assert js("[...document.querySelectorAll('.wh-title')].map(el=>el.textContent)") == [
+        "Newer", "Together", "Inside"]
+    assert js("q('.wt-history-link').textContent.includes('Separate history')")
+    assert js("calls.some(url=>url.includes('repo=local'))") == local

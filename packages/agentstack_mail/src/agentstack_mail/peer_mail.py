@@ -1731,6 +1731,8 @@ class PeerMailRuntime:
                 status, content_type, raw = exchange()
         except (OSError, ValueError, http.client.HTTPException):
             return unavailable
+        if exporting and status == 409:
+            return 409, "application/json", b"{}", []
         if len(raw) > limit or (exporting and status != 200):
             return unavailable
         if status == 200 and path == AGENT_ROLE_PATH:

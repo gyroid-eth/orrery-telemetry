@@ -186,12 +186,12 @@ def _fetch(cfg, name, suffix, deadline, timed, relay):
         return "unavailable"
 
 
-def _issue(scope, kind, repo, targets):
+def _issue(scope, kind, repo, targets, keys=()):
     if not targets:
         return None
-    token = wt._id(scope, kind, repo, sorted(targets.items()))
+    token = wt._id(scope, kind, repo, sorted(targets.items()), keys)
     with _lock:
-        _refs[token] = time.monotonic()+300, scope, kind, repo, targets
+        _refs[token] = time.monotonic()+300, scope, kind, repo, targets, keys
         _refs.move_to_end(token)
         if len(_refs) > 4096:
             _refs.popitem(last=False)
@@ -232,12 +232,12 @@ def _union(rows):
     return list(result.values())
 
 
-def _history(scope, repo, action, targets, answers):
+def _history(scope, repo, action, targets, answers, selected=(), states=None):
     # Keep distinct lineages separate. Only extend a chain on a proven first-parent link.
     chains, evidence, refs, pages, cursors = [], {}, {}, {}, {}
     partial = False
     for name, data in answers.items():
-        rid, tip, token = targets[name]
+        rid, tip, token = targets[name][:3]
         partial |= data["partial"]
         if action == "entry":
             if data["id"] != token:
@@ -248,15 +248,21 @@ def _history(scope, repo, action, targets, answers):
                 raise ValueError
             rows = data["events"]
             if action != "page":
-                if rid != data["repo"] or (not action and tip and (not rows or rows[0]["eventKey"] != tip)):
+                if rid != data["repo"] or (not token and tip and (not rows or rows[0]["eventKey"] != tip)):
                     raise ValueError
                 if any(a.get("parentKey") != b["eventKey"] for a,b in zip(rows, rows[1:])):
                     raise ValueError
+                if len(targets[name]) == 4:
+                    rows = rows[targets[name][3]:]
+                    if not rows:
+                        raise ValueError
                 chains.append((name, [e["eventKey"] for e in rows]))
                 pages[name] = rid, tip, data["page"]
                 if data.get("next"):
                     cursors[name] = rid, tip, data["next"]
         for row in rows:
+            if action == "page" and row["eventKey"] not in selected:
+                continue
             evidence.setdefault(row["eventKey"], []).append((name,row))
             refs.setdefault(row["eventKey"], {})[name] = rid, tip, row["id"]
     events = []
@@ -274,16 +280,53 @@ def _history(scope, repo, action, targets, answers):
         events.append(event)
     if action == "entry":
         return events[0]
-    tracks = []
+    if action == "page":
+        events.sort(key=lambda e: selected.index(e["eventKey"]))
+        return dict(repo=repo, events=events, partial=partial)
+
+    by_key = {e["eventKey"]: e for e in events}
+    # Follow only verified parent links. Do not cross a page boundary when
+    # the next page can supply additional evidence for that same parent.
+    blocked = {by_key[keys[-1]].get("parentKey") for name, keys in chains if name in cursors}
+    parents = {e.get("parentKey") for e in events}
+    tracks, ordered = [], {}
     for name, keys in chains:
-        if keys and not any(keys[0] in other and (keys[0] != other[0] or n < name) for n,other in chains):
-            tracks.append(dict(machine=name, keys=keys, repo=_issue(scope,"repo",None,{
+        key = keys[0]
+        if key in parents or key in ordered:
+            continue
+        track = []
+        while key in by_key and key not in blocked and key not in track and len(track) < 40:
+            track.append(key)
+            ordered[key] = by_key[key]
+            key = by_key[key].get("parentKey")
+        if track:
+            tracks.append(dict(machine=name, keys=track, repo=_issue(scope,"repo",None,{
                 name:(targets[name][0],targets[name][1],None)})))
-    if tracks:
-        order = {key:i for i,key in enumerate(tracks[0]["keys"])}
-        events.sort(key=lambda e: order.get(e["eventKey"], 40))
-    return dict(repo=repo, events=events[:40], tracks=tracks, partial=partial or len(events)>40,
-                page=_issue(scope, "page", repo, pages), next=_issue(scope, "before", repo, cursors))
+
+    # Fit the envelope before issuing continuation references. A partial
+    # source page is replayed with a prefix offset, never advanced wholesale.
+    visible = list(ordered)[:40]
+    while visible:
+        shown = set(visible)
+        result = dict(repo=repo, events=[ordered[k] for k in visible], partial=partial,
+                      tracks=[dict(t, keys=[k for k in t["keys"] if k in shown])
+                              for t in tracks if t["keys"][0] in shown])
+        if len(json.dumps(dict(result, v=1, status=states or {}, page="0"*32, next="0"*32))) <= LIMIT:
+            break
+        visible.pop()
+    else:
+        raise ValueError
+    for name, keys in chains:
+        used = next((i for i,k in enumerate(keys) if k not in shown), len(keys))
+        if used < len(keys):
+            source = targets[name]
+            offset = source[3] if len(source) == 4 else 0
+            cursors[name] = (*source[:3], offset + used)
+        if not used:
+            del pages[name]
+    result.update(page=_issue(scope, "page", repo, pages, tuple(visible)),
+                  next=_issue(scope, "before", repo, cursors))
+    return result
 
 
 def collect(path, config, scope, timed, relay):
@@ -307,9 +350,10 @@ def collect(path, config, scope, timed, relay):
                        if p.get("mail_only") is False and _text(name)}
     deadline = time.monotonic()+1.8
     jobs = {}
-    for name, (rid, _, cursor) in targets.items():
+    for name, source in targets.items():
+        rid, _, cursor = source[:3]
         suffix = "?repo="+rid if rid else ""
-        if action:
+        if action and cursor:
             suffix += "&"+action+"="+cursor
         jobs[name] = _pool.submit(_fetch, cfg, name, suffix, deadline, timed, relay)
     wait(jobs.values(), timeout=max(0,deadline-time.monotonic()))
@@ -327,10 +371,10 @@ def collect(path, config, scope, timed, relay):
                 answers[name] = result
             else:
                 states[name] = result
-    if repo and not action:
+    if repo and action in (None, "before"):
         for name, data in list(answers.items()):
             tip = targets[name][1]
-            if tip and data["events"][0]["eventKey"] != tip:
+            if not targets[name][2] and tip and data["events"][0]["eventKey"] != tip:
                 del answers[name]
                 states[name] = "expired"
     if repo and not answers and "expired" in states.values():
@@ -338,12 +382,21 @@ def collect(path, config, scope, timed, relay):
     if repo and not answers:
         return 503, {}
     try:
-        result = (_history(generation, repo, action, targets, answers) if repo and answers else
+        result = (_history(generation, repo, action, targets, answers, ref[5], states) if repo and answers else
                   _catalog(generation, answers))
+        if action == "page":
+            result["page"] = token
         result.update(v=1, status=states, partial=bool(states) or result.get("partial", False))
         if len(json.dumps(result)) > LIMIT:
             result["partial"] = True
-            for field in ("activities","actors","events","children","tracks","repos"):
+            # Large summaries remain accessible individually via their entry IDs.
+            if action == "page":
+                for row in sorted(result["events"], key=lambda r: len(json.dumps(r)), reverse=True):
+                    row.pop("actors", None)
+                    row["summary_complete"] = False
+                    if len(json.dumps(result)) <= LIMIT:
+                        break
+            for field in ("activities","actors","children","repos"):
                 if field not in result:
                     continue
                 while result[field] and len(json.dumps(result)) > LIMIT:

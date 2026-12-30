@@ -151,11 +151,10 @@ window.OrreryWorktrees = (() => {
         ++epoch;
         clearTimeout(timer);
         detail?.abort();
-        session?.abort();
-        session = new AbortController();
+        // Keep the in-flight peer catalog alive when entering History.
         loaded = null;
-        const saved = {query:search.value, scroll:pane.scrollTop};
-        historyView = historyPanel(repo, saved);
+        const saved = {query:search.value, scroll:pane.scrollTop, repo:repo.id};
+        historyView = historyPanel(repo.historySource ? {...repo,remote:true,id:repo.historySource} : repo, saved);
       });
       link.dataset.repo = repo.id;
       return link;
@@ -195,7 +194,7 @@ window.OrreryWorktrees = (() => {
         }
         render();
         pane.scrollTop = saved.scroll;
-        [...list.querySelectorAll('.wt-history-link')].find(el => el.dataset.repo === repo.id)?.focus({preventScroll:true});
+        [...list.querySelectorAll('.wt-history-link')].find(el => el.dataset.repo === saved.repo)?.focus({preventScroll:true});
         timer = setTimeout(() => refresh(session.signal),16000);
       }
       function dispose() {
@@ -380,6 +379,10 @@ window.OrreryWorktrees = (() => {
         const query=search.value.trim().toLowerCase();
         const focused=document.activeElement?.eventRow;
         const oldTop=pane.scrollTop;
+        const anchor=oldTop && [...items.values()].find(el=>el.getBoundingClientRect().bottom>pane.getBoundingClientRect().top);
+        const anchorY=anchor && anchor.getBoundingClientRect().top;
+        for (const {link,track} of separate.values())
+          link.textContent='Separate history · '+masked(track.machine)+' ↗';
         heading.textContent=masked(repo.name)+' / History';
         header.querySelector('small')?.remove();
         heading.after(node('small','',zone));
@@ -404,7 +407,8 @@ window.OrreryWorktrees = (() => {
         }
         body.replaceChildren(lines,fragment);
         if (focused) [...body.querySelectorAll('.wh-row')].find(e=>e.eventRow===focused)?.focus({preventScroll:true});
-        pane.scrollTop=oldTop;
+        const replacement=anchor && items.get(anchor.eventRow.id);
+        pane.scrollTop=replacement && !query ? oldTop+replacement.getBoundingClientRect().top-anchorY : oldTop;
         if (query || stale) more.disconnect();
         else if (next && !busy) more.observe(tail);
         schedule();
@@ -418,9 +422,21 @@ window.OrreryWorktrees = (() => {
         }
       }
       const get=part=>read((repo.remote?'/peers':'/history')+'?repo='+repo.id+part,signal);
-      // Record peer evidence separately. Only the local first-parent walk sets the order.
-      const peerEvidence=new Map();
-      const peerRead=part=>read('/peers?repo='+repo.peer.id+part,signal);
+      const catalog=data.peerCatalog;
+      let source=repo.peer;
+      const separate=new Map();
+      function alternate(track) {
+        if (separate.has(track.repo)) return;
+        const link=button('wt-history-link','',()=>{
+          dispose();
+          session=new AbortController();
+          historyView=historyPanel({...repo,remote:true,id:track.repo,peer:null},saved);
+        });
+        separate.set(track.repo,{link,track});
+        header.after(link);
+      }
+      const peerEvidence=new Map(), seenCursors=new Set();
+      const peerRead=part=>read('/peers?repo='+source.id+part,signal);
       let peerNext='', pendingPeer=Promise.resolve();
       function mergePeople(ev, extra) {
         if (!extra || ev.eventKey!==extra.eventKey) return;
@@ -430,15 +446,66 @@ window.OrreryWorktrees = (() => {
         }
         ev.actors=Array.from(people.values());
       }
+      function supplement(ev) {
+        const peer=peerEvidence.get(ev.eventKey);
+        if (!peer || ev.fromPeer) return;
+        mergePeople(ev,peer);
+        if ((!ev.children && peer.summary_complete!==false) || ev.peerEntry===peer.id) return;
+        ev.peerEntry=peer.id;
+        peerRead('&entry='+peer.id).then(remote=>{
+          if (signal.aborted || remote.eventKey!==ev.eventKey) return;
+          mergePeople(peer,remote);
+          mergePeople(ev,remote);
+          if (ev.children) for (const child of ev.children)
+            mergePeople(child,remote.children?.find(r=>r.eventKey===child.eventKey));
+          draw();
+        }).catch(()=>{ ev.peerEntry=null; });
+      }
       async function peerPage() {
-        if (peerNext==null || signal.aborted) return;
+        if (!source && repo.repoKey && repo.tracking)
+          source=(await catalog)?.repos?.find(r=>r.repoKey===repo.repoKey && r.tracking===repo.tracking);
+        if (!source?.history_available || peerNext==null || signal.aborted) return;
+        const first=!peerNext;
+        if (!first && seenCursors.has(peerNext)) return;
         const page=await peerRead(peerNext?'&before='+peerNext:'');
+        if (signal.aborted || page.repo!==source.id) return;
+        seenCursors.add(peerNext);
         peerNext=page.next;
-        const extra=await peerRead('&page='+page.page);
-        if (signal.aborted) return;
-        for (const row of extra.events) peerEvidence.set(row.eventKey,row);
-        for (const ev of events) mergePeople(ev,peerEvidence.get(ev.eventKey));
+        const byKey=new Map(page.events.map(e=>[e.eventKey,e]));
+        const added=[];
+        if (first) for (const track of page.tracks||[]) {
+          if (eventIds.has(track.keys[0])) continue;
+          const prefix=[];
+          let key=track.keys[0];
+          for (const k of track.keys) {
+            if (k!==key || eventIds.has(k) || !byKey.has(k)) break;
+            const ev=byKey.get(k);
+            prefix.push(ev);
+            key=ev.parentKey;
+          }
+          if (!prefix.length || key!==events[0]?.eventKey) { alternate(track); continue; }
+          for (const ev of prefix) {
+            ev.fromPeer=true;
+            eventIds.set(ev.eventKey,ev.id);
+            added.push(ev);
+          }
+          prefix.forEach(localize);
+          events.unshift(...prefix);
+        }
         draw();
+        const extra=await peerRead('&page='+page.page);
+        if (signal.aborted || extra.page!==page.page) return;
+        for (const row of extra.events) peerEvidence.set(row.eventKey,row);
+        for (const ev of added) {
+          Object.assign(ev,peerEvidence.get(ev.eventKey),{id:ev.id});
+          localize(ev);
+          if (ev.id===active && ev.bundle_count) expand(ev);
+        }
+        events.forEach(supplement);
+        draw();
+        // A newer peer can fill its page before the last visible local row.
+        if (peerNext && page.events.some(e=>eventIds.has(e.parentKey) &&
+            !byKey.has(e.parentKey) && !peerEvidence.has(e.parentKey))) await peerPage();
       }
       const viewerZone=Intl.DateTimeFormat().resolvedOptions().timeZone, eventIds=new Map();
       const localDay = ts => {
@@ -460,19 +527,10 @@ window.OrreryWorktrees = (() => {
         if (signal.aborted || ev.loading || ev.children || stale) return;
         ev.loading=true;
         try {
-          const result=await get('&entry='+ev.id);
+          const result=await (ev.fromPeer?peerRead:get)('&entry='+ev.id);
           if (!signal.aborted && result.id===ev.id) {
             localize(Object.assign(ev,result,{error:!result.summary_complete}));
-            const peer=peerEvidence.get(ev.eventKey);
-            if (peer) {
-              mergePeople(ev,peer);
-              peerRead('&entry='+peer.id).then(remote=>{
-                if (signal.aborted || remote.eventKey!==ev.eventKey) return;
-                for (const child of ev.children||[])
-                  mergePeople(child,remote.children?.find(r=>r.eventKey===child.eventKey));
-                draw();
-              }).catch(()=>{});
-            }
+            supplement(ev);
           }
         } catch(err) { problem(err); ev.error=true; }
         finally { ev.loading=false; draw(); }
@@ -488,15 +546,17 @@ window.OrreryWorktrees = (() => {
           base=page.base || repo.tracking; zone=page.zone; next=page.next;
           if (repo.remote && page.tracks?.length) {
             const track=page.tracks.find(t=>t.keys[0]===events.at(-1)?.parentKey) || (!events.length && page.tracks[0]);
-            if (!track) throw Error();
-            page.events=page.events.filter(e=>track.keys.includes(e.eventKey));
+            for (const other of page.tracks) if (other!==track) alternate(other);
+            if (!track) { next=null; tail.textContent=''; draw(); return; }
+            const rows=new Map(page.events.map(e=>[e.eventKey,e]));
+            page.events=track.keys.map(k=>rows.get(k));
           }
           for (const ev of page.events) if (ev.eventKey) eventIds.set(ev.eventKey,ev.id);
           page.events.forEach(localize);
           zone=page.events[0]?.zone || zone;
           events.push(...page.events);
           draw();
-          if (repo.peer) pendingPeer=pendingPeer.then(peerPage).catch(()=>{});
+          if (!repo.remote && (source || catalog)) pendingPeer=pendingPeer.then(peerPage).catch(()=>{});
           tail.textContent='';
           try {
             const extra=await get('&page='+page.page);
@@ -505,7 +565,7 @@ window.OrreryWorktrees = (() => {
             for (const ev of page.events) {
               const more=byId.get(ev.eventKey||ev.id);
               if (more) Object.assign(ev,more,{id:ev.id});
-              mergePeople(ev,peerEvidence.get(ev.eventKey));
+              supplement(ev);
             }
             page.events.forEach(localize);
             for (const ev of events) if (ev.baseKey) ev.base_event=eventIds.get(ev.baseKey) || ev.base_event;
@@ -826,7 +886,7 @@ window.OrreryWorktrees = (() => {
         const rank = t => ({Open:0,Closed:1})[t.merge] ?? 2;
         other.sort((a,b) => rank(a)-rank(b));
         return {repo,active,merged,other,total:active.length+merged.length+other.length};
-      }).filter(g => g.total || (!query && g.repo.remote && g.repo.history_available));
+      }).filter(g => g.total || (!query && g.repo.history_available));
       const choices = groups.flatMap(g => [...g.active,...g.merged,...(query || opened.has(g.repo.id+'Other worktrees')?g.other:[])]);
       const current = choices.find(t => t.id === selected) || groups.find(g => g.active.length)?.active[0] || choices[0];
       selected = current?.id;
@@ -882,6 +942,9 @@ window.OrreryWorktrees = (() => {
         if (!group) {
           group={...peer,trees:[],remote:true};
           next.repos.push(group);
+        } else if (!group.history_available && peer.history_available) {
+          group.history_available=true;
+          group.historySource=peer.id;
         } else group.peer=peer;
         mapping.set(peer.id,group);
       }
@@ -909,6 +972,7 @@ window.OrreryWorktrees = (() => {
         if (next.unassigned?.length) next.repos.push({id:'unplaced',name:next.machine || 'Local',
           trees:next.unassigned.map(a=>({id:'unplaced-'+a.name,unplaced:true,agents:[a],
             title:a.role || a.name, merge:'Location unknown'}))});
+        next.peerCatalog=remote;
         data = next;
         loaded = null;
         render();
@@ -920,7 +984,7 @@ window.OrreryWorktrees = (() => {
       } catch {
         if (!signal.aborted && version === epoch) message.textContent = 'Worktrees unavailable';
       } finally {
-        if (!signal.aborted) timer = setTimeout(() => refresh(signal),16000);
+        if (!signal.aborted && version===epoch) timer = setTimeout(() => refresh(signal),16000);
       }
     }
     function sync() {
