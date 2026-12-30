@@ -6,7 +6,8 @@ from unittest.mock import Mock
 
 import pytest
 
-from dashboard import mobile_history as history
+from dashboard import mobile_history as history, mobile_stickers
+from mobile_reader_browser import phone  # noqa: F401
 from test_mobile_doc_comments import _make_png, _run_node
 
 
@@ -132,14 +133,99 @@ eval(js.slice(js.indexOf('function validImage('),js.indexOf('function imageDeliv
 """)
 
 
+def open_pins(js, wait, identity, notes):
+    js("""OrreryMobileTerminal.close();
+        window.savedKey='orrery.mobile.pins.v1:'+""" + json.dumps(identity['mail_instance_id'].replace('-', '')) +
+       """+':42';
+        localStorage[savedKey]=JSON.stringify({version:'saved',notes:""" + json.dumps(notes) + """});
+        OrreryMobileTerminal.open('SampleAgent',""" + json.dumps(identity) + ")")
+    wait("!!document.querySelector('.pin-card')&&!!document.querySelector('#terminal-text:enabled')")
+
+
+@pytest.mark.parametrize('case', ['valid', 'expired', 'positions', 'wrong-grant', 'closed-before-commit'])
+def test_sticker_pin_through_prepare(phone, case):
+    _, js, wait, state = phone
+    uuid = '12345678-1234-1234-1234-123456789abc'
+    identity = dict(mail_instance_id=uuid, mail_agent_id=42)
+    instance = mobile_stickers.origin(uuid)
+    assert instance != uuid.replace('-', '')
+    key, old, fresh, expand, digest, version = (c*n for c,n in zip('abcdef', (32,32,32,32,64,64)))
+    row = dict(name='SampleAgent', key=key, revision=1, origin_instance=instance,
+               image_origin=digest, file=dict(ref=key))
+    image = dict(ok=True, kind='image', mime='image/png', width=4, height=4, image_version=version,
+                 data=base64.b64encode(_make_png()).decode())
+    checks, crops = [], []
+
+    def paired(url, payload=None):
+        if url == '/view/stickers':
+            prepared = any(op == 'prepare' for op, _ in state['calls'])
+            checks.append(prepared)
+            closed = case == 'closed-before-commit' and prepared
+            return 200, dict(origin_instance=instance, items=[] if closed else [row])
+        if url.endswith('/image-region'):
+            crops.append(payload['ref'])
+            if case == 'positions':
+                return 400, dict(error='preview_changed')
+            if case in ('expired', 'wrong-grant') and payload['ref'] == old:
+                return 410, dict(code='reference_expired')
+            return 200, dict(image, kind='image-crop', orig_width=4, orig_height=4)
+        if url.endswith('ref='+key):
+            return 200, dict(image, expand=expand)
+        if url.endswith('ref='+expand):
+            grant = dict(identity, ok=True, ref=fresh, image_origin=digest)
+            if case == 'wrong-grant':
+                grant['mail_instance_id'] = '0'*32
+            return 200, grant
+        return 200, image
+
+    state.update(sticker_transport=paired, images=True, live_identity=identity)
+    origin = dict(name='SampleAgent', prefix='', owner='orrery.mobile.pins.v1:'+uuid.replace('-', '')+':42',
+                  width=4, height=4, sticker=dict(instance=instance, key=key, revision=1, digest=digest))
+    note = dict(id='one', path='chart.png', storagePath='chart.png', imageVersion=version, box=[1,2,3,4],
+                comment='Check units', source=dict(ref=old, expand=True, origin=origin))
+    open_pins(js, wait, identity, [note])
+    js("document.querySelector('#terminal-review').click()")
+    if case in ('positions', 'wrong-grant'):
+        wait("!!document.querySelector('.pin-card .doc-comment-status button')")
+        if case == 'wrong-grant':
+            assert crops == [old] and not any(op == 'prepare' for op, _ in state['calls'])
+            return
+        js("window.confirm=()=>true;document.querySelector('.pin-card .doc-comment-status button').click()")
+    if case == 'closed-before-commit':
+        wait("document.body.innerText.includes('Draft or recipient changed')")
+        assert js("!!localStorage[savedKey]")
+    else:
+        wait("!!document.querySelector('.reader-receipt.accepted')")
+    assert checks[-1] and crops == ([old, fresh] if case == 'expired' else [old])
+    assert sum(op == 'prepare' for op, _ in state['calls']) == 1
+    assert sum(op == 'commit' for op, _ in state['calls']) == (case != 'closed-before-commit')
+
+
+def test_same_path_boxes_are_grouped_by_image_version(phone):
+    _, js, wait, state = phone
+    identity = dict(mail_instance_id='a'*32, mail_agent_id=42)
+    image = dict(ok=True, kind='image', mime='image/png', width=4, height=4,
+                 data=base64.b64encode(_make_png()).decode())
+    state.update(live_identity=identity, previews={'a'*32:dict(image,image_version='a'*64),
+                  'b'*32:dict(image,image_version='b'*64), 'c'*32:image})
+    notes = [dict(id=str(i), path='chart.png', storagePath='chart.png', source=dict(ref=c*32),
+                  imageVersion=c*64, box=[i*1000,100,5000,9000], comment='Check') for i,c in enumerate('abac')]
+    open_pins(js, wait, identity, notes)
+    wait("document.querySelectorAll('.pin-group .pin-preview img').length>=2")
+    assert js("""[...document.querySelectorAll('.pin-group .pin-preview')].map(el=>[
+       !!el.querySelector('img'),[...el.querySelectorAll('.pin-box')].map(box=>box.textContent)])""") == [
+           [True, ['1','3']], [True, ['2']], [False, ['4']]]
+
+
 def test_mobile_recovery_send_matrix():
     _run_node(r"""
 const assert=require('node:assert/strict'),read=f=>require('fs').readFileSync('dashboard/mobile/'+f+'.js','utf8');
 const js=read('mobile'),conv=read('conversation');
 global.window=global;
 require('./dashboard/mobile/conversation_document_quote.js');
-const name='Example',baseName=name,instance='1'.repeat(32),old='a'.repeat(32),fresh='b'.repeat(32),
- key='c'.repeat(32),digest='d'.repeat(64),sha='e'.repeat(64),owner='orrery.mobile.pins.v1:'+instance+':1';
+const uuid='12345678-1234-1234-1234-123456789abc',instance=require('crypto').createHash('sha256').update(uuid).digest('hex').slice(0,32);
+const name='Example',baseName=name,old='a'.repeat(32),fresh='b'.repeat(32),
+ key='c'.repeat(32),digest='d'.repeat(64),sha='e'.repeat(64),owner='orrery.mobile.pins.v1:'+uuid.replaceAll('-','')+':1';
 const record=null,REF=/^[a-f0-9]{32}$/,MAX_KEPT=200,PAGE_EVENTS=40,WAIT=5000,controllers={},MAX_BYTES=786432;
 const pane=null,replyReference=null,preview={},modelSwitch=null,identityVerified=()=>true,previewOK=true,
  target={choice:'a',revision:'v'},pendingAttachmentSelection=false,attachments=[],MAX_ATTACHMENTS=10,
@@ -192,10 +278,10 @@ async function run(){
    }
    if(url.endsWith('/stickers')){
     reads++;
-    return Response.json({origin_instance:instance,items:[{key,name,revision:1,image_origin:digest,file:{ref:key}}]});
+    return Response.json({origin_instance:instance,items:[{key,name,origin_instance:instance,revision:1,image_origin:digest,file:{ref:key}}]});
    }
    if(url.includes('/preview?'))return Response.json(url.endsWith(key)?{ok:true,expand:old}:
-    {ok:true,image_origin:digest,ref:fresh,mail_instance_id:instance,mail_agent_id:1});
+    {ok:true,image_origin:digest,ref:fresh,mail_instance_id:uuid,mail_agent_id:1});
    reads++;
    const row={...event,files:[{ref:fresh,image_origin:digest},{ref:key}]};
    if(mode==='order')row.files.reverse();

@@ -1443,7 +1443,7 @@ async function pendingImage(origin,signal){
  signal=AbortSignal.any([signal,AbortSignal.timeout(WAIT)]);
  const sticker=origin.sticker;
  if(!ownsImage(origin)||!REF.test(sticker.key)||!REF.test(sticker.instance)||
-    typeof sticker.digest!=='string'||!/^[a-f0-9]{64}$/.test(sticker.digest)||sticker.instance!==origin.owner.split(':')[1].replaceAll('-',''))return;
+    typeof sticker.digest!=='string'||!/^[a-f0-9]{64}$/.test(sticker.digest))return;
  let before;
  for(let i=0;i<MAX_KEPT/PAGE_EVENTS&&ownsImage(origin);i++){
   const response=await fetch(origin.prefix+'/view/stickers'+(before?'?before='+before:''),{cache:'no-store',signal});
@@ -1451,7 +1451,7 @@ async function pendingImage(origin,signal){
   const page=await response.json();
   if(page.origin_instance!==sticker.instance||!Array.isArray(page.items)||page.items.length>50)return;
   const row=page.items.find(r=>r.key===sticker.key);
-  if(row)return row.name===origin.name&&row.revision===sticker.revision&&row.image_origin===sticker.digest&&
+  if(row)return row.origin_instance===sticker.instance&&row.name===origin.name&&row.revision===sticker.revision&&row.image_origin===sticker.digest&&
     REF.test(row.file?.ref)?row.file.ref:null;
   if(!Number.isSafeInteger(page.before)||page.before<=0||page.before===before)return;
   before=page.before;
@@ -1592,7 +1592,7 @@ function refreshPins(reveal=false){
      let value=note.ink?.shot?null:source.ref?await fetch(relayPrefix+'/view/conversation/preview?name='+encodeURIComponent(baseName)+'&ref='+encodeURIComponent(source.ref)+'&thumbnail=1',
       {credentials:'same-origin',cache:'no-store',referrerPolicy:'no-referrer'}).then(r=>r.json()):
       source.path?await pathRequest({path:source.path}):null;
-     if(note.imageVersion&&value?.image_version&&value.image_version!==note.imageVersion)return;
+     if(note.imageVersion&&value?.image_version!==note.imageVersion)return;
      if(!note.ink?.shot&&!pngSource(value))return;
      const img=make('img');img.alt='';
      if(note.ink){

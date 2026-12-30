@@ -815,7 +815,8 @@
     const groups=new Map();
     notes.forEach((note,index)=>{
       const number=index+1;
-      let group=groups.get(note.storagePath);
+      const groupKey=JSON.stringify([note.storagePath,note.imageVersion]);
+      let group=groups.get(groupKey);
       const jump=()=>{if(current())open(note);};
       const t=note.visual?.seconds;
       const hint=Number.isFinite(t)?Math.floor(t/60)+':'+String(Math.floor(t%60)).padStart(2,'0'):note.ink?.media?'Page '+note.page:'';
@@ -832,7 +833,7 @@
           row.append(preview);thumbnail(preview,note);
         }else row.classList.add('text-only');
         row.append(items);body.append(row);
-        group={items,preview,ink:!!note.ink};groups.set(note.storagePath,group);
+        group={items,preview,ink:!!note.ink};groups.set(groupKey,group);
       }
       if(!note.ink&&note.imageVersion&&note.box){
         const [x,y,x1,y1]=note.box,box=make('span','pin-box');
