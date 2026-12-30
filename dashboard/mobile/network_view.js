@@ -690,7 +690,7 @@ class NetworkView{
   const box=(x,y,w,h)=>{
    points.set(points.size,{x:x-w,y:y-h});points.set(points.size,{x:x+w,y:y+h});
   };
-  const radius=this.params.NSIZE*1.85;
+  const radius=this.params.NSIZE*1.12;
   for(const p of this.map.values())box(p.x,p.y,radius,radius);
   for(const cloud of this.elements.clouds||[]){
    const t=cloud.labelGrp.transform.baseVal;
@@ -699,8 +699,9 @@ class NetworkView{
    const label=[e,f,Number(cloud.pill.getAttribute('width'))/2,Number(cloud.pill.getAttribute('height'))/2];
    labels.push(label);box(...label);
   }
-  const top=document.getElementById('usage-strip').getBoundingClientRect().bottom+10;
-  const bottom=document.getElementById('phone-home').getBoundingClientRect().bottom-86;
+  const home=document.getElementById('phone-home').getBoundingClientRect();
+  const top=Math.max(home.top+60,...Array.from(document.querySelectorAll('.phone-saturn,.sticker-pill.auto-slot'),e=>e.getBoundingClientRect().bottom+10));
+  const bottom=Math.min(home.bottom-86,...['orbit-entry','home-notice'].map(id=>document.getElementById(id).getBoundingClientRect().top-8).filter(y=>y>0));
   const fitBottom=this.panelTop!=null?this.panelTop-12:bottom;
   if(!size.w||fitBottom<=top)return;
   this.phoneBounds={top,bottom,labels};

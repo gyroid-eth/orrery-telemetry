@@ -22,7 +22,7 @@ def test_dock_and_more(phone):
     js("tap('#home-orbit');tap('#home-more')")
     assert js("q('.wt-view').hidden&&panel.hidden")
     assert js("[...document.querySelectorAll('#home-menu [data-home]')].map(b=>b.firstChild.textContent.trim())")==[
-        '+ New agent', 'Find agent', 'Split view', 'Machine resources', 'Computer', 'Theme', 'Usage & Info']
+        '+ New agent', 'Time range & Usage', 'Find agent', 'Split view', 'Machine resources', 'Computer', 'Theme', 'Try:']
     js("window.was=document.documentElement.dataset.colorTheme;tap('[data-home=theme]')")
     wait("document.documentElement.dataset.colorTheme!==was")
     assert js("!q('#home-menu').hidden")
@@ -30,12 +30,63 @@ def test_dock_and_more(phone):
     assert js("q('#home-menu').hidden")
 
 
+def test_entry_time_rosters_and_trial_drag(phone):
+    client, js, wait, state = phone
+    graph(js, wait, state, 3)
+    start(js, wait)
+    js("tap('#entry-time')")
+    assert js("panel.hidden && q('#entry-range').offsetHeight>=44")
+    js("tap('#entry-action')")
+    for key in ('work','wait'):
+        js(f"tap('#entry-{key}')")
+        assert js("!panel.hidden && !q('#orbit-detail').hidden")
+        js("tap('#orbit-back')")
+        wait("panel.hidden")
+    js("tap('#entry-open')")
+    assert js("!panel.hidden && !q('#orbit-main').hidden")
+    js("tap('#orbit-done');tap('#home-more');tap('[data-home=try]')")
+    wait("q('#entry-range').offsetHeight>=44&&localStorage.getItem('orrery.mobile.orbitTrial')==='2'")
+    x, y, width = js("""(()=>{
+        const r=q('#entry-range').getBoundingClientRect();
+        return [r.left,r.top+22,r.width]
+    })()""")
+    assert js("""[...q('#orbit-direct').querySelectorAll('small,input')].every(e=>
+        e.getBoundingClientRect().bottom+8<=q('#home-tabs').getBoundingClientRect().top)""")
+    js("window.was=q('#entry-range').value;testNetwork.userView=false")
+    for event, pos in [('mousePressed',.57),('mouseMoved',.75),('mouseReleased',.75)]:
+        client.call('Input.dispatchMouseEvent',type=event,x=x+pos*width,y=y,button='left',
+                    buttons=int(event!='mouseReleased'),clickCount=1)
+    wait("q('#entry-range').value!==was && q('#time-window').value===q('#entry-range').value")
+    assert js("!testNetwork.userView && panel.hidden")
+    js("tap('#entry-action')")
+    assert js("!panel.hidden")
+
+
+def test_phone_reader_one_line_and_alerts(phone):
+    _, js, wait, _ = phone
+    js("window.q=s=>document.querySelector(s)")
+    assert js("""(()=>{
+        const bar=q('.reader-bar').getBoundingClientRect();
+        const top=Math.max(bar.bottom,q('.conversation-list').getBoundingClientRect().top);
+        const bottom=Math.min(q('.reader-input-bar').getBoundingClientRect().top,
+                              q('.conversation-list').getBoundingClientRect().bottom);
+        return bar.height===48 && bottom-top>=innerHeight*.85 && !q('#usage-strip').offsetWidth;
+    })()""")
+    js("q('.reader-name h2').click()")
+    wait("!!q('.reader-detail[data-open]')")
+    js("q('.reader-detail-close').click();q('.reader-more').click()")
+    assert js("q('#reader-tools .usage-card').offsetWidth>0 && q('#home-menu').hidden")
+    js("""q('#reader-tools').hidePopover();q('.reader-state').dataset.state='ask';
+        q('.terminal-message').textContent='Connection lost'""")
+    assert js("q('.reader-state').offsetWidth>=10 && q('.terminal-message').getBoundingClientRect().top>=48")
+
+
 def test_orbit_controls(phone):
     client, js, wait, state = phone
     graph(js, wait, state, 3)
     start(js, wait)
     js("testNetwork.userView=false;testNetwork.fit();tap('#home-orbit')")
-    wait("panel.offsetHeight===321")
+    wait("panel.offsetHeight===362")
     assert js("q('#orbit-adjust').getBoundingClientRect().bottom<=panel.getBoundingClientRect().bottom")
     js("tap('#orbit-all');tap('#orbit-adjust')")
     assert js("!panel.hidden&&testNetwork.mode==='all'")
@@ -85,7 +136,7 @@ def test_all_active_fits_above_panel_without_resetting_manual_view(phone):
     }""")
     assert js("fits(panel.getBoundingClientRect().top)")
     js("tap('#orbit-done')")
-    assert js("fits(q('#home-tabs').getBoundingClientRect().top)")
+    assert js("fits(q('#orbit-entry').getBoundingClientRect().top)")
     diameter = js("2*testNetwork.params.NSIZE*testNetwork.view.k")
     print('All active diameter', diameter)
     assert 30 <= diameter <= 34
@@ -94,14 +145,14 @@ def test_all_active_fits_above_panel_without_resetting_manual_view(phone):
     wait("testNetwork.labelBottom<=panel.getBoundingClientRect().top-8")
     js("tap('#orbit-back')")
     assert js("panel.hidden&&JSON.stringify(testNetwork.view)===view")
-    wait("testNetwork.labelBottom===null")
+    wait("testNetwork.labelBottom===q('#orbit-entry').getBoundingClientRect().top-8")
     state['snapshot']['agents'][0]['act_state'] = 'question'
     js("document.dispatchEvent(new Event('visibilitychange'))")
     wait("!q('#home-notice').hidden&&testNetwork.labelBottom===q('#home-notice').getBoundingClientRect().top-8")
     assert js("JSON.stringify(testNetwork.view)===view")
     state['snapshot']['agents'][0]['act_state'] = 'wait'
     js("document.dispatchEvent(new Event('visibilitychange'))")
-    wait("q('#home-notice').hidden&&testNetwork.labelBottom===null")
+    wait("q('#home-notice').hidden&&testNetwork.labelBottom===q('#orbit-entry').getBoundingClientRect().top-8")
     assert js("JSON.stringify(testNetwork.view)===view")
 
 
@@ -218,10 +269,10 @@ def test_home_picker_and_selected_tab_clearance(phone):
           const b=q('#home-tabs [aria-pressed=true]'), r=document.createRange();
           r.selectNodeContents(b.lastChild);
           const box=rect(b), text=rect(r), icon=rect(b.querySelector('svg'));
-          return [Math.min(icon.left,text.left)-box.left-2,box.right-text.right-2]
+          return [Math.min(icon.width?icon.left:text.left,text.left)-box.left-2,box.right-text.right-2]
         })()""")
         assert min(gaps) >= 4 and abs(gaps[0]-gaps[1]) < 2, gaps
-        assert js("""rect(pill()).right<=rect(q('#usage-strip')).left &&
+        assert js("""rect(pill()).left>=rect(q('.phone-saturn')).right && !q('#usage-strip').offsetWidth &&
             rect(pill()).bottom<=rect(q('#net')).top+56 &&
             !localStorage.getItem('orrery.mobile.sticker-spot')""")
     js("tap('#home-more');tap('[data-home=split]')")

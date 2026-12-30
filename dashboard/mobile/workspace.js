@@ -46,7 +46,25 @@
   const add = button('Add agents', 'plus');
   const back = button('Back to graph', 'close');
   layoutControls.append(alongside, full);
-  workspaceControls.append(layoutControls, add, back);
+  const options = node('button','icon-button workspace-options','⋯');
+  options.setAttribute('aria-label','Workspace actions');
+  const menu = node('dialog','reader-tools workspace-menu');
+  menu.setAttribute('aria-label','Workspace actions');
+  const usage = node('button','reader-icon usage-card','Usage');
+  usage.append(node('span','provider-grid'));
+  usage.onclick = () => {menu.close();window.OrreryUsage.open(options);};
+  menu.append(usage);
+  for(const [id,label] of [['model-open','Machine resources'],['mobile-theme','Theme']]){
+    const item=node('button','reader-icon',label);
+    item.onclick=()=>{menu.close();$('#'+id).click();};
+    menu.append(item);
+  }
+  const done=node('button','reader-icon','Done');
+  done.onclick=()=>menu.close();
+  menu.append(done);
+  document.body.append(menu);
+  options.onclick=()=>{window.OrreryUsage.summary(usage.lastChild);menu.showModal();};
+  workspaceControls.append(layoutControls, add, back, options);
   const graphTools = node('div', 'workspace-toolbar');
   const graphCommit = node('button', 'workspace-commit', 'Open agents');
   graphCommit.type = 'button';
@@ -297,6 +315,7 @@
     readerSelection = null;
     stopGraphPick(true);
     graphView().show();
+    if (opened.length===1 && document.body.hasAttribute('data-phone-shell')) layout='full';
     active = true;
     render();
     add.focus({preventScroll:true});
@@ -366,6 +385,8 @@
     bindings.set(frame, {
       name, identity:identities.get(name), parent:window,
       compact: () => opened.length > 1,
+      add: () => add.click(),
+      alongside: () => alongside.click(),
       expand: () => activateComposer(frame),
       fold: () => leaveComposer(frame),
       close: () => closePane(frame),
@@ -401,6 +422,7 @@
       },
     });
     frame.addEventListener('load', () => {
+      paneHeaders();
       if (!frame.contentDocument?.defaultView?.OrreryMobilePane) bindings.get(frame)?.unavailable();
     });
     card.append(frame,loading);
@@ -476,6 +498,7 @@
     removeCard(name);
     opened = opened.filter(item => item !== name);
     active = opened.length > 0;
+    if (opened.length===1 && document.body.hasAttribute('data-phone-shell')) layout='full';
     render();
     focusOrigin();
   }
@@ -623,12 +646,22 @@
     }
     paintWeights();
   }
+  function paneHeaders(){
+    const slot = !!workspaceControls.querySelector('.auto-slot:not([hidden])');
+    for (const frame of panes.querySelectorAll('iframe')) {
+      const root = frame.contentDocument?.documentElement;
+      root?.toggleAttribute('data-single-sticker',slot && opened.length===1 && layout==='full');
+      root?.toggleAttribute('data-split-reader',opened.length>1);
+    }
+  }
+  new MutationObserver(paneHeaders).observe(workspaceControls,{childList:true,subtree:true,attributes:true,attributeFilter:['hidden','class']});
   function render() {
     if (active) graphOnly = false;
     main.classList.toggle('workspace-graph-only', graphOnly);
     main.classList.toggle('workspace-active', active);
     main.classList.toggle('workspace-picking', picking);
     main.dataset.terminalLayout = layout;
+    main.toggleAttribute('data-single', opened.length===1 && layout==='full');
     const axis = outerAxis();
     main.dataset.splitAxis = axis;
     paintHeader();
@@ -643,6 +676,7 @@
       graph.after(workspaceDivider);
     }
     fillPanes(paneAxis());
+    paneHeaders();
   }
 
   open.onclick = () => {

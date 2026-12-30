@@ -163,18 +163,18 @@ def test_reader_summary_line_names_the_model_and_opens_its_detail(phone):
     assert js("document.querySelector('.reader-summary').textContent.includes('claude-opus')") is False
     assert js("document.querySelector('.reader-summary').getAttribute('aria-expanded')") == 'false'
 
-    # The bar keeps its second line inside the bar, above the record.
+    # The name opens the detail without adding a second row.
     assert js("""(() => {
         const bar = document.querySelector('.reader-bar').getBoundingClientRect();
-        const line = document.querySelector('.reader-summary').getBoundingClientRect();
+        const line = document.querySelector('.reader-name h2').getBoundingClientRect();
         const first = document.querySelector('.conversation-byline')?.getBoundingClientRect();
-        return line.height >= 30 && line.top >= bar.top && line.bottom <= bar.bottom
+        return bar.height === 48 && line.height > 0 && line.top >= bar.top && line.bottom <= bar.bottom
             && line.right <= innerWidth && (!first || first.top >= bar.bottom);
     })()""")
 
     # A press opens the detail; the bar's height and the record do not move.
     height = js("document.querySelector('.reader-bar').offsetHeight")
-    js("document.querySelector('.reader-summary').click()")
+    js("document.querySelector('.reader-name h2').click()")
     wait("document.querySelector('.reader-detail')?.hasAttribute('data-open')")
     assert js("document.querySelector('.reader-summary').getAttribute('aria-expanded')") == 'true'
     rows = js("[...document.querySelectorAll('.reader-detail-row')].map(r=>r.getAttribute('aria-label'))")
@@ -213,9 +213,9 @@ def test_reader_summary_line_names_the_model_and_opens_its_detail(phone):
     assert js("document.querySelector('.reader-summary').getAttribute('aria-expanded')") == 'false'
 
     # Press again opens, a press on the line closes, Escape closes too.
-    js("document.querySelector('.reader-summary').click()")
+    js("document.querySelector('.reader-name h2').click()")
     wait("document.querySelector('.reader-detail')?.hasAttribute('data-open')")
-    js("document.querySelector('.reader-summary').click()")
+    js("document.querySelector('.reader-name h2').click()")
     wait("!document.querySelector('.reader-detail')?.hasAttribute('data-open')")
 
 
@@ -250,10 +250,10 @@ def test_reader_summary_long_press_copies_the_model_id(phone):
         Object.defineProperty(navigator, 'clipboard', {configurable: true,
             value: {writeText: text => { window.__copied.push(text); return Promise.resolve(); }}});
     })()""")
-    js("document.querySelector('.reader-summary').dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}))")
+    js("document.querySelector('.reader-name h2').dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}))")
     time.sleep(.6)
-    js("document.querySelector('.reader-summary').dispatchEvent(new PointerEvent('pointerup',{bubbles:true}))")
-    js("document.querySelector('.reader-summary').click()")
+    js("document.querySelector('.reader-name h2').dispatchEvent(new PointerEvent('pointerup',{bubbles:true}))")
+    js("document.querySelector('.reader-name h2').click()")
     wait("window.__copied.length===1")
     assert js("window.__copied[0]") == raw
     # The hold is a copy, not a chip: the toast carries the outcome only, and
@@ -263,8 +263,8 @@ def test_reader_summary_long_press_copies_the_model_id(phone):
     assert js("document.querySelector('.reader-toast').textContent.includes('claude')") is False
     assert js("document.querySelector('.reader-detail')?.hasAttribute('data-open')") is not True
     # iOS must not raise its callout or start a text selection under the hold.
-    assert js("getComputedStyle(document.querySelector('.reader-summary')).userSelect") == 'none'
-    assert js("document.querySelector('.reader-summary').title") == 'Agent details. Hold to copy the model id.'
+    assert js("getComputedStyle(document.querySelector('.reader-name h2')).userSelect") == 'none'
+    assert js("document.querySelector('.reader-name h2').title") == 'Agent details. Hold to copy the model id.'
 
 
 def test_reader_detail_shows_decode_speed_only_while_running(phone):
@@ -353,7 +353,7 @@ def test_reader_browser_row_uses_the_desktop_words(phone):
     assert js("[...document.querySelectorAll('.reader-detail-row')].at(-1).innerText") == 'On'
 
 
-def test_reader_bar_drops_the_second_line_when_there_is_nothing_to_name(phone):
+def test_reader_header_stays_one_line_with_or_without_runtime(phone):
     _, js, wait, state = phone
     with_values = "document.querySelector('.reader-bar').offsetHeight"
     state['snapshot']['agents'][0].update(model='claude-opus-4-5-20251101', model_display='Opus 4.5',
@@ -361,12 +361,12 @@ def test_reader_bar_drops_the_second_line_when_there_is_nothing_to_name(phone):
     js("document.dispatchEvent(new Event('visibilitychange'))")
     wait("document.querySelector('.reader-summary')?.hidden===false")
     tall = js(with_values)
-    # No model, no harness, no effort: the line goes and the bar loses its height.
+    # Removing model data must not move the conversation.
     state['snapshot']['agents'][0].update(model='', model_display='', harness=None, effort=None, effort_step=None)
     js("document.dispatchEvent(new Event('visibilitychange'))")
     wait("document.querySelector('.reader-summary')?.hidden===true")
     short = js(with_values)
-    assert (tall, short) == (92, 48), (tall, short)
+    assert (tall, short) == (48, 48), (tall, short)
     assert js("document.querySelector('.reader-bar h2').textContent") == 'SampleAgent'
 
 

@@ -113,7 +113,7 @@
   <symbol id="icon-launch-browser" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M7 6.5h.01m3 0h.01"/></symbol>
 </svg>
 <header>
-  <div class="mobile-brand"><img src="/assets/orbit.svg" width="30" height="30" alt=""><strong>ORRERY</strong></div>
+  <div class="mobile-brand"><svg class="phone-saturn" width="28" height="28" viewBox="0 0 128 128" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="8"><ellipse cx="64" cy="64" rx="46" ry="23" transform="rotate(-28 64 64)"/><ellipse cx="64" cy="64" rx="46" ry="23" transform="rotate(56 64 64)"/></g><circle cx="64" cy="64" r="11" fill="currentColor"/><circle cx="103" cy="42" r="7" fill="currentColor"/></svg><img src="/assets/orbit.svg" width="30" height="30" alt=""><strong>ORRERY</strong></div>
   <span class="sr-only" role="status">View only</span>
   <div class="mobile-header-actions">
     <button id="model-open" class="icon-button" type="button" title="Machine resources" aria-label="Machine resources" aria-controls="model-sheet" aria-haspopup="dialog" hidden><svg class="mobile-icon" aria-hidden="true"><use href="#icon-model-host"/></svg></button>
@@ -127,6 +127,15 @@
 </button>
 <div id="phone-home" hidden>
   <div id="home-notice" class="home-glass" hidden></div>
+  <div id="orbit-entry" hidden>
+    <div id="orbit-sentence">
+      <button id="entry-time"></button>·<button id="entry-work"><b></b> working</button>·<button id="entry-wait"><b></b> waiting</button><button id="entry-open" aria-label="Orbit controls">›</button>
+    </div>
+    <div id="orbit-direct" hidden>
+      <label><output></output><input id="entry-range" aria-label="Time range" type="range" min="0" max="1000"><small>1h</small><small>7d</small></label>
+      <button id="entry-action"></button>
+    </div>
+  </div>
   <nav id="home-tabs" class="home-glass" aria-label="Home">
     <button id="home-orbit" aria-controls="orbit-controls" aria-expanded="false">Orbit</button>
     <button id="home-trees">Worktrees</button>
@@ -137,12 +146,13 @@
   <section id="home-menu" class="home-glass home-sheet" aria-label="More" hidden>
     <button class="home-handle" aria-label="Close"></button>
     <button data-home="new">+ New agent</button>
+    <button data-home="info" class="usage-card"><span>Usage &amp; Info</span><small></small><span class="provider-grid"></span></button>
     <button data-home="find">Find agent</button>
     <button data-home="split">Split view</button>
     <button data-home="resources">Machine resources</button>
     <button data-home="computer">Computer <small></small></button>
     <button data-home="theme">Theme <small></small></button>
-    <button data-home="info">Usage &amp; Info</button>
+    <button data-home="try">Try: <small><b>1</b> / <b>2</b></small></button>
   </section>
   <section id="orbit-controls" class="home-glass home-sheet" aria-label="Orbit controls" hidden>
     <button class="home-handle" aria-label="Close"></button>
@@ -151,6 +161,7 @@
       <div class="home-row"><label for="orbit-range">Time range　<output id="orbit-value"></output></label><button id="orbit-history">All history</button></div>
       <input id="orbit-range" type="range" min="0" max="1000" step="1">
       <div class="home-row ticks"><span>15 min</span><span>24h</span><span>30 days</span></div>
+      <button id="orbit-usage" class="usage-card"><span>Usage</span><small></small><span class="provider-grid"></span></button>
       <div class="home-row pair"><button id="orbit-focus">Focus</button><button id="orbit-all">All active</button></div>
       <div class="home-row pair"><button id="orbit-work">Working <b></b></button><button id="orbit-wait">Waiting <b></b></button></div>
       <button id="orbit-adjust">Graph parameters</button>

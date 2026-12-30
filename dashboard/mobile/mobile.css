@@ -34,6 +34,13 @@ html {
   color-scheme:dark;
   --control-active:rgb(var(--theme-accent-rgb) / .10);
 }
+.reader-bar[data-compact] h2{user-select:none;-webkit-touch-callout:none}
+#home-menu [data-home=try] b{font-weight:400;padding:4px 8px}
+#home-menu [data-home=try]:not(.second) b:first-child,#home-menu .second b:last-child{
+ font-weight:600;color:var(--gold);background:var(--sel);border-radius:12px}
+#entry-range:disabled{pointer-events:none}
+#orbit-direct label:has(:disabled) input,#orbit-direct label:has(:disabled) small{visibility:hidden}
+#orbit-direct label:has(:disabled) output{top:14px;left:50%}
 html[data-color-theme=light] {
   color-scheme:light;
   --control-active:color-mix(in srgb,var(--theme-accent-fill) 12%,var(--panel));
@@ -2112,3 +2119,88 @@ body.mobile:has(#mobile-main.workspace-picking,.workspace-picker[open]) #phone-h
 @media(max-width:360px){#home-tabs svg{display:none}#home-tabs [aria-pressed=true]{text-decoration:underline;text-underline-offset:5px}}
 @media(prefers-reduced-motion:no-preference){.home-sheet{animation:home-rise .18s ease-out}}
 @keyframes home-rise{from{translate:0 24px;opacity:0}}
+.phone-saturn,.mobile[data-phone-shell] #usage-strip,.mobile.phone-layout>header:before,
+.mobile.phone-layout>header .mobile-brand img,#home-orbit:after,#home-orbit svg{display:none!important}
+.phone-layout .mobile-brand .phone-saturn{display:block!important;color:var(--gold)}
+#orbit-entry{position:absolute;inset:auto var(--side) 83px;pointer-events:auto;isolation:isolate;
+ font:13px/18px system-ui;font-variant-numeric:tabular-nums;color:var(--home-text);--wash:rgb(21 19 16/.88)}
+[data-color-theme=light] #orbit-entry{--wash:rgb(255 249 235/.92)}
+#phone-home:has(.home-sheet:not([hidden])) #orbit-entry,body:has(dialog[open]) #orbit-entry{display:none}
+#phone-home:has(#orbit-entry:not([hidden])) #home-notice{bottom:calc(94px + var(--entry-height,44px))}
+#orbit-sentence,#orbit-direct{display:flex;align-items:center;justify-content:center;min-height:44px}
+#orbit-sentence{width:max-content;max-width:100%;margin:auto;touch-action:none}
+#orbit-sentence:before,#orbit-direct:before{content:"";position:absolute;inset:7px 0;background:var(--wash);z-index:-1;box-shadow:0 0 12px 5px var(--wash);filter:blur(4px)}
+#orbit-sentence{position:relative}
+#phone-home #orbit-entry button{min-width:44px;padding:0 7px;gap:4px;touch-action:none}
+#phone-home #entry-time,#orbit-direct output{font-weight:600;color:var(--gold)}
+#phone-home #entry-open{font-size:20px}
+#orbit-direct{gap:14px}
+#orbit-direct label{position:relative;flex:1;min-width:0;height:44px}
+#orbit-direct input{display:block;appearance:none;height:44px;width:100%;background:none;margin:0;touch-action:none;padding:0}
+#orbit-direct input::-webkit-slider-runnable-track{height:2px;background:linear-gradient(90deg,var(--gold) var(--at),var(--hair) var(--at))}
+#orbit-direct input::-webkit-slider-thumb{appearance:none;width:12px;height:12px;border-radius:50%;background:var(--gold);margin-top:-5px}
+#orbit-direct output,#orbit-direct small{position:absolute;pointer-events:none;transform:translateX(-50%);white-space:nowrap}
+#orbit-direct output{top:0;left:clamp(38px,var(--at),100% - 38px);line-height:15px}
+#orbit-direct small{bottom:0;left:19%;color:var(--home-sub);line-height:13px}
+#orbit-direct small:last-child{left:80%}
+#phone-home #orbit-direct button{width:112px;justify-content:flex-end}
+#phone-home #orbit-controls{height:min(362px,55%);padding-bottom:10px}
+#phone-home #orbit-controls:has(.home-needs){height:min(406px,55%)}
+#orbit-controls .home-row:not(.pair){height:44px}
+#orbit-main .ticks{display:none}
+#orbit-main #orbit-range{height:44px}
+#orbit-main>.pair,#orbit-adjust{margin:0}
+#phone-home #home-menu button.usage-card,#phone-home #orbit-usage,.mobile .reader-tools button.usage-card{
+ display:grid;grid-template-columns:1fr auto;align-content:center;width:100%;min-height:76px;text-align:left;gap:5px}
+#home-menu [data-home=info] small{max-width:none}
+#home-menu button[data-home=info]:after,#home-menu button[data-home=try]:after{display:none}
+#home-menu [data-low] span:first-child:after{content:" Low";color:var(--warn)}
+#orbit-usage small{color:var(--home-sub)}
+.provider-grid{grid-column:1/-1;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:5px;font:12px system-ui}
+.provider-grid .provider-reading{display:flex;align-items:center;white-space:nowrap;position:relative;justify-content:center;padding-bottom:5px;gap:3px}
+.provider-grid [style*="--remaining"]:after{content:"";position:absolute;inset:auto 0 0;height:2px;background:linear-gradient(90deg,var(--gold) var(--remaining),var(--hair) var(--remaining))}
+.provider-grid [data-usage-tier=low]{--gold:var(--warn,var(--alert));color:var(--gold)}
+.provider-reading[data-state=stale] b:after{content:" ·"}
+.provider-grid{--gold:var(--amber)}
+.provider-grid .provider-reading img{width:14px;height:14px}
+@media(max-width:370px){.provider-grid .provider-reading{flex-direction:column}#phone-home #orbit-entry button{padding:0 3px}}
+/* A standalone phone pane shares its header with the workspace. */
+.mobile[data-phone-shell]:has(.workspace-active,.workspace-picking)>header :is(.mobile-brand,#mobile-new-agent,#model-open,#mobile-theme){display:none!important}
+.mobile[data-phone-shell]:has(.workspace-active[data-single]:not(.workspace-picking))>header{
+ position:absolute;inset:env(safe-area-inset-top) 0 auto;z-index:6;background:none;border:0;pointer-events:none;height:0;min-height:0;padding:0}
+.mobile[data-phone-shell]:has(.workspace-active[data-single]:not(.workspace-picking)) .workspace-toolbar>:not(.sticker-pill){display:none}
+.mobile[data-phone-shell]:has(.workspace-active[data-single]) .workspace-toolbar .auto-slot{position:fixed;top:calc(env(safe-area-inset-top) + 2px);right:98px;pointer-events:auto}
+.mobile[data-phone-shell] #mobile-main.workspace-active[data-single]{margin:0;padding:0;width:100%}
+.mobile[data-phone-shell] .workspace-active[data-single] .workspace-card{border:none;border-radius:0}
+html:not([data-workspace-compose-overlay]) .reader-fullscreen:has(>.reader-bar[data-compact]){
+ --reader-bar-bottom:calc(48px + env(safe-area-inset-top) + var(--ui-update-off,0px))}
+html:not([data-workspace-compose-overlay]) .reader-bar[data-compact]{flex-wrap:nowrap;padding-inline:8px}
+html:not([data-workspace-compose-overlay]) .reader-bar[data-compact]>.reader-summary{display:none}
+.reader-bar[data-compact] .reader-name{flex:1}
+.reader-bar[data-compact] h2{cursor:pointer}
+.reader-bar[data-compact] .reader-state:is([data-state=ask],[data-state=question],[data-state=unknown]){
+ width:10px;height:10px;background:var(--alert);box-shadow:0 0 0 3px var(--control-active)}
+.reader-bar[data-compact] .reader-tools{width:min(350px,94vw)}
+.reader-bar[data-compact] .reader-add{font-size:22px}
+.reader-bar[data-compact] .reader-tools .provider-grid{width:100%}
+html[data-single-sticker] .reader-bar[data-compact] .reader-add{margin-left:44px}
+html[data-split-reader] .reader-bar[data-compact] .reader-add{display:none}
+html[data-reader-pane] .reader-bar[data-compact] .terminal-close svg{width:18px}
+#phone-home #orbit-entry button{font-variant-numeric:tabular-nums}
+#phone-home #orbit-entry input:focus:not(:focus-visible){outline:none}
+#orbit-direct input::-moz-range-track{height:2px;background:var(--hair)}
+#orbit-direct input::-moz-range-thumb{width:12px;height:12px;background:var(--gold);border:none}
+@media(max-width:315px){html[data-reader-pane] .reader-bar[data-compact] .reader-add{margin-left:0}}
+.workspace-options{display:none!important}
+[data-phone-shell] .workspace-active:not([data-single]){min-width:0}
+[data-phone-shell]:has(.workspace-active:not([data-single])) .workspace-toolbar .workspace-options{display:grid!important}
+.mobile .workspace-menu{width:min(350px,94vw)}
+.mobile .workspace-menu .usage-card{display:grid;text-align:left}
+.mobile[data-phone-shell]:has(.workspace-active) .workspace-toolbar [aria-label="Back to graph"]{order:-1}
+.mobile[data-phone-shell]:has(.workspace-active,.workspace-picking)>header{min-height:calc(48px + env(safe-area-inset-top))}
+.mobile[data-phone-shell]:has(.workspace-active[data-single]:not(.workspace-picking))>header{min-height:0}
+.mobile[data-phone-shell]:has(.workspace-active,.workspace-picking) #switch-computer{display:none}
+@media(max-width:350px){
+ .mobile[data-phone-shell] .workspace-toolbar{gap:0}
+ .mobile[data-phone-shell] .workspace-toolbar .icon-button{min-width:40px;width:40px}
+}

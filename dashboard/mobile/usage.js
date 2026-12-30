@@ -243,6 +243,33 @@
     return section;
   }
 
+  const previousTier = new Map();
+  let origin = strip;
+  const info = document.querySelector('[data-home=info]');
+  function acknowledge() { info?.removeAttribute('data-low'); }
+  function summary(grid) {
+    if (!grid) return;
+    grid.replaceChildren(...Array.from(readings.childNodes, item => {
+      const cell = item.cloneNode(true);
+      if (cell.title) {
+        cell.classList.replace('usage-compact','provider-reading');
+        cell.setAttribute('aria-label', cell.title);
+        const value = cell.querySelector('b');
+        if (value.textContent === 'Unavailable') value.textContent = '—';
+        if (value.textContent === 'Updating') value.textContent = '…';
+      }
+      return cell;
+    }));
+  }
+  function cards() {
+    for (const grid of document.querySelectorAll('.provider-grid')) summary(grid);
+    for(const frame of document.querySelectorAll('.workspace-reader-frame')){
+      const grid=frame.contentDocument?.querySelector('.reader-tools:popover-open .provider-grid');
+      if(grid)summary(grid);
+    }
+    const time = document.querySelector('#orbit-usage small');
+    if (time) time.textContent = readTime.hidden ? '' : readTime.textContent;
+  }
   function render() {
     if (!snapshot?.providers.length) {
       const message = snapshot === undefined ? 'Loading usage…' : 'Usage unavailable';
@@ -250,6 +277,7 @@
       readTime.hidden = true;
       details.replaceChildren(element('p', '', message));
       strip.setAttribute('aria-label', 'Provider usage. ' + message);
+      cards();
       return;
     }
 
@@ -278,6 +306,15 @@
       if (entry.balance_available === false) item.title += '. Account unavailable';
       item.append(logo(asset), element('b', '', value));
       applyState(item, main, entry.balance_available === false ? 0 : percent);
+      if (percent !== null && !entry.updating) {
+        item.style.setProperty('--remaining', percent + '%');
+        if (main.state === 'available') {
+          const low = item.dataset.usageTier === 'low';
+          if (low && previousTier.get(entry.provider) === false && !sheet.open && !document.querySelector('#orbit-usage')?.offsetWidth)
+            info?.setAttribute('data-low','');
+          previousTier.set(entry.provider, low);
+        }
+      }
       items.push(item);
       labels.push(item.title);
       if (main.state !== 'unavailable') {
@@ -296,6 +333,7 @@
       readTime.textContent = observationLabel(readTime.dataset.state, oldest, now);
     }
     readings.replaceChildren(...items);
+    cards();
     details.replaceChildren(...sections);
     strip.setAttribute('aria-label', 'Provider usage. ' + labels.join('. '));
   }
@@ -340,11 +378,15 @@
     request = null;
   }
 
-  strip.addEventListener('click', () => {
+  window.OrreryUsage = {summary, acknowledge, open};
+  strip.addEventListener('click', () => open(strip));
+  function open(button) {
+    origin = button;
     render();
+    acknowledge();
     sheet.showModal();
     strip.setAttribute('aria-expanded', 'true');
-  });
+  }
   document.getElementById('usage-close').addEventListener('click', () => sheet.close());
   sheet.addEventListener('click', event => {
     if (event.target !== sheet) return;
@@ -354,7 +396,8 @@
   });
   sheet.addEventListener('close', () => {
     strip.setAttribute('aria-expanded', 'false');
-    strip.focus({preventScroll: true});
+    if (origin?.isConnected && origin.offsetWidth) origin.focus({preventScroll:true});
+    origin = strip;
   });
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) pause();

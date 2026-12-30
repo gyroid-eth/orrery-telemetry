@@ -1573,6 +1573,7 @@ setInterval(()=>{
 },5000);
 /* How to close each open roster panel, front first. */
 const openMenus=()=>[
+ inline&&endInline,
  ...homeParents.map(()=>homeBack),
  (!controls.hidden||!more.hidden)&&(()=>closeHome()),
  !$('#settings').hidden&&(()=>settings(false)),
@@ -1675,7 +1676,64 @@ const home=$('#phone-home'),controls=$('#orbit-controls'),more=$('#home-menu'),d
 const orbit=$('#home-orbit'),extras=$('#home-more'),slider=$('#orbit-range');
 const homeAction=name=>home.querySelector('[data-home="'+name+'"]');
 let homeParents=[],activeRoster=null,rosterVersion='';
+// Trial switch is local to this device. Both layouts share the graph's range.
+const entry=$('#orbit-entry'),direct=$('#orbit-direct'),axis=$('#entry-range'),sentence=$('#orbit-sentence');
+const trialKey='orrery.mobile.orbitTrial';
+let second=false,inline=false,origin=null,fromMore=false,directRoster=false;
+try{second=localStorage.getItem(trialKey)==='2';}catch{}
+function updateEntry(){
+ const on=orbit.getAttribute('aria-pressed')==='true';
+ entry.hidden=!on||home.hidden;
+ if(entry.hidden)inline=false;
+ const period=range.disabled?'All history':$('.graph-period span').textContent;
+ const work=$('#working-count').textContent||'—',wait=$('#waiting-count').textContent||'—';
+ $('#entry-time').textContent=period;
+ $('#entry-work b').textContent=work;
+ $('#entry-wait b').textContent=wait;
+ sentence.hidden=second||inline;
+ direct.hidden=!sentence.hidden;
+ axis.value=range.value;axis.disabled=range.disabled;
+ axis.setAttribute('aria-valuetext',period);
+ direct.querySelector('output').textContent=period;
+ direct.style.setProperty('--at',axis.value/10+'%');
+ $('#entry-action').textContent=inline?'Done':work+' working';
+ homeAction('try').setAttribute('aria-label','Try '+(second?'1, currently 2':'2, currently 1'));
+ homeAction('try').classList.toggle('second',second);
+ const info=homeAction('info');
+ info.querySelector('span').textContent=on?'Time range & Usage':'Usage & Info';
+ info.querySelector('small').textContent=on?period:'';
+}
+function endInline(){
+ inline=false;updateEntry();window.OrreryMobileBack?.sync();
+}
+$('#entry-time').onclick=()=>{
+ if(range.disabled){showOrbit();return;}
+ inline=true;updateEntry();axis.focus({preventScroll:true});window.OrreryMobileBack?.sync();
+};
+$('#entry-action').onclick=()=>inline?endInline():showOrbit();
+$('#entry-open').onclick=()=>showOrbit();
+for(const key of ['work','wait'])$('#entry-'+key).onclick=()=>{
+ showOrbit();directRoster=true;roster(key==='work');
+};
+let priorRange;
+axis.onpointerdown=()=>{priorRange=axis.value;};
+axis.onpointercancel=()=>{
+ if(priorRange!=null){axis.value=priorRange;axis.oninput();priorRange=null;}
+};
+axis.oninput=()=>{slider.value=axis.value;slider.oninput();};
+direct.querySelector('label').onclick=()=>{if(range.disabled)showOrbit();};
+document.addEventListener('pointerdown',e=>{if(inline&&!entry.contains(e.target))endInline();},true);
+swipe(sentence,-1,showOrbit);
+swipe($('#entry-action'),-1,showOrbit);
+new ResizeObserver(()=>{
+ home.style.setProperty('--entry-height',entry.offsetHeight+'px');
+ if(!home.hidden&&more.hidden)fitPanel();
+}).observe(entry);
+new MutationObserver(updateEntry).observe($('#period-label'),{childList:true});
+$('#orbit-usage').onclick=e=>window.OrreryUsage?.open(e.currentTarget);
+
 function homeBack(){
+ if(inline){endInline();return;}
  const parent=homeParents.at(-1);
  if(parent)parent();else closeHome();
 }
@@ -1697,13 +1755,15 @@ function fitPanel(){
 function syncLabelLimit(){
  const notice=$('#home-notice');
  const bottom=network.panelTop!=null?network.panelTop-12:
-  notice.offsetHeight?notice.getBoundingClientRect().top-8:null;
+  notice.offsetHeight?notice.getBoundingClientRect().top-8:entry.offsetHeight?entry.getBoundingClientRect().top-8:null;
  if(bottom!==network.labelBottom){
   network.labelBottom=bottom;
   network.placeFocusNames();
  }
 }
-new ResizeObserver(syncLabelLimit).observe($('#home-notice'));
+new ResizeObserver(()=>{
+ if(!home.hidden&&more.hidden)fitPanel();else syncLabelLimit();
+}).observe($('#home-notice'));
 new ResizeObserver(()=>{if(!controls.hidden)fitPanel();}).observe(controls);
 function renderHomeNotice(needs){
  const notice=$('#home-notice'),first=needs[0];
@@ -1713,7 +1773,7 @@ function renderHomeNotice(needs){
   if(!button){
    button=node('button','home-needs');
    button.onclick=()=>{closeHome();showView('activity',false);};
-   container.children[1].after(button);
+   (container===more?homeAction('info'):$('#orbit-usage')).after(button);
   }
   button.textContent='Needs attention · '+needs.length;
  }
@@ -1732,6 +1792,7 @@ function renderHomeNotice(needs){
  }
 }
 function syncHome(){
+ document.body.toggleAttribute('data-phone-shell',!tabletView.matches);
  const enabled=!tabletView.matches&&!$('#mobile-main').matches('.workspace-active,.workspace-picking')
   &&!document.documentElement.matches('[data-reader-pane],.graph-fullscreen');
  document.body.classList.toggle('phone-layout',enabled);
@@ -1739,12 +1800,15 @@ function syncHome(){
  if(!enabled)closeHome(false);
  const tab=readingView==='activity'?'activity':network.worktrees?'trees':'orbit';
  for(const b of $('#home-tabs').children)b.setAttribute('aria-pressed',String(b.id==='home-'+tab));
+ updateEntry();
  $('#home-notice').hidden=!$('#home-notice').childElementCount||tab==='activity';
  if(!controls.hidden&&tab!=='orbit'&&detail.hidden)closeHome(false);
 }
 function closeHome(restore=true){
  if(controls.hidden&&more.hidden)return;
- const opener=extras.getAttribute('aria-expanded')==='true'?extras:orbit;
+ const opener=origin||extras;
+ origin=null;fromMore=false;directRoster=false;
+ extras.setAttribute('aria-expanded','false');orbit.setAttribute('aria-expanded','false');
  homeParents=[];activeRoster=null;
  controls.hidden=more.hidden=$('#home-shade').hidden=true;
  opener.setAttribute('aria-expanded','false');
@@ -1753,6 +1817,7 @@ function closeHome(restore=true){
  if(restore)opener.focus({preventScroll:true});
 }
 function syncOrbit(){
+ updateEntry();
  if(controls.hidden)return;
  slider.value=range.value;
  slider.disabled=range.disabled;
@@ -1765,15 +1830,21 @@ function syncOrbit(){
  $('#orbit-all').setAttribute('aria-pressed',String(network.mode==='all'));
  $('#orbit-all').textContent=network.showPast?'All incl. exited':'All active';
 }
-function panelPage(title='',parents=title?[showOrbit]:[]){
+function panelPage(title='',parents=[...(fromMore?[returnToMore]:[]),...(title?[()=>showOrbit(fromMore)]:[])]){
+ controls.scrollTop=0;
  homeParents=parents;activeRoster=null;
  detail.replaceChildren();detail.hidden=!title;
  $('#orbit-main').hidden=!!title;
- $('#orbit-back').textContent=title?'‹ Back':'Orbit';
+ $('#orbit-back').textContent=title||parents.length?'‹ Back':'Orbit';
  if(title)detail.append(node('strong','',title));
  syncOrbit();
 }
-function showOrbit(){
+function showOrbit(via=false){
+ fromMore=via===true;
+ if(!fromMore&&controls.hidden)origin=entry.contains(document.activeElement)?document.activeElement:orbit;
+ if(fromMore)origin=extras;
+ inline=false;more.hidden=$('#home-shade').hidden=true;
+ window.OrreryUsage?.acknowledge();
  controls.hidden=false;orbit.setAttribute('aria-expanded','true');
  panelPage();fitPanel();$('#orbit-done').focus({preventScroll:true});
 }
@@ -1842,7 +1913,7 @@ function roster(working,refresh=false){
  rosterVersion=version;
  const focused=detail.contains(document.activeElement)?document.activeElement.dataset.name:null;
  const scroll=controls.scrollTop;
- panelPage(working?'Working':'Waiting');
+ panelPage(working?'Working':'Waiting',directRoster?[]:undefined);
  activeRoster=working;
  for(const item of group.menu.children){
   if(!item.dataset.name){detail.append(item.cloneNode(true));continue;}
@@ -1889,12 +1960,17 @@ $('#orbit-adjust').onclick=()=>{
   };
   label.append(source.getAttribute('aria-label')+' ',value,input);detail.append(label);
  }
+ homeButton('Graph details',()=>{
+  panelPage('Graph details',[...homeParents,()=>$('#orbit-adjust').click()]);
+  for(const item of $('.observation-content').children)if(!item.hidden)detail.append(node('p','',item.textContent));
+ });
  homeButton('More settings',()=>{closeHome();settings(true);});
  const select=$('[aria-label="Select agents on the graph"]');
  if(select&&!select.hidden)homeButton('Select agents',()=>{closeHome();select.click();});
  homeButton('Full screen',()=>{closeHome();$('#graph-fullscreen').click();});
 };
 extras.onclick=()=>{
+ origin=extras;updateEntry();more.scrollTop=0;
  more.hidden=$('#home-shade').hidden=false;extras.setAttribute('aria-expanded','true');
  syncTheme();
  syncComputer();
@@ -1930,7 +2006,7 @@ function morePage(title,parents=[returnToMore]){
 }
 function usageInfo(){
  morePage('Usage & Info');
- homeButton('Usage',()=>$('#usage-strip').click());
+ homeButton('Usage',e=>window.OrreryUsage.open(e.currentTarget));
  homeButton('Graph details',()=>{
   morePage('Graph details',[returnToMore,usageInfo]);
   for(const item of $('.observation-content').children)if(!item.hidden)detail.append(node('p','',item.textContent));
@@ -1944,7 +2020,16 @@ more.onclick=e=>{
  if(key==='computer'){
   morePage('Computer');detail.append(node('p','home-address'));syncComputer();return;
  }
- if(key==='info'){usageInfo();return;}
+ if(key==='try'){
+  second=!second;inline=false;
+  try{localStorage.setItem(trialKey,second?'2':'1');}catch{}
+  closeHome();updateEntry();return;
+ }
+ if(key==='info'){
+  window.OrreryUsage?.acknowledge();
+  if(orbit.getAttribute('aria-pressed')==='true')showOrbit(true);else usageInfo();
+  return;
+ }
  closeHome();
  if(['find','split','new'].includes(key))homeTab(false);
  if(key==='find')setGraphSearch(true);
@@ -4298,7 +4383,7 @@ function checkingSettings(){
  sheet.querySelector('.reader-summary')?.refreshEffort?.();
  if(permissionTurn||effortTurn?.until)return relayPrefix?'peer':'local';
 }
-function wireRuntime(runtime,detail,toast){
+function wireRuntime(runtime,detail,toast,trigger){
  if(runtime.dataset.wired)return;
  runtime.dataset.wired='true';
  const profile=window.OrreryMobileProfile;
@@ -4573,7 +4658,7 @@ function wireRuntime(runtime,detail,toast){
   // Let the fade finish before the panel leaves the accessibility tree.
   clearTimeout(detail._hide);detail._hide=setTimeout(()=>{
    if(!detail.hasAttribute('data-open'))detail.hidden=true;},220);
-  if(focus&&runtime.isConnected)runtime.focus({preventScroll:true});
+  if(focus&&trigger.isConnected)trigger.focus({preventScroll:true});
   return true;
  };
  const openDetail=()=>{
@@ -4608,11 +4693,11 @@ function wireRuntime(runtime,detail,toast){
   }
  };
  let pressed=false,pressTimer=0;
- runtime.addEventListener('pointerdown',()=>{
+ trigger.addEventListener('pointerdown',()=>{
   pressed=false;clearTimeout(pressTimer);
   pressTimer=setTimeout(()=>{pressed=true;},450);
  });
- for(const type of ['pointerup','pointerleave','pointercancel'])runtime.addEventListener(type,()=>clearTimeout(pressTimer));
+ for(const type of ['pointerup','pointerleave','pointercancel'])trigger.addEventListener(type,()=>clearTimeout(pressTimer));
  runtime.addEventListener('click',()=>{
   // The release after a hold is the gesture the clipboard needs.
   if(pressed){pressed=false;void copyRaw();return;}
@@ -4684,13 +4769,24 @@ function readerBar(){
  }
  const icons={conversation:['Conversation','M3 4h6l3 2 3-2h6v15h-6l-3 2-3-2H3z M12 6v15'],terminal:['Terminal','m5 7 5 5-5 5 M13 17h6'],close:['Close Conversation','m6 6 12 12 M18 6 6 18']};
  const tools=make('div','reader-tools');
+ const owner=pane?.parent||window;
+ const phone=owner.document.body.hasAttribute('data-phone-shell')&&!pane?.sticker&&!!tools.showPopover;
+ bar.toggleAttribute('data-compact',phone);
+ if(phone){
+  title.tabIndex=0;title.title=runtime.title;title.setAttribute('role','button');
+  title.onclick=e=>{e.stopPropagation();runtime.click();};
+  title.onkeydown=e=>{if(['Enter',' '].includes(e.key)){e.preventDefault();title.click();}};
+ }
  for(const value of ['conversation','terminal','close']){
   if(value==='terminal'&&(!enabled||noTerminal()))continue;
   const finds=value==='conversation'&&tab===value&&conversation()?.findBox?.();
   const [label,path]=finds?['Find in conversation','m21 21-4.3-4.3M19 11a8 8 0 1 1-16 0 8 8 0 0 1 16 0']:icons[value],b=action('','reader-icon '+(value==='close'?'terminal-close':''),()=>value==='close'?(tab==='conversation'&&conversation()?.dismissPreview?.()?undefined:close()):value===tab&&finds?conversation().find():switchTab(value));b.setAttribute('aria-label',label);b.title=label;
   const svg=document.createElementNS('http://www.w3.org/2000/svg','svg'),line=document.createElementNS('http://www.w3.org/2000/svg','path');svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('aria-hidden','true');line.setAttribute('d',path);svg.append(line);b.append(svg);
   if(['conversation','terminal'].includes(value)){b.dataset.tab=value;b.setAttribute('aria-pressed',String(tab===value));b.disabled=busy();}
-  if(value==='terminal'&&tab==='conversation'&&tools.showPopover)tools.append(b);else bar.append(b);
+  if(phone&&value==='close'){
+   line.setAttribute('d','M15 5l-7 7 7 7');bar.prepend(b);
+  }else if(phone||value==='terminal'&&tab==='conversation'&&tools.showPopover)tools.append(b);
+  else bar.append(b);
   if(finds)bar.append(finds);
  }
  const bell=window.OrreryMobilePush?.button(name);
@@ -4701,7 +4797,13 @@ function readerBar(){
   if(unavailable)bell.title='Notifications unavailable. Check connection and sharing.';
   tools.append(bell);
  }
- if(!pane){const add=window.OrreryMobileWorkspace?.readerEntry(name,selector);if(add)tools.append(add);}
+ if(!pane){
+  const add=window.OrreryMobileWorkspace?.readerEntry(name,selector);
+  if(add)(phone?bar:tools).append(add);
+ }else if(phone&&pane.add){
+  const add=action('＋','reader-icon reader-add',pane.add);
+  add.setAttribute('aria-label','Add agents');bar.append(add);
+ }
  if(!tools.showPopover){
   for(const tool of Array.from(tools.children))bar.insertBefore(tool,bar.lastElementChild);
  }else if(tools.childElementCount||tab==='conversation'){
@@ -4710,9 +4812,19 @@ function readerBar(){
   tools.id='reader-tools';tools.setAttribute('popover','auto');
   more.setAttribute('popovertarget',tools.id);
   for(const tool of tools.children){
-   const label=tool===bell?'Notifications':tool.dataset.tab?'Terminal':'Workspace';
+   const label=tool===bell?'Notifications':tool.dataset.tab?tool.title:'Workspace';
    tool.append(make('span','',label));
    if(!tool.title)tool.title=label;
+  }
+  if(phone){
+   const usage=action('Usage','reader-icon usage-card',()=>owner.OrreryUsage.open(more));
+   usage.append(make('span','provider-grid'));
+   tools.append(usage);
+   for(const [id,text] of [['model-open','Machine resources'],['mobile-theme','Theme']]){
+    const target=owner.document.getElementById(id);
+    if(target)tools.append(action(text,'reader-icon',()=>target.click()));
+   }
+   if(pane?.alongside)tools.append(action('Graph and agent panes','reader-icon',pane.alongside));
   }
   const sound=make('input');
   if(tab==='conversation'){
@@ -4722,14 +4834,18 @@ function readerBar(){
    label.append(sound,make('span','','Pen wheel sound'));tools.append(label);
   }
   tools.ontoggle=()=>{
+   if(phone&&tools.matches(':popover-open')){
+    owner.OrreryUsage?.summary(tools.querySelector('.provider-grid'));
+    owner.OrreryUsage?.acknowledge();
+   }
    try{sound.checked=localStorage.getItem('orrery.pen.sound')!=='0';}catch{}
    window.OrreryMobileBack?.sync();
   };
   tools.addEventListener('click',e=>{if(e.target.closest('button')&&tools.matches(':popover-open'))tools.hidePopover();},true);
-  bar.insertBefore(more,bar.lastElementChild);bar.append(tools);
+  if(phone)bar.append(more);else bar.insertBefore(more,bar.lastElementChild);bar.append(tools);
  }
  // The summary is a pressable line under the name; its detail hangs from it.
- bar.append(runtime);sheet.prepend(bar,detail,toast);wireRuntime(runtime,detail,toast);
+ bar.append(runtime);sheet.prepend(bar,detail,toast);wireRuntime(runtime,detail,toast,phone?title:runtime);
  // Paint after the bar is in the dialog so the sheet learns it has a second line.
  window.OrreryMobileProfile?.paintRuntime?.(runtime);
  queueMicrotask(()=>{conversation()?.refreshActivity?.();refreshOutput();});
