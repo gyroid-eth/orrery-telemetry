@@ -283,13 +283,16 @@ class Snapshot:
             elif token != page["page"]:
                 continue
             self.pages.move_to_end(start)
+            if action == "page":
+                until = min(deadline, time.monotonic() + .85)
             context = _observations(runtime, self.common)
             if action == "entry":
                 return 200, self.supplement(git, rows[0], context, True)
-            until = min(deadline, time.monotonic() + 1)
             events = []
             for row in rows:
                 try:
+                    if time.monotonic() >= until:
+                        raise TimeoutError
                     extra = self.supplement(git, row, context, False)
                 except wt._errors:
                     extra = dict(id=self.uid(row["sha"]), summary_complete=False)

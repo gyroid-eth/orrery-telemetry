@@ -242,7 +242,8 @@ def test_history_retired_phone_faces(phone):
     assert js("q('.wh-rest').textContent") == "+2"
     js("q('.wh-count').click()")
     wait("loaded('.wh-child',5)")
-    assert js("!!q('.wh-count + .wh-when') && q('.wh-when').nextElementSibling.textContent.startsWith('Time of')")
+    assert js("q('.wh-count + .wh-when').title") == "Time of the last shared version, not branch creation."
+    assert js("!q('.wh-active').textContent.includes('Time of the last shared version')")
     for theme in ("light", "dark"):
         js("document.documentElement.dataset.colorTheme='"+theme+"'")
         assert js("""all('.wh-child .badge').length===5 && all('.wh-child .badge').every(b=>
@@ -447,12 +448,13 @@ def test_history_local_ring_day_break_and_scrollbar(phone):
       });
       window.fetch=async(url,opts)=>{
         if(!url.startsWith('/view/worktrees'))return orig(url,opts);
-        if(url.endsWith('/peers'))return Response.json({v:2,revision:'v',repos:[],activities:[],status:{Desk:'unsupported'}});
+        if(url.endsWith('/peers'))return Response.json({v:2,revision:'v',repos:[],activities:[],partial:true,status:{Desk:'unsupported'}});
         if(url.includes('history?'))return Response.json({repo:'r',page:'p',events});
         return Response.json({v:2,revision:'v',repos:[repo]});
       };
       q('.wt-switch button:last-child').click()""")
     wait("!!q('.wh-fold')")
+    assert js("!q('.wh-header small').textContent.includes(' · ') && !q('.wh-header small').textContent.includes('…')")
     js("q('.wh-fold').click()")
     assert js("""const more=q('.wt-history .wt-more'), next=more.nextElementSibling;
       next.matches('.wh-day') && more.getBoundingClientRect().bottom<=next.getBoundingClientRect().top""")

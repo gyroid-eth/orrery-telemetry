@@ -142,8 +142,8 @@ def _fields(row, meta, entries, snapshot, *, detail=False):
     words = _words(row["branch"])
     source, title = next((s, t) for s, t in (
         ("base", meta["base"] if row["is_base"] and not row["branch"] else None),
-        ("pr", pr), ("first", meta.get("first")), ("latest", meta["latest"]),
-        ("branch", words), ("none", "Untitled")) if t)
+        ("pr", pr), ("commit", meta.get("first")), ("branch", words or row["branch"]),
+        ("latest", meta["latest"]), ("none", "Untitled")) if t)
     if entry:
         if detail:
             state["auto_title"] = title
@@ -160,11 +160,15 @@ def _fields(row, meta, entries, snapshot, *, detail=False):
                 revision=_id(row["id"], meta["head"], entry) if entries is not None else None)
 
 
-def _subjects(git, meta):
-    if "first" not in meta and meta["remote"] and not meta["ancestor"]:
+def _first_subject(git, meta, base):
+    if "first" not in meta and base and not meta["ancestor"]:
         subjects = git("log", "--no-merges", "--reverse", "--format=%s",
-                       meta["remote"] + ".." + meta["head"]).decode(errors="replace").splitlines()
+                       base + ".." + meta["head"]).decode(errors="replace").splitlines()
         meta["first"] = subjects[0][:512] if subjects else ""
+
+
+def _subjects(git, meta):
+    _first_subject(git, meta, meta["remote"])
     if meta["latest"] is None:
         parents, _, subject = git("log", "-1", "--format=%P%x00%s", meta["head"]).partition(b"\0")
         meta["latest"] = "" if b" " in parents else subject.decode(errors="replace").strip()[:512]
@@ -416,7 +420,18 @@ def _source(place, common, managed):
 def _person(agent):
     provider, model, locality = provider_fields(agent)
     program = agent.get("program")
-    return dict(name=agent["name"], role=agent.get("role") or "", revision=agent["session_action_revision"],
+    role = (agent.get("role") or "").strip()
+    instruction = agent.get("instruction") or {}
+    updated = (agent.get("annot") or {}).get("role_updated_at") or 0
+    subject = ""
+    if not role or (agent.get("parent_agent") and (instruction.get("ts") or 0) > updated):
+        raw = instruction.get("subject")
+        if isinstance(raw, str):
+            subject = re.sub(r"^(?:(?:#\d+|【#?\d+】|\[#?\d+\])[\s:：-]*)+", "",
+                             _invalid.sub("", raw).strip())[:512]
+            if re.match(r"^(?:re\s*[:：]|返信|了解|完了|受領|共有|公開可|要修正|講評結果|講評返答)", subject, re.I):
+                subject = ""
+    return dict(name=agent["name"], subject=subject, role=role, revision=agent["session_action_revision"],
                 provider=provider, model=model, locality=locality,
                 program=program if program in HARNESS_ALIASES else "",
                 harness_kind=agent.get("harness_kind") or program,
@@ -448,12 +463,16 @@ def _occupied(roots, agents, deadline, managed=None):
     return sources, active
 
 
+def _personal(tree):
+    return tree["is_base"] or tree["base_branch"] or tree["merge"] in ("Merged", "Closed")
+
+
 def _activity_title(tree):
-    people = tree["agents"]
-    if (people and (tree["is_base"] or tree["base_branch"] or tree["merge"] in ("Merged", "Closed"))
-            and (tree["source"] != "manual" or tree["title_changed"])):
-        title = people[0]["role"] or people[0]["name"]
-        tree.update(title=title, short=_short(title, True), source="role")
+    if tree["agents"] and _personal(tree):
+        person = tree["agents"][0]
+        source, title = next((s, person[k]) for s, k in (
+            ("mail", "subject"), ("role", "role"), ("name", "name")) if person.get(k))
+        tree.update(title=title, short=_short(title, True), source=source)
 
 
 def _discover(scope, sources, patterns, deadline):
@@ -521,6 +540,12 @@ def _list(scope, sources, active, deadline, entries, roster, export, inventory, 
                 table[key] = now, table[key][1]
             tree = dict(row, dirty=None, agents=sorted(agents, key=_rank))
             tree.update(_fields(row, meta, entries, snapshot))
+            if agents and not inventory and not _personal(tree) and tree["source"] not in ("manual", "pr"):
+                try:
+                    _first_subject(work._git_reader(item, deadline), meta, base)
+                    tree.update(_fields(row, meta, entries, snapshot))
+                except _errors:
+                    pass  # Keep the branch label when Git runs out of time.
             items.append(tree)
         trees = _ordered(items, rows)
         meta = next((item[3] for item in rows.values()), {})
@@ -659,7 +684,7 @@ def save(raw, roots, managed, runtime):
                 entries = _entries(path)
                 scope = _scope(roots, managed)
                 uid = body["id"]
-                if not any(k[0] == scope and uid in v[1][2] for k, v in _cache.items()):
+                if not any(k[0] == scope and uid in v[1][2] for k, v in [*_live.items(), *_cache.items()]):
                     return 404, {}
                 resolved = _resolve(uid, scope, time.monotonic() + work.GIT_TIMEOUT, editing=True)
                 if not resolved:

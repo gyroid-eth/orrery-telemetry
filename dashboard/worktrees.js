@@ -73,19 +73,26 @@ window.OrreryWorktrees = (() => {
     }
     const agentName = a => masked(a.name)+(a.machine?' · '+masked(a.machine):'');
     function face(a, historical=false) {
-      const wrap = portrait ? portrait({...a,displayName:agentName(a)}, historical || !!a.machine) : node('span','');
+      const {portURL, portraitFallback, providerMark, peerPortraitURL, scientistOf} = window.OrreryNetworkNode;
+      const peer = a.machine && !historical && !fictional && masked === plain;
+      const local = portrait && !a.machine && !historical;
+      const wrap = local ? portrait({...a,displayName:agentName(a)}, false) : node('span','');
       wrap.classList.add('wt-face',stateClass(a));
       wrap.setAttribute('aria-hidden','true');
-      if (!portrait) {
-        const {portURL, portraitFallback, providerMark} = window.OrreryNetworkNode;
-        const key = a.machine ? window.OrreryNetworkNode.scientistOf(a.name) : avatarKey(a.name);
-        if (key) {
+      if (!local) {
+        const key = historical || a.machine ? scientistOf(a.name) : avatarKey?.(a.name);
+        const fallback = key ? (phone ? '/portraits/'+key+'.png' : portURL(key,true)) : '';
+        const prefix = phone ? '/view/peer-relay/' :
+          location.pathname.startsWith('/network/') ? '/telemetry/peer-relay/' : '/api/peer-relay/';
+        const initials = () => wrap.prepend(node('span','initials',masked(a.name).slice(0,2)));
+        if (peer || fallback) {
           const img = node('img','');
           img.alt = '';
-          img.onerror = () => portraitFallback(img);
-          img.src = portURL(key,true);
+          if (peer && fallback) img.dataset.portraitFallbackUrl = fallback;
+          img.onerror = () => { if (portraitFallback(img)) { img.remove(); initials(); } };
+          img.src = peer ? peerPortraitURL(a.machine,a.name,prefix) : fallback;
           wrap.append(img);
-        }
+        } else initials();
         const mark = providerMark(a);
         if (mark) wrap.append(mark);
       }
@@ -104,7 +111,15 @@ window.OrreryWorktrees = (() => {
       return label === 'Needs you' ? 'wt-ask' : label === 'Working' ? 'wt-work' : 'wt-idle';
     }
     const branch = t => masked(t.branch && !t.branch.startsWith('exp/') ? t.branch : '');
+    let loading=0;
     async function read(suffix, signal) {
+      const tracked=signal===session?.signal && (suffix===''||suffix==='/peers'||
+        suffix.startsWith('/history?')||suffix.startsWith('/peers?'));
+      if(tracked&&!loading++)redraw();
+      try{return await request(suffix,signal);}
+      finally{if(tracked&&signal===session?.signal&&!--loading)redraw();}
+    }
+    async function request(suffix, signal) {
       if (fictional) {
         const fixture = window.OrreryDemoWorktrees;
         if (suffix.startsWith('/history?')) return fixture.history(new URLSearchParams(suffix.split('?')[1]));
@@ -246,13 +261,14 @@ window.OrreryWorktrees = (() => {
       if (t.title_changed) parts.push('Version changed since this title was saved.');
       return parts.join(' ');
     }
-    const activityTitle = (t, a) => t.source === 'role' ? a.role || a.name : titleOf(t);
+    const personal = t => ['mail','role','name'].includes(t.source);
+    const activityTitle = (t, a) => personal(t) ? a.subject || a.role || a.name : titleOf(t);
     function card(t, repo, person) {
       const box = node('div','wt-detail');
       const left = node('div','wt-text');
       const d = loaded?.id === t.id && loaded.revision === t.revision ? {...t,...loaded} : {...t};
-      if (person && d.source === 'role') d.title = activityTitle(d, person);
-      const title = data?.can_edit && d.revision ?
+      if (person && personal(d)) d.title = activityTitle(d, person);
+      const title = data?.can_edit && d.revision && !personal(d) ?
         button('wt-title',masked(titleOf(d)),() => startEdit(t,title,d.title)) : node('strong','wt-title',masked(titleOf(d)));
       if (d.title_changed) title.title = 'Version changed since this title was saved.';
       else if (d.auto_title) title.title = masked(d.auto_title);
@@ -310,18 +326,19 @@ window.OrreryWorktrees = (() => {
         }
       };
       for(const r of data?.repos||[])for(const t of r.trees)add(t,r);
-      for(const a of data?.unassigned||[])add({id:'local-'+a.name,title:a.role||a.name,agents:[a],unplaced:true},{});
+      for(const a of data?.unassigned||[])add({id:'local-'+a.name,source:'role',agents:[a],unplaced:true},{});
       for(const t of peers?.activities||[])add({...t,unplaced:true,agents:t.agents.map(a=>({...a,machine:t.machine}))},peers.repos.find(r=>r.id===t.repo)||{},t.machine);
       if(roster)for(const [k,a] of roster)if(!seen.has(k))
         rows.push({a,t:{id:k,title:a.role||a.name,agents:[a],unplaced:true},repo:{}});
       const rank=a=>({ask:0,question:0,work:1})[a.state]??2;
-      rows.sort((x,y)=>rank(x.a)-rank(y.a));
+      const priority=({a,repo})=>(repo.id?0:3)+rank(a);
+      rows.sort((x,y)=>priority(x)-priority(y));
       const head=node('h3','','Active now');
       const state=Object.entries(peers?.status||{}).map(([pc,s])=>masked(pc)+' '+
         (s==='unsupported'?'needs update':s)).join(' · ');
       head.append(node('small','',state));
       active.replaceChildren(head);
-      const matches=rows.filter(({t,a,repo})=>[activityTitle(t,a),branch(t),agentName(a),a.role,repo.name,data?.machine]
+      const matches=rows.filter(({t,a,repo})=>(repo.id||rank(a)<2)&&[activityTitle(t,a),branch(t),agentName(a),a.role,repo.name,data?.machine]
         .some(v=>masked(v||'').toLowerCase().includes(query)));
       const cap=small?3:4, all=query||expanded.has('agents');
       for(const {a,t,repo} of matches.slice(0,all?matches.length:cap)){
@@ -363,7 +380,27 @@ window.OrreryWorktrees = (() => {
       return e;
     }
     function current(c){return !c.signal.aborted && channels.get(c.id)===c;}
-    const get=(c,part)=>read((c.remote?'/peers':'/history')+'?repo='+c.repo.id+part,c.signal);
+    // A single peer history worker serves all repos. Keep local requests independent.
+    const remoteQueue=[];
+    let running;
+    function drain(){
+      while(!running&&remoteQueue.length){
+        const job=remoteQueue.shift();
+        if(!current(job.c)){job.resolve(null);continue;}
+        running=job;
+        read('/peers'+job.query,job.c.signal).then(job.resolve,job.reject).finally(()=>{
+          if(running===job){running=null;drain();}
+        });
+      }
+    }
+    function get(c,part){
+      const query='?repo='+c.repo.id+part;
+      if(!c.remote)return read('/history'+query,c.signal);
+      return new Promise((resolve,reject)=>{
+        remoteQueue.push({c,query,resolve,reject});
+        drain();
+      });
+    }
     function problem(c,err){
       if(!current(c))return;
       c.error=true;
@@ -476,7 +513,6 @@ window.OrreryWorktrees = (() => {
       for(const a of people.slice(0,3)){
         const pic=face(a,true);
         pic.classList.remove('wt-work','wt-ask');
-        if(!pic.querySelector('img:not(.badge)'))continue;
         pic.title=agentName(a)+' · '+(a.kind==='reserved'?'Planned to edit files here':'Seen here');
         el.append(pic);
       }
@@ -546,8 +582,9 @@ window.OrreryWorktrees = (() => {
       el.classList.add('wh-active');
       if(!commits){
         const fork=e.fork_clock?'Forked '+(e.fork_day!==e.day?e.fork_day+' ':'')+e.fork_clock+' · ':'';
-        copy.append(node('small','wh-when',fork+'✓ Merged '+e.clock));
-        if(fork)copy.append(node('small','','Time of the last shared version, not branch creation.'));
+        const when=node('small','wh-when',fork+'✓ Merged '+e.clock);
+        if(fork)when.title='Time of the last shared version, not branch creation.';
+        copy.append(when);
         for(const a of people)copy.append(node('small','',agentName(a)+(a.kind==='reserved'?' · Planned to edit files here':' · Seen here')));
         for(const [c,r] of sources)if(r.bundle_count||r.summary_complete===false)expand(c,r);
       }
@@ -640,7 +677,9 @@ window.OrreryWorktrees = (() => {
       const partial=data?.partial||peers?.partial||sources.some(c=>c.busy||c.error||c.partial);
       const header=node('div','wh-header');
       const period=formatDay(cutoff())+' – '+(cutoff().slice(0,7)===today.slice(0,7)?Number(today.slice(-2)):formatDay(today));
-      header.append(node('h3','','History'),filterBox,node('small','',period+(partial?' · …':' · '+groups.reduce((n,[,r])=>n+r.length,0))));
+      const heading=node('h3','','History');
+      if(loading)heading.append(node('span','wh-sync','Syncing…'));
+      header.append(heading,filterBox,node('small','',period+(partial?'':' · '+groups.reduce((n,[,r])=>n+r.length,0))));
       history.replaceChildren(header);
       for(const t of tracks.filter(t=>t.alternate))
         header.after(button('wt-history-link','Separate history · '+masked(t.repo.name),()=>{filter=t.id;render();}));
@@ -771,7 +810,9 @@ window.OrreryWorktrees = (() => {
     }
     function stop(){
       clearTimeout(timer);clearTimeout(debounce);cancelAnimationFrame(frame);frame=0;
-      more.disconnect();session?.abort();session=null;
+      more.disconnect();session?.abort();session=null;loading=0;
+      running=null;
+      for(const job of remoteQueue.splice(0))job.resolve(null);
       inventoryJob?.abort();inventoryJob=null;inventory=null;
       detail?.abort();channels.clear();
     }

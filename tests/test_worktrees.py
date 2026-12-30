@@ -458,15 +458,20 @@ def test_active_limits_and_roster(demo_page,dims):
     js("""const host=document.createElement('div'),bar=document.createElement('div');
       document.body.append(host,bar);
       const panel=OrreryWorktrees.mount({host,toolbar:bar,change:()=>{},avatarKey:()=>null});
-      const people=Array.from({length:7},(_,i)=>({name:'TestBell'+i,machine:i?'Desk':'',state:'wait',role:'Job'+i}));
+      const people=Array.from({length:7},(_,i)=>({name:'TestBell'+i,machine:'',state:'wait',role:'Job'+i}));
+      OrreryDemoWorktrees.list=()=>({v:2,repos:[{id:'demo',name:'Project',trees:people.slice(0,6)
+        .map(a=>({id:a.name,title:a.role,agents:[a]}))}]});
       panel.switchTo(true);panel.roster(people,1);
       const count=()=>host.querySelectorAll('.wt-current').length;
       new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))))""")
     assert js("count()") == (3 if dims[0]==390 else 4)
-    js("people[6].state='question';people[5].state='work';panel.roster(people,2)")
+    js("people[6].state='work';people[4].state='question';people[5].state='work';panel.roster(people,2)")
     assert js("[...host.querySelectorAll('.wt-state')].slice(0,3).map(e=>e.textContent)") == ["Needs you","Working","Idle"]
     js("host.querySelector('.wt-more').click()")
     assert js("count()") == 7
+    assert js("[...host.querySelectorAll('.wt-current')].at(-1).textContent.includes('TestBell6')")
+    js("people[6].state='wait';panel.roster(people,3)")
+    assert js("count()") == 6
     js("panel.dispose()")
 
 
@@ -702,6 +707,8 @@ def test_phone_conflict_and_mask(phone, lose_reply):
     wait("!!host.querySelector('.wt-pick')")
     js("host.querySelector('.wt-pick').click()")
     wait("!!host.querySelector('.wt-agent')")
+    # Let the newly mounted panel's ResizeObserver finish its initial redraw.
+    js("new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))))")
     js("host.querySelector('.wt-agent').click()")
     wait("sent.length===1")
     assert js("sent[0]") == "Example"
@@ -802,3 +809,63 @@ def test_jump_returns_exact_roster_identity(demo_page):
       applyRoster(42);host.querySelectorAll('button.wt-who')[1].click();
       view.dispose();window.fetch=oldFetch""")
     assert js("output") == [["TestBell", "", 41], ["TestBell", "peer-a", 42]]
+
+
+def test_active_title_priority_and_revision(repos, request_card, monkeypatch):
+    root, main, feature = repos
+    instruction = {"ts": 20, "subject": "#123 Review notes", "body": "Never project this", "sender": "Not a title"}
+    agent = dict(name="TestBell", act_state="work", session_action_revision="r",
+                 parent_agent="Lead", annot={"role_updated_at": 10}, role="Starting task", cwd=str(feature), instruction=instruction)
+    monkeypatch.setattr(server, "_worktree_agents", lambda: [agent])
+    monkeypatch.setattr(worktrees, "_cache", {})
+    headers = {worktrees.HEADER: "1"}
+
+    def read(suffix=""):
+        status, _, body = request_card("/api/worktrees"+suffix, headers=list(headers.items()))
+        assert status == 200 and b"Never project" not in body and b"Not a title" not in body
+        return json.loads(body)
+
+    def check(source, title):
+        tree = next(t for r in read()["repos"] for t in r["trees"])
+        assert (tree["source"], tree["title"]) == (source, title)
+        return tree
+
+    git(main, "remote", "set-url", "origin", "https://github.com/example/project.git")
+    git(feature, "commit", "--allow-empty", "-m", "Follow-up")
+    check("commit", "private subject")
+    head = git(feature, "rev-parse", "HEAD").decode().strip()
+    snapshot = ({head: [("OPEN", "Pull request")]}, True)
+    monkeypatch.setattr(worktrees.prs, "lookup", lambda key: snapshot)
+    tree = check("pr", "Pull request")
+    with serving(dashboard_http_fixture(server)) as port:
+        assert post(port, title_request(tree, "Chosen title"), **headers)[0] == 200
+    check("manual", "Chosen title")
+    snapshot[0][head] = [("CLOSED", "Old job")]
+    check("mail", "Review notes")
+    agent["cwd"] = str(main)
+    check("mail", "Review notes")
+    revision = read()["revision"]
+    instruction["subject"] = "New instruction"
+    assert read("/revision")["revision"] != revision
+    check("mail", "New instruction")
+    agent["annot"]["role_updated_at"] = 21
+    check("role", "Starting task")
+    agent["annot"].clear()
+    agent["parent_agent"] = ""
+    check("role", "Starting task")
+    agent["parent_agent"] = "Lead"
+    for prefix in ("Re:", "了解", "完了", "受領", "共有", "公開可", "要修正"):
+        instruction["subject"] = "#123 " + prefix + " Review notes"
+        check("role", "Starting task")
+    instruction["subject"] = " "
+    check("role", "Starting task")
+    agent["role"] = ""
+    check("name", "TestBell")
+    instruction["subject"] = "Outside"
+    agent["cwd"] = str(root.parent/"outside")
+    assert read()["unassigned"][0]["subject"] == "Outside"
+    git(main, "switch", "-qc", "feat/new-topic")
+    git(main, "update-ref", "-d", "refs/remotes/origin/main")
+    git(main, "branch", "-D", "main")
+    agent["cwd"] = str(main)
+    check("branch", "New topic")

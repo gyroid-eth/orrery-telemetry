@@ -125,9 +125,14 @@ def _checkout(row):
     agents = [_person(a) for a in _rows(row["agents"], 128)]
     if not agents or any("state" not in a for a in agents):
         raise ValueError
-    return dict(id=_id(row["id"]), repo=_id(row["repo"]) if row.get("repo") else None,
-                title=_text(row["title"]), branch=_branch(row.get("branch")),
-                agents=agents, **({"source": "role"} if row.get("source") == "role" else {}))
+    out = dict(id=_id(row["id"]), repo=_id(row["repo"]) if row.get("repo") else None,
+               title=_text(row["title"]), branch=_branch(row.get("branch")), agents=agents)
+    if row.get("source") in ("mail", "role", "name"):
+        out["source"] = row["source"]
+        for agent, original in zip(agents, row["agents"]):
+            if subject := _text(original.get("subject")):
+                agent["subject"] = subject
+    return out
 
 
 def project(data):
@@ -143,7 +148,7 @@ def project(data):
             out["activities"] = [_checkout(t) for t in _rows(data["activities"], 128)]
         else:
             active = [dict(t, repo=r["id"]) for r in repos for t in r["trees"] if t["agents"]]
-            active.extend(dict(id=wt._id(a["revision"], a["name"]), agents=[a], title=a["role"] or a["name"])
+            active.extend(dict(id=wt._id(a["revision"], a["name"]), agents=[a], source="role", title=a.get("subject") or a["role"] or a["name"])
                           for a in data["unassigned"])
             active.sort(key=lambda t: min(map(wt._rank, t["agents"])))
             out["activities"] = [_checkout(dict(t,id=wt._id("activity",t["id"]))) for t in active[:128]]
@@ -160,7 +165,7 @@ def project(data):
 
 
 def _fetch(cfg, name, suffix, deadline, timed, relay):
-    timeout = min(1.5, deadline-time.monotonic())
+    timeout = min(3.0 if suffix.startswith('?repo=') else 1.5, deadline-time.monotonic())
     if timeout <= 0:
         return "unavailable"
     try:
@@ -363,7 +368,7 @@ def collect(path, config, scope, timed, relay):
         else:
             targets = {name: (None,None,None) for name,p in (cfg or {}).get("peers",{}).items()
                        if p.get("mail_only") is False and _text(name)}
-    deadline = time.monotonic()+1.8
+    deadline = time.monotonic() + (3.5 if repo else 1.8)
     jobs = {}
     for name, source in targets.items():
         rid, _, cursor = source[:3]

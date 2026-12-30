@@ -1417,6 +1417,7 @@ def _worktree_agents(*, version_only=False):
                 or not row.get("mail_linked") or row.get("retired_but_alive")
                 or not row.get("session_action_revision") or row.get("created") != session.get("created")):
             continue
+        row["parent_agent"] = session.get("parent_agent") or row.get("parent_agent")
         if version_only:
             agents.append(dict(row, cwd=session.get("cwd"), role=(row.get("annot") or {}).get("role", "")))
             continue

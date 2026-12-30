@@ -206,7 +206,8 @@ def test_fanout_and_references(monkeypatch):
     cfg = dict(peers={n:dict(mail_only=n=="mail") for n in ["first","second","third","mail"]})
     called = []
     def relay(cfg, peer, method, path, target, headers, body, timeout, **kwargs):
-        assert timeout <= 1.5 and target == peers.EXPORT and not headers and not body
+        assert (1.5 < timeout <= 3 if "?repo=" in path else timeout <= 1.5)
+        assert target == peers.EXPORT and not headers and not body
         name = next(k for k,v in cfg["peers"].items() if v is peer)
         called.append(name)
         assert name != "mail"
@@ -443,12 +444,13 @@ def test_revision_probes_share_only_one_permission_scope():
     assert len(calls) == 1
 
 
-@pytest.mark.parametrize("remote,second", [(False, ""), (True, ""), (False, "Maps"), (True, "Maps")])
-def test_shared_checkout_uses_each_agents_own_role(phone, remote, second):
+@pytest.mark.parametrize("remote", [False, True])
+@pytest.mark.parametrize("second,subject", [("", ""), ("Maps", ""), ("Maps", "Notebook")])
+def test_shared_checkout_uses_each_agents_own_role(phone, remote, second, subject):
     tree = dict(id=RID, is_base=not second, base_branch=False, merge="Merged" if second else "Unknown",
                 source="branch", title="Previous job", agents=[
-                    dict(name="TestBell", state="work", role="Search"),
-                    dict(name="TestWatt", state="wait", role=second)])
+                    dict(name="TestBell", state="work", role="Earlier", subject="Search"),
+                    dict(name="TestWatt", state="wait", role=second, subject=subject)])
     wt._activity_title(tree)
     repo = dict(id=RID, name="Project", trees=[tree], history_available=False)
     local = dict(v=2, revision=RID, repos=[] if remote else [repo])
@@ -468,12 +470,16 @@ def test_shared_checkout_uses_each_agents_own_role(phone, remote, second):
       };
       document.querySelector('.wt-switch button:last-child').click()""")
     wait("picks().length===2")
-    assert js("picks().map(p=>p.textContent)") == ["Search", second or "TestWatt"]
+    assert js("picks().map(p=>p.textContent)") == ["Search", subject or second or "TestWatt"]
     js("picks()[1].click()")
-    assert js("document.querySelector('.wt-detail .wt-title').textContent") == (second or "TestWatt")
+    assert js("document.querySelector('.wt-detail .wt-title').textContent") == (subject or second or "TestWatt")
     js("""const input=document.querySelector('.wt-search');
       input.value='Search';input.dispatchEvent(new Event('input'))""")
     assert js("picks().length") == 1
+    js("""window.OrreryDemo={on:true,mask:t=>t.replace(/Search|Notebook/g,'***')};
+      document.documentElement.dataset.demo='on'""")
+    wait("picks()[0]?.textContent==='***'")
+    assert js("!document.querySelector('.wt-list').innerHTML.match(/Search|Notebook/)")
 
 
 def test_alternate_only_history_link_opens(phone):
@@ -498,3 +504,61 @@ def test_alternate_only_history_link_opens(phone):
     js("q('.wt-history-link').click()")
     wait("q('.wh-title')?.textContent==='Separate'")
     assert js("calls.includes('/view/worktrees/peers?repo=other')")
+
+
+
+def test_serial_history_and_portrait_fallback(phone):
+    _, js, wait, _ = phone
+    js("""OrreryMobileTerminal.close(); OrreryMobileGraph.show();
+      const q=s=>document.querySelector(s), orig=window.fetch, calls=[], images=[];
+      const src=Object.getOwnPropertyDescriptor(HTMLImageElement.prototype,'src');
+      Object.defineProperty(HTMLImageElement.prototype,'src',{...src,set(v){
+        images.push(v);
+        if(v.startsWith('/view/peer-relay/'))queueMicrotask(()=>this.dispatchEvent(new Event('error')));
+        else src.set.call(this,v);
+      }});
+      let finish, busy=0, peak=0, aborted=0, hold=false;
+      const stats=()=>['.wh-row','.wh-title'].map(s=>{
+        const {x,y,height}=q(s).getBoundingClientRect();return [x,y,height]});
+      window.fetch=async(url,opts)=>{
+        if(!url.startsWith('/view/worktrees'))return orig(url,opts);
+        if(url.endsWith('/peers'))return Response.json({v:2,revision:'v',
+          activities:[{id:'job',repo:'one',title:'Example',machine:'Desk',
+            agents:['TestPilot','TestBell'].map(name=>({name,state:'work'}))}],
+          repos:['one','two'].map(id=>({id,name:id,history_available:true}))});
+        if(!url.includes('?repo='))return Response.json({v:2,revision:'v',repos:[]});
+        calls.push(url);peak=Math.max(peak,++busy);
+        const params=new URL(url,location.href).searchParams, repo=params.get('repo');
+        const page=params.get('page')||(params.has('before')?'old':'new');
+        const key=repo+page, e={id:key,eventKey:key,at:Math.floor(Date.now()/1000)-(repo==='one'?0:10)
+          -(page==='old'?100:0),title:key,kind:'merge',pr:123};
+        if(params.has('page'))Object.assign(e,{external:'@example',
+          actors:[{id:'past',name:'TestPilotPast',kind:'reserved',machine:'Desk'}]});
+        await new Promise((resolve,reject)=>{
+          if(hold)opts.signal.addEventListener('abort',()=>{aborted++;reject(Error())},{once:true});
+          else if(params.has('page')&&!finish)finish=resolve;
+          else setTimeout(resolve,25);
+        });
+        busy--;
+        return Response.json({repo,page,events:[e],next:page==='new'?'more':null});
+      };
+      q('.wt-switch button:last-child').click()""")
+    wait("!!finish && !!q('.wh-title') && !!q('.wh-sync') && !!q('.wt-current .initials')")
+    assert js("images.includes('/view/peer-relay/Desk/view/portrait?name=TestPilot')")
+    assert js("images.includes('/portraits/Bell.png')")
+    assert js("q('.wt-current .initials').textContent") == "Te"
+    before = js("stats()")
+    js("finish()")
+    wait("calls.length===8 && !q('.wh-sync') && !!q('.wh-external')")
+    assert js("stats()") == before
+    assert js("peak") == 1
+    assert js("q('.wh-stack .initials').textContent") == "Te"
+    assert not js("images.some(v=>v.includes('TestPilotPast'))")
+    js("""q('.wt-switch button:first-child').click();hold=true;
+      const host=document.createElement('div'),bar=document.createElement('div');
+      document.body.append(host,bar);
+      const view=OrreryWorktrees.mount({host,toolbar:bar,phone:true,change:()=>{}});
+      view.switchTo(true)""")
+    wait("calls.length===9")
+    js("view.dispose();new Promise(r=>setTimeout(()=>r(true),80))")
+    assert js("[aborted,calls.length]") == [1,9]
