@@ -173,6 +173,84 @@ def test_tracking_tip_ahead_of_local_default(repos, request_card):
     assert detail["ahead"] == detail["behind"] == 0
 
 
+def worktree_api(request_card, uid=None, expected=200):
+    path = "/api/worktrees" + ("/detail?id=" + uid if uid else "")
+    code, _, body = request_card(path, headers=[(worktrees.HEADER, "1")])
+    assert code == expected
+    return json.loads(body)
+
+
+@pytest.mark.parametrize("diverged", [False, True])
+def test_default_branch_history(repos, request_card, diverged):
+    _, main, feature = repos
+    git(main, "branch", "-m", "master")
+    git(main, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/master")
+    git(main, "update-ref", "refs/remotes/origin/master", "master")
+    if diverged:
+        git(main, "reset", "--hard", "master~2")
+    commit(main, "local")
+    repo = next(r for r in worktree_api(request_card)["repos"] if r["name"] == "launch")
+    assert repo["base"] == ("origin/master" if diverged else "master")
+    tree = next(t for t in repo["trees"] if t["branch"] == "feat/test")
+    assert (tree["ahead"], tree["behind"]) == (2, 2 if diverged else 3)
+    detail = worktree_api(request_card, tree["id"])
+    assert (detail["equivalent"], detail["distinct"]) == (1, 1)
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_managed_checkouts(repos, world, request_card, monkeypatch, nested):
+    root, main, _ = repos
+    managed = (root if nested else root.parent) / "managed"
+    managed.mkdir()
+    monkeypatch.setenv("AGENTSTACK_WORKTREE_ROOT", str(managed))
+    target = managed / "child"
+    git(main, "worktree", "add", "-qb", "managed-topic", str(target))
+    foreign = repository(managed, "unrelated")
+    git(foreign, "worktree", "add", "-qb", "unrelated-topic", str(managed / "second"))
+    server.tmux_state()["Two"]["cwd"] = str(target)
+    server.tmux_state()["Three"]["cwd"] = str(managed / "second")
+    world[1](foreign / "tracked")
+    data = worktree_api(request_card)
+    assert str(root.parent) not in json.dumps(data) and "unrelated" not in json.dumps(data)
+    tree, = [t for r in data["repos"] for t in r["trees"] if t["branch"] == "managed-topic"]
+    assert [a["name"] for a in tree["agents"]] == ["Two"]
+    assert worktree_api(request_card, tree["id"])["agents"] == tree["agents"]
+    if not nested:
+        monkeypatch.setenv("AGENTSTACK_WORKTREE_ROOT", str(root / "missing"))
+        worktree_api(request_card, tree["id"], 404)
+        monkeypatch.setenv("AGENTSTACK_WORKTREE_ROOT", str(managed))
+    escaped = root.parent / "escaped"
+    target.rename(escaped)
+    target.symlink_to(escaped, target_is_directory=True)
+    worktree_api(request_card, tree["id"], 404)
+    monkeypatch.setattr(worktrees, "_cache", {})
+    assert "managed-topic" not in json.dumps(worktree_api(request_card))
+
+
+def test_stopped_repositories(repos, world, request_card, monkeypatch):
+    root, main, _ = repos
+    server.tmux_state().clear()
+    monkeypatch.setattr(server, "_roster_response_body", lambda *a: b'{"agents":[]}')
+    index = root.parent / "index"
+    index.mkdir()
+    monkeypatch.setattr(server, "SESSION_INDEX_DIR", str(index))
+    (index / "1.json").write_text(json.dumps(dict(agent_id=1, agent_name="CopperFixture",
+                                                project_key="/fixture", cwd=str(main))))
+    (index / "2.json").write_text(json.dumps(dict(agent_id=2, agent_name="OtherFixture",
+                                                project_key="/elsewhere", cwd=str(repository(root, "wrong")))))
+    reserve = world[1]
+    reserve(root / "other" / "*.txt", repository(root.parent, "outside-history") / "tracked")
+    reserve(repository(root, "peer") / "tracked", agent=3)
+    reserve(repository(root, "mismatch") / "tracked", project=2)
+    data = worktree_api(request_card)
+    assert {r["name"] for r in data["repos"]} == {"launch", "other"}
+    for repo in data["repos"]:
+        assert not any(t["agents"] for t in repo["trees"])
+        assert worktree_api(request_card, repo["trees"][0]["id"])["agents"] == []
+    monkeypatch.setattr(server, "PROJECT_KEY", str(main))
+    assert [r["name"] for r in worktree_api(request_card)["repos"]] == ["launch"]
+
+
 def test_priority():
     rows = [dict(id=i, agents=[dict(state=state)] if state else [], updated=i, not_on_base=outside)
             for i,(state,outside) in enumerate([("work",False),("ask",False),("wait",True),

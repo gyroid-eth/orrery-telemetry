@@ -1372,6 +1372,37 @@ def _action_launch_revision(fields, births):
     return hashlib.sha256(json.dumps([fields, *(births[pid] for pid in fields[3:5])]).encode()).hexdigest()
 
 
+def _worktree_history(deadline):
+    """Read only recent local hints, never enrich the entire stopped roster."""
+    project = _project_key()
+    if not project:
+        return
+    yield project
+    with _db() as db:
+        db.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
+        recent = db.execute(
+            "SELECT a.id, a.name FROM agents a JOIN projects p ON p.id=a.project_id "
+            "WHERE p.human_key=? AND a.program!='peer-mail' ORDER BY a.id DESC LIMIT 48",
+            (project,)).fetchall()
+        paths = db.execute(
+            "SELECT r.path_pattern FROM file_reservations r JOIN projects p ON p.id=r.project_id "
+            "JOIN agents a ON a.id=r.agent_id AND a.project_id=r.project_id "
+            "WHERE p.human_key=? AND a.program!='peer-mail' ORDER BY r.id DESC LIMIT 256",
+            (project,)).fetchall()
+    for aid, name in recent:
+        if time.monotonic() >= deadline:
+            return
+        path = Path(SESSION_INDEX_DIR) / f"{aid}.json"
+        try:
+            record = json.loads(_read_private_regular(str(path), "Session index", 65536, require_private=False))
+        except (OSError, ValueError, RecursionError):
+            continue
+        if (isinstance(record, dict) and record.get("agent_id") == aid and record.get("agent_name") == name
+                and record.get("project_key") == project):
+            yield record.get("cwd")
+    yield from dict.fromkeys(path for path, in paths)
+
+
 def _worktree_agents():
     """Bind roster rows to one fresh batch of pane and provider observations."""
     rows = json.loads(_roster_response_body(_AGENTS_REUSE, HISTORY_DAYS_DEFAULT, "live"))["agents"]
@@ -20893,7 +20924,8 @@ class Handler(BaseHTTPRequestHandler):
         if not self._local_git_request(worktrees.HEADER):
             return self._send(403, b'{}', "application/json")
         try:
-            code, payload = worktrees.read(self.path, _spawn_roots(), _worktree_agents)
+            code, payload = worktrees.read(self.path, _spawn_roots(), _worktree_agents,
+                                           managed=_worktree_root(), history=_worktree_history)
         except (_DisplayBusy, TimeoutError, sqlite3.Error):
             code, payload = 503, {}
         self._send(code, json.dumps(payload).encode(), "application/json; charset=utf-8")
