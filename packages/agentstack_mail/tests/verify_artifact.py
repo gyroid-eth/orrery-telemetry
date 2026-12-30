@@ -1151,6 +1151,7 @@ REQUIRED_RUNTIME_MODULES = {
     "tool_descriptions.py",
     "utils.py",
     "voice_relay.py",
+    "worktree_actors.py",
 }
 
 WHEEL_REQUIRED_SUFFIXES = {

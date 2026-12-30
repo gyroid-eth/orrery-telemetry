@@ -11917,6 +11917,44 @@ def _agy_confirmation_pending(name: str, session: dict) -> bool:
     return status.get("tmux") == identity and status.get("tool_confirmation_pending") is True
 
 
+def _actor_module():
+    try:
+        import worktree_actors
+    except ImportError:
+        from agentstack_mail import worktree_actors
+    return worktree_actors
+
+
+_actor_visits = None
+
+
+def _observe_worktrees(sessions, agents, pending, activity=None):
+    global _actor_visits
+    if not pending and _actor_visits is None:
+        return
+    if not os.environ.get("AGENTSTACK_RUNTIME_DIR"):
+        return
+    if _actor_visits is None:
+        _actor_visits = _actor_module().Visits()
+    current = {}
+    expected = _project_key()
+    activity = activity or {}
+    index = getattr(_REGISTRATION_BATCH, "index", None)
+    for name, (program, _, human, registration) in pending.items():
+        session, agent = sessions[name], agents[name]
+        project, aid = registration["project_key"], registration["agent_id"]
+        if (not human or not session.get("cwd") or not session.get("pane_pid")
+                or not session.get("created") or project != expected
+                or agent.get("mail_agent_id", aid) != aid or agent.get("retired")
+                or not index or not index.usable or index.project_by_name.get(name) != project
+                or index.by_name.get(name) != aid):
+            continue
+        pane = (session["created"], session.get("session_id"), session.get("server_pid"), session["pane_pid"])
+        current[name] = (project, aid, pane, session["cwd"], program, agent.get("model_raw") or agent.get("model"),
+                         agent.get("provider"), agent.get("locality"), activity.get(name))
+    _actor_visits.sample(RUNTIME_DIR, _spawn_roots, _worktree_root, current)
+
+
 @_with_registration_batch
 def _provider_stall_samples(human_samples=None):
     global _human_wait_live_generations
@@ -11966,6 +12004,7 @@ def _provider_stall_samples(human_samples=None):
                  and not _cached_parent(name, _provider_generation(sessions[name]))}
     screens, environment = _runtime_observations(
         sessions, {name: row[0] for name, row in pending.items()}, variables, monitor=True)
+    activity = {}
     for name, (program, native, human, registration) in pending.items():
         session = sessions[name]
         try:
@@ -11985,6 +12024,8 @@ def _provider_stall_samples(human_samples=None):
                 observed = _human_wait_captures.get(name)
                 cached_rt = _rt_cache.get(name)
             generation = _runtime_generation(*_runtime_cache_args(session))
+            if human and cached_rt and cached_rt[1] == generation:
+                activity[name] = cached_rt[2].get("act_state")
             owner = dict(name=name, agent_id=registration["agent_id"],
                          project_key=registration["project_key"], parent=parent)
             if native == "codex" and captured and captured[0] == generation:
@@ -12005,6 +12046,11 @@ def _provider_stall_samples(human_samples=None):
     with _parent_env_lock:
         for gone in set(_parent_env_memo) - set(sessions):
             del _parent_env_memo[gone]
+    if human_samples is not None:
+        try:
+            _observe_worktrees(sessions, agents, pending, activity)
+        except Exception:
+            pass  # Missing optional recorder must not affect human-wait notifications.
     return samples
 
 
@@ -22079,6 +22125,11 @@ def _start_child_resume_maintenance() -> None:
                         logging.info("purged expired child resume material (count=%d)", len(removed))
                 except Exception as exc:  # maintenance must not stop the dashboard
                     logging.warning("child resume retention maintenance failed: %s", exc)
+                try:
+                    if os.environ.get("AGENTSTACK_RUNTIME_DIR"):
+                        _actor_module().purge(RUNTIME_DIR)
+                except Exception:
+                    logging.warning("Worktree observation cleanup unavailable")
             time.sleep(30)
 
     threading.Thread(

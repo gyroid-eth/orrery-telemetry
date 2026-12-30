@@ -296,6 +296,9 @@ class Settings:
     # Explicitly configured local-only operator control socket.  Empty keeps
     # the management plane disabled (notably for embedded/in-process servers).
     management_socket_path: str
+    actor_runtime: str = ""
+    actor_roots: tuple[Path, ...] = ()
+    actor_worktrees: Path | None = None
 
 
 def _bool(value: str, *, default: bool) -> bool:
@@ -465,7 +468,23 @@ def get_settings() -> Settings:
             return v
         return "coerce"
 
+    actor_runtime = decouple_config("AGENTSTACK_MAIL_ACTOR_RUNTIME", default="")
+    actor_roots = ()
+    managed = None
+    if os.path.isabs(actor_runtime):
+        try:
+            roots = decouple_config("AGENTSTACK_MAIL_ACTOR_ROOTS", default="")
+            extra = decouple_config("AGENTSTACK_MAIL_ACTOR_WORKTREES", default="")
+            actor_roots = tuple(Path(p).expanduser().resolve() for p in roots.split(os.pathsep)
+                                if p.startswith(("/", "~/")) or p == "~")
+            if extra.startswith(("/", "~/")):
+                managed = Path(extra).expanduser().resolve()
+        except (ValueError, OSError, RuntimeError):
+            actor_roots = ()
     return Settings(
+        actor_runtime=actor_runtime,
+        actor_roots=actor_roots,
+        actor_worktrees=managed,
         environment=environment,
         # Gate: allow either legacy WORKTREES_ENABLED or new GIT_IDENTITY_ENABLED to enable features
         worktrees_enabled=(
