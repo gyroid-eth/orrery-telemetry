@@ -139,7 +139,8 @@ def open_pins(js, wait, identity, notes):
        """+':42';
         localStorage[savedKey]=JSON.stringify({version:'saved',notes:""" + json.dumps(notes) + """});
         OrreryMobileTerminal.open('SampleAgent',""" + json.dumps(identity) + ")")
-    wait("!!document.querySelector('.pin-card')&&!!document.querySelector('#terminal-text:enabled')")
+    # A click before the terminal check has finished is ignored.
+    wait("!!document.querySelector('.pin-card')&&!!document.querySelector('#terminal-review:enabled')")
 
 
 @pytest.mark.parametrize('case', ['valid', 'expired', 'positions', 'wrong-grant', 'closed-before-commit'])
