@@ -769,7 +769,7 @@
     const title=make('strong','','Draft');
     function toggle(){
       body.hidden=!!batch.collapsed;
-      title.textContent='Draft · '+notes.length;
+      title.textContent=(batch.pending?'Unconfirmed':'Draft')+' · '+notes.length;
       if(body.hidden&&!batch.pending)title.append(make('small','','Not attached'));
       card.classList.toggle('is-folded',body.hidden);
       decorate(fold,body.hidden?'chevron':'chevron-up',body.hidden?'Expand draft':'Collapse draft');
@@ -781,6 +781,7 @@
       if(batch.summary)body.append(make('p','',batch.summary));
       notes.forEach((n,i)=>body.append(make('p','',(i+1)+'. '+n.path+' · '+(n.comment||humanQuote(n)))));
       const canCheck=terminal.canCheckPins(batch.pending);
+      if(canCheck)void terminal.checkPins(key,batch.pending,report,true);
       report(canCheck?'Delivery unconfirmed. Check the receipt before sending again.':'Check the terminal before restoring this draft.');
       const action=canCheck?'Check receipt':'Restore draft';
       const check=btn(canCheck?'pin-check':'pin-check pin-restore',null,action,()=>{
