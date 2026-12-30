@@ -386,6 +386,10 @@ def _episode_screen(evidence):
     return ["quota_limit"] if evidence.kind == "quota_limit" else [evidence.kind, *evidence.lines]
 
 
+def _has_stickers(events):
+    return any(isinstance(e, dict) and (e.get("sticker") or e.get("closing")) for e in events.values())
+
+
 class Monitor:
     """Pending timers live in memory. A private journal claims each Mail or sticker before send."""
 
@@ -455,12 +459,17 @@ class Monitor:
                     self.pending[key] = (sample["human_wait"], capture, capture)
                     continue
                 entry = {"screen": screen, "capture": capture}
+                if old and old.get("closing"):
+                    entry["closing"] = old["closing"]
                 old_sticker = old.get("sticker") if (parentless and old and self.sticker_close is not None) else None
                 if parentless and screen is None and old_sticker:
                     entry["sticker"] = old_sticker
                 elif parentless and screen is not None:
                     if old_sticker:
-                        to_close.append((key, sample["project_key"], *old_sticker))
+                        # Persist before replacing the current ID, even if the process exits before RPC.
+                        closing = entry.setdefault("closing", [])
+                        if old_sticker not in closing:
+                            closing.append(old_sticker)
                     req_id = "hw-" + secrets.token_hex(8)
                     entry["sticker"] = [sample["name"], req_id]
                     claimed_stickers.append((key, sample, req_id))
@@ -472,6 +481,9 @@ class Monitor:
                 claimed_keys = {k for k, _, _ in claimed_stickers}
                 for key, entry in events.items():
                     sticker = entry.get("sticker") if isinstance(entry, dict) else None
+                    if isinstance(entry, dict) and entry.get("closing"):
+                        project = json.loads(key)[0]
+                        to_close.extend((key, project, name, req) for name, req in entry["closing"])
                     if not sticker or key in claimed_keys:
                         continue
                     proj, _aid, gen, _parent = json.loads(key)
@@ -479,7 +491,7 @@ class Monitor:
                         entry["screen"] = None
                         to_close.append((key, proj, sticker[0], sticker[1]))
             save_events(self.path, events, previous)
-            self._check_open_stickers = any(isinstance(e, dict) and e.get("sticker") for e in events.values())
+            self._check_open_stickers = _has_stickers(events)
 
         for sample in claimed:
             try:
@@ -523,5 +535,9 @@ class Monitor:
                     entry = events.get(key)
                     if isinstance(entry, dict) and entry.get("sticker") == [agent_name, req_id]:
                         entry.pop("sticker", None)
+                    if isinstance(entry, dict) and [agent_name, req_id] in entry.get("closing", []):
+                        entry["closing"].remove([agent_name, req_id])
+                        if not entry["closing"]:
+                            del entry["closing"]
                 save_events(self.path, events, previous)
-                self._check_open_stickers = any(isinstance(e, dict) and e.get("sticker") for e in events.values())
+                self._check_open_stickers = _has_stickers(events)

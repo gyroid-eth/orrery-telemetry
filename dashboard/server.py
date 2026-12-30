@@ -12203,9 +12203,17 @@ def _local_sticker_machine_label() -> str:
 
 
 def _sticker_rpc(project: str, name: str, req_id: str, timeout: int, **fields) -> tuple[str, bool]:
-    token = _runtime_agent_token(name) if (_valid(name) and project and req_id) else None
-    if not token:
+    closing = fields.get("close") is True
+    if not (_valid(name) and project and req_id):
+        return ("unconfirmed" if closing else "sender_unavailable"), False
+    try:
+        token = _runtime_agent_token(name, strict=True) if closing else _runtime_agent_token(name)
+    except FileNotFoundError:
         return "sender_unavailable", False
+    except (OSError, UnicodeError):
+        return "unconfirmed", False
+    if not token:
+        return ("unconfirmed" if closing else "sender_unavailable"), False
     payload = dict(project_key=project, sender_name=name, sender_token=token, request_id=req_id, **fields)
     result = _mcp_call("send_sticker", payload, require_sender_token=True, timeout=timeout)
     data = result.get("data")
@@ -15714,7 +15722,7 @@ def _mcp_call(method: str, args: dict, timeout: int = 15, *, require_sender_toke
     return {"ok": True, "data": data}
 
 
-def _runtime_agent_token(agent_name: str) -> str:
+def _runtime_agent_token(agent_name: str, *, strict: bool = False) -> str:
     """Read one exact runtime owner-token file without following symlinks."""
     if not _valid(agent_name):
         return ""
@@ -15728,6 +15736,8 @@ def _runtime_agent_token(agent_name: str) -> str:
         with os.fdopen(fd, encoding="utf-8") as token_file:
             token = token_file.read(4097).strip()
     except OSError:
+        if strict:
+            raise
         return ""
     return token if token and len(token) <= 4096 else ""
 

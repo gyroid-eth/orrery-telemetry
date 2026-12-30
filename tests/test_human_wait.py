@@ -1478,6 +1478,65 @@ def test_parentless_sticker_dismissed_by_user_does_not_reopen_or_fail_close(tmp_
     assert all("sticker" not in entry for entry in saved.values())
 
 
+def test_sticker_close_distinguishes_missing_from_empty_token(tmp_path, monkeypatch):
+    monkeypatch.setattr(server, "RUNTIME_DIR", str(tmp_path))
+    args = ("/fixture", "SoloAgent", "hw-001")
+    assert server._human_wait_sticker_close(*args) == "sender_unavailable"
+    (tmp_path / "agent_token_SoloAgent").touch()
+    assert server._human_wait_sticker_close(*args) == "unconfirmed"
+
+
+@pytest.mark.parametrize("failure", ["replacement", "token_io"])
+def test_sticker_close_survives_transient_failure(tmp_path, monkeypatch, failure):
+    journal = tmp_path / "human-waits.json"
+    monkeypatch.setattr(server, "RUNTIME_DIR", str(tmp_path))
+    owner = tmp_path / "agent_token_SoloAgent"
+    owner.write_text("fixture-owner")
+    opened, calls = [], []
+
+    def rpc(tool, payload, **kwargs):
+        calls.append(payload["request_id"])
+        if failure == "replacement" and len(calls) == 1:
+            raise TimeoutError
+        return {"ok": True, "data": {"status": "closed"}}
+
+    monkeypatch.setattr(server, "_mcp_call", rpc)
+    def monitor():
+        return human_wait.Monitor(
+            journal, None, sticker_close=server._human_wait_sticker_close,
+            sticker_send=lambda row, screen, req: opened.append(req) or "shown")
+
+    worker = monitor()
+    wait = human_wait.PARENTLESS_STICKER_WAIT_SECONDS
+    def show(start, title):
+        for capture in range(start, start + wait + 1, 10):
+            worker.tick([sample(capture, human_wait.Screen("approval", (title,)),
+                                name="SoloAgent", parent="")])
+
+    show(0, "A")
+    if failure == "replacement":
+        show(wait + 10, "B")
+        assert len(opened) == 2 and calls == [opened[0]]
+    else:
+        original = server.os.open
+        def unavailable(path, *args, **kwargs):
+            if path == str(owner):
+                raise OSError("temporary read failure")
+            return original(path, *args, **kwargs)
+        with monkeypatch.context() as patch:
+            patch.setattr(server.os, "open", unavailable)
+            worker.tick([], live_generations={})
+        assert not calls
+    assert opened[0] in journal.read_text()
+    recovered = monitor()
+    recovered.tick([])
+    assert opened[0] not in journal.read_text()
+    recovered.tick([])
+    assert calls == [opened[0]] * (2 if failure == "replacement" else 1)
+    if failure == "replacement":
+        assert opened[1] in journal.read_text()
+
+
 def test_parentless_sticker_survives_dashboard_restart_without_duplicate_or_leak(tmp_path):
     journal = tmp_path / "human-waits.json"
     evidence = observed(AGY_FILE_APPROVAL, "agy")
