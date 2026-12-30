@@ -31,26 +31,25 @@ window.OrreryWorktrees = (() => {
     pane.append(search, message, list);
     host.append(pane);
     let session, detail, timer, selected, data, masked, away = false;
-    const order = new Map(), limits = new Map(), aliases = new Map();
-    const alias = (kind, key) => {
-      if (!aliases.has(key)) aliases.set(key, kind + ' ' + (aliases.size + 1));
-      return aliases.get(key);
-    };
-    function demo() {
-      const root = document.documentElement;
-      // Mobile also supplies AGENTSTACK_DEMO portrait helpers in normal mode.
-      return Boolean((!phone && window.AGENTSTACK_DEMO) || window.AGENTSTACK_DEMO_FORCE ||
-        new URLSearchParams(location.search).get('demo') === '1' ||
-        window.OrreryDemo?.on || root.dataset.demo === 'on' ||
-        ['pending','failed'].includes(root.dataset.demoSync) ||
-        (parent !== window && parentRoot?.hasAttribute('data-demo')) ||
-        (parent !== window && !parentRoot));
-    }
+    const order = new Map(), limits = new Map();
+    const fictional = !phone && (window.AGENTSTACK_DEMO_FORCE ||
+      new URLSearchParams(location.search).get('demo') === '1');
+    const plain = text => text, withheld = () => '…';
     let parentRoot;
     try { parentRoot = parent.document.documentElement; } catch {}
+    function masker() {
+      if (fictional) return plain;
+      if (!parentRoot) return withheld;
+      const demo = parent.OrreryDemo;
+      const {demo:mode, demoSync} = parentRoot.dataset;
+      if ([mode,demoSync].some(value => ['pending','failed'].includes(value))) return withheld;
+      if (['off','false','0'].includes(mode)) return plain;
+      return mode === 'on' || demo?.on ? demo?.mask || withheld : plain;
+    }
     function mask() {
-      if (masked === demo()) return;
-      masked = demo();
+      const next = masker();
+      if (masked === next) return;
+      masked = next;
       search.value = '';
       render();
     }
@@ -58,20 +57,26 @@ window.OrreryWorktrees = (() => {
     for (const root of new Set([document.documentElement, parentRoot])) {
       if (root) observer.observe(root, {attributes:true, attributeFilter:['data-demo','data-demo-sync']});
     }
-    const agentName = a => masked ? alias('Agent', 'a:' + a.name) : a.name;
-    const branch = t => masked ? alias('Branch', t.id) : t.branch || 'Detached · ' + t.head;
+    const agentName = a => masked(a.name);
+    const branch = t => masked(t.branch || 'Detached · ' + t.head);
     async function read(suffix, signal) {
+      if (fictional) {
+        const fixture = window.OrreryDemoWorktrees;
+        return suffix ? fixture.detail(new URLSearchParams(suffix.split('?')[1])) : fixture.list();
+      }
       const res = await fetch(url + suffix, {signal, cache:'no-store', headers:{'X-Orrery-Worktrees':'1'}});
       if (!res.ok) throw Error();
       return res.json();
     }
+    function matches(d, a) {
+      return a.revision && d.agents?.some(x => x.name === a.name && x.revision === a.revision);
+    }
     async function openAgent(t, a, control) {
       const {signal} = session;
       try {
-        const fresh = await read('', signal);
+        const fresh = await read('/detail?id=' + t.id, signal);
         if (signal.aborted || !control.isConnected) return;
-        if (fresh.repos.some(r => r.trees.some(tree => tree.id === t.id &&
-          tree.agents.some(x => x.name === a.name && x.created === a.created)))) {
+        if (!fictional && matches(fresh, a)) {
           jump(a.name, control);
           return;
         }
@@ -84,16 +89,15 @@ window.OrreryWorktrees = (() => {
       const box = node('div', 'wt-detail');
       const facts = node('div', 'wt-facts', 'Checking…');
       box.append(node('strong', '', branch(t)), facts);
-      if (!masked) box.append(node('div','wt-folder', t.folder + ' · ' + t.head));
-      if (jump) for (const a of t.agents) {
-        box.append(button('wt-agent', agentName(a) + ' ↗', e => openAgent(t, a, e.currentTarget)));
-      }
+      box.append(node('div','wt-folder', masked(t.folder) + ' · ' + masked(t.head)));
       row.append(box);
       detail = new AbortController();
       const {signal} = detail;
-      const result = t.details ? Promise.resolve(t.details) : read('/detail?id=' + t.id, signal);
-      result.then(d => {
-        t.details = d;
+      read('/detail?id=' + t.id, signal).then(d => {
+        if (signal.aborted) return;
+        if (jump && !fictional) for (const a of t.agents) {
+          if (matches(d, a)) box.append(button('wt-agent', agentName(a) + ' ↗', e => openAgent(t, a, e.currentTarget)));
+        }
         const info = [d.ahead == null ? 'Base unknown' : d.ahead + ' ahead · ' + d.behind + ' behind',
           d.dirty == null ? 'Changes unknown' : d.dirty ? 'Local changes' : 'Clean',
           d.unpushed == null ? 'Push status unknown' : d.unpushed + ' unpushed'];
@@ -115,8 +119,8 @@ window.OrreryWorktrees = (() => {
           .some(label => label.toLowerCase().includes(query)));
         if (!rows.length) continue;
         const group = node('section','wt-repo');
-        const title = node('h3','', masked ? alias('Repo', repo.id) : repo.name);
-        const base = masked ? 'Base' : repo.base || 'Base unknown';
+        const title = node('h3','', masked(repo.name));
+        const base = masked(repo.base || 'Base unknown');
         title.append(node('span','',base + '  ·  ' + rows.length));
         group.append(title);
         const top = rows.slice(0, count + (limits.get(repo.id) || 0));
@@ -131,11 +135,12 @@ window.OrreryWorktrees = (() => {
           });
           pick.dataset.wt = t.id;
           pick.setAttribute('aria-expanded', String(active));
-          const tags = t.agents.map(a => (a.state === 'ask' ? '● Needs input · ' : '● ') + agentName(a));
+          const needsInput = a => a.state === 'ask' || a.state === 'question';
+          const tags = t.agents.map(a => (needsInput(a) ? '● Needs input · ' : '● ') + agentName(a));
           if (t.not_on_base) tags.push('Not on ' + base);
           if (t.not_on_base == null) tags.push('Unknown');
           pick.append(node('span','wt-branch',branch(t)),node('span','wt-tags',tags.join('  ·  ')));
-          pick.classList.toggle('wt-ask', t.agents.some(a => a.state === 'ask'));
+          pick.classList.toggle('wt-ask', t.agents.some(needsInput));
           row.append(pick);
           if (active) expand(row, t);
           group.append(row);

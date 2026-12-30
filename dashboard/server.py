@@ -241,6 +241,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 INDEX_HTML = os.path.join(HERE, "index.html")
 THEME_ASSETS = {
     "/worktrees.js": (os.path.join(HERE, "worktrees.js"), "text/javascript; charset=utf-8"),
+    "/demo/demo_api.js": (os.path.join(HERE, "demo", "demo_api.js"), "text/javascript; charset=utf-8"),
     "/worktrees.css": (os.path.join(HERE, "worktrees.css"), "text/css; charset=utf-8"),
     **{"/"+name:(os.path.join(HERE,name),"text/javascript; charset=utf-8" if name.endswith(".js") else "text/css; charset=utf-8") for name in ("mail_flow.js","mail_flow.css","local_model_makers.js","network_node.js","network_core.js","network_graph.css")},
     **{"/assets/"+name: (os.path.join(HERE,"assets",name), "image/svg+xml") for name in ("anthropic.svg","openai.svg","google.svg","dot.svg","muse.svg","chatgpt.svg","orbit.svg","orbit-light.svg",*LOCAL_MAKER_ASSETS)},
@@ -1367,6 +1368,26 @@ def _action_launch_revision(fields, births):
     if fields is None or any(pid not in births for pid in fields[3:5]):
         return None
     return hashlib.sha256(json.dumps([fields, *(births[pid] for pid in fields[3:5])]).encode()).hexdigest()
+
+
+def _worktree_agents():
+    """Bind roster rows to one fresh batch of pane and provider observations."""
+    rows = json.loads(_roster_response_body(_AGENTS_REUSE, HISTORY_DAYS_DEFAULT, "live"))["agents"]
+    sessions = tmux_state()
+    tree = _process_tree_snapshot(fresh=True)
+    bound = []
+    for row in rows:
+        session = sessions.get(row["name"])
+        if (not session or not row.get("running") or row.get("surface") != "tmux"
+                or not row.get("mail_linked") or row.get("retired_but_alive")
+                or not row.get("session_action_revision") or row.get("created") != session.get("created")):
+            continue
+        fields = _action_launch_fields(session, row.get("program"), tree)
+        if fields:
+            bound.append((row, session.get("cwd"), fields))
+    births = _action_process_births({pid for _, _, fields in bound for pid in fields[3:5]}, display=True)
+    return [dict(row, cwd=cwd) for row, cwd, fields in bound
+            if _action_launch_revision(fields, births) == row["session_action_revision"]]
 
 
 def _expected_action_launch(session, expected, program, *, allow_stopped=False, sessions=None):
@@ -20869,10 +20890,8 @@ class Handler(BaseHTTPRequestHandler):
     def _worktrees(self):
         if not self._local_git_request(worktrees.HEADER):
             return self._send(403, b'{}', "application/json")
-        def agents():
-            return json.loads(_roster_response_body(_AGENTS_REUSE, HISTORY_DAYS_DEFAULT, "live"))["agents"]
         try:
-            code, payload = worktrees.read(self.path, _spawn_roots(), agents, _cached_display_tmux_state)
+            code, payload = worktrees.read(self.path, _spawn_roots(), _worktree_agents)
         except (_DisplayBusy, TimeoutError, sqlite3.Error):
             code, payload = 503, {}
         self._send(code, json.dumps(payload).encode(), "application/json; charset=utf-8")

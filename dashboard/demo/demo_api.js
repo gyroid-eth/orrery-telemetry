@@ -529,9 +529,9 @@
       if (STORIES[ids[i]].preferred) return ids[i];
     return ids.sort()[0];
   })();
-  /* Nothing to play. Leave fetch alone and let the page be an ordinary
-     dashboard rather than throwing on the way up — a bundle built without
-     its story files should degrade, not break. */
+  // Without a story, keep fetch intact. The worktree view can still use
+  // the same synthetic rows directly, without consulting the local repo.
+  window.OrreryDemoWorktrees = { list: worktrees, detail: worktreeDetail };
   if (!DEFAULT_STORY) return;
   useStory(params.get('story') || DEFAULT_STORY);
 
@@ -646,7 +646,24 @@
     return { name: name, status: demoSpawnNameStatusValue(name) };
   }
 
+  function worktrees() {
+    var agents = DEFAULT_STORY ? agentsPayload().agents.filter(function (a) { return a.running; }) : [];
+    var trees = ['feature/search', 'fix/contrast', 'docs/guide', 'main'].map(function (branch, i) {
+      var a = agents[i];
+      return { id: String(i + 1).padStart(32, '0'), branch: branch, folder: branch.split('/').pop(),
+        head: ['af102aca', '77bf0124', '0cba8379', 'f652b03d'][i], not_on_base: i < 2,
+        agents: a ? [{ name: a.name, state: a.act_state }] : [] };
+    });
+    return { repos: [{ id: '0'.repeat(32), name: 'Atlas', base: 'main', trees: trees }] };
+  }
+  function worktreeDetail(q) {
+    var i = Number(q.get('id')) - 1;
+    return { ahead: [3,1,0,0][i], behind: [2,0,4,0][i], dirty: i === 1,
+      unpushed: i === 0 ? 2 : 0, equivalent: 0, distinct: [3,1,0,0][i], agents: [] };
+  }
   var ROUTES = {
+    '/api/worktrees': worktrees,
+    '/api/worktrees/detail': worktreeDetail,
     '/api/agents': agentsPayload,
     '/api/graph': graphPayload,
     '/api/history': historyPayload,
