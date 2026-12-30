@@ -214,6 +214,11 @@ def test_landscape_attention_leaves_room_for_activity(phone):
                     deviceScaleFactor=2, mobile=True)
         wait(f"innerHeight==={height}")
         assert js("document.querySelector('#net').offsetHeight>=75")
+        controls = js("""['.graph-status','.graph-footer-start','.wt-switch','.graph-toolbar-actions'].map(
+          s=>{const r=document.querySelector(s).getBoundingClientRect();return [r.left,r.top,r.right,r.bottom]})""")
+        for i, (left, top, right, bottom) in enumerate(controls):
+            for x, y, end, base in controls[:i]:
+                assert right <= x or end <= left or bottom <= y or base <= top, controls
         js("handle.click()")
         wait("settled('activity')")
         assert js("""document.querySelector('#activity').clientHeight >=
