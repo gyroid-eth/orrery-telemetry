@@ -1881,7 +1881,7 @@ const voiceIdle=()=>voiceReady()&&!attachmentController&&
 let voiceProvider,providerNow,providerMoves=0,sendPlace='',heldUntil=0;
 function voiceTarget(){
  if(commentDictation?.taskOpen)return commentDictation.taskOpen()?'spawn-task':'';
- const commentOpen=!!document.querySelector('.doc-comment-popover:not([hidden])');
+ const commentOpen=!!document.querySelector('.doc-comment-popover:not([hidden]),.doc-comment-sheet .doc-comment-pop-bar:not([hidden])');
  if(!identityVerified()||(!commentOpen&&(document.documentElement?.dataset?.workspaceComposer==='collapsed'||
     window.OrreryMobileComposer?.voiceVisible?.()===false)))return '';
  if(switching()||document.hidden||!sheet.open||tab!=='conversation'||!history||!enabled||!target||!choice||

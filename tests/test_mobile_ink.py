@@ -96,7 +96,10 @@ def dials_take_a_finger(client, js, wait, tap):
         assert js(held) == tool and js(middle) == home
 
 
-@pytest.mark.parametrize('kind,width', [('image',374), ('pdf',820), ('refresh',820), ('slides',390), ('legacy',820), ('html',390), ('md',390)])
+@pytest.mark.parametrize('kind,width', [
+    ('image',374), ('refresh',820), ('slides',390), ('legacy',820), ('html',390),
+    *((kind,width) for kind in ('image','pdf','md') for width in (390,820)),
+])
 def test_annotated_page(kind, width):
     cdp = os.getenv('ORRERY_CDP_URL')
     if not cdp or not os.getenv('VISUAL_BRIDGE'):
@@ -122,7 +125,25 @@ def test_annotated_page(kind, width):
             state['events'][1]['files']=[dict(label=label,kind='file',ref='b'*32)]
             state['file_preview']=dict(ok=True,kind='pdf',mime='application/pdf',media_ref='a'*32,
                                        label=label,document_path='/work/'+label)
-        for client, js, wait, _ in cdp_reader(cdp, origin, (width, 844), state):
+        check_tools = kind in ('image','pdf','md') and width in (390,820)
+        if check_tools:
+            # Exercise the real terminal, recipient checks and draft routing without a microphone.
+            state['provider'] = {'image':('codex','claude'), 'pdf':('antigravity','dsh'),
+                                 'md':('hermes','codex')}[kind][width == 820]
+            voice = Path(__file__).parents[1] / 'dashboard/mobile/reader_voice.js'
+            state['visual_assets']['/reader_voice.js'] = voice.read_bytes() + b"""
+              const createVoice=OrreryReaderVoice.create;
+              OrreryReaderVoice.create=reader=>{
+                const voice=createVoice(reader),start=voice.startDictation;
+                voice.startDictation=()=>{
+                  if(!window.simulateSpeech)return start();
+                  if(!reader.target()||!reader.ready())throw Error('Missing voice target');
+                  reader.onDictationStatus('Ready');
+                  window.speak=()=>{reader.draft('Spoken');reader.onDictationStatus('Finished');reader.onDictationEnd()};
+                };
+                return voice;
+              };"""
+        for client, js, wait, _ in cdp_reader(cdp, origin, (width, 1180 if width == 820 else 844), state):
             client.call('Emulation.setTouchEmulationEnabled', enabled=True)
             client.call('Emulation.setUserAgentOverride',userAgent='Mozilla/5.0 (iPad) AppleWebKit/605.1.15')
             js("OrreryMobileTerminal.close();OrreryMobileTerminal.open('SampleAgent',"+json.dumps(identity)+")")
@@ -161,6 +182,24 @@ def test_annotated_page(kind, width):
             x,y,w,h=r['x'],r['y'],r['width'],min(440,r['height'])
             # A 60 ms flick must not swallow the next tap, even on a slow renderer.
             gesture([(x+(.2+i*.072)*w,y+.38*h) for i in range(6)],interval=.010)
+            if check_tools:
+                tap('.doc-comment-badge')
+                tap('.doc-comment-edit')
+                assert js("""[...document.querySelectorAll('.doc-comment-sheet .doc-comment-ico')]
+                    .filter(b=>b.offsetWidth).map(b=>b.title)""") == ['Dictation', 'Attach photo or file']
+                js("document.documentElement.dataset.workspaceComposer='collapsed'")
+                assert js("""[...document.querySelectorAll('.doc-comment-sheet-head h3,.doc-comment-sheet-head small')]
+                    .every(e=>e.getBoundingClientRect().left>=12 && e.getBoundingClientRect().right<=innerWidth-12)""")
+                tap('.doc-comment-sheet [title="Dictation"]')
+                wait("document.querySelector('.doc-comment-sheet').innerText.includes('Microphone requires HTTPS')")
+                js("window.simulateSpeech=true")
+                tap('.doc-comment-sheet [title="Dictation"]')
+                wait("typeof speak==='function'")
+                js("speak()")
+                assert js("JSON.parse(localStorage.getItem(OrreryMobileTerminal.pinKey())).notes[0].comment") == 'Spoken'
+                js("const edit=document.querySelector('.doc-comment-edit');edit.value='';edit.dispatchEvent(new Event('input'))")
+                js("delete document.documentElement.dataset.workspaceComposer")
+                tap('.doc-comment-sheet [title="Close"]')
             if document:
                 assert js("document.querySelector('.ink-still img').naturalWidth") > 0
             if kind != 'legacy':
@@ -193,7 +232,7 @@ def test_annotated_page(kind, width):
                     back.click();
                     const note=document.querySelector('.doc-comment-edit');
                     note.value='Latest change';note.dispatchEvent(new Event('input'))""")
-                wait("!back.disabled && !!document.querySelector('.doc-comment-sheet .doc-comment-status')?.textContent")
+                wait("!back.disabled && !!document.querySelector('.doc-comment-sheet > .doc-comment-status')?.textContent")
                 assert not js("!!document.querySelector('.reader-reference-card')")
                 assert not any(op in ('prepare','commit') for op,_ in state['calls'])
                 js("document.querySelector('.doc-comment-sheet .doc-comment-act.is-primary').click()")
