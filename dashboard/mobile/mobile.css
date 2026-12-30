@@ -1358,6 +1358,11 @@ html[data-demo="on"] .reader-bar::after{
    recorded level sits under the thumb; there are no numbers by design. */
 .reader-effort{display:flex;align-items:center;gap:10px;flex:1;min-width:0;flex-wrap:wrap}
 .reader-effort-note{flex-basis:100%;font:10px/1.25 var(--sans);color:var(--ink-faint);margin-top:-3px}
+/* Fast beside the effort scrubber, drawn like New agent's Fast. */
+.mobile .reader-speed{display:flex;align-items:center;gap:4px;min-height:42px;padding:0 7px;border:0;border-radius:11px;background:transparent;color:var(--ink-dim);font-size:13px}
+.mobile .reader-speed[aria-pressed=true]{color:var(--amber);background:color-mix(in srgb,var(--amber) 12%,transparent)}
+.mobile .reader-speed[aria-pressed=true] svg{fill:currentColor}
+.mobile .reader-speed:disabled{opacity:.55}
 .reader-scrubber{position:relative;flex:1;min-width:72px;height:30px;border-radius:8px;
   background:color-mix(in srgb,var(--ink) 7%,transparent);overflow:hidden;pointer-events:none}
 .reader-scrubber[tabindex]{pointer-events:auto;touch-action:none}

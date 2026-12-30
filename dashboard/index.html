@@ -985,6 +985,17 @@
   .tm-summary .ts-effort{display:block}
   .tm-summary .ts-effort b{display:block;margin-bottom:2px}
   .tm-summary .ts-effort .effort-orbit{max-width:360px}
+  /* Fast sits right of the effort slider and looks like New agent's Fast. */
+  .tm-summary .ts-effort:has(.live-fast){display:grid;grid-template-columns:minmax(0,360px) auto;
+    justify-content:start;align-items:center;column-gap:12px}
+  .tm-summary .ts-effort:has(.live-fast) b{grid-column:1/-1}
+  .tm-summary .live-fast{display:flex;align-items:center;gap:5px;min-height:40px;margin-bottom:18px;
+    padding:0 9px;border:0;border-radius:11px;background:transparent;color:var(--ink-dim);
+    font:13px var(--sans);cursor:pointer}
+  .tm-summary .live-fast[aria-pressed=true]{color:var(--amber);background:color-mix(in srgb,var(--amber) 12%,transparent)}
+  .tm-summary .live-fast[aria-pressed=true] svg{fill:currentColor}
+  .tm-summary .live-fast:focus-visible{outline:2px solid var(--amber);outline-offset:2px}
+  .tm-summary .live-fast[aria-disabled=true]{opacity:.55;cursor:default}
   .tm-summary .ts-effort .effort-range{position:absolute;top:16px;left:0;width:100%;
     height:44px;opacity:0;margin:0;padding:0;border:0;cursor:ew-resize}
   .tm-summary .ts-effort .effort-caption{font-size:11px;color:var(--bone-dim)}
@@ -6582,6 +6593,7 @@ function _rbToggleTimeTravel(){
 
 /* ═══════════════════════ AGENT DETAIL PANEL ═══════════════════════ */
 let panelName=null,panelTab='hist';
+let panelSettingsRead=0;
 const TM=id=>document.getElementById(id);
 
 /* Open the detail panel first, fill it second.  If preparing the contents
@@ -6654,6 +6666,14 @@ function refreshPanelButtons(){
   const keepExit=!!exitBtn&&exitBtn.disabled&&exitBtn.textContent==='…';
   const now=panelAgentState(panelName);
   if(now)renderPanelButtons(now.a,now.g,{keepExit});else renderPanelGone({keepExit});
+  if(now?.a.running&&!now.g.isRemote&&['codex','codex-cli'].includes(now.g.program)){
+    if(!document.hidden)return loadPanelCodex(panelName,now.g);
+  }else{
+    // Invalidate even a first read that has not mounted any controls yet.
+    panelSettingsRead++;
+    const host=TM('tm-effort');
+    if(host?.dataset.harness==='codex')host.closest('.ts-effort')?.remove();
+  }
 }
 // The agent is no longer listed: nothing to press, and the button says so.
 function renderPanelGone({keepExit=false}={}){
@@ -6668,6 +6688,7 @@ function renderPanelGone({keepExit=false}={}){
   }
 }
 function openPanelInner(name){
+  panelSettingsRead++;
   panelName=name;
   const g=(typeof gmap!=='undefined'&&gmap.get(name))||{},a=g;
   const now=panelAgentState(name);
@@ -6694,6 +6715,8 @@ function openPanelInner(name){
   else renderPanelButtons(a,g);
   // gtip 相当のサマリーを tm-summary に描画 (モバイルで hover が効かない救済)
   renderPanelSummary(name, a, g);
+  // Graph nodes carry neither the effort choices nor the proof of this launch.
+  if(run&&!g.isRemote&&['codex','codex-cli'].includes(g.program))loadPanelCodex(name,g);
   renderAnnotEditor(name, (g&&g.annot)||a.annot||null);
   renderHistory24h(name);
   T.classList.add('on');T.setAttribute('aria-hidden','false');
@@ -6761,6 +6784,35 @@ function flashAnnot(msg){
     if(h.textContent===msg)h.innerHTML=prev;},1400);
 }
 
+function panelSettingsKey(a){
+  return JSON.stringify([a.session_action_revision,a.model_id,a.efforts,a.effort,a.speed_live,a.speed]);
+}
+// This agent's own card, or nothing unless it is a running Codex.
+async function readPanelCodex(name){
+  const response=await fetch('/api/agents?name='+encodeURIComponent(name),{cache:'no-store'});
+  if(!response.ok)return null;
+  const data=await response.json();
+  return data.name===name&&data.agents?.find(a=>a.name===name&&a.running===true&&a.harness_kind==='codex')||null;
+}
+async function loadPanelCodex(name,g){
+  if(TM('tm-effort')?.dataset.busy)return;
+  const read=++panelSettingsRead;
+  try{
+    const row=await readPanelCodex(name);
+    if(read!==panelSettingsRead||panelName!==name||g.isRemote)return;
+    const host=TM('tm-effort');
+    if(!row?.session_action_revision||!row.effort_live){
+      if(host)renderPanelSummary(name,g,g);
+      return;
+    }
+    // Keep a pending selection and a held range intact across stale reads.
+    if(host?.dataset.settings===panelSettingsKey(row)||host?.matches(':active'))return;
+    const focused=document.activeElement?.matches?.('.live-fast');
+    renderPanelSummary(name,row,g);
+    if(focused)TM('tm-summary')?.querySelector('.live-fast')?.focus({preventScroll:true});
+  }catch(_){/* No live controls without a verified card. */}
+}
+const FAST_ICON='<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2 4 14h7l-1 8 10-13h-7z"/></svg>';
 function renderPanelSummary(name, a, g){
   const box=TM('tm-summary');
   if(!box)return;
@@ -6834,10 +6886,59 @@ function renderPanelSummary(name, a, g){
     const harness=a.harness_kind||a.harness||g.harnessKind||g.harness;
     const hint=(harness==='claude'||harness==='antigravity')
       ?'Also changes the default effort for new sessions.':'';
+    if(host){
+      host.dataset.settings=panelSettingsKey(a);
+      host.dataset.harness=harness;
+    }
+    // While a setting is sent, Fast waits and an older read is stale. aria-disabled
+    // keeps keyboard focus; the slider behaves as it did.
+    function busy(value){
+      if(value)panelSettingsRead++;
+      host.dataset.busy=value?'1':'';
+      host.parentElement.querySelector('.live-fast')?.setAttribute('aria-disabled',String(value));
+    }
+    if(host&&harness==='codex'&&a.speed_live===true&&a.session_action_revision&&!g.isRemote){
+      const button=document.createElement('button');
+      const known=a.speed==='fast'||a.speed==='standard';
+      button.type='button';button.className='live-fast';
+      button.setAttribute('aria-pressed',known?String(a.speed==='fast'):'mixed');
+      button.title='Fast may use more of your usage limit.';
+      button.innerHTML=FAST_ICON+(known?' Fast':' Fast ?');
+      host.after(button);
+      button.onclick=async()=>{
+        if(host.dataset.busy)return;
+        busy(true);
+        try{await changeLiveSpeed(name,a);}
+        finally{busy(false);}
+        if(button.isConnected)await loadPanelCodex(name,g);
+      };
+    }
     if(host)EffortSlider.mount(host,{levels:efforts,value:a.effort,live:true,hint,
-      onCommit:value=>changeLiveEffort(name,value,a.session_action_revision)});
+      onCommit:async value=>{
+        busy(true);
+        try{await changeLiveEffort(name,value,a.session_action_revision);}
+        finally{busy(false);}
+      }});
   }
   box.setAttribute('aria-hidden', rows.length?'false':'true');
+}
+async function changeLiveSpeed(name,a){
+  try{
+    let speed=a.speed;
+    if(speed!=='fast'&&speed!=='standard'){
+      // Fast ?: read again before choosing; never send a guess.
+      const row=await readPanelCodex(name);
+      speed=row?.speed_live===true?row.speed:null;
+      if(speed!=='fast'&&speed!=='standard')
+        throw Error('The current speed could not be read, so nothing was sent.');
+    }
+    const value=speed==='fast'?'standard':'fast';
+    const r=await fetch('/api/jump',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({session:name,speed:value,expected_start:a.session_action_revision})});
+    const j=await r.json();
+    if(!j.ok||j.action!=='speed')throw Error(j.error||'Speed was not changed');
+    toast('▸ SPEED','> '+name+'  ::  '+value+' requested. Applies from the next reply.');
+  }catch(e){toast('✕ FAIL','> '+(e.message||e),true);}
 }
 function effortUnavailable(agent){
   if(agent.effort_unavailable==='unsupported')return 'This model has no selectable effort.';
@@ -7054,6 +7155,7 @@ function showSparkTip(tip, wrap, svg, ev, idx, since, now){
 }
 
 function closeTerm(){
+  panelSettingsRead++;
   panelName=null;
   // sparkline 後始末: tooltip を確実に閉じる（別 panel で残ると邪魔）
   const tip=TM('sp-tip'); if(tip)tip.setAttribute('aria-hidden','true');

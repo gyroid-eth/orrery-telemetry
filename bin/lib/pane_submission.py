@@ -917,8 +917,13 @@ def _discard_unsubmitted_slash(command, admit, pane, before, text):
 def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=None,discard_unsubmitted=False,
            prepare_mcp=False,on_owned_draft=None,on_trace=None,on_draft_failure=None,retry_pending=False,
            enter_handoff=None,message_read=None,before_submit_key=None,require_idle=False,recovery_target=None,
-           own_draft=False):
-    """Watcher path. Refused means a prompt was never pasted."""
+           own_draft=False,while_working=False):
+    """Watcher path. Refused means a prompt was never pasted.
+
+    ``while_working`` sends a command Codex runs at once during a turn, such as
+    ``/model``: its running row does not refuse it and Enter, not Tab, sends it.
+    Everything else ``require_idle`` checks still applies.
+    """
     timeout = DRAFT_PROBE_TIMEOUT if retry_pending else TIMEOUT
     end = time.monotonic() + timeout if deadline is None else deadline
     fd=None
@@ -957,8 +962,11 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
         view = capture(command, pane, **options)
         return confirm_wrapped_editor(view) if needs_wrapped_editor(view, text) else view
 
+    def runs_now(view):
+        return while_working and view.editor == 'codex'
+
     def working(view):
-        return require_idle and (view.running or view.codex_queue_hint)
+        return require_idle and not runs_now(view) and (view.running or view.codex_queue_hint)
 
     def capture_draft(identity):
         view = capture_input()
@@ -1310,7 +1318,7 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
                             previous = None
                             continue
                         if confirmed and time.monotonic()<end:
-                            key = 'Tab' if view.codex_queue_hint else 'C-m'
+                            key = 'Tab' if view.codex_queue_hint and not runs_now(view) else 'C-m'
                             args = (observed_key_command(pane, view, key, picker_before=prior_view, picker_text=text)
                                     if guarded_input or view.selected
                                     else ['send-keys', '-t', pane, key])

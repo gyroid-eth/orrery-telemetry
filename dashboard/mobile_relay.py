@@ -154,6 +154,7 @@ def _project_peer_profiles(payload):
     """Use the phone's roster vocabulary without changing desktop or peer APIs."""
     fields = ('harness', 'model_display', 'effort', 'efforts', 'effort_index',
               'effort_count', 'effort_step', 'effort_live', 'effort_unavailable',
+              'speed_live', 'speed',
               'browser_mode', 'computer_use', 'browser_use', 'computer_use_reason',
               'browser_use_reason')
     catalog = _CodexCatalogCache()
@@ -1144,7 +1145,7 @@ class Handler(BaseHTTPRequestHandler):
                 if instance_identity:options['instance_identity']=True
                 capability=self.server.mobile_input.call('capability',**options)
                 if not self.server.mobile_session_controls:
-                    capability={key:value for key,value in capability.items() if key not in {'session_controls','session_resume'}}
+                    capability={key:value for key,value in capability.items() if key not in {'session_controls','session_resume','session_speed'}}
                 if not instance_identity and 'instance_identity' in capability:
                     capability={key:value for key,value in capability.items() if key!='instance_identity'}
                 self._send(200,capability)

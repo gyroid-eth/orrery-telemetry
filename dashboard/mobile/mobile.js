@@ -239,7 +239,7 @@ function applySwitched(agents){
  for(const [name,s] of switched){
   const a=agents.find(a=>a.name===name&&a.isRemote!==true);
   if(Date.now()>s.until||!a||a.model!==s.from.model||a.harness!==s.from.harness){switched.delete(name);continue;}
-  for(const key of Object.keys(a))if(key.startsWith('effort'))delete a[key];
+  for(const key of Object.keys(a))if(key.startsWith('effort')||key.startsWith('speed'))delete a[key];
   Object.assign(a,s.row);
  }
 }
@@ -3921,13 +3921,53 @@ function wireRuntime(runtime,detail,toast){
    }else return;
   }
   const box=detail.querySelector('.reader-effort');
-  if(!box||(!force&&box.querySelector('.reader-detail-word').textContent===value(recorded.effort)))return;
+  if(!box||(!force&&box.querySelector('.reader-detail-word').textContent===value(recorded.effort)&&
+            box.dataset.speed===speedMark(recorded)))return;
   const track=box.querySelector('.reader-scrubber');
   if(track.scrubPointerId!=null&&track.hasPointerCapture?.(track.scrubPointerId))return;
-  const focused=box.contains(document.activeElement);
+  const focused=box.contains(document.activeElement)&&document.activeElement;
   const next=effortRow(recorded);
   box.replaceWith(next);
-  if(focused)next.querySelector('.reader-scrubber')?.focus({preventScroll:true});
+  if(focused)next.querySelector(focused.matches('.reader-speed')?'.reader-speed':'.reader-scrubber')?.focus({preventScroll:true});
+ };
+ const speedKnown=a=>a?.speed==='fast'||a?.speed==='standard';
+ const speedMark=a=>a?.speed_live===true?(speedKnown(a)?a.speed:'?'):'';
+ let speedBusy=false;
+ const applySpeed=async()=>{
+  const who=name,relay=relayPrefix,epoch=capability?.epoch,owner=settingsOwner(agent());
+  const redraw=()=>sheet.querySelector('.reader-summary')?.refreshEffort?.(true);
+  speedBusy=true;redraw();
+  try{
+   if(!speedKnown(agent())){
+    // Fast ?: wait for the next read of the roster before choosing; never send a guess.
+    const read=()=>profile.rosterObservation()?.observed_at,seen=read(),until=Date.now()+8000;
+    void profile.refreshPermissions();
+    while(!speedKnown(agent())&&(relay||read()===seen)&&Date.now()<until)
+     await new Promise(done=>setTimeout(done,200));
+    if(!speedKnown(agent()))throw new Error('The current speed could not be read, so nothing was sent.');
+   }
+   if(!epoch||settingsOwner(agent())!==owner)throw new Error('The agent changed. Nothing was sent.');
+   const speed=agent().speed==='fast'?'standard':'fast';
+   const view=await request('session',{epoch,action:'view',name:baseName||who,...sessionIdentity()},new AbortController(),15000,false,relay);
+   if(!view?.ticket)throw new Error(view?.error||'unavailable');
+   const result=await request('session',{epoch,action:'speed',ticket:view.ticket,value:speed},new AbortController(),240000,false,relay);
+   if(result?.ok!==true)throw new Error(result?.error||'unavailable');
+   say((speed==='fast'?'Fast':'Standard speed')+' requested. Applies from the next reply.',4000);
+   await profile.refreshPermissions();
+  }catch(error){
+   settingsWarning(error?.message||'Speed was not changed. Try again.');
+  }finally{speedBusy=false;redraw();}
+ };
+ const speedButton=agentRow=>{
+  const button=make('button','reader-speed');button.type='button';
+  button.setAttribute('aria-pressed',speedKnown(agentRow)?String(agentRow.speed==='fast'):'mixed');
+  button.title='Fast may use more of your usage limit.';
+  button.innerHTML='<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2 4 14h7l-1 8 10-13h-7z"/></svg>';
+  button.append(speedKnown(agentRow)?' Fast':' Fast ?');
+  button.disabled=speedBusy;
+  // The press redraws this row at once, so the sheet would take it for a tap outside the panel.
+  button.onclick=event=>{event.stopPropagation();void applySpeed();};
+  return button;
  };
  const applyEffort=async value=>{
   const turn={value,before:agent()?.effort,owner:settingsOwner(agent())},who=name,relay=relayPrefix,epoch=capability?.epoch;
@@ -3968,6 +4008,7 @@ function wireRuntime(runtime,detail,toast){
   const count=Number.isInteger(agentRow.effort_count)&&agentRow.effort_count>1?agentRow.effort_count:null;
   const index=effort&&Number.isInteger(agentRow.effort_index)&&agentRow.effort_index>=0?agentRow.effort_index:null;
   const box=make('span','reader-effort');
+  box.dataset.speed=speedMark(agentRow);
   // A scrubber, not a set of boxes: one stop per level the model offers, the
   // recorded level under the thumb. MIT: SmoothUI Scrubber (smoothui.dev) —
   // same track/fill/capsule shape, its 150ms cubic-bezier and 250ms spring.
@@ -3985,6 +4026,8 @@ function wireRuntime(runtime,detail,toast){
    track.append(fill,ticks,thumb);
    box.append(track,make('span','reader-detail-word',effort));
    const live=agentRow.effort_live===true&&enabled&&capability?.session_controls===true&&identityVerified();
+   if(agentRow.speed_live===true&&agentRow.harness==='codex'&&enabled&&capability?.session_speed===true&&identityVerified())
+    box.append(speedButton(agentRow));
    if(live&&(agentRow.harness==='claude'||agentRow.harness==='antigravity'))
     box.append(make('span','reader-effort-note','Also changes your default effort.'));
    if(live){
@@ -4130,9 +4173,9 @@ function wireRuntime(runtime,detail,toast){
  closeDetailAtRest=closeDetail;
  // A hold copies the id the panel shows. The chip carries only the outcome:
  // printing the id again would duplicate the row and cut off on narrow phones.
- const say=(text)=>{
+ const say=(text,ms=1600)=>{
   toast.textContent=text;toast.classList.add('on');
-  clearTimeout(toast._hide);toast._hide=setTimeout(()=>toast.classList.remove('on'),1600);
+  clearTimeout(toast._hide);toast._hide=setTimeout(()=>toast.classList.remove('on'),ms);
  };
  const copyRaw=async()=>{
   const raw=value((agent()||{}).model);
