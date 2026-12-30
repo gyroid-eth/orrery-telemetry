@@ -314,6 +314,10 @@ def project_agent(row, *, retain_decode_at=False, codex_catalog=None):
         result['access_mode'] = 'full'
     if running is True and row.get('effort_live') is True:
         result['effort_live'] = True
+    if running is True and row.get('speed_live') is True:
+        result['speed_live'] = True
+        if row.get('speed') in ('fast', 'standard'):
+            result['speed'] = row['speed']
     if running is True and row.get('effort_unavailable') in ('unsupported', 'unreported'):
         result['effort_unavailable'] = row['effort_unavailable']
     # `model` above is the raw identifier. The name the desktop shows is a

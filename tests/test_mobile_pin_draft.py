@@ -20,6 +20,51 @@ def test_legacy_notes_do_not_replace_a_quote(phone):
     assert not any(op in ('prepare','commit') for op,_ in state['calls'])
 
 
+@pytest.mark.parametrize("case", ["accepted", "changed", "expired", "offline", "revision", "agent", "intent", "epoch", "missing", "pending", "refused"])
+def test_reopen_checks_only_the_unchanged_pending_draft(phone, case):
+    _, js, wait, state = phone
+    identity = dict(mail_instance_id='d'*32, mail_agent_id=42)
+    state.update(live_identity=identity, receipt_state=case if case in ('pending', 'refused') else 'accepted')
+    pending = dict(epoch='fixture-epoch', intent='fixture-intent', revision='fixture-revision')
+    if case in ('revision', 'intent', 'epoch'):
+        pending[case] = 'other'
+    if case == 'agent':
+        state['prepared_target'] = dict(name='Other', revision='fixture-revision')
+    draft = dict(version='saved', notes=[dict(id='one', path='/work/chart.md', text='Chart', comment='Check units')])
+    if case != 'missing':
+        draft['pending'] = pending
+    js("""OrreryMobileTerminal.close();
+       window.savedKey='orrery.mobile.pins.v1:'+'d'.repeat(32)+':42';
+       localStorage[savedKey]=JSON.stringify("""+json.dumps(draft)+""");
+       const normalFetch=window.fetch;window.lookups=0;
+       window.fetch=async(url,...args)=>{
+         if(!String(url).endsWith('/terminal/status'))return normalFetch(url,...args);
+         lookups++;await new Promise(resolve=>window.releaseLookup=resolve);
+         if('"""+case+"""'==='offline')throw Error('offline');
+         if('"""+case+"""'==='expired')return Response.json({error:'input_intent_unavailable'},{status:404});
+         return normalFetch(url,...args);
+       };
+       OrreryMobileTerminal.open('SampleAgent',"""+json.dumps(identity)+")")
+    wait("!!document.querySelector('.pin-card')&&!!document.querySelector('#terminal-text:enabled')")
+    if case in ('epoch', 'missing'):
+        assert js("lookups===0&&!!localStorage[savedKey]")
+        return
+    wait("lookups===1")
+    assert js("!document.querySelector('#terminal-review:enabled')&&!!document.querySelector('.pin-check')")
+    js("OrreryMobileConversation.refreshPins()")
+    if case == 'changed':
+        js("""const api=OrreryMobileDocComments,latest=api.readDraft(savedKey);
+            latest.notes[0].comment='New text';api.writeDraft(savedKey,latest)""")
+    js("releaseLookup()")
+    if case == 'accepted':
+        wait("!localStorage[savedKey]&&!document.querySelector('.pin-card')")
+    else:
+        js("new Promise(r=>setTimeout(r,250))")
+        assert js("JSON.parse(localStorage[savedKey]).notes[0].comment") == ('New text' if case=='changed' else 'Check units')
+    assert js("lookups") == 1
+    assert not any(op == 'commit' for op, _ in state['calls'])
+
+
 def test_pin_card_survives_new_window():
     cdp = os.getenv('ORRERY_CDP_URL')
     if not cdp:

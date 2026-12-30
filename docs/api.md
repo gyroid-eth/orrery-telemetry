@@ -69,7 +69,7 @@ POST の Origin は、検証済み Host に対応する固定 origin とだけ�
 | GET | `/api/mail-watcher-health` | なし | watcher / signal health |
 | GET | `/portrait` | `name`, `hi` | PNG または fallback SVG |
 | GET | `/assets/<file>` | `.svg` / `.png` の basename | static asset |
-| POST | `/api/jump` | `{session, open?, model?, base?, tools?, resume_expected?}` | open / focus / resume action |
+| POST | `/api/jump` | `{session, open?, model?, base?, tools?, resume_expected?}` または `{session, speed, expected_start}` | open / focus / resume action、または稼働中の Codex の速さの切り替え |
 | POST | `/api/exit` | `{session}` | graceful exit action。`interrupt:false` は dsh・Hermes の作業を中断せず、作業中なら断ります |
 | POST | `/api/kill` | `{session, mode}` | kill / retire action |
 | POST | `/api/annotate` | `{name, role?, group?, task?}` または `{name, wait}` | saved annotation、または[待ちの登録](#declared-waits) |
@@ -410,6 +410,7 @@ API 41 から利用できます。前後の空白を除いた `q` をフォル�
 | `model_id` | 正式 ID または `null` | Claude Code は本人の最後の assistant 記録、Codex CLI は入力欄直下の footer。Codex の表示名はローカルの catalog に一意な対応がある場合に変換します。dsh と Hermes は本人の起動記録を使います。 |
 | `effort` | 文字列または `null` | Claude Code は最後の assistant 記録のターン値かセッション値です。同じセッションでローカルの `/effort` が成功すると、次の応答まではその設定値を返します。初回応答の前も同様です。Codex CLI と dsh は判読できる現在の footer を使います。Hermes の現在値は未確認です。 |
 | `effort_unavailable`（API 74） | `unsupported`、`unreported`、または省略 | `unsupported` はモデルとハーネスの組み合わせに選べる段がない場合、`unreported` は能力を確認できない場合に返します。起動時のみ指定できる組み合わせは `efforts` に候補を返し、`effort_live` は有効になりません。 |
+| `speed_live`、`speed` | `true` と `fast`、`standard`、`null`、または省略 | 稼働中の Codex CLI の会話で速さを切り替えられる行に `speed_live: true` が付きます。稼働中の CLI と新しいモデル一覧を書いた CLI がともに 0.175.0 以上で、そのモデルに Fast があり、Fast が有効な場合に限ります。`speed` は入力欄の下の footer を読んだ値で、読めない場合は `null` です。 |
 | `harness_kind` | `claude`、`codex`、`antigravity`、`dsh`、`hermes` または `null` | 登録 `program` の CLI 名を正規化します。 |
 | `ctx_window_tokens` | 正の整数または `null` | 会話に紐づく JSON にウィンドウサイズがあればその値を使います。ほかの場合は観測できた `ctx_window` を省略表示の精度で換算します。 |
 | `computer_use` | `off`、`view`、`control` または `null` | 稼働中の Claude が `orrery-screen` を使う場合は現在の世代の権限を確認します。ほかの画面操作は記録された選択と標準構成の Cua Driver を確認します。 |
@@ -423,6 +424,10 @@ API 41 から利用できます。前後の空白を除いた `q` をフォル�
 API 52 の旧運用の `GET /api/agents` は、起動記録のない稼働中の Claude Code／Codex CLI の状態を `permission_source: "process"` とともに返します。対象の引数と子孫プロセスからローカルの Cua Driver と Codex の Chrome DevTools を確認し、Claude では明示の `--chrome`／`--no-chrome` を読みます。プロセスや引数、画面 relay のモード、Claude の Chrome フラグを確認できない場合、`computer_use` または `browser_use` が `null` になり、短い英語の `computer_use_reason`／`browser_use_reason` が付きます。スマホの Reader にも現在値と理由が届きます。観測の対象は指定のローカルの道具と起動フラグです。接続状態、OS の許可、他の MCP サーバーは観測の対象外です。
 
 API 60 の `GET /api/agents` は、起動を照合できる行に `session_action_revision` を返します。対応する `GET /api/version` には `session_action_revision: true` が付きます。`session_action_pane` で停止後に残った同じ端末も照合できます。Cockpit が確認した `session_action_revision` を `expected_start` として `POST /api/exit` または権限変更の `POST /api/jump` に渡すと、実行側が現在の起動を照合します。権限変更で tmux セッションのない停止状態を確認した場合は `expected_start: "stopped"` を渡せます。
+
+`speed_live: true` の行は、`POST /api/jump` に `session`、`speed`（`fast` または `standard`）、`expected_start`（その起動の `session_action_revision`）を渡すと、その会話の速さを切り替えます。Codex の `/model --speed=…` を入力欄から送るので、入力欄が空で、質問・承認・選択の画面や貼り付けの途中でないときに送ります。作業中でも送れて、Codex が受け付けると次の返事から効きます。`pending: true` はコマンドを送ったことだけを示します。切り替わったかは `speed` で確かめます。送った直後に Codex がそのモデルの速さは使えないと返した場合は `error_code: "speed_unavailable"`、送れなかった場合と、送ったが確認できなかった場合は `speed_not_live` と理由を返します。
+
+Cockpit が対応している場合、Phone Reader の `GET /view/terminal` に `session_speed: true` が付き、`POST /view/terminal/session` の `action: "speed"` に `epoch`、一度だけ使える `ticket`、`value`（`fast` または `standard`）を渡せます。
 
 API 63 の roster は、両方の権限を変更できる行に `permission_batch: true` を返します。`POST /api/jump` の `permission` に `history_session_id` とともに `computer_use` と `browser_mode` を渡すと、1回の検証と1回の再開で両方を適用します。片方の変更と旧形式の `browser_use` も引き続き使えます。
 

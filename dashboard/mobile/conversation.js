@@ -2287,7 +2287,8 @@ async function openPreview(x,options={},renewed=null){
      if(imgSha&&regionBody){
       let scale=1;
       s.inkPage(stageWrap,1,760*origH/origW);
-      s.enableInk({version:imgSha,current:currentImg,active:imgFraming,zoom(ratio){
+      s.enableInk({share:!relayPrefix&&!source().prefix&&!regionBody.document&&regionBody,
+       version:imgSha,current:currentImg,active:imgFraming,zoom(ratio){
        scale=Math.min(5,Math.max(1,scale*ratio));
        stageWrap.style.maxWidth='none';stageWrap.style.width=scale*100+'%';img.style.width='100%';
       }}).catch(()=>s.penUnavailable(frameBtn));
@@ -2392,7 +2393,8 @@ async function openPreview(x,options={},renewed=null){
       s.inkPage(node,number,760*paper.height/paper.width);
       if(!view.dataset.inkReady){
        view.dataset.inkReady='1';
-       s.enableInk({version,media:v.media_ref,current:currentPdf,zoom:pdfHandle.zoomBy,
+       s.enableInk({share:!source().prefix&&{name:source().key,media:v.media_ref},
+        version,media:v.media_ref,current:currentPdf,zoom:pdfHandle.zoomBy,
         active:view.querySelector('.pdf-viewer-frame')?.getAttribute('aria-pressed')==='true'})
         .catch(()=>s.penUnavailable(view.querySelector('.pdf-viewer-frame')));
       }

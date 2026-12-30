@@ -59,7 +59,10 @@
 .doc-comment-sheet{
   max-height:90vh;max-height:90dvh;display:flex;flex-direction:column;border-width:1px 0 0;
   border-radius:18px 18px 0 0;padding:10px 14px calc(14px + env(safe-area-inset-bottom));
+  padding-left:max(14px,env(safe-area-inset-left));padding-right:max(14px,env(safe-area-inset-right));
 }
+.doc-comment-sheet-head>div{min-width:0}
+.doc-comment-sheet .doc-comment-pop-bar[hidden]{display:none}
 .doc-comment-sheet-head{flex:none;display:flex;align-items:center;justify-content:space-between;gap:4px;margin-bottom:8px}
 .doc-comment-sheet-head h3{margin:0;font:500 18px/1.25 var(--serif,Georgia,serif)}
 .doc-comment-sheet-head small{display:block;font:11px/1.3 var(--mono);color:var(--ink-dim);overflow-wrap:anywhere}

@@ -67,7 +67,8 @@ RECEIPT_ERROR=re.compile(r'[a-z][a-z0-9_-]{0,63}\Z')
 STOP_NOW=('working','waiting')  # What the person's screen said when they pressed Exit again.
 SESSION_ACTIONS={'view':{'name'},'exit':{'ticket'},'resume':{'ticket'},
                  'computer_use':{'ticket','value'},'browser_mode':{'ticket','value'},
-                 'permissions':{'ticket','value'},'effort':{'ticket','value'},'switch':{'ticket','value'}}
+                 'permissions':{'ticket','value'},'effort':{'ticket','value'},'switch':{'ticket','value'},
+                 'speed':{'ticket','value'}}
 
 def valid_key(value):
     return isinstance(value,str) and (value in KEYS or
@@ -136,6 +137,7 @@ def request_fields(operation,payload,*,steer=False,instance_identity=False):
         if action=='effort':
             value=payload.get('value')
             if value is not None and (not isinstance(value,str) or not _matches(EFFORT,value)):return False
+        if action=='speed' and payload.get('value') not in ('fast','standard'):return False
         if action=='permissions':
             value=payload.get('value')
             if (not isinstance(value,dict) or set(value)-_EGO_FIELDS!={'computer_use','browser_mode'}
@@ -317,6 +319,10 @@ def _session_response(value, action):
                 and value['result'] == 'effort' and type(value.get('pending')) is bool
                 and (value.get('value') is None or _matches(EFFORT, value.get('value')))):
             return value
+        if (action == 'speed' and set(value) == base | {'result', 'value', 'pending'}
+                and value['result'] == 'speed' and type(value.get('pending')) is bool
+                and value.get('value') in ('fast', 'standard')):
+            return value
         if (action == 'switch' and set(value) == base | {'result', 'kept', 'total', 'changes', 'whole', 'seen'}
                 and value['result'] in ('checked', 'restarted') and type(value['kept']) is int and isinstance(value['seen'], str)
                 and (value['total'] is None or type(value['total']) is int) and isinstance(value['changes'], list) and type(value['whole']) is bool):
@@ -362,7 +368,7 @@ class InputClient:
             raise InputUnavailable('input_response_invalid')
         return target
 
-    def _send_request(self,operation,payload,*,steer,preview_header,instance_identity=False):
+    def _send_request(self,operation,payload,*,steer,preview_header,instance_identity=False,ink_ticket=None):
         request=dict(payload,contract=CONTRACT,owner=self.owner,reader_epoch=self.reader_epoch)
         name=request.pop('label',None)
         try:
@@ -373,11 +379,15 @@ class InputClient:
         options={'attachment_label':label} if label else {}
         if steer:options['steer']=True
         if instance_identity:options['instance_identity']=True
+        if ink_ticket:options['ink_ticket']=ink_ticket
         if preview_header:return self._post(operation,data,**options)
         return self._post(operation,data,preview_header=False,**options)
 
-    def call(self,operation,payload=None,*,steer=False,instance_identity=None):
+    def call(self,operation,payload=None,*,steer=False,instance_identity=None,ink_ticket=None):
         payload={} if payload is None else payload
+        if ink_ticket is not None and (not isinstance(ink_ticket,str) or not re.fullmatch('[0-9a-f]{48}',ink_ticket)
+                or not (operation=='commit' or operation=='queue' and isinstance(payload,dict) and payload.get('action')=='queue')):
+            raise InputUnavailable('input_request_invalid')
         choice_entry=None
         intent_entry=None
         reserved_slot=False
@@ -436,7 +446,7 @@ class InputClient:
                 if not request_fields(operation,payload,steer=steer,instance_identity=allow_identity):
                     raise InputUnavailable('input_request_invalid')
             try:
-                value=self._send_request(operation,payload,steer=steer,preview_header=not legacy,instance_identity=send_identity)
+                value=self._send_request(operation,payload,steer=steer,preview_header=not legacy,instance_identity=send_identity,ink_ticket=ink_ticket)
             except InputUnavailable as error:
                 if (operation!='preview' or legacy or error.status!=403
                         or error.code!='input_request_denied'):raise
@@ -455,12 +465,13 @@ class InputClient:
                 raise InputUnavailable('input_capability_incompatible')
             if operation=='capability':
                 required={'contract','api','epoch','enabled','supported','ack'}
-                optional={'session_controls','session_resume','viewport','instance_identity'}|({'steer'} if steer else set())
+                optional={'session_controls','session_resume','session_speed','viewport','instance_identity'}|({'steer'} if steer else set())
                 if (not required<=set(value)<=required|optional or type(value['api']) is not int
                         or (value['api'],value['supported'])!=(31,'legacy-managed-pane')
                         or type(value['enabled']) is not bool or value['ack']!='tmux-command-accepted'
                         or 'session_controls' in value and value['session_controls'] is not True
                         or 'session_resume' in value and (value['session_resume'] is not True or value.get('session_controls') is not True)
+                        or 'session_speed' in value and (value['session_speed'] is not True or value.get('session_controls') is not True)
                         or 'steer' in value and value['steer'] is not True
                         or 'viewport' in value and value['viewport'] is not True
                         or 'instance_identity' in value and value['instance_identity'] is not True):
@@ -659,7 +670,7 @@ class InputClient:
                     if reserved_slot and self._epoch_seq==start_epoch_seq:
                         self._reserved_intents-=1
 
-    def _post(self,operation,data,*,attachment_label=None,steer=False,preview_header=True,instance_identity=False):
+    def _post(self,operation,data,*,attachment_label=None,steer=False,preview_header=True,instance_identity=False,ink_ticket=None):
         # Every operation has one fixed path. This is not the cockpit proxy or
         # terminal WebSocket. No redirects, environment proxy or auto-retry.
         timeout=235 if operation=='session' else 25 if operation in ATTACHMENT_JSON_LIMITS else 7
@@ -674,12 +685,14 @@ class InputClient:
             timer=threading.Timer(max(.001,deadline-time.monotonic()),expire); timer.daemon=True; timer.start()
             headers={'X-ORRERY-Mobile-Preview':f'{MAX_PREVIEW_LINES}/{MAX_PREVIEW_BYTES}'} if operation=='preview' and preview_header else {}
             if steer:headers[STEER_HEADER]='1'
+            if ink_ticket:headers['X-ORRERY-Ink-Ticket']=ink_ticket
             if instance_identity and operation in INSTANCE_IDENTITY_OPERATIONS:headers[INSTANCE_IDENTITY_HEADER]='1'
             if operation in RECEIPT_OPERATIONS:headers[RECEIPT_HEADER]='1'
             # Old adapters reject the commit receipt header on queue, but ignore new headers.
             if operation=='queue':headers['X-ORRERY-Mobile-Queue-Reason']='1'
             if operation=='capability':
                 headers.update({'X-ORRERY-Mobile-Session-Controls':'1','X-ORRERY-Mobile-Session-Resume':'1',
+                                'X-ORRERY-Mobile-Session-Speed':'1',
                                 'X-ORRERY-Mobile-Viewport':'1',INSTANCE_IDENTITY_HEADER:'1'})
             if operation=='session':headers.update({'X-ORRERY-Mobile-Permission-Batch':'1','X-ORRERY-Mobile-Exit-After-Turn':'1'})
             if operation=='session' and self.managed_send:headers['X-ORRERY-Mobile-Managed-Send']='1'

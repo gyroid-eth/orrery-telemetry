@@ -1365,6 +1365,11 @@ html[data-demo="on"] .reader-bar::after{
    recorded level sits under the thumb; there are no numbers by design. */
 .reader-effort{display:flex;align-items:center;gap:10px;flex:1;min-width:0;flex-wrap:wrap}
 .reader-effort-note{flex-basis:100%;font:10px/1.25 var(--sans);color:var(--ink-faint);margin-top:-3px}
+/* Fast beside the effort scrubber, drawn like New agent's Fast. */
+.mobile .reader-speed{display:flex;align-items:center;gap:4px;min-height:42px;padding:0 7px;border:0;border-radius:11px;background:transparent;color:var(--ink-dim);font-size:13px}
+.mobile .reader-speed[aria-pressed=true]{color:var(--amber);background:color-mix(in srgb,var(--amber) 12%,transparent)}
+.mobile .reader-speed[aria-pressed=true] svg{fill:currentColor}
+.mobile .reader-speed:disabled{opacity:.55}
 .reader-scrubber{position:relative;flex:1;min-width:72px;height:30px;border-radius:8px;
   background:color-mix(in srgb,var(--ink) 7%,transparent);overflow:hidden;pointer-events:none}
 .reader-scrubber[tabindex]{pointer-events:auto;touch-action:none}
@@ -1555,6 +1560,12 @@ html[data-color-theme=light] .conversation-avatar .provider-badge:has(.provider-
 .terminal-key:not(:disabled):active{background:color-mix(in srgb,var(--amber) 18%,var(--panel-2))}
 .mobile .reader-input-bar .terminal-keys{margin:2px 3px 6px}
 .reader-input-row{display:flex;align-items:center;gap:5px}
+@media(max-width:440px){
+ /* Give a draft the full line while keeping the 44px voice and send targets. */
+ .reader-input-bar:has(.reader-input-count:not([hidden])) .reader-input-row:has(>.voice-mic:not([hidden])){flex-wrap:wrap}
+ .mobile .reader-input-bar:has(.reader-input-count:not([hidden])) .reader-input-row:has(>.voice-mic:not([hidden]))>.terminal-text{order:-1;flex-basis:100%}
+ .reader-input-row>.voice-mic{margin-inline-start:auto}
+}
 .mobile .reader-image-add,.mobile .reader-image-remove{flex:none;min-width:44px;min-height:44px;padding:0;border:0;background:none;color:var(--ink-dim);font-size:24px}
 .mobile .reader-image-add[hidden]{display:none}
 .mobile .reader-image-add .mobile-icon{margin-inline:auto}
@@ -1791,12 +1802,15 @@ html[data-color-theme=light] .mobile .conversation-preview{border-color:var(--th
 }
 @media(max-width:439px){
  .conversation-preview-head:has(>.sticker-pill:not([hidden])):has(>button:nth-of-type(5))>strong{flex-basis:100%}
- /* Six Markdown actions need the full second row alongside a collapsed sticker. */
+ /* Keep Markdown actions together, with the badge beside the filename. */
  .mobile .conversation-preview-head:has(>button:nth-of-type(6)){position:relative;padding-right:0;flex-wrap:wrap}
  .conversation-preview-head:has(>button:nth-of-type(6))>.conversation-preview-close{position:absolute;right:0;top:0}
  .conversation-preview-head:has(>button:nth-of-type(6))>strong{flex-basis:100%;min-height:44px;align-content:center;padding-right:48px;box-sizing:border-box}
+ .mobile .conversation-preview-head:has(>button:nth-of-type(6))>.sticker-pill:not([hidden],.floating){position:absolute;inset:0 48px auto auto;max-width:52%}
+ .mobile .conversation-preview-head:has(>button:nth-of-type(6)):has(>.sticker-pill:not([hidden],.floating))>strong{padding-right:calc(52% + 54px)}
 }
-.mobile .conversation-preview-head>.sticker-pill:not([hidden]){position:static;margin-block:-4px;flex-direction:row;width:max-content;max-width:100%;animation:none}
+.mobile .conversation-preview-head>.sticker-pill.floating{animation:none}
+.mobile .conversation-preview-head>.sticker-pill:not([hidden],.floating){position:static;margin-block:-4px;flex-direction:row;width:max-content;max-width:100%;animation:none}
 .mobile .sticker-pill[hidden],.mobile .sticker-action[hidden]{display:none}
 .mobile .sticker-deck{position:fixed;inset:auto 0 0;margin:auto;width:min(100%,520px);max-width:none;
  max-height:85dvh;overflow:hidden auto;overscroll-behavior:contain;border-radius:24px 24px 0 0;
@@ -1854,7 +1868,7 @@ html[data-color-theme=light] .mobile .conversation-preview{border-color:var(--th
 .sticker-parcel:not(:empty){margin-bottom:8px}
 .sticker-parcel .reader-image{padding-inline:0}
 .mobile .sticker-field:has(>:nth-child(3)){padding-left:0}
-.mobile .sticker-field [title=Attach]{background:none;color:var(--ink-dim)}
+.mobile .sticker-field button[aria-pressed=false],.mobile .sticker-field [title=Attach]{background:none;color:var(--ink-dim)}
 .sticker-answer{display:flex;align-items:stretch;gap:8px}
 .sticker-answer .sticker-field{flex:1;min-width:0}
 .mobile .sticker-ok{width:56px;height:auto;border:1px solid var(--note);border-radius:15px;background:color-mix(in srgb,var(--note) 16%,var(--bg));font:600 16px var(--sticker-font)}

@@ -422,9 +422,10 @@ def check_call_upload(page, origin, state, in_call):
         assert page.evaluate(in_call) == 1 and not page.evaluate('window.callEnded')
 
 
-@pytest.mark.parametrize('working,upload', [(True, False), (False, False), (False, True)], ids=['working', 'idle', 'upload'])
+@pytest.mark.parametrize('working,upload', [(True, False), (False, False), (False, True), (False, 'dictate'), (False, 'tablet')],
+                         ids=['working', 'idle', 'upload', 'dictate', 'tablet'])
 def test_reader_voice_composer(working, upload):
-    """Measure the real 390px layout over a simulated secure origin."""
+    """Exercise dictation and calls over a simulated secure origin."""
     cdp = os.environ.get('ORRERY_CDP_URL')
     if not cdp:
         pytest.skip('ORRERY_CDP_URL is required')
@@ -432,7 +433,8 @@ def test_reader_voice_composer(working, upload):
     with serve_reader(dict(steer=True, images=True)) as (origin, state), playwright.sync_playwright() as pw:
         state['snapshot']['agents'][0].update(harness='claude', act_state='work' if working else 'idle')
         browser = pw.chromium.connect_over_cdp(cdp)
-        context = browser.new_context(viewport={'width': 390, 'height': 844}, is_mobile=True, has_touch=True)
+        width = 834 if upload == 'tablet' else 390
+        context = browser.new_context(viewport={'width': width, 'height': 844}, is_mobile=True, has_touch=True)
         context.set_default_timeout(5000)
         try:
             def local(route):
@@ -451,7 +453,7 @@ def test_reader_voice_composer(working, upload):
                 audioWorklet={addModule:async()=>{}};
                 resume(){} async close(){} createMediaStreamSource(){return {connect(){},disconnect(){}}}
               };
-              window.AudioWorkletNode=class{constructor(context){this.context=context} port={postMessage(){}};connect(){} disconnect(){}};
+              window.AudioWorkletNode=class{constructor(context){this.context=context} port={postMessage(m){window.capture=m}};connect(){} disconnect(){}};
               window.WebSocket=class{
                 constructor(){window.callSocket=this;setTimeout(()=>this.emit({ready:true}),0)}
                 emit(data){this.onmessage({data:JSON.stringify(data)})}
@@ -478,6 +480,20 @@ def test_reader_voice_composer(working, upload):
               return !m||m.title==='Start voice'||c?.getAttribute('aria-pressed')!=='true'?0:
                 m.title==='Continue voice'?2:1})()"""
 
+            if upload in ('dictate', 'tablet'):
+                mic = row.get_by_title('Dictation', exact=True)
+                select_images(page.evaluate, 1)
+                page.locator('.reader-image-thumb').wait_for()
+                assert mic.is_visible() and not field.input_value()
+                field.fill('Check this')
+                mic.click()
+                wait_until(page, "window.capture?.mode==='listen'")
+                assert not page.evaluate(in_call)
+                page.evaluate("callSocket.emit({text:'detail',generation:capture.generation})")
+                playwright.expect(field).to_have_value('Check this detail')
+                assert page.locator('.reader-image-thumb').is_visible()
+                return
+
             def check(draft, active=''):
                 assert page.evaluate(in_call) == (active == 'Call')
                 field.fill('Check audio' if draft else '')
@@ -488,12 +504,12 @@ def test_reader_voice_composer(working, upload):
                 assert row.locator('#terminal-review').is_visible() == (draft or not working and bool(active))
                 assert call.is_visible() == phone
                 mic = row.locator('.voice-mic').get_by_title('End dictation' if active else 'Dictation', exact=True)
-                mics = active == 'Dictation' or not active and not draft
+                mics = active != 'Call'
                 assert mic.is_visible() == mics
                 bounds = field.bounding_box()
                 assert bounds['height'] == 44
                 # The box, then 49 for each more button beside Attach and Send.
-                expected = 254 - 49 * (mics + (working and draft))
+                expected = 352 if mics and draft else 254 - 49 * (mics + (working and draft))
                 assert abs(bounds['width'] - expected) <= 1, (bounds['width'], expected, draft, active)
                 if working and draft:
                     options.click()
@@ -504,9 +520,9 @@ def test_reader_voice_composer(working, upload):
 
             check(False)
             check(True)
-            assert attach.get_attribute('title') == attach.get_attribute('aria-label') == 'Attach or start voice'
+            assert attach.get_attribute('title') == attach.get_attribute('aria-label') == 'Attach or start call'
             attach.click()
-            assert sources.get_by_title('Dictation', exact=True).is_visible()
+            assert row.get_by_title('Dictation', exact=True).is_visible()
             sources.get_by_title('Call', exact=True).click()
             page.locator('.voice-status', has_text='Ready').wait_for()
             assert not sources.is_visible()

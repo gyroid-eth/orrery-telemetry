@@ -154,6 +154,7 @@ def _project_peer_profiles(payload):
     """Use the phone's roster vocabulary without changing desktop or peer APIs."""
     fields = ('harness', 'model_display', 'effort', 'efforts', 'effort_index',
               'effort_count', 'effort_step', 'effort_live', 'effort_unavailable',
+              'speed_live', 'speed',
               'browser_mode', 'computer_use', 'browser_use', 'computer_use_reason',
               'browser_use_reason')
     catalog = _CodexCatalogCache()
@@ -1008,6 +1009,7 @@ class Handler(BaseHTTPRequestHandler):
                 operation=self.path.removeprefix('/view/terminal/')
                 limit=(MAX_CHILD_HANDOFF_BYTES if self.path=='/view/spawn'
                        else 4096 if self.path=='/view/worktrees/title'
+                       else 550000 if self.path=='/view/conversation/ink'
                        else 256*1024 if self.path=='/voice/pdf/split'
                        else 3200 if self.path in {'/voice/pdf/say','/voice/pdf/voices'}
                        else 64*1024 if self.path in ('/view/conversation/path','/view/conversation/path?click=1')
@@ -1164,7 +1166,7 @@ class Handler(BaseHTTPRequestHandler):
                 if instance_identity:options['instance_identity']=True
                 capability=self.server.mobile_input.call('capability',**options)
                 if not self.server.mobile_session_controls:
-                    capability={key:value for key,value in capability.items() if key not in {'session_controls','session_resume'}}
+                    capability={key:value for key,value in capability.items() if key not in {'session_controls','session_resume','session_speed'}}
                 if not instance_identity and 'instance_identity' in capability:
                     capability={key:value for key,value in capability.items() if key!='instance_identity'}
                 self._send(200,capability)
@@ -1594,6 +1596,22 @@ class Handler(BaseHTTPRequestHandler):
             self._peer_relay_post();return
         if self.path=='/view/conversation/document' and self.server.mobile_config.history_enabled:
             self._document_post();return
+        if self.path=='/view/conversation/ink' and self.server.mobile_config.history_enabled:
+            self.close_connection=True
+            if not self._admitted(write=True) or not self.server.mobile_can_send():
+                self._send(403, {'ok':False})
+                return
+            try:
+                payload=self._request_json(550000, 5)
+                name=payload['name']
+                if not isinstance(name,str) or not NAME.fullmatch(name) or not self.server.ensure_known_name(name):
+                    raise ValueError
+                result=self.server.mobile_history.ink(name,payload)
+            except (ValueError, TypeError, LookupError, OSError, mobile_history.HistoryUnavailable):
+                self._send(400, {'ok':False})
+                return
+            self._send(200,result)
+            return
         if self.path=='/view/conversation/image-region' and self.server.mobile_config.history_enabled:
             self._image_region_post();return
         if self.path in ('/view/conversation/path','/view/conversation/path?click=1') and self.server.mobile_config.history_enabled:
@@ -1635,6 +1653,9 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError('input_header_invalid')
             timeout=None if operation in mobile_input.ATTACHMENT_JSON_LIMITS else 5
             payload=self._request_json(mobile_input.ATTACHMENT_JSON_LIMITS.get(operation,mobile_input.MAX_JSON_BYTES),timeout)
+            sends = isinstance(payload, dict) and (operation == 'commit' or operation == 'queue' and payload.get('action') == 'queue')
+            ink = payload.pop('inkTicket', None) if sends else None
+            if ink is not None and (not isinstance(ink,str) or not re.fullmatch('[0-9a-f]{48}',ink)):raise ValueError
             if not mobile_input.request_fields(operation,payload,steer=bool(steer),instance_identity=bool(instance_identity)):raise ValueError('input_json_invalid')
         except (ValueError,OSError):
             self._send(400,{'error':'input_request_invalid'});return
@@ -1644,9 +1665,9 @@ class Handler(BaseHTTPRequestHandler):
             if instance_identity:options['instance_identity']=True
             # Stamp on the destination relay, before dispatch. History can
             # already contain the prompt when the adapter returns.
-            sends=operation=='commit' or operation=='queue' and payload.get('action')=='queue'
             if sends:
                 received_ms=time.time_ns()//1_000_000
+                if ink:options['ink_ticket']=ink
             result=self.server.mobile_input.call(operation,payload,**options)
             if sends and result.get('state')=='accepted':
                 result=dict(result,commit_received_ms=received_ms)

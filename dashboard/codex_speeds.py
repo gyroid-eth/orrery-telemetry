@@ -5,6 +5,7 @@ an explicit picker refresh may ask app-server for current speed metadata.
 """
 from __future__ import annotations
 
+from functools import cache
 import hashlib
 import json
 import os
@@ -25,6 +26,7 @@ else:
 
 
 _TIERS = {"standard": "default", "fast": "priority"}
+_LIVE_FAST_MIN_VERSION = (0, 175, 0)
 _REFRESH_LOCK = threading.Lock()
 _IN_FLIGHT: tuple[tuple, threading.Event] | None = None
 _REFRESH_SECONDS = 8
@@ -109,6 +111,33 @@ def _evidence(launcher, catalog) -> tuple[dict[str, str], str]:
     except (OSError, ValueError, RuntimeError, OverflowError):
         pass
     return {}, _STALE if snapshot and not snapshot.fresh else _UNAVAILABLE
+
+
+class LiveCatalogs:
+    """One read of the model list and Fast setting per roster. Never probe the CLI while polling."""
+
+    def __init__(self):
+        self.catalog = cache(self._load)
+        self.enabled = cache(lambda: _preference()[0])
+
+    @staticmethod
+    def _load():
+        try:
+            return models.resolve_catalog(launcher=models.LauncherPolicy())
+        except Exception:
+            return models.ModelCatalog((), "unavailable", {})
+
+    def supported(self, model, cli_version):
+        """Check the running CLI and the shared catalog writer independently."""
+        if not isinstance(cli_version, str) or not cli_version.isascii():
+            return False
+        version = models._parse_version(b"codex-cli " + cli_version.encode())
+        catalog = self.catalog()
+        snapshot = catalog.snapshot
+        return bool(version and version >= _LIVE_FAST_MIN_VERSION and snapshot and snapshot.fresh
+                    and snapshot.client_version and snapshot.client_version >= _LIVE_FAST_MIN_VERSION
+                    and model in catalog.models
+                    and model in (snapshot.speed_defaults or {}) and self.enabled())
 
 
 def picker_fields(launcher, catalog) -> dict:

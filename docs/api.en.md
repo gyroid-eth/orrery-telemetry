@@ -68,7 +68,7 @@ with HTTP 400. A media-type mismatch is HTTP 415, a cross-origin POST is HTTP 40
 | GET | `/api/mail-watcher-health` | none | watcher / signal health |
 | GET | `/portrait` | `name`, `hi` | PNG or fallback SVG |
 | GET | `/assets/<file>` | `.svg` / `.png` basename | static asset |
-| POST | `/api/jump` | `{session, open?, model?, base?, tools?, resume_expected?}` | open / focus / resume action |
+| POST | `/api/jump` | `{session, open?, model?, base?, tools?, resume_expected?}` or `{session, speed, expected_start}` | open / focus / resume action, or switch a running Codex session's speed |
 | POST | `/api/exit` | `{session}` | graceful exit action. With `interrupt:false`, a working dsh or Hermes agent is refused instead of interrupted |
 | POST | `/api/kill` | `{session, mode}` | kill / retire action |
 | POST | `/api/annotate` | `{name, role?, group?, task?}` or `{name, wait}` | saved annotation, or a [declared wait](#declared-waits) |
@@ -398,6 +398,7 @@ For running Claude Code and Codex CLI, the roster and graph prefer an observatio
 | `model_id` | Canonical ID or `null` | Claude Code uses the last assistant record from the bound transcript. Codex CLI uses the footer below the composer and resolves a display name only when it has one match in the local catalog. dsh and Hermes use their verified launch records. |
 | `effort` | String or `null` | Claude Code uses the last recorded turn or session effort. A successful local `/effort` command in the same session supplies the value until the next assistant response, including before the first response. Codex CLI and dsh use the current footer when legible. Hermes does not report its current effort here. |
 | `effort_unavailable` (API 74) | `unsupported`, `unreported`, or absent | `unsupported` means the model and harness offer no selectable effort. `unreported` means the available choices are unknown. Launch-only choices appear in `efforts` with `effort_live` disabled. |
+| `speed_live`, `speed` | `true` with `fast`, `standard` or `null`, or absent | `speed_live: true` marks a running Codex CLI conversation whose speed can be switched. It requires both the running CLI and the CLI that wrote the fresh model list to be 0.175.0 or newer, with Fast supported for the model and enabled. `speed` is read from the footer under the composer and is `null` when it cannot be read. |
 | `harness_kind` | `claude`, `codex`, `antigravity`, `dsh`, `hermes`, or `null` | Normalized CLI name from the registered `program`. |
 | `ctx_window_tokens` | Positive integer or `null` | The window size from the verified conversation when available. Otherwise, the observed `ctx_window` converted to tokens at the precision of the reported count. |
 | `computer_use` | `off`, `view`, `control`, or `null` | The current `orrery-screen` launch permission for a running Claude session, or a recorded screen selection or standard Cua Driver configuration for other screen tools. |
@@ -413,6 +414,10 @@ In API 52, a running Claude Code or Codex CLI agent without a launch record can 
 In API 53, Antigravity reports permissions with `permission_source: "launch"`. For a running session with a verified launch generation, computer use reports the current relay mode with `computer_use_source: "relay"`. A saved ORRERY selection carries `computer_use_source: "launch"` or `browser_use_source: "launch"` for the corresponding tool. Unknown values are `null` and carry a reason.
 
 API 60 adds `session_action_revision` to `GET /api/agents` rows with a verified launch and `session_action_pane` to eligible rows. Supporting versions advertise `session_action_revision: true` in `GET /api/version`. Cockpit sends the confirmed revision as `expected_start` to `POST /api/exit` or a permission-changing `POST /api/jump`. Telemetry checks the running launch before acting. For permission changes where Cockpit confirmed that the tmux session is absent, it can send `expected_start: "stopped"`.
+
+On a row with `speed_live: true`, `POST /api/jump` with `session`, `speed` (`fast` or `standard`) and `expected_start` (that launch's `session_action_revision`) switches that conversation's speed. Telemetry types Codex's `/model --speed=…` into the composer, so the composer must be empty and no question, approval, selection screen or paste may be in progress. It can be sent while Codex is working; once Codex accepts it, it applies from the next reply. `pending: true` means only that the command was sent. Read `speed` to see whether it changed. When Codex answers right away that the model has no such speed, the result is `error_code: "speed_unavailable"`. When the command could not be sent, or was sent but not confirmed, it is `speed_not_live` with the reason.
+
+When Cockpit supports it, Phone Reader's `GET /view/terminal` includes `session_speed: true`, and `POST /view/terminal/session` accepts `action: "speed"` with `epoch`, a one-use `ticket` and `value` (`fast` or `standard`).
 
 In API 63, roster rows advertise `permission_batch: true` when both settings can be changed. `POST /api/jump` accepts `computer_use` and `browser_mode` together with the `history_session_id` in `permission`. Telemetry validates the joint selection and applies it in one resume. Single-setting requests and the older `browser_use` field are still accepted.
 

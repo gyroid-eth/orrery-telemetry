@@ -512,7 +512,7 @@ const resumeCapabilityInfo=()=>({label:'sample',detail:'sample'});
 const local={name:'LocalChildRecord',category:'gone',display_only:true};
 const registered={name:'RegisteredChild',category:'gone',resume_capability:'legacy_state_incomplete'};
 const gmap=new Map([local,registered].map(row=>[row.name,projectNode({...row,present:false})]));
-let panelName,graphStateAt=1;
+let panelName,graphStateAt=1,panelSettingsRead=0;
 const detail=name=>{openPanelInner(name);return TM('tm-meta').textContent;};
 
 tipShow(local.name,{});
