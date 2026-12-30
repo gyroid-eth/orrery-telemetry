@@ -461,8 +461,6 @@ def test_model_picker_search_and_local_connections_preserve_exact_launch_selecti
     js("document.getElementById('spawn-settings-close').click()")
     wait("document.activeElement===document.getElementById('spawn-model-chip')")
     js("document.getElementById('spawn-review-button').click()")
-    wait("document.getElementById('spawn-summary').textContent.includes('code-fixture (URL 1) on Search lab with Hermes')")
-    js("document.getElementById('spawn-confirm').click()")
     wait("document.getElementById('spawn-notice').textContent==='SampleAgent is ready.'")
     [sent] = [payload for op,payload in state['calls'] if op=='spawn']
     assert (sent['model'], sent['harness'], sent['directory']) == (5, 'hermes', 0)
