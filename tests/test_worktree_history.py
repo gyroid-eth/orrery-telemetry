@@ -190,10 +190,24 @@ def test_history_layout(demo_page, width, height):
             out.write_bytes(base64.b64decode(client.call("Page.captureScreenshot", format="png")["data"]))
         assert js("q('.wt-view').scrollWidth<=q('.wt-view').clientWidth")
         assert js("all('.wh-title').map(el=>el.getBoundingClientRect().left-q('.wt-list').getBoundingClientRect().left)") == pytest.approx(
-            [336 if width > 730 else 126]*7, abs=.9)
+            [336 if width > 730 else 96]*7, abs=.9)
         assert js("q('.wh-count').closest('button').querySelectorAll('.wt-face').length") == 3
         assert js("q('.wh-rest').textContent") == "+2"
-        assert js("all('.wh-lines path').length") >= 2
+        assert js("getComputedStyle(q('.wt-view')).colorScheme") == theme
+        assert js("""(()=>{
+          const label=q('.wh-legend span').getBoundingClientRect();
+          return label.left+(innerWidth>730?label.width/2:3);
+        })()""") == pytest.approx(276 if width>730 else 28, abs=.9)
+        assert js("getComputedStyle(q('.wt-view')).scrollbarColor!=='auto'")
+        assert js("""all('.wh-row').every(row=>{
+          const x=row.querySelector('.wh-title').getBoundingClientRect().left;
+          return [...row.querySelectorAll('.wh-stack>*')].every(p=>p.getBoundingClientRect().right<x);
+        })""")
+        assert js("""(()=>{
+          const paths=all('.wh-arc').map(p=>p.getBBox());
+          return paths.length>=3 && paths.every((a,i)=>a.x>=0 && paths.slice(i+1).every(
+            b=>a.y+a.height<=b.y||b.y+b.height<=a.y||a.x!==b.x));
+        })()""")
     js("click('.wh-count');settle()")
     assert js("all('.wh-child .wt-face').length") == 5
     assert js("q('.wh-active').textContent.includes('Planned to edit files here')")
@@ -254,6 +268,7 @@ def test_history_phone_mask(phone):
       };
       q('.wt-switch button:last-child').click()""")
     wait("!!q('.wh-external')")
+    assert js("q('.wh-legend').textContent") == "Private"
     js("""q('.wh-row').click();q('.wt-search').value=secret;
       document.documentElement.dataset.demo='pending'""")
     wait("!q('.wt-view').innerHTML.includes('Private') && !q('.wt-search').value")
@@ -378,12 +393,15 @@ def test_two_trunks_and_daily_totals(phone):
     assert js("document.querySelectorAll('.wh-title').length") == 2
     assert js("q('.wh-title').textContent") == "2 commits"
     assert js("['silver','gold'].map(c=>q('.'+c+' .wh-dot').getBoundingClientRect().left+4)") == [28, 52]
+    assert js("[...q('.wh-legend').children].map(t=>t.textContent)") == ["telemetry", "orrery"]
+    assert js("[...q('.wh-legend').children].map(t=>t.getBoundingClientRect().left+3)") == [28, 52]
     assert js("q('.wh-fold strong').textContent.endsWith(' · 2') && !!q('.wh-fold .wt-face')")
     assert js("q('.wh-fold').textContent.includes('Job 1 +1')")
     js("q('.wh-fold').click()")
     assert js("document.querySelectorAll('.wh-title').length") == 4
     js("q('.wh-filter').selectedIndex=2;q('.wh-filter').dispatchEvent(new Event('change'))")
     assert js("q('.wh-header small').textContent.endsWith(' · 2')")
+    assert js("q('.wh-legend').textContent") == "orrery"
 
 
 def test_mixed_squash_and_merge_jobs(repos, phone):
@@ -424,12 +442,12 @@ def test_history_local_ring_day_break_and_scrollbar(phone):
         repo={id:'r',name:'Project',history_available:true,trees:[{id:'t',title:'Job',agents:[agent]}]};
       const events=Array.from({length:18},(_,i)=>{
         const date=new Date();date.setHours(12,0,0,0);date.setDate(date.getDate()-(i<5?0:1));
-        return {id:String(i),kind:'merge',at:date.getTime()/1000,title:'Change '+i,
+        return {id:String(i),pr:983+i,base_event:i>=5&&i<10?'10':null,kind:'merge',at:date.getTime()/1000,title:'Change '+i,
                 actors:[{...agent,id:'a',kind:'reserved'}]};
       });
       window.fetch=async(url,opts)=>{
         if(!url.startsWith('/view/worktrees'))return orig(url,opts);
-        if(url.endsWith('/peers'))return Response.json({v:2,revision:'v',repos:[],activities:[]});
+        if(url.endsWith('/peers'))return Response.json({v:2,revision:'v',repos:[],activities:[],status:{Desk:'unsupported'}});
         if(url.includes('history?'))return Response.json({repo:'r',page:'p',events});
         return Response.json({v:2,revision:'v',repos:[repo]});
       };
@@ -440,6 +458,7 @@ def test_history_local_ring_day_break_and_scrollbar(phone):
       next.matches('.wh-day') && more.getBoundingClientRect().bottom<=next.getBoundingClientRect().top""")
     js("q('.wt-history .wt-more:last-child').click()")
     wait("q('.wt-view').scrollHeight>q('.wt-view').clientHeight")
+    assert js("new Set([...document.querySelectorAll('.wh-arc')].map(p=>p.getBBox().x)).size") == 5
     for theme in ("light", "dark"):
         js("document.documentElement.dataset.colorTheme='"+theme+"'")
         assert js("""['.wh-stack','.wt-current'].every(s=>{
@@ -449,5 +468,39 @@ def test_history_local_ring_day_break_and_scrollbar(phone):
         assert js("""(()=>{
           const pane=q('.wt-view'), label=q('.wt-current .wt-state');
           return label.textContent==='Working' && pane.scrollWidth<=pane.clientWidth &&
-            pane.getBoundingClientRect().left+pane.clientLeft+pane.clientWidth-label.getBoundingClientRect().right>=10;
+            q('.wt-repo h3 small').textContent.includes('Desk needs update') && q('.wh-pr').textContent==='#983' &&
+            [label,q('.wt-repo h3 small'),q('.wh-pr')].every(el=>
+              pane.getBoundingClientRect().left+pane.clientLeft+pane.clientWidth-el.getBoundingClientRect().right>=10);
         })()""")
+
+
+def test_trace_one_arc_on_selection_only(demo_page):
+    client, js, size, _ = demo_page
+    size(1440, 900)
+    open_worktrees(demo_page)
+    js("""const q=s=>document.querySelector(s), arcs=()=>[...document.querySelectorAll('.wh-arc')],
+      row=()=>q('.wh-count').closest('button'), dot=()=>row().querySelector('.wh-dot'),
+      settle=()=>new Promise(r=>setTimeout(r,300));
+      q('.wt-history .wt-more').click();settle()""")
+    x, y = js("const rect=dot().getBoundingClientRect();[rect.x+4,rect.y+4]")
+    client.call("Input.dispatchMouseEvent", type="mouseMoved", x=x, y=y)
+    assert js("getComputedStyle(q('.wh-hover')).opacity") == "1"
+    client.call("Input.dispatchMouseEvent", type="mouseMoved", x=0, y=0)
+    assert js("!q('.wh-hover')")
+    for mode in ("no-preference", "reduce"):
+        client.call("Emulation.setEmulatedMedia", features=[dict(name="prefers-reduced-motion", value=mode)])
+        assert js("""dot().click();getComputedStyle(q('.wh-traced')).animationName""") == (
+            "wh-trace" if mode == "no-preference" else "none")
+        js("settle()")
+        assert js("""arcs().filter(a=>a.matches('.wh-traced')).length===1 &&
+          arcs().every(a=>a.matches('.wh-traced')?
+            getComputedStyle(a).opacity==='1' && parseFloat(getComputedStyle(a).strokeWidth)>2 &&
+            Math.abs(a.getBoundingClientRect().top-dot().getBoundingClientRect().top-4)<1:
+            Number(getComputedStyle(a).opacity)<.3)""")
+        assert js("""(async()=>{
+          const raf=window.requestAnimationFrame;let calls=0;
+          window.requestAnimationFrame=cb=>{calls++;return raf(cb)};
+          await settle();window.requestAnimationFrame=raf;
+          return calls===0 && !q('.wt-view').getAnimations({subtree:true}).length;
+        })()""")
+        js("row().click();settle()")

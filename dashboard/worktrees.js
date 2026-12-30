@@ -518,11 +518,13 @@ window.OrreryWorktrees = (() => {
       return [...days].sort(([a],[b])=>b.localeCompare(a)).map(([day,rows])=>
         [day,rows.sort((a,b)=>(b.e.at-a.e.at)||b.e.clock.localeCompare(a.e.clock))]);
     }
+    let traced;
     function showJob(job,container,anchors){
       const {e,key,track,sources,people,commits}=job, open=expanded.has(key);
       const el=button('wh-row','',()=>{
         if(open)expanded.delete(key);else expanded.add(key);
-        render();
+        traced=open?null:key;
+        render(traced);
       });
       el.setAttribute('aria-expanded',String(open));
       el.anchorKey=key;
@@ -530,7 +532,7 @@ window.OrreryWorktrees = (() => {
       const lane=node('span','wh-lanes '+track.lane);
       const dot=node('i','wh-dot');
       lane.append(dot);
-      if(track.lane)anchors.push({job,dot});
+      if(track.lane)anchors.push({job,dot,el});
       const copy=node('span','wh-copy'), title=node('span','wh-title',
         commits?commits.length+(commits.length===1?' commit':' commits'):masked(e.title));
       title.title=title.textContent;
@@ -561,10 +563,12 @@ window.OrreryWorktrees = (() => {
         container.append(child);
       }
     }
-    function plot(group,anchors){
+    const axis=lane=>lane==='silver'?(small?12:120):(small?36:209);
+    function plot(group,anchors,pulse){
       const height=group.offsetHeight, top=group.getBoundingClientRect().top;
       const lines=svg(group,'svg',{height,'class':'wh-lines','aria-hidden':true});
-      for(const [lane,x,dx] of [['silver',small?12:120,small?-10:-32],['gold',small?36:209,small?10:32]]){
+      for(const lane of ['silver','gold']){
+        const x=axis(lane);
         const dots=anchors.filter(a=>a.job.track.lane===lane);
         if(!dots.length)continue;
         const ys=new Map();
@@ -574,9 +578,30 @@ window.OrreryWorktrees = (() => {
           ys.set(e.eventKey||e.id,y);
         }
         path('M'+x+' 0 V'+height);
-        for(const {job:{e}} of dots){
+        // Work upward so nested arcs use the inside slots first. Reuse a slot
+        // only when the next interval ends at or above the previous start.
+        const starts=[], arcs=[];
+        for(const {job:{e,key},el} of dots.reverse()){
           const y=ys.get(e.eventKey||e.id), end=ys.get(e.baseKey||e.base_event);
-          if(end>y)path('M'+x+' '+y+' C'+(x+dx)+' '+y+' '+(x+dx)+' '+end+' '+x+' '+end);
+          if(!(end>y))continue;
+          let slot=starts.findIndex(start=>end<=start);
+          if(slot<0)slot=starts.length;
+          starts[slot]=y;
+          arcs.push({y,end,slot,el,key});
+        }
+        if(!arcs.length)continue;
+        const step=(lane==='silver'?-1:1)*(small?10:32)/starts.length;
+        for(const {y,end,slot,el,key} of arcs){
+          const outer=x+step*(slot+1), bend=Math.min((end-y)/2,small?14:24);
+          const arc=path(`M${x} ${y} Q${outer} ${y} ${outer} ${y+bend} V${end-bend} Q${outer} ${end} ${x} ${end}`);
+          arc.classList.add('wh-arc');
+          if(traced===key&&el.classList.contains('wh-active')){
+            arc.classList.add('wh-traced');
+            if(pulse===key)arc.classList.add('wh-pulse');
+          }
+          const highlight=()=>arc.classList.toggle('wh-hover',el.matches(':hover,:focus-visible'));
+          el.onpointerenter=el.onpointerleave=el.onfocus=el.onblur=highlight;
+          highlight();
         }
       }
     }
@@ -590,7 +615,7 @@ window.OrreryWorktrees = (() => {
       for(const c of channels.values())if(!c.rows.length||c.rows.at(-1).day>=cutoff())load(c);
       render();
     }
-    function timeline(query){
+    function timeline(query,pulse){
       const {tracks,others}=histories();
       const filterBox=node('select','wh-filter');
       filterBox.setAttribute('aria-label','Repository');
@@ -626,6 +651,15 @@ window.OrreryWorktrees = (() => {
           channels.get('peer'+id).alternate=true;
         }));
       }
+      const legend=node('div','wh-legend');
+      for(const {lane,repo} of chosen)if(lane){
+        const name=masked(repo.name);
+        const label=node('span',lane,name==='orrery-telemetry'?'telemetry':name);
+        label.style.left=axis(lane)+'px';
+        label.title=name;
+        legend.append(label);
+      }
+      if(legend.childElementCount)history.append(legend);
       const plots=[], yesterday=new Date(today+'T12:00');
       yesterday.setDate(yesterday.getDate()-1);
       for(const [day,rows] of groups){
@@ -647,7 +681,7 @@ window.OrreryWorktrees = (() => {
         history.append(heading,body);
         const cap=query||expanded.has(day)?rows.length:day===today?(small?4:6):2;
         for(const job of rows.slice(0,cap))showJob(job,body,anchors);
-        if(!query)plots.push([body,anchors]);
+        if(!query)plots.push([body,anchors,pulse]);
         if(rows.length>cap)history.append(button('wt-more',partial?'Show more ›':'Show '+(rows.length-cap)+' more ›',()=>{expanded.add(day);render();}));
       }
       for(const args of plots)plot(...args);
@@ -662,7 +696,7 @@ window.OrreryWorktrees = (() => {
         refresh(session.signal,true);
       }));
     }
-    function render(){
+    function render(pulse){
       if(!session||disposed||edit)return;
       const old=pane.scrollTop;
       const anchor=old>0&&[...history.querySelectorAll(".wh-row")].find(r=>r.getBoundingClientRect().bottom>=pane.getBoundingClientRect().top);
@@ -671,7 +705,7 @@ window.OrreryWorktrees = (() => {
       pane.classList.toggle('wt-small',small);
       const query=search.value.trim().toLowerCase();
       activities(query);
-      timeline(query);
+      timeline(query,pulse);
       const restore=anchor&&[...history.querySelectorAll('.wh-row')].find(r=>r.anchorKey===anchor.anchorKey);
       pane.scrollTop=restore?old+restore.getBoundingClientRect().top-y:old;
     }
