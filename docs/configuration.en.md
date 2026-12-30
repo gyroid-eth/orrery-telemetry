@@ -18,7 +18,16 @@ This guide moved to the ORRERY documentation. [Read this guide in ORRERY](https:
 
 By default the dashboard detects supported actions from existing Local connections. To use a controller, set the variable below in the dashboard startup environment on the computer hosting the models and restart the dashboard. Use an absolute executable path. This disables direct HTTP discovery. Unset the variable and restart to restore it.
 
-The second example shows the expected stdout for `{"operation":"status"}` on stdin.
+For one Ollama server, use this line with the [Python standard library example](../examples/ollama_control.py). Substitute the absolute paths to Python and the script.
+
+```sh
+export ORRERY_MODEL_COMMAND='["/usr/bin/python3", "/opt/orrery-telemetry/examples/ollama_control.py"]'
+```
+
+To enable the buttons, match `OLLAMA_CONTROL_PROVIDER` (default `ollama`) to the registered Local provider ID and `OLLAMA_CONTROL_URL` (default `http://127.0.0.1:11434`) to its first URL (`url_index=0`) without the trailing `/v1`.
+Ollama does not report active request counts, so the confirmation warns that external activity cannot be checked.
+
+The following generic example shows the command and its expected stdout for `{"operation":"status"}` on stdin.
 
 ```sh
 export ORRERY_MODEL_COMMAND='["/opt/example/model-control", "--json"]'
