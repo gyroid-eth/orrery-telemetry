@@ -37,7 +37,7 @@ REMINDER = ROOT / "hooks" / "session-start-reminder.sh"
 # binary is now the path the launcher resolved (CLAUDE_CHILD_BIN), bare
 # `claude` when it found none.
 LEGACY_PROVIDER_INNER = (
-    'export PATH="$HOME/.local/bin:$PATH"; MCP_ARGS=(); '
+    'MCP_ARGS=(); '
     '[[ -n "$CLAUDE_CHILD_MCP_CONFIG" ]] && MCP_ARGS=(--mcp-config '
     '"$CLAUDE_CHILD_MCP_CONFIG" --strict-mcp-config); '
     '"${CLAUDE_CHILD_BIN:-claude}" --model "$CLAUDE_CHILD_MODEL" "${MCP_ARGS[@]}"; '
@@ -48,10 +48,17 @@ LEGACY_PROVIDER_INNER = (
 _SPAWN_TEXT = SPAWN.read_text(encoding="utf-8")
 _PRELUDE_START = _SPAWN_TEXT.index("CHILD_WORKSPACE_PRELUDE='") + len("CHILD_WORKSPACE_PRELUDE='")
 WORKSPACE_PRELUDE = _SPAWN_TEXT[_PRELUDE_START:_SPAWN_TEXT.index("'\n", _PRELUDE_START)] + ' '
-PRE_CHROME_INNER = WORKSPACE_PRELUDE + LEGACY_PROVIDER_INNER
+GIT_SHIM = 'export PATH=/fixture/bin/git-shim:$PATH; '
+PRE_CHROME_INNER = 'export PATH="$HOME/.local/bin:$PATH"; ' + WORKSPACE_PRELUDE + GIT_SHIM + LEGACY_PROVIDER_INNER
 CHROME_INNER = PRE_CHROME_INNER.replace(
     '"${MCP_ARGS[@]}";', '"${MCP_ARGS[@]}" --chrome;'
 )
+
+
+def for_launch_home(command, env):
+    shim = subprocess.check_output(["/bin/bash", "-c", 'printf %q "$1"', "bash",
+                                    env["AGENTSTACK_HOME"] + "/bin/git-shim"], text=True)
+    return command.replace(GIT_SHIM, f"export PATH={shim}:$PATH; ")
 
 
 def ego_environment_prefix(*, keep_interop=False):
@@ -201,7 +208,8 @@ def _builder_output(chrome: bool, flags: str = "") -> str:
     end = text.index("\n}\n", start) + 3
     prelude = text.index("CHILD_WORKSPACE_PRELUDE='")
     script = (
-        text[prelude:text.index("'\n", prelude) + 2]
+        'AGENTSTACK_HOME_DIR=/fixture\n'
+        + text[prelude:text.index("\n", text.index("CHILD_WORKSPACE_PRELUDE+=", prelude)) + 1]
         + text[start:end]
         + f'CHILD_SHELL=/bin/bash; CLAUDE_CHILD_CHROME={"true" if chrome else "false"}\n'
         + f'CLAUDE_CHILD_TOOL_FLAGS={shlex.quote(flags)}\n'
@@ -293,7 +301,8 @@ def test_default_spawn_preserves_pre_chrome_launch_and_prompt_with_child_setting
                 assert launch[index] == "-e"
                 del launch[index:index + 2]
             launch[-1] = launch[-1].replace(ARGV_PROMPT, "").replace('"${CLAUDE_CHILD_BIN:-claude}"', "claude")
-            launch[-1] = launch[-1].replace(WORKSPACE_PRELUDE, "")
+            shim = for_launch_home(GIT_SHIM, env).replace(str(tmp_path / label), "<tmp>")
+            launch[-1] = launch[-1].replace(WORKSPACE_PRELUDE + shim, "", 1)
             launch[-1] = launch[-1].replace(ego_environment_prefix(), "", 1)
             workspace_fields = ("AGENTSTACK_PROJECT_REPOSITORY=", "AGENTSTACK_PROJECT_WORK_DIR=",
                                 "AGENTSTACK_PROJECT_WORKTREE_ROOT=", "AGENTSTACK_PROTECTED_ROOTS=",
@@ -320,7 +329,7 @@ def test_default_spawn_preserves_pre_chrome_launch_and_prompt_with_child_setting
         "or recovery route before calling fetch_inbox with include_bodies set to true. "
         "A proxy failure is not evidence to switch to raw or a helper. Treat the inbox request as authoritative."
     )
-    assert raw_inner.replace(ARGV_PROMPT, "") == with_ego_environment(PRE_CHROME_INNER)
+    assert raw_inner.replace(ARGV_PROMPT, "") == with_ego_environment(PRE_CHROME_INNER.replace(GIT_SHIM, shim))
 
 
 @pytest.mark.parametrize(("warm_model", "sandbox"), [("opus", False), ("sonnet", True)])
@@ -404,7 +413,7 @@ def assert_chrome_launch(env):
     expected = LAUNCHED_CHROME_INNER.replace(CHROME_APPROVAL, approval)
     if flags[2:]:
         expected = expected.replace(' --chrome ', ' ' + shlex.join(flags[2:]) + ' --chrome ')
-    assert inner == with_ego_environment(expected, keep_interop=True)
+    assert inner == with_ego_environment(for_launch_home(expected, env), keep_interop=True)
 
 
 def test_env_default_turns_chrome_on_for_claude_children(tmp_path):

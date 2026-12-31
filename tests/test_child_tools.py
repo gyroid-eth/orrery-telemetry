@@ -94,7 +94,7 @@ with pytest.MonkeyPatch.context() as isolated:
     import test_claude_resume_mail as resume_fixtures
     from test_claude_child_chrome import (
         ARGV_PROMPT, PRE_CHROME_INNER, _calls, _handoff, _new_session, _records, _log_text,
-        with_ego_environment,
+        for_launch_home, with_ego_environment,
     )
     from test_claude_resume_mail import NAME, SID, child, resume  # noqa: F401
     from test_spawn_child_embed_task import _codex_handoff, _executable, _fake_launch_env
@@ -882,7 +882,7 @@ def _inner(env) -> str:
     return shlex.split(command)[-1]
 
 
-def _launched(extra: str = "", *, keep_interop=False) -> str:
+def _launched(env, extra: str = "", *, keep_interop=False) -> str:
     """The launch command with tool flags ``extra`` and the first prompt."""
     args = shlex.split(extra)
     chrome = bool(args and args[-1] == "--chrome")
@@ -904,7 +904,7 @@ def _launched(extra: str = "", *, keep_interop=False) -> str:
         args += ["--disallowed-tools", ",".join(child_tools.CLAUDE_EXTRAS)]
     extra = " " + shlex.join([*args, *(["--chrome"] if chrome else [])])
     command = PRE_CHROME_INNER.replace('"${MCP_ARGS[@]}";', '"${MCP_ARGS[@]}"' + extra + ARGV_PROMPT + ";")
-    return with_ego_environment(command, keep_interop=keep_interop)
+    return with_ego_environment(for_launch_home(command, env), keep_interop=keep_interop)
 
 
 def _no_launch(env) -> bool:
@@ -915,7 +915,7 @@ def test_launcher_default_disables_the_claude_sandbox(tmp_path):
     env, workdir = _env(tmp_path)
     result = _launch(tmp_path, env, workdir, "PlainChild")
     assert result.returncode == 0, result.stderr
-    assert _inner(env) == _launched()
+    assert _inner(env) == _launched(env)
     assert _records(env, "PlainChild") == []
     flags = shlex.split(_inner(env))
     assert flags.count("--disallowed-tools") == 1
@@ -1025,7 +1025,7 @@ def test_launcher_all_defaults_omitted_still_launches_and_announces_it(tmp_path)
     env["AGENTSTACK_CHILD_DEFAULT_TOOLS"] = "mcp:missing"
     result = _launch(tmp_path, env, workdir, "DefaultNone")
     assert result.returncode == 0, result.stderr
-    assert _inner(env) == _launched()
+    assert _inner(env) == _launched(env)
     assert _records(env, "DefaultNone") == []
     notice = "Default tool mcp:missing is unavailable on this machine and was omitted."
     assert notice in result.stderr and notice in _log_text(env)
@@ -1056,7 +1056,7 @@ def test_launcher_explicit_default_base_is_the_same_launch(tmp_path):
     env, workdir = _env(tmp_path)
     result = _launch(tmp_path, env, workdir, "PlainChild", "--base", "default")
     assert result.returncode == 0, result.stderr
-    assert _inner(env) == _launched()
+    assert _inner(env) == _launched(env)
 
 
 def test_launcher_mail_only_gives_mail_and_no_chrome(tmp_path):
@@ -1064,7 +1064,7 @@ def test_launcher_mail_only_gives_mail_and_no_chrome(tmp_path):
     result = _launch(tmp_path, env, workdir, "MailOnly", "--base", "mail-only")
     assert result.returncode == 0, result.stderr
     inner = _inner(env)
-    assert inner == _launched(" --no-chrome")
+    assert inner == _launched(env, " --no-chrome")
     config = json.loads((pathlib.Path(env["AGENTSTACK_RUNTIME_DIR"]) / "child-agents"
                          / "MailOnly.mcp.json").read_text())
     assert sorted(config["mcpServers"]) == ["orrery-mail"]
@@ -1084,7 +1084,7 @@ def test_launcher_copies_a_selected_server_and_restricts_read_tools(tmp_path):
     # The built-in computer use is macOS only; a named server works anywhere.
     assert result.returncode == 0, result.stderr
     inner = _inner(env)
-    assert inner == _launched(" --no-chrome " + " ".join(READ_FLAGS), keep_interop=True)
+    assert inner == _launched(env, " --no-chrome " + " ".join(READ_FLAGS), keep_interop=True)
     config = json.loads((pathlib.Path(env["AGENTSTACK_RUNTIME_DIR"]) / "child-agents"
                          / "ReadChild.mcp.json").read_text())
     assert config["mcpServers"]["windows-mcp"] == WINDOWS_MCP
@@ -1097,7 +1097,7 @@ def test_launcher_browser_tool_is_claude_in_chrome(tmp_path):
                      "--base", "mail-only", "--tools", "browser:win-brave")
     assert result.returncode == 0, result.stderr
     inner = _inner(env)
-    assert inner == _launched(" --allowed-tools " + ",".join(
+    assert inner == _launched(env, " --allowed-tools " + ",".join(
         child_tools.claude_chrome_allowed_tools()) + " --chrome", keep_interop=True)
     assert inner.count("--allowed-tools") == 1
     assert "--no-chrome" not in inner
@@ -1138,7 +1138,7 @@ def test_launcher_denies_enabled_project_computer_use_in_the_child(tmp_path):
     result = _launch(tmp_path, env, workdir, "CuChild", "--base", "mail-only")
     assert result.returncode == 0, result.stderr
     assert '"serverName":"computer-use"' in _inner(env)
-    assert _inner(env) == _launched(" --no-chrome")
+    assert _inner(env) == _launched(env, " --no-chrome")
 
 
 def test_launcher_stops_when_a_server_cannot_be_copied(tmp_path):
