@@ -1683,7 +1683,7 @@ function refreshPins(reveal=false){
      if(following)restore();
     }catch(_){}
    },
-   send:(batch,onError)=>{
+   send:(batch,onError,mode)=>{
     batch=JSON.parse(JSON.stringify(batch));
     const version=recordVersion,revision=batch.version;
     const isCurrent=()=>owner===list&&key===terminal.pinKey()&&recordConfirmed&&version===recordVersion&&
@@ -1693,7 +1693,7 @@ function refreshPins(reveal=false){
       {name:baseName,document:x.note.reference,target:x.note.target,wiki:x.note.wiki!==false}:x.path?{name:baseName,path:x.path}:null;
      return {...n,region:{prefix:relayPrefix,body}};
     });
-    return terminal.sendDocNotes(notes,{agent:name,storageKey:key,pins:batch,isCurrent,pngBytes,onError});
+    return terminal.sendDocNotes(notes,{agent:name,storageKey:key,pins:batch,isCurrent,pngBytes,onError,mode});
    }});
   if(card)window.OrreryStickers?.avoidDraft?.(card);
   update();
@@ -2734,6 +2734,7 @@ function paintQueueAction(p,row,anchor){
     p.queueHint=button.hidden;
     const label=row.querySelector('.conversation-time');
     const text=p.queueHint?'Queued · check in Terminal':'Queued';
+    if(label)label.title=p.queueHint?"Can't verify which message will be sent.":'';
     if(label&&label.textContent!==text)label.textContent=text;
    }
   }

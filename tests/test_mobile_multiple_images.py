@@ -107,8 +107,8 @@ def test_joined_image_receipts(phone, queued):
         js("new Promise(resolve=>setTimeout(()=>resolve(true),900))")
         capture(client, 'joined', 'phone')
     assert js("document.querySelectorAll('.conversation-pending').length") == 0
-    assert [body['text'] for op, body in state['calls'] if op == 'queue' and body['action'] == 'queue'] == ([first] if queued else [])
-    assert sum(op == 'commit' for op, _ in state['calls']) == (1 if queued else 2)
+    assert [body['text'] for op, body in state['calls'] if op == 'queue' and body['action'] == 'queue'] == ([first, second] if queued else [])
+    assert sum(op == 'commit' for op, _ in state['calls']) == (0 if queued else 2)
 
 
 @pytest.mark.parametrize('theme', ['dark', 'light'])

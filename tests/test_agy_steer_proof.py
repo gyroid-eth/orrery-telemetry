@@ -299,6 +299,17 @@ def test_unsupported_marker_publishes_only_a_plain_antigravity_version(prepared_
     assert command('list-sessions', '-F', '#{session_name}') == 'Fixture'
 
 
+def test_reopen_only_for_managed_pre_observer_launch(proof_pane, monkeypatch):
+    command, env = proof_pane
+    env['AGENTSTACK_AGY_HISTORY_LAUNCH'] = 'fixture'
+    monkeypatch.setattr(agy, '_steer_settings', lambda *_: True)
+    for marker, expected in [(False, 'v1:reopen'), (True, '')]:
+        if marker:
+            env['AGENTSTACK_AGY_STEER_LAUNCH'] = '1'
+        agy._observe_steer_status(env, dict(product='antigravity', version='1.6.6', agent_state='working'))
+        assert command('show-options', '-pqv', '-t', env['TMUX_PANE'], agy.AGY_STEER_STATE) == expected
+
+
 def test_unsupported_marker_is_withdrawn_without_an_observation(proof_pane):
     command, env = proof_pane
     pane = env['TMUX_PANE']

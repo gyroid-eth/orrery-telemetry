@@ -81,6 +81,12 @@ def plain_steer_text(value):
             and len(value.encode('utf-8'))<=4096)
 
 
+def composed_steer_text(value):
+    return (isinstance(value,str) and bool(value.strip()) and value.lstrip()[0] not in '/!$>'
+            and not any(c!='\n' and category(c) in {'Cc','Cf','Cs','Zl','Zp'} for c in value)
+            and len(value.encode('utf-8'))<=4096)
+
+
 _EGO_FIELDS = {'browser_auth', 'browser_profile'}
 
 
@@ -101,13 +107,17 @@ def request_fields(operation,payload,*,steer=False,instance_identity=False):
     fields=set() if operation=='capability' else OPERATIONS.get(operation)
     if fields is None or not isinstance(payload,dict):return False
     fields=set(fields)
+    validate=composed_steer_text if steer==2 else plain_steer_text
     if operation=='queue':
         action=payload.get('action')
         if not _matches(EPOCH,payload.get('epoch')):return False
         if action!='capability':
-            if (action not in ('queue','queue-status','promote') or not plain_steer_text(payload.get('text'))
+            if (action not in ('queue','queue-status','promote') or not validate(payload.get('text'))
                     or not _matches(HEX,payload.get('choice')) or not _matches(HEX,payload.get('revision'))):return False
             fields|={'choice','revision','text'}
+            if action!='queue' and steer==2:
+                if not _matches(EPOCH,payload.get('queueId')):return False
+                fields.add('queueId')
     if operation=='preview':
         fields|={key for key in ('lines','bytes','offset','snapshot') if key in payload}
         if 'cols' in payload or 'rows' in payload:fields|={'cols','rows'}
@@ -159,7 +169,7 @@ def request_fields(operation,payload,*,steer=False,instance_identity=False):
                 or not _matches(QUESTION_TOKEN,question['token']) or not valid_choice(question['choice'])):return False
         fields.add('question')
     if operation=='prepare' and 'mode' in payload:
-        if not steer or payload['mode']!='steer' or 'question' in payload or not plain_steer_text(payload.get('text')):
+        if not steer or payload['mode']!='steer' or 'question' in payload or not validate(payload.get('text')):
             return False
         fields.add('mode')
     if set(payload)!=fields:return False
@@ -377,7 +387,7 @@ class InputClient:
         except (ValueError,UnicodeError): raise InputUnavailable('input_request_invalid') from None
         if len(data)>ATTACHMENT_JSON_LIMITS.get(operation,MAX_JSON_BYTES): raise InputUnavailable('input_request_invalid')
         options={'attachment_label':label} if label else {}
-        if steer:options['steer']=True
+        if steer:options['steer']=steer
         if instance_identity:options['instance_identity']=True
         if ink_ticket:options['ink_ticket']=ink_ticket
         if preview_header:return self._post(operation,data,**options)
@@ -404,7 +414,7 @@ class InputClient:
             identity_active=instance_identity_flag or self.identity_epoch_active
             # Session controls carry no identity header; the cockpit checks their agent itself.
             allow_identity=instance_identity_flag and operation in INSTANCE_IDENTITY_OPERATIONS
-            if ((steer and operation not in STEER_OPERATIONS)
+            if ((steer and operation not in STEER_OPERATIONS and not (operation=='queue' and steer==2))
                     or (instance_identity and operation not in INSTANCE_IDENTITY_OPERATIONS)
                     or not request_fields(operation,payload,steer=steer,instance_identity=allow_identity)):
                 raise InputUnavailable('input_request_invalid')
@@ -504,6 +514,10 @@ class InputClient:
                     valid=set(value)=={'contract','epoch','native_queue'} and value['native_queue'] is True
                 else:
                     valid=set(value)=={'contract','epoch','state'} and value['state'] in ('accepted','refused','drafted','unknown')
+                    if steer==2 and value.get('state')=='accepted' and (payload['action']!='queue' or 'queueId' in value):
+                        valid=(set(value)=={'contract','epoch','state','queueId'}
+                               and _matches(EPOCH,value.get('queueId'))
+                               and (payload['action']=='queue' or payload.get('queueId')==value['queueId']))
                     if payload['action']=='queue' and value.get('state')=='refused' and 'error' in value:
                         valid=(set(value)=={'contract','epoch','state','error'}
                                and _matches(RECEIPT_ERROR,value['error']))
@@ -684,7 +698,7 @@ class InputClient:
                 except OSError: pass
             timer=threading.Timer(max(.001,deadline-time.monotonic()),expire); timer.daemon=True; timer.start()
             headers={'X-ORRERY-Mobile-Preview':f'{MAX_PREVIEW_LINES}/{MAX_PREVIEW_BYTES}'} if operation=='preview' and preview_header else {}
-            if steer:headers[STEER_HEADER]='1'
+            if steer:headers[STEER_HEADER]='2' if steer==2 else '1'
             if ink_ticket:headers['X-ORRERY-Ink-Ticket']=ink_ticket
             if instance_identity and operation in INSTANCE_IDENTITY_OPERATIONS:headers[INSTANCE_IDENTITY_HEADER]='1'
             if operation in RECEIPT_OPERATIONS:headers[RECEIPT_HEADER]='1'

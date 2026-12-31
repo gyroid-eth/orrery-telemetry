@@ -536,6 +536,8 @@ def test_one_composer(phone,case):
         tap('[aria-label=Terminal]')
         js("document.querySelector('#terminal-text').select()")
         type_text('Check scale please')
+        tap('.reader-more')
+        wait("!!document.querySelector('.reader-tools:popover-open')")
         tap('[aria-label=Conversation]')
         wait("!!document.querySelector('.pin-card')")
         js("OrreryMobileConversation.refreshPins(true)")
@@ -614,10 +616,7 @@ def test_one_composer(phone,case):
         tap('.reader-question-choice')
     elif harness:
         tap('.terminal-options-toggle')
-        if case=='steer':
-            assert js("document.querySelector('#terminal-send-menu button:nth-child(2)').disabled")
-            return
-        tap('#terminal-send-menu button:first-child')
+        tap('#terminal-send-menu button:nth-child(2)' if case=='steer' else '#terminal-send-menu button:first-child')
     else:
         tap('#terminal-review')
     expected={'failure':'refused','unknown':'unknown'}.get(case,'accepted')
@@ -636,7 +635,7 @@ def test_one_composer(phone,case):
         assert 'Overall: "Spoken words"' in wire
     if case=='legacy':
         assert 'Earlier' in wire and wire.count("[file: '/work/notes.txt']")==1
-    assert state['prepared_mode']=={}
+    assert state['prepared_mode']==({'mode':'steer'} if case=='steer' else {})
     if case=='remote':
         wait("!localStorage[key]")
         assert '/view/peer-relay/beta/view/terminal/commit' in state['post_paths']
@@ -653,7 +652,9 @@ def test_one_composer(phone,case):
         assert js("!!document.querySelector('.pin-card') && !!document.querySelector('.reader-image-thumb')")
     else:
         wait("!localStorage[key]")
-    assert len([op for op,_ in state['calls'] if op=='commit'])==1
+    queued = case == 'queue' and harness in ('codex','dsh','antigravity')
+    assert sum(op=='commit' for op,_ in state['calls']) == int(not queued)
+    assert sum(op=='queue' and body['action']=='queue' for op,body in state['calls']) == int(queued)
 
 
 @pytest.mark.parametrize('phone', [(412,915),(360,780)], indirect=True)

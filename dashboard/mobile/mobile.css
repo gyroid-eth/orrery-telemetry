@@ -1567,6 +1567,9 @@ html[data-color-theme=light] .conversation-avatar .provider-badge:has(.provider-
  .reader-input-bar:has(.reader-input-count:not([hidden])) .reader-input-row:has(>.voice-mic:not([hidden])){flex-wrap:wrap}
  .mobile .reader-input-bar:has(.reader-input-count:not([hidden])) .reader-input-row:has(>.voice-mic:not([hidden]))>.terminal-text{order:-1;flex-basis:100%}
  .reader-input-row>.voice-mic{margin-inline-start:auto}
+ /* The menu clears the whole draft when the controls wrap below it. */
+ .terminal-options-open .reader-input-row{position:relative}
+ .terminal-options-open .reader-input-row>.terminal-send-options{position:static}
 }
 .mobile .reader-image-add,.mobile .reader-image-remove{flex:none;min-width:44px;min-height:44px;padding:0;border:0;background:none;color:var(--ink-dim);font-size:24px}
 .mobile .reader-image-add[hidden]{display:none}

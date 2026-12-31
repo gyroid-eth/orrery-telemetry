@@ -942,10 +942,10 @@
       if(!notes.length)card.remove();
       return {summary,attachments};
     };
-    card.sendPins=async()=>{
+    card.sendPins=async(mode=null)=>{
       if(!current())return report('Draft changed. Reopen the conversation.');
       report('Preparing…');
-      try{await send(batch,report);}finally{if(error.textContent==='Preparing…')report('');}
+      try{await send(batch,report,mode);}finally{if(error.textContent==='Preparing…')report('');}
     };
     if(!body.hidden)for(const field of body.querySelectorAll('textarea'))grow(field);
     return card;
