@@ -213,7 +213,7 @@ def test_history_layout(demo_page, width, height):
     assert js("q('.wh-active').textContent.includes('Planned to edit files here')")
     js("click('.wh-count');all('.wh-row').find(e=>e.textContent.includes('2 commits')).click()")
     assert js("all('.wh-child').length") == 2
-    js("const field=q('.wt-search');field.value='legend';field.dispatchEvent(new Event('input'))")
+    js("q('.wt-search-toggle').click();const field=q('.wt-search');field.value='legend';field.dispatchEvent(new Event('input'))")
     assert js("all('.wh-lines path').length") == 0
     assert js("all('.wh-row').length") == 1
 
@@ -270,7 +270,7 @@ def test_history_phone_mask(phone):
       q('.wt-switch button:last-child').click()""")
     wait("!!q('.wh-external')")
     assert js("q('.wh-legend').textContent") == "Private"
-    js("""q('.wh-row').click();q('.wt-search').value=secret;
+    js("""q('.wh-row').click();q('.wt-search-toggle').click();q('.wt-search').value=secret;
       document.documentElement.dataset.demo='pending'""")
     wait("!q('.wt-view').innerHTML.includes('Private') && !q('.wt-search').value")
     assert js("q('.wt-view').scrollWidth<=q('.wt-view').clientWidth")

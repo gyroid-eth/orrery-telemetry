@@ -21,6 +21,7 @@ window.OrreryWorktrees = (() => {
     parent.append(el);
     return el;
   }
+  let searchUid = 0;
   function mount({host, toolbar, phone = false, visible = () => true, change, jump, portrait, avatarKey, peerIdentity, verifyPeer}) {
     const url = phone ? '/view/worktrees' : '/api/worktrees';
     const toggle = node('div', 'wt-switch');
@@ -36,12 +37,34 @@ window.OrreryWorktrees = (() => {
     search.type = 'search';
     search.placeholder = 'Search worktrees';
     search.setAttribute('aria-label', search.placeholder);
-    const find = node('label','wt-find');
-    find.append(search);
+    search.autocomplete = 'off';
+    search.spellcheck = false;
+    const searchId = 'wt-search-' + (++searchUid);
+    search.id = searchId + '-input';
+    const searchToggle = button('wt-search-toggle', '', () => openSearch());
+    searchToggle.setAttribute('aria-label', 'Search worktrees');
+    searchToggle.setAttribute('aria-expanded', 'false');
+    searchToggle.setAttribute('aria-controls', searchId);
+    const searchIcon = svg(searchToggle, 'svg', {viewBox:'0 0 24 24', 'aria-hidden':'true', focusable:'false',
+      fill:'none', stroke:'currentColor', 'stroke-width':'1.7', 'stroke-linecap':'round'});
+    svg(searchIcon, 'circle', {cx:'11', cy:'11', r:'6.75'});
+    svg(searchIcon, 'path', {d:'m16.2 16.2 4.3 4.3'});
+    const find = node('div','wt-find');
+    find.id = searchId;
+    find.setAttribute('role', 'search');
+    find.hidden = true;
+    const searchField = node('span','wt-search-field');
+    const clearSearch = button('wt-search-clear', '×', () => closeSearch());
+    clearSearch.setAttribute('aria-label', 'Clear search');
+    searchField.append(search);
+    find.append(searchField, clearSearch);
+    const headSlot = node('div','wt-head');
+    const headerSlot = node('div','wt-head-header');
+    headSlot.append(headerSlot, find);
     message.setAttribute('role', 'status');
-    pane.append(find, message, list);
+    pane.append(message, list);
     host.append(pane);
-    let session, detail, timer, selected, data, masked, away = false;
+    let session, detail, timer, selected, data, masked, away = false, searching = false;
     const isFictional = () => !phone && (!!window.AGENTSTACK_DEMO_FORCE ||
       new URLSearchParams(location.search).get('demo') === '1');
     let fictional=isFictional(), validUntil=0, privacy;
@@ -70,7 +93,11 @@ window.OrreryWorktrees = (() => {
       expanded.clear();
       edit = null;
       search.disabled = false;
+      searchToggle.disabled = false;
       search.value = '';
+      searching = false;
+      find.hidden = true;
+      searchToggle.setAttribute('aria-expanded', 'false');
     }
     const observer = new MutationObserver(sync);
     for (const root of new Set([document.documentElement, parentRoot])) {
@@ -202,6 +229,7 @@ window.OrreryWorktrees = (() => {
       e?.stopImmediatePropagation();
       edit = null;
       search.disabled = false;
+      searchToggle.disabled = false;
       render();
       return true;
     }
@@ -209,6 +237,7 @@ window.OrreryWorktrees = (() => {
       if (edit) return;
       detail?.abort();
       search.disabled = true;
+      searchToggle.disabled = true;
       const current = edit = {id:t.id,revision:t.revision};
       const input = node('input','wt-input');
       input.placeholder = 'Use automatic title';
@@ -345,6 +374,12 @@ window.OrreryWorktrees = (() => {
     let retry=false, composing=false, disposed=false;
     const history=node('section','wt-history'), active=node('section','wt-repo');
     list.append(active,history);
+    history.append(headSlot);
+    function clearHistory(){
+      for(const el of [...history.children])if(el!==headSlot)el.remove();
+      headerSlot.replaceChildren();
+    }
+    function clearAll(){active.replaceChildren();clearHistory();}
     function redraw(){
       if(!disposed && session && !frame) frame=requestAnimationFrame(()=>{frame=0;render();});
     }
@@ -708,11 +743,26 @@ window.OrreryWorktrees = (() => {
       for(const c of channels.values())if(!c.rows.length||c.rows.at(-1).day>=cutoff())load(c);
       render();
     }
+    function fitFilter(select){
+      const option=select.options[select.selectedIndex];
+      const ctx=fitFilter.ctx||(fitFilter.ctx=document.createElement('canvas').getContext('2d'));
+      if(!ctx){select.style.width='';return;}
+      ctx.font='500 14px system-ui';
+      const width=ctx.measureText(option?option.textContent:'').width;
+      select.style.width=(Math.ceil(width)+14)+'px';
+    }
+    function makeFilter(){
+      const select=node('select','wh-filter');
+      select.setAttribute('aria-label','Repository');
+      select.append(new Option('All repos',''));
+      const wrap=node('span','wh-filter-wrap');
+      wrap.append(select,node('span','wh-chevron'));
+      return {select,wrap};
+    }
     function timeline(query,pulse){
+      const restoreToggle=document.activeElement===searchToggle;
       const {tracks,others}=histories();
-      const filterBox=node('select','wh-filter');
-      filterBox.setAttribute('aria-label','Repository');
-      filterBox.append(new Option('All repos',''));
+      const {select:filterBox,wrap:filterWrap}=makeFilter();
       const order=t=>/telemetry/i.test(t.repo.name)?0:t.repo.name==='orrery'?1:2;
       tracks.sort((a,b)=>order(a)-order(b));
       let index=0;
@@ -725,7 +775,8 @@ window.OrreryWorktrees = (() => {
       }
       if(!tracks.some(t=>t.id===filter))filter='';
       filterBox.selectedIndex=tracks.findIndex(t=>t.id===filter)+1;
-      filterBox.onchange=()=>{filter=tracks[filterBox.selectedIndex-1]?.id||'';render();};
+      fitFilter(filterBox);
+      filterBox.onchange=()=>{filter=tracks[filterBox.selectedIndex-1]?.id||'';fitFilter(filterBox);render();};
       const chosen=tracks.filter(t=>filter?t.id===filter:!t.alternate);
       if(filter&&chosen.length)chosen[0].lane ||= 'silver';
       const groups=jobs(chosen,query);
@@ -735,12 +786,17 @@ window.OrreryWorktrees = (() => {
       const period=formatDay(cutoff())+' – '+(cutoff().slice(0,7)===today.slice(0,7)?Number(today.slice(-2)):formatDay(today));
       const heading=node('h3','','History');
       if(loading)heading.append(node('span','wh-sync','Syncing…'));
-      header.append(heading,filterBox,node('small','',period+(partial?'':' · '+groups.reduce((n,[,r])=>n+r.length,0))));
-      history.replaceChildren(header);
+      const actions=node('span','wh-actions');
+      actions.append(node('small','',period+(partial?'':' · '+groups.reduce((n,[,r])=>n+r.length,0))),searchToggle);
+      header.append(heading,node('span','wh-sep','·'),filterWrap,actions);
+      searchToggle.setAttribute('aria-expanded',String(searching));
+      clearHistory();
+      headerSlot.replaceChildren(header);
+      if(restoreToggle)searchToggle.focus();
       for(const t of tracks.filter(t=>t.alternate))
-        header.after(button('wt-history-link','Separate history · '+masked(t.repo.name),()=>{filter=t.id;render();}));
+        history.append(button('wt-history-link','Separate history · '+masked(t.repo.name),()=>{filter=t.id;render();}));
       for(const {repo,machine,id} of others.values())if(!channels.has('peer'+id)){
-        header.after(button('wt-history-link','Separate history · '+masked(machine),()=>{
+        history.append(button('wt-history-link','Separate history · '+masked(machine),()=>{
           filter='alternate'+id;
           source({...repo,id,name:repo.name+' · '+machine},true,session.signal,filter);
           channels.get('peer'+id).alternate=true;
@@ -1309,27 +1365,26 @@ window.OrreryWorktrees = (() => {
     let hoverTimer;
     function hideGraphCard(){clearTimeout(hoverTimer);popover?.remove();popover=null;}
     function graphView(query,sources){
+      const restoreToggle=document.activeElement===searchToggle;
       drawerJob?.abort();
       hideGraphCard();
-      active.replaceChildren();history.replaceChildren();
+      clearAll();
       const groups=graphGroups(sources);
       if(!groups.some(g=>g.key===graphFilter))graphFilter='';
-      const selector=node('select','wh-filter');
-      selector.setAttribute('aria-label','Repository');
-      selector.append(new Option('All repos',''));
+      const {select:selector,wrap:filterWrap}=makeFilter();
       groups.forEach((g,i)=>selector.append(new Option(masked(g.repo.name),String(i))));
       selector.value=String(groups.findIndex(g=>g.key===graphFilter)).replace('-1','');
+      fitFilter(selector);
       const switchRepo=g=>{graphFilter=g?.key||'';graphLimit=100;picked='';render();};
       selector.onchange=()=>switchRepo(groups[selector.value]);
       const head=node('div','wh-header');
-      head.append(node('h3','','Timeline'),selector);
+      head.append(node('h3','','Timeline'),node('span','wh-sep','·'),filterWrap);
       const states=Object.entries(peers?.status||{}).map(([name,s])=>masked(name)+' '+(s==='unsupported'?'needs update':s));
       for(const r of peers?.repos||[])for(const m of r.machines||[])
         if(!r.graphs?.[m])states.push(masked(m)+' needs update');
       if(loading||sources.some(s=>!graphs.has(s.key)||graphs.get(s.key).busy))states.push('Syncing…');
-      head.append(node('small','',[...new Set(states)].join(' · ')));
       const box=node('div','wd-body');
-      history.append(head,box);
+      history.append(box);
       for(const g of groups)g.jobs=graphJobs(g,query);
       const selected=graphFilter?groups.filter(g=>g.key===graphFilter):groups.filter(g=>g.jobs.length).slice(0,2);
       const single=selected.length===1;
@@ -1337,8 +1392,16 @@ window.OrreryWorktrees = (() => {
       selected.forEach((g,i)=>{
         g.gold=i===1;
         graphLanes(g,order,single);
-        head.append(node('span',g.gold?'gold':'silver','● '+masked(g.repo.name)));
+        const pill=node('span',(g.gold?'gold':'silver')+' wh-pill');
+        pill.append(node('span','wh-pill-dot','●'),document.createTextNode(' '+masked(g.repo.name)));
+        head.append(pill);
       });
+      const actions=node('span','wh-actions');
+      actions.append(node('small','',[...new Set(states)].join(' · ')),searchToggle);
+      head.append(actions);
+      searchToggle.setAttribute('aria-expanded',String(searching));
+      headerSlot.replaceChildren(head);
+      if(restoreToggle)searchToggle.focus();
       const overflow=new Map(),shown=[],daily=new Map();
       for(const n of order.slice(0,graphLimit)){
         n.day=localDay(new Date(n.at*1000));
@@ -1580,9 +1643,36 @@ window.OrreryWorktrees = (() => {
       }
       if(!signal.aborted&&!fictional)timer=setTimeout(()=>refresh(signal),30000);
     }
+    function openSearch(){
+      if(edit)return;
+      searching=true;
+      find.hidden=false;
+      searchToggle.setAttribute('aria-expanded','true');
+      search.disabled=false;
+      search.focus();
+    }
+    function closeSearch(){
+      if(edit)return;
+      searching=false;
+      search.value='';
+      find.hidden=true;
+      searchToggle.setAttribute('aria-expanded','false');
+      findRows();
+      searchToggle.focus();
+    }
+    function cancelSearch(e){
+      if(!searching||edit)return false;
+      if(e&&(e.isComposing||e.keyCode===229||(e.key!=='Escape'&&e.keyCode!==27)))return false;
+      e?.preventDefault();e?.stopImmediatePropagation();
+      closeSearch();
+      return true;
+    }
     function findRows(){
       clearTimeout(debounce);
       graphLimit=100;
+      if(search.value.trim()&&!searching){
+        searching=true;find.hidden=false;searchToggle.setAttribute('aria-expanded','true');
+      }
       if(!search.value.trim()){
         inventoryJob?.abort();inventoryJob=null;inventory=null;
       }else if(!inventoryJob&&!composing){
@@ -1600,7 +1690,7 @@ window.OrreryWorktrees = (() => {
       validUntil=0;data=peers=loaded=null;selected=null;
       graphs.clear();expanded.clear();
       message.textContent='';
-      history.replaceChildren();active.replaceChildren();
+      clearAll();
     }
     function stop(){
       drawerJob?.abort();hideGraphCard();picked='';graphLimit=100;graphFilter='';
@@ -1627,7 +1717,8 @@ window.OrreryWorktrees = (() => {
         loaded=edit=selected=null;
         if(Date.now()>=validUntil)forget();
         search.disabled=false;
-        history.replaceChildren();active.replaceChildren();
+        searchToggle.disabled=false;
+        clearAll();
       }else if(!session){
         const day=fictional?'2026-12-30':localDay(new Date());
         if(!edit&&(today!==day||Date.now()>=validUntil))forget();
@@ -1652,12 +1743,14 @@ window.OrreryWorktrees = (() => {
     pane.addEventListener('scroll',hideGraphCard,opts);
     switchTo(false);
     search.oninput=findRows;
+    search.addEventListener('keydown',cancelSearch);
+    clearSearch.addEventListener('keydown',cancelSearch);
     search.oncompositionstart=()=>{composing=true;clearTimeout(debounce);};
     search.oncompositionend=()=>{composing=false;findRows();};
     document.addEventListener('visibilitychange',sync,opts);
     window.addEventListener('pagehide',()=>{away=true;sync();},opts);
     window.addEventListener('pageshow',()=>{away=false;sync();},opts);
-    return {sync,cancelEdit,switchTo,dispose,render,orbit:()=>switchTo(false),get open(){return !pane.hidden;},
+    return {sync,cancelEdit,cancelSearch,switchTo,dispose,render,orbit:()=>switchTo(false),get open(){return !pane.hidden;},
       roster(agents,version){
         generation=version;
         roster=new Map(agents.map(a=>[keyOf(a),a]));
@@ -1710,7 +1803,7 @@ if(document.body.classList.contains('wt-page')) (async()=>{
   }).catch(()=>{});
   window.addEventListener('keydown',e=>{
     if(covered||e.isComposing||e.keyCode===229||(e.key!=='Escape'&&e.keyCode!==27))return;
-    if(frame.cancelEdit(e)||!embedded)return;
+    if(frame.cancelEdit(e)||frame.cancelSearch(e)||!embedded)return;
     e.preventDefault();e.stopImmediatePropagation();send('orrery-network-close');
   },{capture:true,signal});
   if(embedded){
