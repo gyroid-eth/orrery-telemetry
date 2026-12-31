@@ -336,6 +336,9 @@ function create(ui){
     data=canvas.toDataURL().split(',')[1];
    }
    if(!current())return;
+   // Device-only drafts skip the shared upload that normally sets the digest.
+   if(p.sha&&p.sha!==sha)throw Error('version_conflict');
+   p.sha=sha;
    const paste={id:p.id,current,conflicts:p.conflicts??=new Set(),refreshLabel:ui.refresh,notes:unpack(p.notes,sha),
     detach(){if(viewer===paste)viewer=null;},
     save(notes){

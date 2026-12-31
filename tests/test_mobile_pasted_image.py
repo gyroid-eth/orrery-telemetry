@@ -309,17 +309,22 @@ def test_clipboard_guards_and_peer(room):
     assert not js("roomCalls.some(b=>b.action==='put')")
 
 
-@pytest.mark.parametrize('clipboard', [False, True])
-def test_mobile_edit_shared_original_and_send(room, clipboard):
+@pytest.mark.parametrize('clipboard,remote', [(False, False), (True, False), (True, True)])
+def test_mobile_edit_shared_original_and_send(room, clipboard, remote):
     if not os.getenv('VISUAL_BRIDGE'):
         pytest.skip('VISUAL_BRIDGE required for pen')
     from test_mobile_ink import take
     client, js, wait, state = room
+    if remote:
+        from test_mobile_direct_reply import remote_reader
+        remote_reader(js, wait, state)
+        wait("document.querySelector('#terminal-image-add')?.hidden===false")
     if clipboard:
         assert paste(js)
     else:
         select(js, 1)
-    wait("shared.length===1")
+    wait("document.querySelector('.reader-attachment-label')?.innerText.includes('remote conversation')"
+         if remote else "shared.length===1")
     js("document.querySelector('.reader-image-thumb').click()")
     wait("document.querySelector('.conversation-preview-frame')?.offsetWidth")
     js("document.querySelector('.conversation-preview-frame').click()")
@@ -332,24 +337,30 @@ def test_mobile_edit_shared_original_and_send(room, clipboard):
       field.value='Verify this';field.dispatchEvent(new Event('input'));
       document.querySelector('.doc-comment-pop-bar .is-primary').click();
     })()""")
-    wait("shared[0].notes.some(n=>n.comment==='Verify this')")
+    if not remote:
+        wait("shared[0].notes.some(n=>n.comment==='Verify this')")
     take(js,wait,lambda selector: js("document.querySelector("+json.dumps(selector)+").click()"))
     wait("document.querySelector('.conversation-ink-layer.drawing')?.offsetWidth")
     rect = js("document.querySelector('.conversation-ink-layer.drawing').getBoundingClientRect().toJSON()")
     for i, event in enumerate(['mousePressed','mouseMoved','mouseMoved','mouseReleased']):
         client.call('Input.dispatchMouseEvent',type=event,button='left',buttons=0 if i==3 else 1,
                     x=rect['x']+rect['width']*(.4+i*.08),y=rect['y']+rect['height']*.4,clickCount=1)
-    wait("shared[0].notes.some(n=>n.lines.length)")
-    history._notes(js("shared[0].notes"))
+    if not remote:
+        wait("shared[0].notes.some(n=>n.lines.length)")
+        history._notes(js("shared[0].notes"))
     js("OrreryMobileConversation.closePreview()")
     wait("document.querySelector('.reader-image-thumb')?.src.startsWith('data:')")
     assert len(uploads(state)) == 1
     js("document.querySelector('#terminal-review').click()")
-    wait("roomCalls.some(b=>b.action==='claim')")
+    if not remote:
+        wait("roomCalls.some(b=>b.action==='claim')")
     wait("!document.querySelector('.reader-image-thumb')")
     assert len(uploads(state)) == 3
     assert 'Verify this' in state['draft']
-    assert [b.get('inkTicket') for op,b in state['calls'] if op=='commit'] == ['f'*48]
+    if remote:
+        assert not js("roomCalls.some(b=>['put','push','claim'].includes(b.action))")
+        assert 'Annotated page 1' in state['draft']
+    assert [b.get('inkTicket') for op,b in state['calls'] if op=='commit'] == [None if remote else 'f'*48]
 
 
 def test_shared_numbered_loop_keeps_stroke_and_comment(room, monkeypatch):
@@ -635,3 +646,38 @@ def test_forbidden_after_put_requires_snapshot_and_claim(room):
     assert js("roomCalls.filter(b=>b.action==='claim').map(b=>b.pastes)") == [
         [dict(id=js('shared[0].id'),rev=1)]]
     assert [b.get('inkTicket') for op,b in state['calls'] if op=='commit'] == ['f'*48]
+
+
+@pytest.mark.parametrize("summary", ["", "Check the image"])
+def test_remote_image_notes_prepare_without_shared_room(room, summary):
+    _, js, wait, _ = room
+    result = js("""(async()=>{
+      const canvas=document.createElement('canvas');
+      canvas.width=240;canvas.height=120;
+      const file=new File([await new Promise(done=>canvas.toBlob(done))],'sample.png',{type:'image/png'});
+      const marker='[image: /workspace/.orrery-input-images/'+ 'a'.repeat(32)+'.png]';
+      const a={file,marker,kind:'image'},img=new Image(),summary=""" + json.dumps(summary) + """;
+      let ready;
+      const opened=new Promise(resolve=>ready=resolve);
+      const sync=OrreryPastedImageSync.create({remote:()=>true,list:()=>[a],identity:()=>null,
+        refresh(){},preview:(paste,data)=>ready([paste,data]),warn:()=>ready([])});
+      try{
+        sync.add(a);await sync.decorate(a,img);img.click();
+        const [paste,data]=await opened;
+        paste.save([{box:[0,0,5000,5000],comment:'Area'},
+          {box:[0,0,10000,10000],comment:'Pen',ink:{items:[
+            {line:[[12,10],[130,90]],page:1,pen:{type:0,w:5,color:'#ff6040',alpha:100}},
+            {point:[380,190],note:'Point'}]}}]);
+        const bundle=summary?{summary,notes:[{path:'plan.md',comment:'Document pin'}]}:null;
+        let count=0;
+        const prepared=await sync.prepare(marker,async()=>{count++;return marker},[],0,bundle);
+        await prepared.claim();
+        return [a.paste.local,data.image_version,prepared.formatted.body,count];
+      }finally{sync.stop();}
+    })()""")
+    reason, digest, body, count = result
+    assert reason == "remote conversation" and count == 3
+    assert body.count("SHA-256 " + digest) == 2 and "point x,y=120,60" in body
+    assert "Annotated page 1" in body and "Point" in body and "Area" in body
+    assert ("Document pin" in body) == bool(summary) and summary in body
+    assert not js("roomCalls.some(b=>['put','push','claim'].includes(b.action))")
