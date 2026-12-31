@@ -165,6 +165,8 @@ def _graph(data):
         if "actors" in n:
             row["actors"] = [_person(a) for a in _rows(n["actors"], 8)]
         if "checkouts" in n:
+            if type(n.get("moreCheckouts")) is int and 0 < n["moreCheckouts"] < 2**31:
+                row["moreCheckouts"] = n["moreCheckouts"]
             row["checkouts"] = []
             for t in _rows(n["checkouts"], 32):
                 row["checkouts"].append(dict(

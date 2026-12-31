@@ -162,3 +162,139 @@ def test_graph_view(phone, repos, request_card):
     js("document.dispatchEvent(new Event('visibilitychange'))")
     js("new Promise(done=>setTimeout(done,350))")
     assert js("!q('.wd-row') && calls.length===count && !errors.length")
+
+
+def test_old_dirty_head_keeps_connecting_parents(repos, request_card, monkeypatch):
+    _, main, feature = repos
+    git(main, "remote", "remove", "origin")
+    git(main, "merge", "--no-ff", "feat/test", "-m", "Integrate")
+    commit(main, "advance")
+    (feature/"dirty").write_text("pending")
+    original = dag._log
+
+    def aged(*args):
+        points = original(*args)
+        for point in points:
+            point["at"] = 1
+        return points
+
+    monkeypatch.setattr(dag, "_log", aged)
+    repo = next(r for r in catalog(request_card)["repos"] if r["name"] == "launch")
+    page = catalog(request_card, "/history?repo="+repo["id"]+"&page="+repo["dag"])
+    points = {n["oid"]:n for n in page["dag"]}
+    old = git(feature, "rev-parse", "HEAD").decode().strip()
+    assert points[old]["checkouts"][0]["dirty"]
+    assert old in points[points[page["root"]]["parents"][0]]["parents"]
+
+
+def test_many_checkouts_keep_dirty_and_active_first(repos, request_card, monkeypatch):
+    original = dag._catalog
+
+    def many(*args):
+        boxes = original(*args)
+        for oid, entries in boxes.items():
+            if entries:
+                rows = [dict(entries[0], id=wt._id(i), dirty=False, agents=[]) for i in range(35)]
+                rows[-1]["dirty"] = True
+                rows[-2]["agents"] = [dict(name="Working", state="work")]
+                boxes[oid] = rows
+        return boxes
+
+    monkeypatch.setattr(dag, "_catalog", many)
+    r = next(r for r in catalog(request_card)["repos"] if r["name"] == "launch")
+    page = catalog(request_card, "/history?repo="+r["id"]+"&page="+r["dag"])
+    for data in (page, peers.project(page)):
+        n = next(n for n in data["dag"] if n.get("checkouts"))
+        assert len(n["checkouts"]) == 32 and n["moreCheckouts"] == 3
+        assert n["checkouts"][0]["dirty"] and n["checkouts"][1]["agents"]
+
+
+def setup_graph(phone, script):
+    _, js, wait, _ = phone
+    js("""OrreryMobileTerminal.close();OrreryMobileGraph.show();
+      const q=s=>document.querySelector(s), all=s=>[...document.querySelectorAll(s)];
+      const original=window.fetch, now=Math.floor(Date.now()/1000), id='a'.repeat(32), key='f'.repeat(64);
+      const point=(k,parents,extra={})=>({oid:k,parents,title:'Private '+k,at:now,...extra});
+      const graph={page:id,base:'main',root:'base',dag:[point('base',[])]};
+      const repo={id,repoKey:key,name:'Private repo',dag:id,trees:[]};
+      const local={v:2,can_edit:true,revision:'1',repos:[repo]};
+      const remote={v:2,revision:'1',repos:[],activities:[]}, calls=[];
+      let peer,saved;
+      const row=title=>all('.wd-row').find(r=>r.querySelector('.wd-label').textContent===title);
+      """+script+"""
+      window.fetch=async (url,opts)=>{
+        if(!url.startsWith('/view/worktrees'))return original(url,opts);
+        calls.push(url);
+        if(url.endsWith('/title')){saved=JSON.parse(opts.body);return Response.json({...saved,revision:'changed'});}
+        if(url.endsWith('/inventory'))return Response.json({repos:[{name:'Sample',trees:[
+          {id:'extra',title:'Unloaded branch',agents:[]}]}]});
+        if(url.includes('history?'))return Response.json(graph);
+        if(url.includes('peers?'))return Response.json(peer);
+        if(url.endsWith('/peers'))return Response.json(remote);
+        return Response.json(local);
+      };
+      q('.wt-switch button:last-child').click()""")
+    wait("!!q('.wd-row') && !q('.wh-header').innerText.includes('Syncing')")
+    return js, wait
+
+
+def test_demo_overflow_never_writes_search(phone):
+    js, wait = setup_graph(phone, """
+      for(let i=0;i<10;i++)graph.dag.push(point('child'+i,['base'],{refs:['PrivateBranch'+i]}));
+    """)
+    js("document.documentElement.dataset.demo='pending'")
+    wait("!q('.wt-view').innerHTML.includes('Private')")
+    js("all('.wt-more').find(e=>e.innerText.includes('more branches')).click()")
+    assert js("q('.wt-search').value")==''
+    assert js("!q('.wt-view').innerHTML.includes('Private')")
+
+
+def test_reachability_per_machine(phone):
+    js, _ = setup_graph(phone, """
+      graph.dag.push(point('side',['base','second']),point('second',[]),
+                     point('open',['base','second'],{state:'OPEN',pr:51}));
+      remote.repos=[{id:'other',repoKey:key,name:'Sample',machines:['other'],graphs:{other:id}}];
+      peer={page:id,base:'main',root:'ahead',dag:[point('ahead',['base']),point('base',[])]};
+    """)
+    assert js("row('Private side').innerText.includes('Off main')")
+    assert js("row('Private open').innerText.includes('PR #51 open')")
+    assert js("!row('Private ahead').innerText.includes('Off main')")
+    js("row('Private ahead').click()")
+    assert js("q('.wd-card').innerText.includes('other') && q('.wd-card').innerText.includes('main')")
+
+
+def test_gap_defers_off_label(phone):
+    js, _ = setup_graph(phone, """
+      graph.dag=[point('base',['missing']),point('old',['older'])];
+    """)
+    assert js("row('Private old').innerText.includes('Incomplete') && !row('Private old').innerText.includes('Off')")
+
+
+def test_checkout_titles_keep_their_owner(phone):
+    js, wait = setup_graph(phone, """
+      repo.trees=graph.dag[0].checkouts=['alpha','beta'].map((id,i)=>({
+        id,branch:'branch-'+id,revision:'rev-'+id,agents:[],dirty:false,title:i?'Beta title':''}));
+    """)
+    js("row('Beta title').click()")
+    assert js("all('.wd-card .wt-title').length")==2
+    js("all('.wd-card .wt-title').find(e=>e.innerText.includes('Beta title')).click()")
+    assert js("q('.wt-input').value")=='Beta title'
+    js("q('.wt-input').value='Revised';all('.wd-card button').find(e=>e.textContent==='Save').click()")
+    wait("!!saved")
+    assert js("saved.id==='beta' && saved.revision==='rev-beta'")
+
+
+def test_activity_search_and_day_fold(phone):
+    js, wait = setup_graph(phone, """
+      local.unassigned=[{name:'WorkingOne',state:'work',role:'Unplaced work'}];
+      remote.repos=[{id:'legacy',name:'Older',machines:['old']}];
+      remote.activities=[{repo:'legacy',machine:'old',title:'Older task',agents:[{name:'WorkingTwo',state:'work'}]}];
+    """)
+    wait("['WorkingOne','WorkingTwo'].every(n=>q('.wt-history').innerText.includes(n))")
+    js("q('.wd-date button').click()")
+    assert js("!q('.wd-row')")
+    js("q('.wd-date button').click()")
+    assert js("!!q('.wd-row')")
+    js("q('.wt-search').value='Unloaded';q('.wt-search').dispatchEvent(new Event('input'))")
+    wait("q('.wt-history').innerText.includes('Unloaded branch')")
+    assert js("calls.some(u=>u.endsWith('/inventory'))")

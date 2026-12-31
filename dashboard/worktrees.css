@@ -196,6 +196,11 @@ html[data-color-theme=light] .wt-view .wt-work{color:#196096}
 .wd-enabled .wh-header small{white-space:normal}
 .wd-body{position:relative;isolation:isolate}
 .wd-date{display:flex;align-items:center;flex-wrap:wrap;gap:8px;min-height:28px;font-weight:600}
+.wd-extra{--wt-size:28px;--wt-mark:12px}
+.wd-extra .wt-pick{overflow-wrap:anywhere}
+.wt-view .wd-fold{padding:0;min-height:28px}
+.wd-more-checkouts{flex:none}
+.wd-card button.wt-title{display:block;margin-block:6px}
 .wt-view .wd-row{display:grid;align-items:center;grid-template-columns:80px 172px 84px minmax(0,1fr) 156px 64px;text-align:left;width:100%;padding:0;min-height:44px;box-sizing:border-box}
 .wd-row>*{min-width:0}
 .wd-row.wd-on{background:color-mix(in srgb,var(--silver) 17%,transparent);border-radius:6px}

@@ -254,7 +254,23 @@ def read(src, token, entries, runtime, deadline):
         if not sha.strip("0"):
             nodes.insert(0, dict(oid=sha, parents=[], title="First changes", at=int(time.time())))
     if not src.frontier:
-        nodes = [n for n in nodes if n["at"] >= cutoff or n["oid"] in selected]
+        # Keep the connecting paths to older selected heads (notably dirty
+        # checkouts). Git's date-order always lists descendants first.
+        keep = set(selected)
+        # Divergent old branches need their common fork too. Propagate
+        # a bit per tip and retain the first intersections of their walks.
+        origins = {oid: 1 << i for i, oid in enumerate(selected)}
+        for n in nodes:
+            mask = origins.get(n["oid"], 0)
+            for parent in n["parents"]:
+                other = origins.get(parent, 0)
+                if other & ~mask and mask & ~other:
+                    keep.add(parent)
+                origins[parent] = other | mask
+        for n in reversed(nodes):
+            if n["at"] >= cutoff or any(p in keep for p in n["parents"]):
+                keep.add(n["oid"])
+        nodes = [n for n in nodes if n["oid"] in keep]
     if evidence:
         _actors(nodes, evidence)
     titles = _pr_titles(src.place, deadline, nodes)
@@ -266,7 +282,11 @@ def read(src, token, entries, runtime, deadline):
         if names.get(oid):
             n["refs"] = names[oid][:64]
         if boxes.get(oid):
-            n["checkouts"] = boxes[oid][:32]
+            ordered = sorted(boxes[oid], key=lambda t: (not (t["agents"] or t["dirty"]),
+                                                         not t["dirty"], not t["agents"]))
+            n["checkouts"] = ordered[:32]
+            if len(ordered) > 32:
+                n["moreCheckouts"] = len(ordered) - 32
         match = history._PR.fullmatch(n["title"]) if len(n["parents"]) == 2 else None
         if match and re.match(r"Merge pull request #[1-9][0-9]{0,9} ", n["title"]):
             n["branch"] = match[2]
