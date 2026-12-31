@@ -1110,6 +1110,27 @@ class HistoryClient:
             raise HistoryUnavailable('preview_type_denied')
         return self._project_file(name, raw)
 
+    def pasted(self, body, image):
+        _paste_request(body, image)
+        route = 'pasted-image' if image else 'ink'
+        try:
+            status, value = self._get('/telemetry/conversation/' + route + '?mobile=1',
+                                      body=body, limit=14000000 if image else 1000000)
+            if not isinstance(value, dict):
+                raise ValueError
+            if status in (404, 405) or (body['action'] == 'join' and (
+                    status == 400 and 'error' not in value or status == 200 and 'pasted' not in value)):
+                return 501, {'ok': False, 'error': 'unsupported'}
+            if status == 200:
+                _paste_response(body, value)
+                return status, value
+            code = value.get('error')
+            if value.get('ok') is False and code in _PASTE_ERRORS.get(status, ()):
+                return status, {'ok': False, 'error': code}
+        except (HistoryUnavailable, ValueError, TypeError, LookupError, RecursionError):
+            pass
+        return 503, {'ok': False, 'error': 'unavailable'}
+
     def ink(self, name, body):
         if body.get('action') == 'join':
             target = body['target']
@@ -1379,7 +1400,18 @@ class HistoryClient:
                     and response.read(32) == b'404: Not Found'):
                 reason = None
                 return 404, {}
-            if (response.status not in {200, 400, 409, 410, 502}
+            pasted = path == '/telemetry/conversation/pasted-image?mobile=1' or (
+                path == '/telemetry/conversation/ink?mobile=1' and
+                ('room' in body or 'pasted' in body.get('target', {})))
+            if pasted and response.status in (404, 405):
+                return response.status, {}
+            if pasted and (response.getheader('Transfer-Encoding') is not None
+                           or response.getheader('Content-Encoding') is not None
+                           or len(response.headers.get_all('Content-Type', [])) != 1
+                           or not response.getheader('Content-Length')):
+                raise HistoryUnavailable('history_unavailable')
+            allowed = {200, *_PASTE_ERRORS} if pasted else {200, 400, 409, 410, 502}
+            if (response.status not in allowed
                     or response.getheader('Content-Type', '').split(';')[0].strip().lower() != 'application/json'
                     or response.getheader('Content-Encoding', 'identity').lower() != 'identity'):
                 raise HistoryUnavailable('history_unavailable')
@@ -1398,7 +1430,7 @@ class HistoryClient:
             # is refused even when what arrived happens to parse.
             if length is not None and len(data) != int(length):
                 raise HistoryUnavailable('history_unavailable')
-            value = json.loads(data)
+            value = _paste_json(data.decode('utf-8')) if pasted else json.loads(data)
             if response.status == 200:
                 reason = None
             return response.status, value
@@ -1422,3 +1454,160 @@ class HistoryClient:
             # A quiet pen subscription intentionally spends 11 s waiting.
             if path != '/telemetry/conversation/ink?mobile=1' or body.get('action') != 'wait':
                 log_cockpit_read(path, started, reason)
+
+_PASTE_ERRORS = {
+    400: ('invalid_request',), 403: ('forbidden',),
+    409: ('version_conflict', 'busy', 'already_sent'), 410: ('expired', 'removed'),
+    413: ('image_limit', 'room_limit', 'store_limit', 'notes_limit'),
+    422: ('image_invalid',), 501: ('unsupported',), 503: ('unavailable',),
+}
+
+
+def _paste_json(data):
+    def unique(pairs):
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ValueError
+        return result
+    return json.loads(data, object_pairs_hook=unique)
+
+
+def _require(ok):
+    if not ok:
+        raise ValueError
+
+
+def _hex(value, size=48):
+    return isinstance(value, str) and len(value) == size and re.fullmatch('[0-9a-f]+', value)
+
+
+def _integer(value, minimum=1, maximum=2**53 - 1):
+    return type(value) is int and minimum <= value <= maximum
+
+
+def _fields(obj, fields):
+    _require(isinstance(obj, dict) and set(obj) == set(fields.split()))
+
+
+def _revision(item, minimum=1):
+    _require(_hex(item['id']) and _integer(item['rev'], minimum))
+
+
+def _notes(notes):
+    _require(isinstance(notes, list) and len(notes) <= 256)
+    seen = set()
+    for note in notes:
+        _fields(note, 'id box comment lines')
+        box, comment, lines = note['box'], note['comment'], note['lines']
+        _require(_hex(note['id']) and note['id'] not in seen)
+        seen.add(note['id'])
+        _require(isinstance(box, list) and len(box) == 4 and all(_integer(v, 0, 10000) for v in box)
+                 and box[0] < box[2] and box[1] < box[3])
+        _require(isinstance(comment, str) and len(comment.encode()) <= 16384)
+        _require(isinstance(lines, list) and (not lines or box == [0, 0, 10000, 10000]))
+        for line in lines:
+            _require(isinstance(line, list) and len(line) == 4)
+            uid, page, pen, raw = line
+            _require(_hex(uid) and uid not in seen and _integer(page, 1, 1))
+            seen.add(uid)
+            _require(isinstance(pen, dict) and set(pen) <= {'type','color','w','alpha','dark'}
+                     and _integer(pen['type'], 0, 2) and isinstance(pen['color'], str)
+                     and re.fullmatch('#[0-9a-fA-F]{6}', pen['color']) and type(pen.get('dark', False)) is bool)
+            for field, low, high in [('w', 1, 30), ('alpha', 10, 100)]:
+                _require(type(pen[field]) in (int, float) and low <= pen[field] <= high)
+            _require(isinstance(raw, str) and 0 < len(raw) <= 480000)
+            points = base64.b64decode(raw, validate=True)
+            _require(base64.b64encode(points).decode() == raw and len(points) % 8 == 0 and all(0 <= x <= 760 and 0 <= y <= 1000000
+                                                  for x, y in struct.iter_unpack('<ff', points)))
+
+
+def _image_meta(m):
+    _require(_hex(m['sha256'], 64) and m['mime'] in ('image/png', 'image/jpeg', 'image/webp'))
+
+
+def _item(m):
+    _fields(m, 'id rev sha256 mime bytes width height expires state notes')
+    _revision(m)
+    _image_meta(m)
+    _require(all(_integer(m[k]) for k in ('bytes','width','height','expires'))
+             and m['width'] * m['height'] <= 24000000 and m['bytes'] <= 10 * 1024**2
+             and m['state'] in ('ready', 'busy', 'unknown'))
+    _notes(m['notes'])
+
+
+def _paste_request(body, image):
+    action = body['action']
+    extra = ({'put':'id rev sha256 mime data', 'get':'id rev', 'remove':'id rev confirmed'} if image else
+             {'join':'client target', 'wait':'', 'push':'delta', 'leave':'', 'claim':'pastes ids'})
+    _fields(body, 'action key device name ' + ('' if action == 'join' else 'room ') + extra[action])
+    _require(_hex(body['key']) and _hex(body['device']) and NAME.fullmatch(body['name']))
+    if action == 'join':
+        target = body['target']
+        _fields(target, 'pasted mail_instance_id mail_agent_id')
+        _require(_hex(body['client']) and _integer(target['pasted'], 1, 1)
+                 and _hex(target['mail_instance_id'], 32) and _integer(target['mail_agent_id']))
+        return
+    _require(_hex(body['room'], 64))
+    if image:
+        _revision(body, 1 if action == 'get' else 0)
+        if action == 'put':
+            _image_meta(body)
+            _require(body['rev'] == 0 and isinstance(body['data'], str))
+            _require(body['data'] and base64.b64encode(base64.b64decode(
+                body['data'], validate=True)).decode() == body['data'])
+        elif action == 'remove':
+            _require(type(body['confirmed']) is bool)
+    elif action == 'push':
+        delta = body['delta']
+        _fields(delta, 'id rev notes')
+        _revision(delta)
+        _notes(delta['notes'])
+    elif action == 'claim':
+        pastes, ids = body['pastes'], body['ids']
+        _require(isinstance(pastes, list) and 1 <= len(pastes) <= 5 and isinstance(ids, list))
+        for p in pastes:
+            _fields(p, 'id rev')
+            _revision(p)
+        _require(len({p['id'] for p in pastes}) == len(pastes)
+                 and len(ids) <= 4000 and all(_hex(i) for i in ids) and len(set(ids)) == len(ids))
+
+
+def _paste_response(body, value):
+    action = body['action']
+    _fields(value, 'ok ' + {'put':'item', 'get':'item data', 'remove':'id rev reason',
+                            'join':'pasted room seq items', 'wait':'events', 'push':'item',
+                            'leave':'', 'claim':'taken'}[action])
+    _require(value['ok'] is True)
+    if action == 'join':
+        items = value['items']
+        _require(_integer(value['pasted'], 1, 1) and _hex(value['room'], 64) and _integer(value['seq'], 0)
+                 and isinstance(items, list) and len(items) <= 5 and len(encode(items)) <= 480000)
+        for item in items:
+            _item(item)
+        _require(len({m['id'] for m in items}) == len(items))
+    elif action == 'wait':
+        _require(isinstance(value['events'], list))
+        for raw in value['events']:
+            _require(isinstance(raw, str))
+            event = _paste_json(raw)
+            _require(isinstance(event, list) and len(event) == 4)
+            tag, seq, kind, m = event
+            _require(tag == 'paste' and _integer(seq))
+            if kind == 'set':
+                _item(m)
+            else:
+                _fields(m, 'id rev reason')
+                _revision(m)
+                _require(kind == 'drop' and m['reason'] in ('sent', 'removed', 'expired'))
+    elif action in ('get','put','push'):
+        m = value['item']
+        _item(m)
+        _require(m['id'] == body.get('delta', body)['id'])
+        if action == 'get':
+            _require(m['rev'] == body['rev'] and isinstance(value['data'], str)
+                     and len(base64.b64decode(value['data'], validate=True)) == m['bytes'])
+    elif action == 'remove':
+        _revision(value)
+        _require(value['id'] == body['id'] and value['reason'] == 'removed')
+    elif action == 'claim':
+        _require(_hex(value['taken']))

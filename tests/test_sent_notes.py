@@ -10,6 +10,83 @@ from PIL import Image, ImageDraw
 from mobile_reader_browser import cdp_reader, serve_reader
 
 
+def pasted_wire(case):
+    intro = ('Read the handwritten marks and numbered comments. List the edits by number before revising. '
+             'Highlights may be for emphasis only. Ask about unclear marks.')
+    marker = " [image: '/fixture/.orrery-input-images/"+'a'*32+".png']"
+    point = '; point x,y=1,2' if case == 'point' else ''
+    area = ('File: "Image 1" | Heading: "Image area" | Quote: "Image area: pixels x0,y0,x1,y1=0,0,64,64 '
+            'of 64x64'+point+'; oriented top-left; SHA-256 '+'a'*64+'; crop: '+'b'*32+'.png." | Instruction: "Check here"')
+    ink = 'File: "Image 1" | Heading: "Ink · 1" | Quote: "Annotated page 1 · '+'c'*32+'.png" | Instruction: "'+intro+'"'
+    notes = [area, ink] if case in ('both','summary') else [ink] if case=='ink' else [area]
+    originals = 2 if case=='two' else 1
+    count = originals+len(notes)
+    wire = ('Overall: "First words" | ' if case=='summary' else '')+'Overall attachments: '+', '.join(
+        '"Shot.png ('+str(i)*32+'.png)"' for i in range(originals))
+    wire += ''.join(f' | Note {i}: '+note for i,note in enumerate(notes,1))+marker*count
+    if case=='legacy':
+        wire = marker.strip()+' Note 1: File: "Image 1" | Heading: "Image area" | Quote: "2913, 1651, 2914, 1652" | Instruction: "Check here"'+marker
+    if case in ('missing','partial','partial-pair','document','file'):
+        wire,count=pasted_wire('both' if case=='partial-pair' else 'ink')
+        if case=='partial-pair':
+            wire=wire.replace('; oriented top-left','; point x,y=32,32; oriented top-left')
+        if case=='document':
+            wire=wire.replace('Note 1:', 'Note 1: File: "plan.md" | Quote: "Keep this note" | Note 2:')
+        if case=='file':
+            wire=wire.replace('Overall attachments: ', 'Overall attachments: "Readme (readme.txt)", ').replace('"Image 1"', '"Image 2"')
+            wire=wire.replace(marker," [file: '/fixture/readme.txt']"+marker,1)
+        if case.startswith('partial'):
+            count-=1
+        if case=='missing':
+            count=0
+    return wire, count
+
+
+def test_legacy_caption_without_last_marker():
+    url = os.getenv('ORRERY_CDP_URL')
+    if not url:
+        pytest.skip('needs test browser')
+    wire,_=pasted_wire('legacy')
+    event=dict(id='question',kind='text',role='user',text=wire,input_display_text=wire.rsplit(' [image:',1)[0],
+               ts='2026-01-01T08:47:00Z',shown=True,files=[dict(kind='image',label='Crop',ref='a'*32)])
+    with serve_reader(dict(events=[event],block_quota=True)) as (origin,state), contextmanager(cdp_reader)(url,origin,(390,844),state) as (_,js,wait,_):
+        wait("!!document.querySelector('.sent-notes')")
+        assert js("document.querySelector('.sent-notes').innerText").splitlines()==['1','Check here','Original']
+        assert not js("document.querySelector('.conversation-thumbnail').offsetWidth")
+
+
+@pytest.mark.parametrize('case', ['area','ink','both','summary','two','point','legacy',
+                                  'missing','partial','partial-pair','document','file'])
+@pytest.mark.parametrize('width',[390,820])
+def test_pasted_cards(case,width):
+    url = os.getenv('ORRERY_CDP_URL')
+    if not url:
+        pytest.skip('needs test browser')
+    wire,count=pasted_wire(case)
+    files=[dict(kind='image',label='Upload.png',ref=str(i)*32) for i in range(count)]
+    event=dict(id='question',kind='text',role='user',text=wire,ts='2026-01-01T08:47:00Z',files=files,shown=True)
+    preview=dict(ok=True,kind='image',data=crop(),mime='image/png',width=64,height=64)
+    with serve_reader(dict(events=[event],file_preview=preview,block_quota=True)) as (origin,state), contextmanager(cdp_reader)(url,origin,(width,915),state) as (_,js,wait,_):
+        wait("!!document.querySelector('.sent-notes')")
+        text = js("document.querySelector('.sent-notes').parentElement.innerText")
+        assert not any(k in text for k in ('Note 1:', '[image:', 'pixels ', '/fixture/', 'Annotated page', '2913,', 'Read the handwritten')), text
+        assert 'Shot.png' not in text
+        if case=='document':
+            assert 'Keep this note' in text
+        if case in ('missing','partial','partial-pair'):
+            assert 'Annotated image' in text
+            assert not js("document.querySelector('.sent-crop')")
+            return
+        assert 'Annotated image' not in text
+        assert case not in ('area','point','both','summary','two','legacy') or 'Check here' in text
+        if case=='summary':
+            assert text.index('First words') < text.index('Check here')
+        assert js("document.querySelectorAll('.sent-notes details img').length")==1
+        assert js("document.querySelectorAll('.sent-crop').length")==count-(2 if case=='two' else 1)
+        assert not js("document.querySelector('.conversation-chip.image')")
+        assert js("document.querySelectorAll('.conversation-shown-files .conversation-thumbnail').length")==int(case=='two')
+
+
 @pytest.mark.parametrize('count', [3, 4, 20])
 def test_sent_notes_disclosure(count):
     names = ['field-notes-'*9+'guide.md', 'tides.md']
