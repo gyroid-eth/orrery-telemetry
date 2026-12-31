@@ -858,7 +858,7 @@ def test_worktree_folder(phone, create):
     listing = dict(roots=[root], breadcrumbs=[root], directories=[], truncated=False,
                    choices=[old, active], source=root['path'], repo='a'*32, create=True,
                    tip='b'*40, base='main', now=500000)
-    state['spawn_dirs'] = {0:listing}
+    state['spawn_dirs'] = {0:listing, 2:dict(listing, breadcrumbs=[root, active])}
     state['visual_assets'] = {'/spawn_worktrees.js': (
         Path(__file__).parents[1]/'dashboard/spawn_worktrees.js').read_bytes()}
     state['spawn_receipt'] = dict(state='ready', name='FixtureAgent')
@@ -877,7 +877,12 @@ def test_worktree_folder(phone, create):
     js("tree().firstChild.click()")
     assert js("tree().querySelectorAll('.tree-row').length") == 1
     assert js("tree().scrollWidth<=tree().clientWidth && tree().firstChild.offsetHeight===44")
-    js("document.documentElement.dataset.demo='on'")
+    js("""const lookup=tree().querySelector('input'); lookup.value='feature';
+        lookup.dispatchEvent(new Event('input')); document.documentElement.dataset.demo='on'""")
+    assert js("lookup.value === ''")
+    js("lookup.value='Workspace 1';lookup.dispatchEvent(new Event('input'))")
+    assert js("tree().querySelector('.tree-row').innerText.includes('Workspace 1')")
+    assert js("!['spawn-directory','spawn-folder-quick'].some(id=>el(id).outerHTML.includes('/workspace'))")
     wait("!tree().innerText.includes('FixtureAgent') && !tree().innerText.includes('Active work')")
     js("document.documentElement.dataset.demo='off'")
     wait("tree().innerText.includes('FixtureAgent')")
@@ -889,7 +894,14 @@ def test_worktree_folder(phone, create):
     else:
         js("tree().querySelector('.tree-row').click()")
         assert 'Join' in js("el('spawn-folder-use').textContent")
-    js("el('spawn-folder-use').click();el('spawn-review-button').click()")
+    js("el('spawn-folder-use').click();el('spawn-folder-chip').click()")
+    wait("!!tree()")
+    assert js("el('spawn-folder-quick').innerText.trim()") == 'Workspace'
+    assert js("el('spawn-directory').options[0].textContent") == 'Workspace'
+    js("document.documentElement.dataset.demo='on'")
+    wait("el('spawn-folder-name').textContent==='Workspace'")
+    assert js("!['spawn-directory','spawn-folder-quick'].some(id=>el(id).outerHTML.includes('/workspace'))")
+    js("document.documentElement.dataset.demo='off';el('spawn-folder-chip').click();el('spawn-review-button').click()")
     wait("el('spawn-notice').textContent.includes('is ready')")
     posted, = [body for op,body in state['calls'] if op=='spawn']
     assert posted['directory'] == (0 if create else 2)

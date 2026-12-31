@@ -907,7 +907,7 @@
   }
   if (window.MutationObserver) new MutationObserver(()=>{
     treeView?.refresh();
-    if (launchTree) {
+    if (catalog && chosenFolder()) {
       paintFolderSelection();
       const summary = review.querySelector('.spawn-summary-folder');
       if (summary) summary.replaceWith(directorySummary(chosenFolder()));
@@ -967,7 +967,9 @@
     folderName.textContent = launchTree ? treeLabel() : folderLabel(current, true);
     folderChip.title = launchTree ? treeLabel() : folderPath(current);
     folderChip.setAttribute('aria-label', 'Launch folder: ' + folderChip.title);
-    for (const option of directory.options) option.textContent = folderLabel(folderChoices.get(Number(option.value)));
+    const masked = treeDemo();
+    for (const option of directory.options) option.textContent = masked ? 'Workspace' :
+      folderLabel(folderChoices.get(Number(option.value)));
 
     const quick = [];
     const last = catalog.last_directory;
@@ -975,11 +977,11 @@
     if (last) quick.push([last, last.index === first?.index ? 'Last used and default' : 'Last used', 'waiting']);
     if (first && first.index !== last?.index) quick.push([first, 'Default', 'launch-home']);
     folderQuick.replaceChildren(...quick.map(([item, shortcut, icon]) => {
-      const button = folderButton('spawn-folder-quick-choice', shortcut + ': ' + folderPath(item),
+      const button = folderButton('spawn-folder-quick-choice', masked ? shortcut : shortcut + ': ' + folderPath(item),
         () => chooseFolder(item));
       button.dataset.folderIndex = item.index;
       button.setAttribute('aria-pressed', String(current.index === item.index));
-      button.append(spawnIcon(icon), folderText('span', folderLabel(item)));
+      button.append(spawnIcon(icon), folderText('span', masked ? shortcut : folderLabel(item)));
       return button;
     }));
     folderQuick.hidden = folderRootsOpen || !quick.length;
@@ -1584,7 +1586,7 @@
     else first?.focus();
   };
   folderUse.onclick = () => pendingTree
-    ? chooseFolder({path:pendingTree.path,index:pendingTree.index,label:pendingTree.path},pendingTree)
+    ? chooseFolder(folderChoices.get(pendingTree.index) || {path:pendingTree.path,index:pendingTree.index},pendingTree)
     : chooseFolder(folderBrowse.breadcrumbs.at(-1));
   folderRetry.onclick = () => folderRetryAction?.();
   effort.onchange = () => {syncEffort();canReview();};

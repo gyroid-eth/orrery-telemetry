@@ -455,7 +455,7 @@ def _person(agent):
                 state=agent.get("act_disp") or agent.get("act_state"))
 
 
-def _occupied(roots, agents, deadline, managed=None):
+def _occupied(roots, agents, deadline, managed=None, *, include_cwd=False):
     sources, active = {}, {}
     for agent in agents:
         seen = set()
@@ -468,7 +468,7 @@ def _occupied(roots, agents, deadline, managed=None):
                 sources[common] = place
             elif not place and managed:
                 place, common = _locate(path, roots + (managed,))
-            if not place or place in seen or (seen and not reserved):
+            if not place or place in seen or (seen and not reserved and not include_cwd):
                 continue
             person = _person(agent)
             if reserved:
@@ -800,7 +800,8 @@ def _launch_repo_id(common):
 
 
 def _launch_owners(roots, agents, deadline, managed):
-    _, active = _occupied(roots, agents(), deadline, managed)
+    # A valid reservation elsewhere does not make the current checkout vacant.
+    _, active = _occupied(roots, agents(), deadline, managed, include_cwd=True)
     if time.monotonic() >= deadline:
         raise TimeoutError
     return active

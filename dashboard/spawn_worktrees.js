@@ -59,6 +59,8 @@
     const rows = data.choices.slice().sort((a,b) => Number(b.people.length>0)-Number(a.people.length>0)
       || b.updated-a.updated);
     const initial = rows.filter(r => r.people.length || (!r.merged && r.updated >= data.now-72*3600));
+    const aliases = new Map(rows.map((row,i)=>[row,'Workspace '+(i+1)]));
+    let lastDemo = Boolean(demo());
     let picked = null;
     function pick(row, create = false) {
       picked = row;
@@ -76,14 +78,14 @@
     }
     function paint() {
       const masked = demo(), q = search.value.trim().toLowerCase();
-      const matches = q ? rows.filter(r => !masked && [r.title,r.branch,...r.people.map(a=>a.name)]
+      const matches = q ? rows.filter(r => (masked ? [aliases.get(r)] : [r.title,r.branch,...r.people.map(a=>a.name)])
         .some(s=>s.toLowerCase().includes(q))).sort((a,b)=>Number(a.merged)-Number(b.merged)) : initial;
       list.replaceChildren();
-      for (const [i,r] of matches.entries()) {
+      for (const r of matches) {
         const b = option(r,''), title = node('span');
         b.className = 'tree-row';
         title.className = 'tree-title';
-        title.append(node('span',masked?'Workspace '+(i+1):r.title),
+        title.append(node('span',masked?aliases.get(r):r.title),
           node('small',masked?'Branch':(r.branch||r.sha.slice(0,8))+' · '+machine+(r.merged?' · Merged':'')));
         b.append(title);
         if (!masked) for (const a of r.people.slice(0,2)) b.append(face(a,portrait));
@@ -138,7 +140,15 @@
     host.append(toggle,panel);
     after.after(host);
     resize?.();
-    return {remove:()=>host.remove(), refresh:()=>{paintBase();if(!panel.hidden)paint();}};
+    return {remove:()=>host.remove(), refresh:()=>{
+      if (lastDemo !== Boolean(demo())) {
+        lastDemo = Boolean(demo());
+        search.value = '';
+        list.replaceChildren();
+      }
+      paintBase();
+      if (!panel.hidden) paint();
+    }};
   }
   window.OrrerySpawnWorktrees = {mount};
 })();

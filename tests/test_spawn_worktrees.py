@@ -46,6 +46,9 @@ def test_inventory_and_recheck(checkout, monkeypatch):
     commit(other, "next")
     assert check() is None
     agents.append(dict(name="TestAgent", session_action_revision="one", cwd=str(other), program="codex"))
+    agents[0]["grants"] = [(str(repo), "main", None)]
+    assert check()["owners"] == ["TestAgent"]
+    agents[0]["grants"].append((str(other), "topic", None))
     assert check()["owners"] == ["TestAgent"]
     choice["owners"] = ["TestAgent:one"]
     assert check() is None
