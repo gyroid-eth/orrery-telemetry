@@ -3,9 +3,11 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 import time
@@ -143,7 +145,8 @@ KEY_STATE = ('#{pane_output_generation}:#{pid}:#{pane_id}:#{pane_pid}:#{cursor_y
 KEY_STATE_VALUE = re.compile(r'[0-9]*:[0-9]+:%[0-9]+(?::[0-9]+){6}:[01]:[01]')
 METADATA = ('#{socket_path}\t#{pid}\t#{pane_id}\t#{pane_pid}\t#{cursor_y}\t#{pane_in_mode}'
             '\t#{cursor_x}\t#{bracket_paste_flag}\t#{pane_current_command}'
-            '\t#{' + MCP_PREPARING + '}\t#{pane_width}\t#{pane_height}\t' + KEY_STATE)
+            '\t#{' + MCP_PREPARING + '}\t#{pane_width}\t#{pane_height}\t' + KEY_STATE
+            + '\t#{session_name}|#{session_id}|#{session_created}')
 DRAFT_PROBE_TIMEOUT = 2.0
 WATCHER_CLEAR_GRACE = .75
 CLAUDE_NOTICE_RENDER_GRACE = 7.0
@@ -357,8 +360,41 @@ def _claude_compacting(above, footer):
     return bool(rows and CLAUDE_COMPACTING.fullmatch(rows[-1].strip()))
 
 
+def _agy_background(identity, owner, tail, above):
+    # Narrow footers omit both shortcuts and cancel. Only discount a single
+    # task already running before this pane's latest native idle observation.
+    if (not re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]*\|\$\d+\|\d+\|\d+', identity)
+            or len(tail) != 4 or not _core.BORDER.fullmatch(tail[2])
+            or not re.fullmatch(r'● \[(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d\] \S.* running', tail[1])
+            or not tail[3].startswith(('auto · ', 'plan · ', 'accept-edits · '))
+            or any(_core.AGY_SPINNER.fullmatch(row.strip()) for row in above[-5:])):
+        return False
+    root = Path(os.environ.get('AGENTSTACK_RUNTIME_DIR') or Path.home() / '.agentstack/runtime')
+    path = root / 'child-agents' / (identity.split('|')[0] + '.agy-status.json')
+    try:
+        with open(path, 'rb', opener=lambda p, flags: os.open(p, flags | os.O_NOFOLLOW | os.O_NONBLOCK)) as f:
+            info = os.fstat(f.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                    or info.st_mode & 0o077 or info.st_size > 16384):
+                return False
+            record = json.loads(f.read(16385))
+        observed = record['idle_at']
+        now = time.time()
+        if type(observed) not in (int, float) or not 0 <= now - observed <= 5:
+            return False
+        # A time-only task label cannot prove ordering across a clock rollback.
+        clock = time.strftime('%H:%M:%S', time.localtime(observed))
+        return (record['tmux'] == identity and record['pane_owner'] == owner
+                and record['activity'] == 'wait' and record['tool_confirmation_pending'] is False
+                and record['idle_footer'] == tail[3]
+                and tail[1][3:11] < clock <= time.strftime('%H:%M:%S', time.localtime(now)))
+    except (OSError, ValueError, KeyError, TypeError, OverflowError, RecursionError):
+        return False
+
+
 def frame(metadata, lines, pane):
     fields = metadata.split('\t')
+    session = fields.pop() if len(fields) == 14 else None
     state = fields.pop() if len(fields) == 13 else None
     if state is not None and not KEY_STATE_VALUE.fullmatch(state):
         state = None  # Keep the legacy frame readable when tmux omits proof fields.
@@ -371,7 +407,10 @@ def frame(metadata, lines, pane):
         if width.isdigit() and height.isdigit() and int(width) > 0 and int(height) == len(lines):
             size = int(width), int(height)
     preparing = len(fields) == 10 and fields.pop() == '1'
-    view = _frame(fields, lines, pane, size=size)
+    launch = None
+    if session and state and size and size[0]:
+        launch = (session + '|' + fields[1], pane + '|' + fields[3])
+    view = _frame(fields, lines, pane, size=size, agy_launch=launch)
     return replace(view, mcp_preparing=preparing, key_state=state) if view is not None else None
 
 
@@ -382,9 +421,10 @@ def _codex_running(lines, plain):
 class _TelemetryParser(_core.ScreenParser):
     colorless_scroll = True
 
-    def __init__(self, size):
+    def __init__(self, size, agy_launch=None):
         super().__init__(Frame, normalize_agy_spinner=False)
         self.size = size
+        self.agy_launch = agy_launch
 
     def redrawing_frame(self, unavailable):
         return Frame(*unavailable.identity, None, False, redrawing=True)
@@ -428,7 +468,8 @@ class _TelemetryParser(_core.ScreenParser):
             or (editor == 'claude' and any(' · esc to interrupt' in row for row in tail[1:]))
             or (editor == 'codex' and _codex_running(lines[max(0,start-16):start], plain[max(0,start-16):start]))
             or (editor == 'dsh' and 'esc to interrupt' in tail[1:])
-            or (editor == 'agy' and _core.agy_running(composer.above, tail, menu=composer.menu))
+            or (editor == 'agy' and _core.agy_running(composer.above, tail, menu=composer.menu)
+                and not (self.agy_launch and _agy_background(*self.agy_launch, tail, composer.above)))
         )
         size = self.size
         return dict(
@@ -460,8 +501,8 @@ def _hermes_running(lines, plain, start):
     return _parser._hermes_running(lines, plain, start)
 
 
-def _frame(fields, lines, pane, *, size=None):
-    parser = _parser if size is None else _TelemetryParser(size)
+def _frame(fields, lines, pane, *, size=None, agy_launch=None):
+    parser = _parser if size is None else _TelemetryParser(size, agy_launch)
     return parser.parse(fields, lines, pane)
 
 

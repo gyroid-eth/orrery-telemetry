@@ -59,6 +59,7 @@ class ExitPane:
 
     def expand(self, template, row, col):
         values = {
+            "session_name": "Example", "session_id": "$8", "session_created": 1000,
             "socket_path": self.socket_path, "pid": self.pid, "pane_id": self.pane,
             "pane_pid": self.pane_pid, "cursor_y": row, "pane_in_mode": 0, "cursor_x": col,
             "bracket_paste_flag": 1, "pane_current_command": self.pane_command,
@@ -77,6 +78,7 @@ class ExitPane:
             screen, row, col = self.render()
             template = self.metadata
             if self.legacy_metadata:
+                template = template.partition("\t#{session_name}")[0]
                 template = template.replace("\t#{@orrery-agy-mcp-preparing}", "")
                 template = template.removesuffix("\t" + self.key_state)
             metadata = self.expand(template, row, col) + "\n"

@@ -48,7 +48,7 @@ def test_metadata_command_and_key_guard_share_the_thirteenth_field():
     fields = [
         "#{socket_path}", "#{pid}", "#{pane_id}", "#{pane_pid}", "#{cursor_y}", "#{pane_in_mode}",
         "#{cursor_x}", "#{bracket_paste_flag}", "#{pane_current_command}", "#{@orrery-agy-mcp-preparing}",
-        "#{pane_width}", "#{pane_height}", KEY_FORMAT,
+        "#{pane_width}", "#{pane_height}", KEY_FORMAT, "#{session_name}|#{session_id}|#{session_created}",
     ]
     assert api["metadata_command"]("%1") == ["display-message", "-p", "-t", "%1", "\t".join(fields)]
     observed = view(screen("agy", [RULE, "> ", RULE, "plan"], 1, 2))

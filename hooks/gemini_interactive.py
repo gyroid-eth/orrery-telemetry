@@ -1408,6 +1408,7 @@ def _status_context(window):
 def status(runtime, name, payload):
     if not os.environ.get("AGENTSTACK_AGY_HISTORY_LAUNCH"):
         return
+    observed = time.time()
     _observe_steer_status(os.environ, payload)
     model = payload.get("model") or {}
     label = model.get("display_name") or model.get("id") or ""
@@ -1503,6 +1504,14 @@ def status(runtime, name, payload):
                     else old.get("conversation_transcript") if sid == old.get("conversation")
                     else None
                 )
+    owner = os.environ.get("AGENTSTACK_GEMINI_TMUX_PANE_OWNER")
+    if (owner and activity == "wait" and payload.get("pending_input_count", 0) == 0
+            and payload.get("tool_confirmation_pending", False) is False):
+        record.update(pane_owner=owner, idle_footer=" · ".join(details))
+        # Renew only on native callbacks, with bounded write frequency.
+        last = old.get("idle_at")
+        record["idle_at"] = (last if type(last) is float and 0 <= observed - last < 2
+                             and record == {k: v for k, v in old.items() if k != "idle_at"} else observed)
     if record != old:
         child_resume._atomic_json(_status_path(runtime, name), record)
     print(" · ".join(details))

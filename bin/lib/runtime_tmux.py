@@ -570,8 +570,8 @@ def submit_terminal_exit(command, admit, pane, *, interrupt_key=None, activity=N
             fields = metadata.split('\t')
             # Record the raw refusal frame before parsing, so a parser failure
             # cannot lose the evidence that was just captured.
-            if on_refusal and len(fields) in (11, 12, 13):
-                width, height = fields[10:12] if len(fields) == 13 else fields[-2:]
+            if on_refusal and len(fields) in (11, 12, 13, 14):
+                width, height = fields[10:12] if len(fields) >= 13 else fields[-2:]
                 if (fields[2] == pane
                         and all(value.isdigit() for value in (width, height, fields[4], fields[5], fields[6]))):
                     last_capture = dict(pane=pane, width=int(width), height=int(height),
