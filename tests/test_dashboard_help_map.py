@@ -332,3 +332,16 @@ def test_phone_width_uses_the_legend_and_every_way_out_closes(demo_page):
     })()""")
     assert closes == {"legendKeeps": True, "closeButton": True, "reopened": True, "escape": True,
                       "anywhere": True, "pressed": "false"}
+
+
+def test_timeline_close_icon(demo_page):
+    client, evaluate, size, open_page = demo_page
+    size(1280, 800)
+    open_page()
+    _open_agent_panel(client, evaluate)
+    assert evaluate("""(() => {
+        const b = document.querySelector('#tm-x[aria-label="Close"][title="Close (Esc)"]');
+        return !!b.querySelector('svg') && b.offsetWidth >= 44 && b.offsetHeight >= 44;
+    })()""")
+    evaluate("document.querySelector('#tm-x').click()")
+    assert not evaluate("!!document.querySelector('#term.on')")

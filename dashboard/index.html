@@ -1480,7 +1480,7 @@
     border:1px solid var(--hair);border-radius:6px;background:transparent;
     color:var(--ink-dim);box-shadow:none;font-family:var(--mono);
     font-size:9px;font-weight:500;letter-spacing:.1em}
-  .tm-x{width:auto;height:30px;padding:0 10px}
+  #tm-x{display:grid;place-items:center;flex:0 0 44px;width:44px;height:44px;padding:0;border:0}
   .tm-open,.tm-exit-btn{padding:7px 10px}
   .tm-x:hover,.tm-open:hover,.tm-exit-btn:hover{
     color:var(--amber);border-color:rgb(var(--theme-accent-rgb)/.38);
@@ -2083,7 +2083,7 @@ OFF = legacy snapshot+comet mode">
       <span class="tm-grow"></span>
       <button class="tm-exit-btn" id="tm-exit-btn" style="display:none">Exit</button>
       <button class="tm-open" id="tm-open">OPEN TMUX</button>
-      <button class="tm-x" id="tm-x" title="Close (Esc)">Close</button>
+      <button class="tm-x" id="tm-x" type="button" title="Close (Esc)" aria-label="Close"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round"><path d="m6 6 12 12m0-12L6 18"/></svg></button>
     </div>
     <div class="tm-summary" id="tm-summary" aria-hidden="true"></div>
     <section class="tm-spark" id="tm-spark" aria-hidden="true">
