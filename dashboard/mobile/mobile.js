@@ -5379,12 +5379,14 @@ window.OrreryMobileTerminal={bindView,restoringPeer:()=>!document.hidden&&restor
  finishTaskDictation:()=>{if(commentDictation?.taskOpen)voice.finishDictation();},
  keepStickerDraft(){
   const state=this.computerState();
-  // Stop at the sender's composer once. Closing Reader itself still returns to the deck.
+  // Saved pins survive closing Reader. Memory-only pins belong to this iframe.
   const preview=q('.conversation-preview-close');
-  if(this.canLeave()&&state!=='draft'&&state!=='sending'&&!(preview&&hasPins(pinKey())))return false;
+  const unsaved=window.OrreryMobileDocComments?.hasUnsavedPins?.(pane?.sticker);
+  if(!unsaved&&this.canLeave()&&state!=='draft'&&state!=='sending'&&!(preview&&hasPins(pinKey())))return false;
   if(!pendingAttachmentSelection?.comment&&preview)conversation().closePreview(false);
   else if(!pendingAttachmentSelection?.batch.explain()){
-   settingsWarning(state==='sending'?'Sending…':state==='draft'?'Send or clear your draft before closing.':'Please wait before closing.');
+   settingsWarning(unsaved?'Draft not saved. Keep this window open and check device storage.':
+    state==='sending'?'Sending…':state==='draft'?'Send or clear your draft before closing.':'Please wait before closing.');
    readerToast._hide=setTimeout(()=>readerToast.classList.remove('on'),3500);
   }
   return true;

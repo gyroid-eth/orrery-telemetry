@@ -484,6 +484,11 @@ def test_sticker_reader_formats(phone, ext):
             wait("!!q('.pin-line')")
             assert not js("localStorage.getItem(frame().OrreryMobileTerminal.pinKey())")
             assert js("q('.pin-line .pin-text').value") == 'Check this'
+            js("q('.terminal-close').click()")
+            wait("!frame() || !!q('.reader-toast.on')")
+            assert js("!!frame()"), 'Reader discarded the unsaved pin'
+            assert 'not saved' in js("q('.reader-toast.on').innerText")
+            assert js("q('.pin-line .pin-text').value") == 'Check this'
             return
         wait("!!q('.pin-line') && !!q('#terminal-review:enabled')")
         if draft_text:
