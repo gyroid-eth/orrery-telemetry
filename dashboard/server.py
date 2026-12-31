@@ -15787,7 +15787,7 @@ def spawn_names_payload(*, models_only=False) -> dict:
         os.environ.get("AGENTSTACK_MANAGED_SPAWN_CONFIG"), mode="legacy")
     return {
         **({} if models_only else _spawn_picker_fields(bool(local_catalog))),
-        "worktree_picker": True,
+        **({} if models_only else {"worktree_picker": True}),
         **({"model_inventory": True} if _has_model_inventory() else {}),
         "api": API_GENERATION,
         "models": list(claude_models),

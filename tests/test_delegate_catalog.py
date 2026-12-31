@@ -37,6 +37,7 @@ def test_models_view_keeps_providers_and_skips_picker(monkeypatch):
                 full = json.load(response)
             assert calls == [True]
             assert "names" in full and "browser_modes" in full
+            assert full["worktree_picker"] is True
             assert compact["providers"] == full["providers"]
             assert [item["id"] for item in compact["providers"]] == ["claude", "codex", "fixture", "gemini"]
         finally:
