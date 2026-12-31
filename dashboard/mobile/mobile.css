@@ -2290,7 +2290,7 @@ html[data-reader-pane] .reader-bar[data-compact] .terminal-close svg{width:18px}
 .tablet-layout .mobile-sidebar .wt-view{position:relative;inset:auto;min-height:0;flex:1;border:none;padding:12px}
 .tablet-layout.tablet-folded .mobile-sidebar{border:0}
 .tablet-layout.tablet-folded #tablet-tabs{position:fixed;right:var(--side);top:var(--top);padding-inline:0;border:none;z-index:6}
-.tablet-layout #terminal-sheet.reader-fullscreen{left:auto;right:0;width:var(--reader);margin:0}
+.tablet-layout #terminal-sheet.reader-fullscreen{z-index:6;left:auto;right:0;width:var(--reader);margin:0}
 .tablet-layout #terminal-sheet.reader-fullscreen::backdrop{background:transparent;backdrop-filter:none}
 .tablet-layout:has(#terminal-sheet[open].reader-fullscreen) .mobile-sidebar{visibility:hidden}
 @media(orientation:portrait),(max-width:915px){
