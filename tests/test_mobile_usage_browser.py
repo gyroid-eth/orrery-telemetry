@@ -45,13 +45,13 @@ def test_usage_opens_from_header_and_labels_stale_unavailable_and_reset(phone):
     assert js("document.getElementById('usage-strip').getAttribute('aria-label').includes('Stale')")
     assert js("document.getElementById('usage-strip').getAttribute('aria-label').includes('OpenCode Go Unavailable')")
     assert js("Array.from(document.querySelectorAll('.usage-compact')).every(el=>el.offsetTop===document.querySelector('.usage-compact').offsetTop)")
-    js("document.getElementById('home-orbit').click();document.getElementById('orbit-usage').click()")
+    js("document.getElementById('home-more').click();document.querySelector('[data-home=info]').click()")
     assert js("document.getElementById('usage-sheet').matches(':modal')")
     sheet = js("document.getElementById('usage-details').innerText")
     for value in ('5h window', '7d window', '64%', '18%', '$8.40', 'Unavailable', 'Resets in', 'Reset passed'):
         assert value in sheet
     js("document.getElementById('usage-close').click()")
-    wait("document.activeElement.id==='orbit-usage'")
+    wait("document.activeElement.id==='home-more'")
 
     js("document.getElementById('usage-strip').click()")
     for event in ('mousePressed', 'mouseReleased'):
@@ -76,7 +76,7 @@ def test_phone_provider_cards_and_low_transition(phone):
               balance_available=True, observed_at=now-10)])
     js("""window.q=s=>document.querySelector(s);window.tap=s=>q(s).click();
         window.refresh=()=>document.dispatchEvent(new Event('visibilitychange'));refresh()""")
-    wait("q('#orbit-usage .provider-grid').childElementCount===5")
+    wait("q('[data-home=info] .provider-grid').childElementCount===5")
     js("tap('.reader-more')")
     wait("q('.reader-tools .provider-grid')?.childElementCount===5")
     js("q('.reader-tools').hidePopover();OrreryMobileTerminal.close();tap('#home-more')")
@@ -85,7 +85,7 @@ def test_phone_provider_cards_and_low_transition(phone):
         return info.dataset.home==='info' && !info.hasAttribute('data-low') &&
           info.querySelector('.provider-grid').childElementCount===5 &&
           info.querySelector('span').textContent==='Usage' &&
-          info.querySelector('.provider-grid').textContent===q('#orbit-usage .provider-grid').textContent
+          info.querySelector('.provider-grid').textContent===q('.reader-tools .provider-grid').textContent
     })()""")
     js("tap('#home-shade')")
     state['usage']['providers'][0]['windows'][0]['remaining_percent'] = 15

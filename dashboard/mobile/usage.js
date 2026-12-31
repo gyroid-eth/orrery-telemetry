@@ -237,8 +237,6 @@
       const grid = frame.contentDocument?.querySelector('.reader-tools .provider-grid');
       if (grid?.offsetWidth) { summary(grid); acknowledge(); }
     }
-    const time = document.querySelector('#orbit-usage small');
-    if (time) time.textContent = snapshot?.providers.some(entry=>entry.updating) ? 'Updating' : readTime.hidden ? '' : readTime.textContent;
   }
   function render() {
     if (!snapshot?.providers.length) {

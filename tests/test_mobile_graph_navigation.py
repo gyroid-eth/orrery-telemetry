@@ -435,8 +435,7 @@ def test_mail_only_entry_points(phone, route):
         tap_mail_target(client, js, wait, selector)
 
     if route == 'roster':
-        tap('#home-orbit')
-        tap('#orbit-work')
+        tap('#entry-work')
         tap('#orbit-detail button')
     elif route == 'workspace':
         tap('#home-more')

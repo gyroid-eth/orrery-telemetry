@@ -1382,11 +1382,54 @@ $('#graph-search').addEventListener('keydown',event=>{
 document.querySelectorAll('[data-kind]').forEach(b=>b.onclick=()=>{kind=b.dataset.kind;syncFilters();renderActivity();});
 $('#agent-filter').onclick=()=>{agentFilter='';renderActivity();};
 let previousFocus=null;
-function settings(open){
- $('#settings').hidden=!open;$('#settings').setAttribute('aria-hidden',String(!open));$('#settings-btn').setAttribute('aria-expanded',String(open));
- if(open){network?.syncControls?.();if(!network?.peerSnap)network?.pollPeerSnapshot?.(true);previousFocus=document.activeElement;$('#settings-close').focus();}else previousFocus?.focus();
+function graphDetailsText(){
+ const content=$('#observation-notice .observation-content')||$('.observation-content');
+ if(!content)return [];
+ return [...content.children].filter(item=>!item.hidden).map(item=>
+  item.id === 'peer-machines-legend' ? [...item.children].map(el=>el.textContent).join(' · ') : item.textContent);
 }
-$('#settings-btn').onclick=()=>settings($('#settings').hidden);$('#settings-close').onclick=()=>settings(false);
+function syncSettingsActions(){
+ const select=$('[aria-label="Select agents on the graph"]');
+ const selectButton=$('#settings-select-agents');
+ if(selectButton)selectButton.hidden=!select||!!select.hidden;
+ const details=$('#settings-details'),detailsButton=$('#settings-graph-details');
+ if(details&&detailsButton)detailsButton.setAttribute('aria-expanded',String(!details.hidden));
+}
+function settings(open,returnFocus=null){
+ const panel=$('#settings');
+ if(!panel)return;
+ panel.hidden=!open;panel.setAttribute('aria-hidden',String(!open));
+ $('#settings-btn')?.setAttribute('aria-expanded',String(open));
+ if(open){
+  network?.syncControls?.();if(!network?.peerSnap)network?.pollPeerSnapshot?.(true);
+  syncSettingsActions();previousFocus=returnFocus||document.activeElement;$('#settings-close')?.focus?.();
+ }else{
+  const details=$('#settings-details');
+  if(details){details.hidden=true;details.replaceChildren?.();}
+  syncSettingsActions();previousFocus?.focus?.();
+ }
+}
+$('#settings-btn').onclick=()=>settings($('#settings')?.hidden);
+$('#settings-close')?.addEventListener?.('click',()=>settings(false));
+$('#settings-graph-details')?.addEventListener?.('click',()=>{
+ const details=$('#settings-details');
+ if(!details)return;
+ if(details.hidden){
+  details.replaceChildren?.(...graphDetailsText().map(text=>node('p','',text)));
+  details.hidden=false;
+ }else{
+  details.hidden=true;details.replaceChildren?.();
+ }
+ syncSettingsActions();
+});
+$('#settings-select-agents')?.addEventListener?.('click',()=>{
+ const select=$('[aria-label="Select agents on the graph"]');
+ if(!select||select.hidden)return;
+ settings(false);select.click();
+});
+$('#settings-fullscreen')?.addEventListener?.('click',()=>{
+ settings(false);$('#graph-fullscreen')?.click?.();
+});
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('#settings').hidden)settings(false);});
 let periodTimer=0;
 const range=$('#time-window');
@@ -1832,7 +1875,6 @@ new ResizeObserver(()=>{
  if(!home.hidden&&more.hidden)fitPanel();
 }).observe(entry);
 new MutationObserver(updateEntry).observe($('#period-label'),{childList:true});
-$('#orbit-usage').onclick=e=>window.OrreryUsage?.open(e.currentTarget);
 
 function homeBack(){
  if(inline){endInline();return;}
@@ -1875,7 +1917,8 @@ function renderHomeNotice(needs){
   if(!button){
    button=node('button','home-needs');
    button.onclick=()=>{closeHome();showView('activity',false);};
-   (container===more?homeAction('info'):$('#orbit-usage')).after(button);
+   const anchor=container === more ? homeAction('info') : (container.querySelector('#orbit-main .ticks')||container.querySelector('#orbit-main')||container);
+   anchor?.after?.(button);
   }
   button.textContent='Needs attention · '+needs.length;
  }
@@ -2064,8 +2107,8 @@ function syncHome(){
  if(!controls.hidden&&tab!=='orbit'&&detail.hidden)closeHome(false,true);
 }
 function closeHome(restore=true,immediate=false){
- if(controls.hidden&&more.hidden)return;
- if(sheetClosing)return;
+ if(controls.hidden&&more.hidden)return null;
+ if(sheetClosing)return null;
  const opener=origin||extras;
  const wasWorkspace=workspaceSheetOpen||controls.classList.contains('workspace-sheet');
  origin=null;directRoster=false;
@@ -2096,9 +2139,10 @@ function closeHome(restore=true,immediate=false){
   const done=()=>{if(!sheetClosing)return;sheetClosing=false;finish();};
   sheetAnimation.onfinish=done;
   sheetAnimation.oncancel=()=>{if(sheetClosing)done();};
-  return;
+  return opener;
  }
  finish();
+ return opener;
 }
 function syncOrbit(){
  updateEntry();
@@ -2108,8 +2152,6 @@ function syncOrbit(){
  slider.setAttribute('aria-valuetext',$('#period-label').textContent);
  $('#orbit-history').setAttribute('aria-pressed',String(range.disabled));
  $('#orbit-value').textContent=$('.graph-period span').textContent;
- $('#orbit-work b').textContent=$('#working-count').textContent;
- $('#orbit-wait b').textContent=$('#waiting-count').textContent;
  $('#orbit-focus').setAttribute('aria-pressed',String(network.mode==='focus'));
  $('#orbit-all').setAttribute('aria-pressed',String(network.mode==='all'));
  $('#orbit-all').textContent=network.showPast?'All incl. exited':'All active';
@@ -2119,7 +2161,9 @@ function panelPage(title='',parents=title?[()=>showOrbit()]:[]){
  homeParents=parents;activeRoster=null;
  detail.replaceChildren();detail.hidden=!title;
  $('#orbit-main').hidden=!!title;
- $('#orbit-back').textContent=title||parents.length?'‹ Back':'Orbit';
+ const subscreen=!!(title||parents.length);
+ $('#orbit-back').hidden=!subscreen;
+ $('#orbit-back').textContent='‹ Back';
  if(title)detail.append(node('strong','',title));
  syncOrbit();
 }
@@ -2249,35 +2293,9 @@ const rosterChanges=new MutationObserver(()=>{
 });
 for(const group of statusAgentMenus)rosterChanges.observe(group.menu,{childList:true});
 rosterChanges.observe($('#graph-past-count'),{childList:true});
-$('#orbit-work').onclick=()=>roster(true);
-$('#orbit-wait').onclick=()=>roster(false);
 $('#orbit-adjust').onclick=()=>{
- panelPage('Graph parameters');
- for(const key of ['LWMUL','MCOHESION']){
-  const source=$('#net-'+key);
-  if(source.closest('.st-row').hidden)continue;
-  const label=node('label'),value=node('output'),input=node('input');
-  input.type='range';
-  for(const prop of ['min','max','step','value'])input[prop]=source[prop];
-  value.textContent=input.value;
-  input.oninput=()=>{
-   value.textContent=source.value=input.value;
-   source.dispatchEvent(new Event('input',{bubbles:true}));
-  };
-  label.append(source.getAttribute('aria-label')+' ',value,input);detail.append(label);
- }
- homeButton('Graph details',()=>{
-  panelPage('Graph details',[...homeParents,()=>$('#orbit-adjust').click()]);
-  for(const item of $('.observation-content').children){
-   if(item.hidden)continue;
-   const text=item.id==='peer-machines-legend'?[...item.children].map(el=>el.textContent).join(' · '):item.textContent;
-   detail.append(node('p','',text));
-  }
- });
- homeButton('More settings',()=>{closeHome();settings(true);});
- const select=$('[aria-label="Select agents on the graph"]');
- if(select&&!select.hidden)homeButton('Select agents',()=>{closeHome();select.click();});
- homeButton('Full screen',()=>{closeHome();$('#graph-fullscreen').click();});
+ const returnFocus=closeHome(false,true);
+ settings(true,returnFocus);
 };
 extras.onclick=()=>{
  origin=extras;updateEntry();more.scrollTop=0;
