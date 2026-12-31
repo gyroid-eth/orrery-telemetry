@@ -313,12 +313,13 @@ function badge(){
  pill.hidden=deck.open||(!total()&&!previous);mount();
  const back=button('back','Previous Reader',()=>{const name=previous;previous='';visit(name);});
  const launch=button('note','Open stickers',()=>open());
- if(fresh)launch.append(make('span','sticker-summary',fresh.question));
  const pending=pendingCount();
  const countLabel=make('b','sticker-count',pending>99?'99+':pending?String(pending):'↩');
  launch.setAttribute('aria-label',(pending?'Open stickers, '+pending:'Open unsent replies')+(stale()?' · Stale':''));
- if(stale())launch.append(make('span','sticker-stale','· Stale'));
  launch.append(countLabel);
+ if(fresh)launch.append(make('span','sticker-summary',fresh.question));
+ if(stale())launch.append(make('span','sticker-stale','· Stale'));
+ pill.classList.toggle('expanded',Boolean(fresh||previous));
  pill.replaceChildren();
  if(previous)pill.append(back);
  if(total())pill.append(launch);
