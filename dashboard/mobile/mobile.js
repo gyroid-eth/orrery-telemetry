@@ -3030,7 +3030,7 @@ function close(fromBack=false,keepView=false){
  backEntry=null;previousFocus=afterClose=null;clear();if(sheet.open)sheet.close();
  if(!document.hidden&&!keepView&&finished)finished(closedName);
  else if(!document.hidden&&restore){
-  if(restore!==document.body&&restore.isConnected&&!restore.disabled&&restore.getClientRects().length&&!restore.closest('dialog:not([open]),[inert]'))restore.focus({preventScroll:true});
+  if(restore!==document.body&&restore.isConnected&&!restore.disabled&&typeof restore.getClientRects==='function'&&restore.getClientRects().length&&!restore.closest('dialog:not([open]),[inert]'))restore.focus({preventScroll:true});
   else if(!pane)window.OrreryMobileProfile?.graphToolFocus?.();
  }
  if(remove&&fromBack!==true)window.OrreryMobileBack?.leave(entry);
