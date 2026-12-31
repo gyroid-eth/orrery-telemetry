@@ -780,6 +780,7 @@ const makeId = (tag, id, cls = '') => { const e = new El(tag); if (id) e.id = id
 const header = makeId('header', '');
 header.append(makeId('span', ''));
 makeId('main', 'mobile-main');
+for (const id of ['tablet-activity', 'tablet-trees', 'tablet-fold']) makeId('button', id);
 const home = makeId('div', 'phone-home');
 const dock = fs.readFileSync('dashboard/mobile/index.html', 'utf8').split('id="phone-home"')[1].split('<main')[0];
 for (const [, id] of dock.matchAll(/ id="([^"]+)"/g)) {
