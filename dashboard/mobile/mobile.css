@@ -2050,8 +2050,8 @@ html[data-demo="on"] .sent-notes img{opacity:0!important}
 html[data-demo="on"] :is(.reader-image-thumb,.upload-preview,.reader-attachment-label,.upload-name,.doc-comment-att>span){visibility:hidden!important}
 
 /* Phone home. Keep the original tablet, workspace and fullscreen controls. */
-:is(.phone-layout,.tablet-layout){--glass:rgb(21 19 16/.88);--sel:#49361D;--home-text:#F8F1E1;--home-sub:#D8CBB4;--gold:#F4C875;--warn:#FFAF86;--rim:rgb(244 200 117/.31);--hi:rgb(255 245 215/.17);--shade:rgb(0 0 0/.24);--cut:#151310;--sun:var(--gold);--top:env(safe-area-inset-top,0px);--bottom:env(safe-area-inset-bottom,0px);--side:max(18px,env(safe-area-inset-left),env(safe-area-inset-right))}
-html[data-color-theme=light] :is(.phone-layout,.tablet-layout){--glass:rgb(255 249 235/.92);--sel:#F4E4BF;--home-text:#30291E;--home-sub:#605444;--gold:#794909;--warn:#913D18;--rim:rgb(121 73 9/.24);--hi:rgb(255 255 255/.75);--shade:rgb(67 43 13/.12)}
+:is(.phone-layout,.tablet-layout,.workspace-mode){--glass:rgb(21 19 16/.88);--sel:#49361D;--home-text:#F8F1E1;--home-sub:#D8CBB4;--gold:#F4C875;--warn:#FFAF86;--rim:rgb(244 200 117/.31);--hi:rgb(255 245 215/.17);--shade:rgb(0 0 0/.24);--cut:#151310;--sun:var(--gold);--top:env(safe-area-inset-top,0px);--bottom:env(safe-area-inset-bottom,0px);--side:max(18px,env(safe-area-inset-left),env(safe-area-inset-right))}
+html[data-color-theme=light] :is(.phone-layout,.tablet-layout,.workspace-mode){--glass:rgb(255 249 235/.92);--sel:#F4E4BF;--home-text:#30291E;--home-sub:#605444;--gold:#794909;--warn:#913D18;--rim:rgb(121 73 9/.24);--hi:rgb(255 255 255/.75);--shade:rgb(67 43 13/.12)}
 .phone-layout #mobile-main{position:fixed;inset:0;display:block;padding:0;margin:0}
 .phone-layout :is(#graph-panel,#net,.mobile-sidebar){height:100%;border:none;border-radius:0}
 .phone-layout #graph-panel .graph-toolbar,.phone-layout #net :is(.graph-status,.graph-footer),
@@ -2083,7 +2083,7 @@ html[data-color-theme=light] .phone-layout>header .mobile-brand img{mix-blend-mo
 #phone-home .home-glass,.phone-layout #usage-sheet{background:var(--glass);backdrop-filter:blur(18px) saturate(112%);box-shadow:inset 0 0 0 .75px var(--rim),inset 0 1px 0 var(--hi),0 6px 20px var(--shade)}
 #phone-home:has(.home-sheet:not([hidden])) :is(#home-tabs,#home-more,#home-notice){display:none}
 body.mobile:has(dialog[open]:not(.tablet-layout.tablet-folded #terminal-sheet)) #phone-home :is(#home-tabs,#home-more,#home-notice),
-body.mobile:has(#mobile-main.workspace-picking,.workspace-picker[open]) #phone-home{display:none!important}
+body.mobile:not(.workspace-orbit-open):has(#mobile-main.workspace-picking,.workspace-picker[open]) #phone-home{display:none!important}
 #home-tabs{display:grid;grid-template-columns:64fr 94fr 80fr;bottom:18px;left:var(--side);right:calc(var(--side) + 68px);height:56px;padding:4px;color:var(--home-sub);touch-action:none}
 #home-tabs:has(#home-orbit[aria-pressed=true]){grid-template-columns:86fr 101fr 91fr}
 #home-tabs:has(#home-trees[aria-pressed=true]){grid-template-columns:72fr 123fr 83fr}
