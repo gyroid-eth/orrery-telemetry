@@ -317,8 +317,10 @@ window.OrreryWorktrees = (() => {
     }
     function activities(query,supplement){
       const target=supplement?.target||active;
+      const scope=supplement?.scope;
       const rows=[], seen=new Set();
       const add=(t,repo,machine='')=>{
+        if(scope&&!(machine?scope.peer:scope.local).has(repo.id))return;
         for(const person of t.agents){
           const k=keyOf({...person,machine}), current=roster?.get(k);
           const a={...person,...current,machine};
@@ -330,7 +332,7 @@ window.OrreryWorktrees = (() => {
       for(const r of data?.repos||[])for(const t of r.trees)add(t,r);
       for(const a of data?.unassigned||[])add({id:'local-'+a.name,source:'role',agents:[a],unplaced:true},{});
       for(const t of peers?.activities||[])add({...t,unplaced:true,agents:t.agents.map(a=>({...a,machine:t.machine}))},peers.repos.find(r=>r.id===t.repo)||{},t.machine);
-      if(roster)for(const [k,a] of roster)if(!seen.has(k))
+      if(roster&&!scope)for(const [k,a] of roster)if(!seen.has(k))
         rows.push({a,t:{id:k,title:a.role||a.name,agents:[a],unplaced:true},repo:{}});
       const rank=a=>({ask:0,question:0,work:1})[a.state]??2;
       const priority=({a,repo})=>rank(a)===2?4:(repo.id?0:2)+rank(a);
@@ -362,6 +364,7 @@ window.OrreryWorktrees = (() => {
         if(all)expanded.delete('agents');else expanded.add('agents');render();
       }));
       if(query&&inventory)for(const r of inventory.repos){
+        if(scope&&!scope.local.has(r.id))continue;
         for(const t of r.trees){
           if(supplement?.ids.has(t.id))continue;
           t.inventory=true;
@@ -1039,7 +1042,9 @@ window.OrreryWorktrees = (() => {
         if(!t.remote)ids.add(t.id);
         for(const a of t.agents)people.add(keyOf({...a,machine:t.remote?t.machine:''}));
       }
-      activities(query,{target:extra,people,ids});
+      const scope=graphFilter?{local:new Set(),peer:new Set()}:null;
+      if(scope)for(const s of selected[0].sources)(s.remote?scope.peer:scope.local).add(s.repo.id);
+      activities(query,{target:extra,people,ids,scope});
       if(extra.childElementCount)box.before(extra);
       const byDay=new Map();
       for(const g of groups)if(!selected.includes(g)&&!graphFilter&&g.jobs.length){

@@ -219,14 +219,14 @@ def setup_graph(phone, script):
       const repo={id,repoKey:key,name:'Private repo',dag:id,trees:[]};
       const local={v:2,can_edit:true,revision:'1',repos:[repo]};
       const remote={v:2,revision:'1',repos:[],activities:[]}, calls=[];
-      let peer,saved;
+      let peer,saved,inventory;
       const row=title=>all('.wd-row').find(r=>r.querySelector('.wd-label').textContent===title);
       """+script+"""
       window.fetch=async (url,opts)=>{
         if(!url.startsWith('/view/worktrees'))return original(url,opts);
         calls.push(url);
         if(url.endsWith('/title')){saved=JSON.parse(opts.body);return Response.json({...saved,revision:'changed'});}
-        if(url.endsWith('/inventory'))return Response.json({repos:[{name:'Sample',trees:[
+        if(url.endsWith('/inventory'))return Response.json(inventory||{repos:[{name:'Sample',trees:[
           {id:'extra',title:'Unloaded branch',agents:[]}]}]});
         if(url.includes('history?'))return Response.json(graph);
         if(url.includes('peers?'))return Response.json(peer);
@@ -236,6 +236,32 @@ def setup_graph(phone, script):
       q('.wt-switch button:last-child').click()""")
     wait("!!q('.wd-row') && !q('.wh-header').innerText.includes('Syncing')")
     return js, wait
+
+
+def test_repo_filter_scopes_activity_and_inventory(phone):
+    js, wait = setup_graph(phone, """
+      const work=name=>({title:'Task '+name,agents:[{name,state:'work'}]});
+      repo.trees=[work('LocalA')];
+      local.repos.push({...repo,id:'b',repoKey:'other',name:'Second',trees:[work('LocalB')]});
+      local.unassigned=[{name:'Unknown',state:'work',role:'Task unknown'}];
+      // Deliberately collide the local and peer ID namespaces.
+      remote.repos=local.repos.map((r,i)=>({...r,id:i?id:'b',machines:['peer'],graphs:{peer:id}}));
+      remote.activities=remote.repos.map((r,i)=>({...work(i?'PeerB':'PeerA'),machine:'peer',repo:r.id}));
+      peer=graph;
+      inventory={repos:local.repos.map((r,i)=>({...r,trees:[
+        {id:'inv'+i,title:i?'Task StockB':'Task StockA',agents:[]}]}))};
+      const displayed=()=>q('.wd-extra')?.innerText||'';
+      const chooseRepo=v=>{const s=q('.wh-filter');s.value=v;s.dispatchEvent(new Event('change'));};
+    """)
+    wait("['LocalB','PeerB','Unknown'].every(x=>displayed().includes(x))")
+    js("chooseRepo('0')")
+    assert js("['LocalA','PeerA'].every(x=>displayed().includes(x))")
+    assert not js("/LocalB|PeerB|Unknown/.test(displayed())")
+    js("q('.wt-search').value='Task';q('.wt-search').dispatchEvent(new Event('input'))")
+    wait("displayed().includes('StockA')")
+    assert not js("/LocalB|PeerB|Unknown|StockB/.test(displayed())")
+    js("chooseRepo('')")
+    wait("['LocalB','PeerB','Unknown','StockB'].every(x=>displayed().includes(x))")
 
 
 def test_demo_overflow_never_writes_search(phone):
