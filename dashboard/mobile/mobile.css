@@ -1824,6 +1824,7 @@ html[data-color-theme=light] .mobile .sticker-pill{--paper:#FFF9EB;--rim:#A97738
 .mobile .sticker-pill:is(.auto-slot,.floating):not(.beside-pins){
  flex:none;width:52px;height:44px;max-width:none;padding:0;border:0;background:none;box-shadow:none}
 .mobile>.sticker-pill.auto-slot{inset:calc(env(safe-area-inset-top) + 8px) max(18px,env(safe-area-inset-right)) auto auto}
+html:not(.graph-fullscreen):not([data-reader-pane]) .mobile.phone-layout:not(:has(#mobile-main:is(.workspace-active,.workspace-picking)))>.sticker-pill.auto-slot{top:calc(env(safe-area-inset-top) + 60px)}
 .mobile :is(.reader-bar,.workspace-toolbar,.activity-head)>.sticker-pill.auto-slot{position:relative;inset:auto;margin-inline:7px}
 .mobile .activity-head>.sticker-pill.auto-slot{margin-inline:4px 0}
 .mobile.phone-layout .activity-head>.sticker-pill.auto-slot{margin-inline:0 4px}

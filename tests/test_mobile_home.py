@@ -333,7 +333,7 @@ def test_home_picker_and_selected_tab_clearance(phone):
         assert min(gaps) >= 4 and abs(gaps[0]-gaps[1]) < 2, gaps
         assert js("""q('#usage-strip').offsetWidth && (pill().closest('.activity-head')
             ? rect(pill()).right+8<=rect(q('.activity-head nav')).left
-            : rect(pill()).right===innerWidth-18 && rect(pill()).top===8) &&
+            : rect(pill()).right===innerWidth-18 && rect(pill()).top>=rect(q('#usage-strip')).bottom) &&
             !localStorage.getItem('orrery.mobile.sticker-spot')""")
     js("tap('#home-more');tap('[data-home=split]')")
     wait("q('.workspace-picker').open")

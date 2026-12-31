@@ -63,14 +63,26 @@ def test_topbar_ring_usage_fits_and_opens_sheet(phone, theme):
     state['usage'] = quotas(now)
     js("location.reload()")
     wait("document.querySelectorAll('#usage-readings .usage-compact').length===5")
-    js(f"""document.documentElement.dataset.colorTheme='{theme}';
-        OrreryMobileTerminal.close();
-        window.q=s=>document.querySelector(s);window.box=e=>e.getBoundingClientRect()""")
+    js(f"""OrreryMobileTerminal.close();
+        window.q=s=>document.querySelector(s);window.box=e=>e.getBoundingClientRect();
+        if (document.documentElement.dataset.colorTheme !== '{theme}') q('#mobile-theme').click();""")
+    wait(f"document.documentElement.dataset.colorTheme==='{theme}'")
     wait("!q('#terminal-sheet').open && document.body.matches('.phone-layout,.tablet-layout')")
     wait("q('#usage-strip').offsetWidth>0 && q('.phone-saturn').getBoundingClientRect().width>0 && "
          "q('.mobile-brand strong').offsetWidth>0")
     assert js("getComputedStyle(q('.phone-saturn')).display!=='none' && "
               "getComputedStyle(q('.mobile-brand strong')).display!=='none'"), theme
+    colors = js("""(()=>{
+        const rules = AgentStackColorThemeCore.deriveWarmPaperLightTheme().cssVariables;
+        const bg = getComputedStyle(document.body).backgroundColor.match(/[0-9.]+/g).slice(0, 3).map(Number);
+        return {label: q('#mobile-theme').getAttribute('aria-label'),
+          image: q('.mobile-brand img').getAttribute('src'),
+          bg, lightBg: rules['--bg']};
+    })()""")
+    assert colors['label'] == ('Use light theme' if theme == 'dark' else 'Use dark theme')
+    assert colors['image'] == ('/assets/orbit-light.svg' if theme == 'light' else '/assets/orbit.svg')
+    luma = sum(colors['bg']) / 3
+    assert (luma > 150 if theme == 'light' else luma < 80), colors
     data = js(GEOMETRY)
     assert data['crest']['width'] > 0 and data['word']['width'] > 0 and data['strip']['width'] > 0
     assert len(data['items']) == 5
@@ -123,6 +135,26 @@ def test_topbar_ring_usage_fits_and_opens_sheet(phone, theme):
     assert js("document.documentElement.scrollWidth - document.documentElement.clientWidth") <= 0
     assert js("q('#usage-readings').scrollWidth > q('#usage-readings').clientWidth")
     js("q('#usage-readings .usage-compact:last-child').remove()")
+
+    # A pending sticker auto-slot stays clear of the topbar Usage strip.
+    js("OrreryStickers.observe({revision:41,count:12,origin_instance:'f'.repeat(32)})")
+    wait("q('.sticker-pill')?.offsetWidth===52")
+    sticker = js("""(()=>{
+        const p = q('.sticker-pill'), s = q('#usage-strip');
+        const pr = p.getBoundingClientRect(), sr = s.getBoundingClientRect();
+        return {left:pr.left, right:pr.right, top:pr.top, bottom:pr.bottom,
+          stripLeft:sr.left, stripRight:sr.right, stripTop:sr.top, stripBottom:sr.bottom,
+          auto:p.classList.contains('auto-slot'), onBody:p.parentElement===document.body,
+          host:p.parentElement?.id || p.parentElement?.className || p.parentElement?.tagName};
+    })()""")
+    separated = (sticker['right'] <= sticker['stripLeft'] + .5
+                 or sticker['bottom'] <= sticker['stripTop'] + .5
+                 or sticker['left'] >= sticker['stripRight'] - .5
+                 or sticker['top'] >= sticker['stripBottom'] - .5)
+    assert separated, sticker
+    if data['layout'] == 'phone':
+        assert sticker['auto'] and sticker['onBody'], sticker
+        assert sticker['top'] >= sticker['stripBottom'] - .5, sticker
 
     if data['layout'] == 'tablet':
         # Opening the Reader pane keeps the topbar clear of the right pane.
