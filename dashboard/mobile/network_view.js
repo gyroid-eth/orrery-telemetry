@@ -868,7 +868,7 @@ class NetworkView{
  }
  activateNode(name,{keyboard=false}={}){
   if(this.pickNode){this.pickNode(name);return;}
-  if(this.mode==='focus'&&name!==this.selected){
+  if(this.mode==='focus'&&name!==this.selected&&!document.body.classList.contains('tablet-layout')){
    this.select(name);this.fit();
    if(keyboard)this.elements.node.get(name)?.grp.focus({preventScroll:true});
    else if(this.svg.contains(document.activeElement))document.activeElement.blur();

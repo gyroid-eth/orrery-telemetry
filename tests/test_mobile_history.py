@@ -800,6 +800,8 @@ def run_sheet(body, terminal=True):
         ("enabled:true,ack", "enabled:TERMINAL,ack"),
         ("vm.runInNewContext(SOURCE,context);", """let convRoot=null;const mounted=[],pend=[];let unmounts=0;
 context.queueMicrotask=queueMicrotask;
+doc.body.matches=selector=>selector.split(',').some(s=>
+ s.startsWith('.')?doc.body.classList.contains(s.slice(1)):doc.body.hasAttribute(s.slice(1,-1)));
 context.OrreryMobileConversation={enabled:async()=>true,mount(n){convRoot=new Element('div','conversation');convRoot.id='conversation';mounted.push(n);return convRoot;},
  element(){return convRoot;},unmount(){if(convRoot)unmounts++;convRoot=null;},
  beginPending(text,origin){const item={text,origin:{...origin},beforeCommit:!calls.some(c=>c.op==='commit')};pend.push(item);return item;},
