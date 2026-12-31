@@ -788,7 +788,10 @@ window.OrreryWorktrees = (() => {
         const points=append?entry.points:new Map();
         if(!append){entry.extended=false;entry.consumed=new Set();}
         else if(token!==source.token)entry.consumed.add(token);
-        for(const n of page.dag)points.set(n.oid,n);
+        for(const n of page.dag){
+          if(masked===plain)points.set(n.oid,n);
+          else points.set(n.oid,{oid:n.oid,parents:n.parents,at:n.at,title:'…',refs:n.refs?.map(withheld)});
+        }
         const cursors=new Set(append?entry.cursors:[]);
         cursors.delete(token);
         for(const next of [page.more,page.older])if(next&&next!==token&&!entry.consumed.has(next))cursors.add(next);
@@ -850,7 +853,7 @@ window.OrreryWorktrees = (() => {
         for(const raw of page.points.values()){
           let n=g.points.get(raw.oid);
           if(!n){
-            n={...raw,group:g,refs:new Set(),children:[],boxes:[],people:new Map(),machines:new Set(),
+            n={...raw,group:g,refs:new Set(),children:[],boxes:[],inspections:[],people:new Map(),machines:new Set(),
               bases:[],moreCheckouts:0};
             g.points.set(n.oid,n);
           }
@@ -861,13 +864,14 @@ window.OrreryWorktrees = (() => {
           if(page.root===raw.oid)n.refs.add(page.base);
           for(const ref of raw.refs||[])n.refs.add(ref);
           for(const t of raw.checkouts||[]){
-            const agents=t.agents.map(a=>({...a,machine:s.machine,remote:s.remote}));
+            const agents=t.agents.map(a=>({...a,repo:s.repo.id,machine:s.machine,remote:s.remote}));
             n.boxes.push({...t,sourceTree:t,agents,remote:s.remote,machine:s.machine});
-            for(const a of agents)n.people.set(s.machine+'/'+a.name,a);
+            for(const a of agents)n.people.set(s.machine+'/'+(a.actorId||'live:'+a.name),{...a,repo:s.repo.id});
           }
+          if(raw.inspect)n.inspections.push({source:s,token:raw.inspect});
           for(const a of raw.actors||[]){
-            const k=s.machine+'/'+a.name;
-            if(!n.people.has(k))n.people.set(k,{...a,machine:s.machine,remote:s.remote});
+            const k=s.machine+'/'+a.id,live=n.people.get(k);
+            n.people.set(k,{...live,...a,role:a.role||live?.role,repo:s.repo.id,machine:s.machine,remote:s.remote});
           }
           n.machines.add(s.machine);
         }
@@ -944,10 +948,112 @@ window.OrreryWorktrees = (() => {
       }
       return order;
     }
+    let drawerJob;
+    function closeDrawer(){
+      if(edit)return;
+      const drawer=history.querySelector('.wd-drawer');
+      drawerJob?.abort();
+      const key=picked;
+      const finish=()=>{
+        if(picked!==key||!drawer?.isConnected)return;
+        picked='';render();
+      };
+      if(!drawer||matchMedia('(prefers-reduced-motion: reduce)').matches)return finish();
+      drawer.classList.add('wd-out');
+      drawer.addEventListener('animationend',finish,{once:true});
+    }
+    function personCard(a,signal){
+      const card=node('section','wd-record'),line=node('div','wd-person');
+      const info=node('div','wd-identity');
+      info.append(node('strong','',masked(a.name)));
+      if(a.state)info.append(activity(a));
+      info.append(node('div','wd-meta',[a.role,a.machine].filter(Boolean).map(masked).join(' · ')));
+      if(masked===plain)line.append(face(a,true));
+      line.append(info);
+      const note=node('div','wd-meta');
+      if(!fictional&&masked===plain){
+        const go=button('wd-talk','',async()=>{
+          if(a.remote||!a.reader){
+            note.textContent=a.remote?'Peer history authorization unavailable':'No unique history binding';
+            return;
+          }
+          go.disabled=true;
+          try{
+            const d=await request('/history?repo='+a.repo+'&page='+a.reader,signal);
+            if(signal.aborted||!card.isConnected||masker()!==plain)return;
+            if(!d.messages?.length)throw Error();
+            const log=node('details','wd-log');log.open=true;
+            log.append(node('summary','','Conversation · Read only'));
+            for(const m of d.messages)log.append(node('strong','',m.role),node('p','',m.text));
+            note.replaceChildren(log);
+          }catch{
+            if(!signal.aborted)note.textContent='History unavailable or permission expired';
+          }finally{go.disabled=false;}
+        });
+        go.setAttribute('aria-label','Read conversation');
+        svg(svg(go,'svg',{width:20,height:20,viewBox:'0 0 24 24',fill:'none',stroke:'currentColor'}),
+          'path',{d:'M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-8l-6 4v-4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM9 9h6M9 13h4'});
+        line.append(go);
+      }
+      const kind=a.reservation?'Reserved now':a.kind==='reserved'?'Reservation recorded':
+        a.kind==='visited'?'Visited only':'Present in checkout';
+      card.append(line);
+      if(!a.observations?.length||a.reservation)card.append(node('div','wd-fact',kind+
+        (a.observed&&!a.reservation?' · '+new Date(a.observed*1000).toLocaleString():'')));
+      for(const record of a.observations||[]){
+        const label=record.kind==='visited'?'Visited':'Reservation recorded';
+        card.append(node('div','wd-fact',[label,record.branch,new Date(record.at*1000).toLocaleString()].filter(Boolean).join(' · ')));
+      }
+      card.append(note);
+      if(a.included)card.append(node('div','wd-fact','Observed on merged branch'));
+      return card;
+    }
+    function showPeople(n,el,git){
+      const signal=(drawerJob=new AbortController()).signal;
+      const people=new Map(n.people);
+      const records=node('div','wd-records');
+      el.append(records);
+      function paint(){
+        records.replaceChildren();
+        for(const a of people.values())records.append(personCard(a,signal));
+        if(!people.size)records.append(node('p','wd-meta','No record'));
+      }
+      paint();
+      if(!n.merge||masked!==plain||fictional)return;
+      records.setAttribute('aria-busy','true');
+      let pending=n.inspections.length;
+      if(!pending)records.removeAttribute('aria-busy');
+      for(const {source,token} of n.inspections){
+        request((source.remote?'/peers':'/history')+'?repo='+source.repo.id+'&page='+token,signal).then(page=>{
+          if(signal.aborted||!el.isConnected)return;
+          const match=page.dag?.[0];
+          if(page.page!==token||match?.oid!==n.oid||String(match.parents)!==String(n.parents))throw Error();
+          for(const a of match.actors||[]){
+            const key=source.machine+'/'+a.id;
+            const current=people.get(key);
+            people.set(key,{...a,...current,included:true,machine:source.machine,remote:source.remote,repo:source.repo.id});
+          }
+          if(match.limitation)git.append(node('p','','Parent history · '+match.limitation));
+        }).catch(()=>{if(!signal.aborted)git.append(node('p','','Parent history unavailable'));})
+          .finally(()=>{if(!--pending&&!signal.aborted){
+            records.removeAttribute('aria-busy');
+            const existing=new Set(n.people.keys());
+            if(people.size)records.querySelector('p.wd-meta')?.remove();
+            for(const [key,a] of people)if(!existing.has(key))records.append(personCard(a,signal));
+          }});
+      }
+    }
     function graphDetails(n,interactive){
       const el=node('div','wd-card');
       const title=node('strong','',masked(n.label));
       el.append(title);
+      if(interactive){
+        el.classList.add('wd-drawer');
+        const close=button('wd-close','×',closeDrawer);
+        close.setAttribute('aria-label','Close details');
+        el.prepend(close);
+        el.onkeydown=e=>{if(e.key==='Escape'&&!edit)closeDrawer();};
+      }
       for(const t of n.boxes){
         const multi=n.boxes.length>1||n.moreCheckouts;
         const label=multi?[t.machine,t.branch||'Detached',t.title].filter(Boolean).map(masked).join(' · '):masked(n.label);
@@ -959,32 +1065,28 @@ window.OrreryWorktrees = (() => {
         else if(editable)title.replaceWith(control);
       }
       if(n.moreCheckouts)el.append(node('div','wd-meta','+'+n.moreCheckouts+' more checkouts'));
+      if(masked!==plain)return el;
+      const git=node('details','wd-git');
+      git.append(node('summary','','Git details'));
+      el.append(node('div','wd-meta',[n.status,masked(n.branch)].filter(Boolean).join(' · ')));
+      if(n.title&&n.title!==n.label)el.append(node('p','',masked(n.title)));
       for(const b of n.bases){
         const state=b.seen.has(n.oid)?'On ':b.gap?'Incomplete history · ':'Off ';
-        el.append(node('div','wd-meta',masked(b.machine)+' · '+state+masked(b.name)));
+        git.append(node('div','wd-meta',masked(b.machine)+' · '+state+masked(b.name)));
       }
-      const facts=[masked(n.group.repo.name),n.status,masked(n.branch),n.dirty?'':masked(n.oid.slice(0,8)),
+      const facts=[masked(n.group.repo.name),n.status,masked(n.branch),n.dirty?'':masked(n.oid),
         n.count?n.count+(n.count===1?' commit':' commits'):'',
         n.fork?'from '+masked(n.fork.branch||n.fork.oid.slice(0,8)):'',
         ...[...n.machines].map(x=>masked(x))];
       if(n.boxes.some(b=>b.dirty===null))facts.push('Changes not checked');
-      el.append(node('div','wd-meta',facts.filter(Boolean).join(' · ')));
-      if(n.parents.length)el.append(node('div','wd-meta',(n.dirty?'HEAD ':'Parents ')+n.parents.map(p=>masked(p.slice(0,8))).join(' · ')));
-      if(!n.dirty&&n.title&&n.title!==n.label)el.append(node('div','wd-meta',masked(n.title)));
-      for(const a of n.people.values()){
-        const line=node('div','wd-person');
-        if(masked===plain)line.append(face(a,true));
-        line.append(node('span','',agentName(a)));
-        if(a.state)line.append(activity(a));
-        else if(a.kind==='visited')line.append(node('small','','Visited'));
-        const box=n.boxes.find(t=>t.agents.includes(a));
-        if(interactive&&jump&&!fictional&&box&&masked===plain){
-          const go=button('wt-more','Open conversation',()=>a.remote||roster?
-            jump(a.name,go,a.remote?a.machine:undefined,generation):openAgent(box,a,go));
-          line.append(go);
-        }
-        el.append(line);
-      }
+      git.append(node('div','wd-meta',facts.filter(Boolean).join(' · ')));
+      if(n.parents.length)git.append(node('div','wd-meta',(n.dirty?'HEAD ':'Parents ')+n.parents.map(p=>masked(p)).join(' · ')));
+
+      if(interactive){
+        showPeople(n,el,git);
+        if(n.merge)git.append(node('p','','Merge operator not recorded. Visits and reservations do not establish authorship.'));
+        el.append(git);
+      }else for(const a of n.people.values())el.append(node('div','wd-meta',agentName(a)));
       return el;
     }
     function graphLanes(g,order,single){
@@ -1026,8 +1128,10 @@ window.OrreryWorktrees = (() => {
       }
       for(const n of order)if(n.group===g&&n.dirty)n.x=n.edges[0]?.x??center;
     }
-    function hideGraphCard(){popover?.remove();popover=null;}
+    let hoverTimer;
+    function hideGraphCard(){clearTimeout(hoverTimer);popover?.remove();popover=null;}
     function graphView(query,sources){
+      drawerJob?.abort();
       hideGraphCard();
       active.replaceChildren();history.replaceChildren();
       const groups=graphGroups(sources);
@@ -1111,16 +1215,21 @@ window.OrreryWorktrees = (() => {
       function preview(n,ev){
         hideGraphCard();trace(n);
         if(ev.pointerType==='touch'||ev.type==='focus'&&!n.row.matches(':focus-visible'))return;
-        const tip=popover=graphDetails(n,false);
-        tip.classList.add('wd-hover');tip.setAttribute('role','tooltip');
-        history.append(tip);
-        const rect=n.row.getBoundingClientRect(),w=tip.offsetWidth,h=tip.offsetHeight;
-        const left=ev.clientX??rect.left+rect.width/2,top=ev.clientY??rect.top;
-        tip.style.left=Math.max(8,Math.min(innerWidth-w-8,left+14))+'px';
-        tip.style.top=Math.max(8,Math.min(innerHeight-h-8,top+h+24>innerHeight?top-h-14:top+14))+'px';
+        const show=()=>{
+          if(!n.row?.isConnected)return;
+          const tip=popover=graphDetails(n,false);
+          tip.classList.add('wd-hover');tip.setAttribute('role','tooltip');
+          history.append(tip);
+          const rect=n.row.getBoundingClientRect(),w=tip.offsetWidth,h=tip.offsetHeight;
+          const left=ev.clientX??rect.left+rect.width/2,top=ev.clientY??rect.top;
+          tip.style.left=Math.max(8,Math.min(innerWidth-w-8,left+14))+'px';
+          tip.style.top=Math.max(8,Math.min(innerHeight-h-8,top+h+24>innerHeight?top-h-14:top+14))+'px';
+        };
+        if(ev.type==='pointerenter')hoverTimer=setTimeout(show,320);
+        else show();
       }
       const reset=()=>{hideGraphCard();trace(shown.find(n=>n.key===picked));};
-      const toggle=n=>{picked=picked===n.key?'':n.key;render();};
+      const toggle=n=>{if(picked===n.key)return closeDrawer();picked=n.key;render();};
       function bind(el,n){
         el.onpointerenter=e=>preview(n,e);el.onpointerleave=reset;
         el.onfocus=e=>preview(n,e);el.onblur=reset;
@@ -1136,8 +1245,10 @@ window.OrreryWorktrees = (() => {
         const when=n.dirty?'Now':new Date(n.at*1000).toTimeString().slice(0,5);
         if(!small)row.append(node('span','wd-when',when));
         const faces=node('span','wd-faces'),copy=node('span','wd-copy'),meta=node('span','wd-meta');
-        const people=[...n.people.values()].filter(a=>a.kind!=='visited');
-        if(masked===plain)for(const a of people.slice(0,small?1:2))faces.append(face(a,true));
+        const all=[...n.people.values()],people=all.filter(a=>a.kind!=='visited'||a.reservation);
+        if(!all.length)faces.append(node('span','wd-unknown','?'));
+        if(!people.length)meta.append(node('span','wd-who',all.length?'Visited only':'No record'));
+        if(masked===plain)for(const a of (people.length?people:all).slice(0,small?1:2))faces.append(face(a,true));
         const label=node('span','wd-label',masked(n.label));
         if(small)meta.append(node('span','wd-when',when));
         if(people.length)meta.append(node('span','wd-who',masked(people[0].name)+(people.length>1?' +'+(people.length-1):'')));
@@ -1150,7 +1261,10 @@ window.OrreryWorktrees = (() => {
         row.append(node('span','wd-slot'),faces,copy);
         if(!small)row.append(st,node('span','wd-machine',[...n.machines].map(x=>masked(x)).join(', ')));
         box.append(row);
-        if(open)box.append(graphDetails(n,true));
+        if(open){
+          history.append(graphDetails(n,true));
+          if(small)box.style.paddingBottom='54dvh';
+        }
       }
       for(const d of new Set([...byDay.keys(),...overflow.keys()]))dateRow(d);
       const plot=svg(box,'svg',{class:'wd-plot',height:box.offsetHeight,width:small?64:172,fill:'none'});
@@ -1193,16 +1307,19 @@ window.OrreryWorktrees = (() => {
       if(!order.length&&!extra.childElementCount&&!sources.some(s=>!graphs.has(s.key)||graphs.get(s.key).busy))
         history.append(node('div','wt-proof',query?'No matching changes':'No changes to show'));
       if(order.length>graphLimit)history.append(button('wt-more','Show more',()=>{graphLimit+=100;render();}));
+      const earlier=[];
       for(const s of sources){
         const entry=graphs.get(s.key);
         if(!entry||entry.busy||entry.token!==s.token||graphFilter&&s.group!==graphFilter)continue;
         if(entry.failed)history.append(button('wt-more','Retry · '+masked(s.repo.name),()=>graphPage(s,s.token,session.signal)));
-        else for(const cursor of entry.cursors){
-          history.append(button('wt-more','Load more · '+masked(s.repo.name),()=>{
-            entry.extended=true;graphPage(s,cursor,session.signal,true);
-          }));
-        }
+        else if(entry.cursors.size)earlier.push(()=>{entry.extended=true;
+          return graphPage(s,entry.cursors.values().next().value,session.signal,true);});
       }
+      if(earlier.length)history.append(button('wt-more','Load earlier',async e=>{
+        e.currentTarget.disabled=true;
+        const signal=session.signal;
+        for(const next of earlier)if(!signal.aborted)await next();
+      }));
     }
     function render(pulse){
       if(!session||disposed||edit)return;
@@ -1296,7 +1413,7 @@ window.OrreryWorktrees = (() => {
       history.replaceChildren();active.replaceChildren();
     }
     function stop(){
-      hideGraphCard();picked='';graphLimit=100;graphFilter='';
+      drawerJob?.abort();hideGraphCard();picked='';graphLimit=100;graphFilter='';
       clearTimeout(timer);clearTimeout(debounce);cancelAnimationFrame(frame);frame=0;
       more.disconnect();session?.abort();session=null;loading=0;
       // Never retain in-flight objects: even their finally blocks can run late.
@@ -1313,7 +1430,7 @@ window.OrreryWorktrees = (() => {
       if(disposed)return;
       mask();
       // A pending privacy transition must not refetch the data just purged.
-      if(!fictional && [parentRoot?.dataset.demo,parentRoot?.dataset.demoSync].includes('pending'))return;
+      if(!fictional && [parentRoot?.dataset.demo,parentRoot?.dataset.demoSync].some(v=>v==='pending'||v==='failed'))return;
       if(pane.hidden||host.hidden||document.hidden||away||!visible()){
         stop();
         if(!pane.hidden&&(document.hidden||away)&&edit)return;

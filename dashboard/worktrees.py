@@ -654,7 +654,8 @@ def _list(scope, sources, active, deadline, entries, roster, export, inventory, 
                                        pr_key[2].split("/")[1] if pr_key else None, repo["repoKey"])
         result.append(dict(repo, trees=trees, history_available=repo["id"] in issued))
         if not inventory:
-            result[-1]["dag"] = _dag().issue(scope, export, common, place, repo, pr_key, trees)
+            result[-1]["dag"] = _dag().issue(scope, export, common, place, repo, pr_key, trees, owners=tuple(
+                a["_owner"] for a in roster if a.get("_owner") and not export))
         if inventory and base:
             pending.extend((t, place, base, rows[t["id"]][3], snapshot)
                            for i, t in enumerate(trees[:12]) if i < 6 or t["agents"])
@@ -853,11 +854,17 @@ def read(path, allowed_roots, agents, *, managed=None, history=None, runtime=Non
                 entries = _entries(Path(runtime) / "worktree-titles.json" if runtime else None)
             except _errors:
                 entries = None
+            if dag and dag.reader:
+                if export or not hasattr(agents, "reader"):
+                    return 403, {}
+                return agents.reader(dag.reader)
             if dag:
                 return _dag().read(dag, page[2], entries, runtime, deadline)
             if detail:
                 return _detail(detail[1], scope, agents, deadline, entries)
             roster = list(agents())
+            if not export and hasattr(agents, "owner") and path == "/api/worktrees":
+                roster = [dict(a, _owner=agents.owner(a)) for a in roster]
             sources, active = _occupied(roots, roster, deadline, managed)
             if history and len(sources) < _MAX_REPOS:
                 _discover(scope, sources, history(deadline), deadline)

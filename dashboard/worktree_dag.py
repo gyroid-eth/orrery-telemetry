@@ -18,6 +18,7 @@ FIRST_POINTS = 384
 _walks = OrderedDict()
 PROBES = 3
 _pages = OrderedDict()
+_details = OrderedDict()
 _checks = OrderedDict()
 _guard = threading.Lock()
 
@@ -33,26 +34,36 @@ class Source:
     trees: dict
     pending: tuple = ()
     frontier: tuple = ()
+    owners: tuple = ()
+    inspect: tuple = ()
+    reader: tuple = ()
 
 
 def _grant(source):
-    token = wt._id("graph", source.scope, source.export, source.common, source.repo,
-                   source.trees, source.pending, source.frontier)
+    if source.inspect or source.reader:
+        # Avoid serializing the full checkout inventory once per merge.
+        token = wt._id("detail", source.scope, source.export, source.common, source.place,
+                       source.repo["id"], source.owners, source.inspect, source.reader)
+        source = replace(source, trees={}, pending=(), frontier=())
+    else:
+        token = wt._id("graph", source.scope, source.export, source.common, source.repo,
+                       source.trees, source.pending, source.frontier, source.owners)
     with _guard:
-        _pages[token] = time.monotonic() + 300, source
-        _pages.move_to_end(token)
-        while len(_pages) > 512:
-            _pages.popitem(last=False)
+        table = _details if source.inspect or source.reader else _pages
+        table[token] = time.monotonic() + 300, source
+        table.move_to_end(token)
+        while len(table) > (8192 if table is _details else 512):
+            table.popitem(last=False)
     return token
 
 
-def issue(scope, export, common, place, repo, key, trees):
-    return _grant(Source(scope, export, common, place, repo, key, {t["id"]: t for t in trees}))
+def issue(scope, export, common, place, repo, key, trees, owners=()):
+    return _grant(Source(scope, export, common, place, repo, key, {t["id"]: t for t in trees}, owners=owners))
 
 
 def resolve(scope, export, repo, token):
     with _guard:
-        until, src = _pages.get(token, (0, None))
+        until, src = _pages.get(token) or _details.get(token, (0, None))
         if until > time.monotonic() and (src.scope, src.export, src.repo["id"]) == (scope, export, repo):
             return src
 
@@ -100,6 +111,12 @@ def _catalog(src, refs, checkouts, entries, snapshot, observations, deadline, ro
         uid = wt._id(src.common, item.folder, branch)
         tree = src.trees.get(uid, {})
         agents = tree.get("agents", []) if tree.get("head") == sha[:10] else []
+        if agents and not src.export:
+            agents = [dict(a) for a in agents]
+            for agent in agents:
+                owners = [o for o in src.owners if o[1] == agent["name"] and o[5] == agent.get("revision")]
+                if len(owners) == 1:
+                    agent.update(reader=_grant(replace(src, reader=owners[0])), actorId=wt._id(owners[0][0]))
         date = refs.get("refs/heads/"+(branch or ""), (None, 0))[1]
         # Once a checkout has had a turn, leave room for unobserved paths.
         priority = (not agents, branch not in reserved, -date, uid)
@@ -182,39 +199,81 @@ def _pr_titles(place, deadline, nodes):
         return {}
 
 
-def _actors(nodes, evidence):
-    """Match exact observed revisions, including on compressed merge arms."""
+def _people(rows, src):
+    people = history._people(rows)[:32]
+    grouped = defaultdict(list)
+    for row in rows:
+        grouped[wt._id(row["actor"])].append(row)
+    for person in people:
+        records = grouped[person["id"]]
+        latest = max((r for r in records if r["kind"] == person["kind"]), key=lambda r: r["last_ts"])
+        person["observations"] = [dict(kind=r["kind"], at=r["last_ts"], branch=r.get("branch"))
+                                  for r in sorted(records, key=lambda r: -r["last_ts"])[:6]]
+        person["observed"] = latest["last_ts"]
+        person["role"] = latest.get("role", "")
+        # An old name is never a key into the current Reader.
+        owners = [o for o in src.owners if o[0] == latest["actor"] and o[1] == person["name"]
+                  and o[2] <= latest["first_ts"]]
+        if len(owners) == 1 and not src.export:
+            person["reader"] = _grant(replace(src, reader=owners[0], inspect=()))
+    return people
+
+
+def _actors(nodes, evidence, src):
+    """Keep direct observations separate from merged branch observations."""
     by_sha = defaultdict(list)
     for row in evidence:
         for oid in {row["head_sha"], row.get("end_sha")}:
             if oid:
                 by_sha[oid].append(row)
-    points = {n["oid"]: n for n in nodes}
-    def ancestors(start, stop):
-        pending, seen = [start], set()
-        while pending:
-            k = pending.pop()
-            if k in seen or k in stop:
-                continue
-            seen.add(k)
-            if k in points:
-                pending.extend(points[k]["parents"])
-        return seen
-
     for n in nodes:
-        matches = [r for r in by_sha[n["oid"]] if r.get("end_sha") == n["oid"]
-                   or r["first_ts"] <= n["at"] <= r["last_ts"]]
-        if len(n["parents"]) == 2:
-            first, second = n["parents"]
-            # Only attach people from the second parent's unique commits.
-            main = ancestors(first, set())
-            unique = ancestors(second, main)
-            if all(k in points for k in unique):
-                matches = [r for k in unique for r in by_sha[k] if r["last_ts"] <= n["at"]]
-            else:
-                matches = []
+        matches = by_sha.get(n["oid"], ())
         if matches:
-            n["actors"] = history._people(matches)[:8]
+            n["actors"] = _people(matches, src)
+
+
+_differences = OrderedDict()
+
+
+def _inspect(src, evidence, deadline, stamp):
+    oid, parents, at = src.inspect
+    result = dict(oid=oid, parents=list(parents), at=at, title="", actors=[])
+    try:
+        if history._git(src.place, deadline, "rev-parse", "--is-shallow-repository").strip() != "false":
+            return dict(result, limitation="shallow")
+        actual = _log(src.place, deadline, [oid], 1)
+        if not actual or tuple(actual[0]["parents"]) != parents:
+            return dict(result, limitation="unavailable")
+    except wt._errors:
+        return dict(result, limitation="unavailable")
+    included = set()
+    for parent in parents[1:]:
+        if time.monotonic() >= deadline:
+            result["limitation"] = "timeout"
+            break
+        key = (src.scope, src.export, src.common, src.place, stamp, parents[0], parent, history._generation)
+        try:
+            expiry, commits = _differences.get(key, (0, ()))
+            if not stamp or expiry <= time.monotonic():
+                commits = tuple(history._git(src.place, deadline, "rev-list", "--max-count=513",
+                                             parent, "^"+parents[0], "--").splitlines())
+                if not all(history._SHA.fullmatch(c) for c in commits):
+                    raise ValueError
+                if stamp:
+                    _differences[key] = time.monotonic()+30, commits
+                    while len(_differences) > 64:
+                        _differences.popitem(last=False)
+            if len(commits) > 512:
+                result["limitation"] = "limit"
+            included.update(commits[:512])
+        except TimeoutError:
+            result["limitation"] = "timeout"
+        except wt._errors:
+            result["limitation"] = "unavailable"
+    rows = [r for r in evidence if r["last_ts"] <= at and
+            (r["head_sha"] in included or r.get("end_sha") in included)]
+    result["actors"] = _people(rows, src)
+    return result
 
 
 def read(src, token, entries, runtime, deadline):
@@ -223,7 +282,6 @@ def read(src, token, entries, runtime, deadline):
     if wt._locate(src.place.folder, roots) != (src.place, src.common):
         return 409, {}
     stamp = wt._git_stamp(src.common, src.place, deadline)
-    refs, checkouts = inventory(src, roots, deadline, stamp)
     if src.repo.get("repoKey"):
         git = wt.work._git_reader(src.place, deadline)
         url = git("config", "--get-all", "remote.origin.url").decode().removesuffix("\n")
@@ -231,6 +289,10 @@ def read(src, token, entries, runtime, deadline):
             return 409, {}
     snapshot = wt.prs.lookup(src.key) if src.key else None
     evidence = history._observations(runtime, src.common)[2] if runtime else []
+    if src.inspect:
+        return 200, dict(v=2, page=token, dag=[_inspect(src, evidence, deadline, stamp)],
+                         root=None, base="HEAD", older=None, more=None)
+    refs, checkouts = inventory(src, roots, deadline, stamp)
     boxes = _catalog(src, refs, checkouts, entries, snapshot, evidence, deadline, roots)
     names = defaultdict(list)
     dates = {}
@@ -310,8 +372,9 @@ def read(src, token, entries, runtime, deadline):
             if n["at"] >= cutoff or any(p in keep for p in n["parents"]):
                 keep.add(n["oid"])
         nodes = [n for n in nodes if n["oid"] in keep]
+
     if evidence:
-        _actors(nodes, evidence)
+        _actors(nodes, evidence, src)
     if titles is None:
         titles = _pr_titles(src.place, deadline, nodes)
     costs = 0
@@ -337,6 +400,8 @@ def read(src, token, entries, runtime, deadline):
         matched = (snapshot or ({},))[0].get(oid, [])
         if len(matched) == 1 and len(matched[0]) == 3 and matched[0][2]:
             n.update(pr=matched[0][2], state=matched[0][0], title=matched[0][1])
+        if len(n["parents"]) > 1:
+            n["inspect"] = _grant(replace(src, inspect=(oid, tuple(n["parents"]), n["at"])))
         size = len(json.dumps(n)) + 2
         if costs + size > 420000:
             break
