@@ -3249,10 +3249,10 @@ function livePeerKey(peer){
 async function open(n,identity=null,initialTab=null,onClose=null,verifyIdentity=null){
  if(busy()||sheet.open&&phase==='unknown'||document.hidden)return;
  const profile=window.OrreryMobileProfile,resolved=profile?.target?.(n)||null;
- if(!verifyIdentity&&window.location.hash!=='#notify='+n&&
+ if(!verifyIdentity&&window.location?.hash!=='#notify='+n&&
     keepGraphReader(n,identity,()=>profile?.closeReaderSources?.()))return;
  if(profile?.mailOnly?.(resolved?.agent)){
-  if(window.location.hash==='#notify='+n)consumeNotification();
+  if(window.location?.hash==='#notify='+n)consumeNotification();
   if(!pane&&sheet.open)close();
   profile.showAgentActivity(n,'mail');return;
  }
