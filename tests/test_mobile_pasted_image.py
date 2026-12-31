@@ -10,7 +10,7 @@ import time
 import pytest
 
 from dashboard import mobile_history as history, mobile_relay as relay
-from mobile_reader_browser import phone
+from mobile_reader_browser import phone, hold_image_response
 from test_mobile_multiple_images import select, uploads
 from test_mobile_relay import Store, serving
 
@@ -180,6 +180,55 @@ def room(phone):
     wait("document.querySelector('#terminal-image-add')?.hidden===false")
     wait("roomCalls.some(b=>b.action==='wait')")
     return phone
+
+
+@pytest.mark.parametrize("remote", [False, True])
+def test_attachment_updates_preserve_ime(room, remote):
+    client, js, wait, _ = room
+    if remote:
+        select(js, 1)
+        wait("shared.length===1 && !!document.querySelector('.reader-image-thumb')")
+    else:
+        hold_image_response(js)
+    js("""window.field=document.querySelector('#terminal-text');
+        window.composing=false;
+        field.addEventListener('compositionstart',()=>composing=true);
+        field.addEventListener('compositionend',()=>composing=false);
+        field.focus();
+        window.bytes=()=>parseInt(document.querySelector('.reader-input-count').textContent);
+        window.sendButton=document.querySelector('#terminal-review')""")
+    client.call('Input.imeSetComposition', text='変換中', selectionStart=1, selectionEnd=2)
+    stable = """document.querySelector('#terminal-text')===field && document.activeElement===field &&
+        composing && field.value==='変換中' && field.selectionStart===1 && field.selectionEnd===2"""
+    assert js(stable), js("[field.isConnected,document.activeElement.id,composing,field.value,field.selectionStart,field.selectionEnd]")
+    if remote:
+        js("enqueue('drop',{id:shared[0].id,rev:2,reason:'sent'})")
+        wait("!document.querySelector('.reader-image-thumb')")
+        assert js("document.querySelector('#terminal-text')===field")
+        assert js(stable)
+    else:
+        select(js, 2)
+        wait("!!window.releaseImage")
+        assert js("document.querySelector('#terminal-text')===field")
+        assert js(stable)
+        assert js("sendButton.classList.contains('upload-held') && bytes()===9")
+        js("releaseImage()")
+        wait("shared.length===2 && document.querySelectorAll('.reader-image-thumb').length===2")
+        assert js(stable)
+        assert js("!sendButton.disabled && !sendButton.classList.contains('upload-held')")
+        total = js("bytes()")
+        js("document.querySelector('.reader-image-remove').click()")
+        wait("document.querySelectorAll('.reader-image-thumb').length===1")
+        assert js(stable)
+        assert 9 < js("bytes()") < total
+        js("document.querySelector('.reader-image-remove').click()")
+        wait("!document.querySelector('.reader-image-thumb')")
+        select(js, 0, invalid=True)
+        wait("document.querySelector('.terminal-message').textContent.includes('JPEG')")
+        assert js(stable)
+    assert js("bytes()===9 && !sendButton.disabled && !document.querySelector('.reader-images')")
+    client.call('Input.insertText', text='確定')
+    assert js("!composing && field.value==='確定'")
 
 
 def test_wait_visibility_delete_and_receive(room):
