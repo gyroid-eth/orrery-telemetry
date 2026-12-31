@@ -354,12 +354,12 @@ def parse_agy_question(text):
     rows = [line for line in rows if line]
     if len(rows) < 5 or not AGY_STATUS.fullmatch(agy_status(rows[-1])):
         return None
-    control = rows[-2].strip()
+    control = rows[-2].strip().casefold()
     # A narrow pane clips the tail of the control hint, not its leading words.
     # An artifact adds the key to review it, which can be clipped as well.
     hints = [full for full in (*AGY_CHOICES, *AGY_EDITORS)
-             if len(control) >= 8 and (full + ' · ctrl+r ').startswith(control)
-             or control.startswith(full + ' · ctrl+r ')]
+             if len(control) >= 8 and (full.casefold() + ' · ctrl+r ').startswith(control)
+             or control.startswith(full.casefold() + ' · ctrl+r ')]
     if not hints:
         return None
     mode = 'other' if hints[0] in AGY_EDITORS else 'choice'
@@ -403,7 +403,7 @@ def parse_agy_question(text):
             options[-1]['label'] += ' ' + line.strip()
         else:
             body.append(line.strip())
-    if not options or not selected or options[-1]['label'] != 'Write-in...' or 'checked' in options[-1]:
+    if not options or not selected or options[-1]['label'].casefold() != 'write-in...' or 'checked' in options[-1]:
         return None
     multiple = bool(options[:-1]) and all('checked' in item for item in options[:-1])
     if any(('checked' in item) != multiple for item in options[:-1]):
@@ -433,11 +433,12 @@ def parse_agy_question(text):
 
 def question_candidate(text):
     text = SGR.sub('', text)
+    folded = text.casefold()
     return (' needs your input' in text or ' が入力を求めています' in text
             or 'to submit answer' in text or 'tab to add notes | enter to' in text
             or 'tab or esc to clear notes | enter to' in text
             or '📋 Question ' in text or '📋 提问 · 第 ' in text
-            or any(hint in text for hint in (*AGY_CHOICES, *AGY_EDITORS)))
+            or any(hint.casefold() in folded for hint in (*AGY_CHOICES, *AGY_EDITORS)))
 
 
 def parse_question(text, harness):

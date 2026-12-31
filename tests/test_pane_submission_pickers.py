@@ -292,15 +292,21 @@ def agy_single_slash(text):
 
 @pytest.mark.parametrize('text', ['/mcp', '/exit'])
 @pytest.mark.parametrize('race', [None, 'repaint', 'dispatch'])
-def test_legacy_tmux_confirms_the_stable_single_slash_picker(protocol, monkeypatch, text, race):
+@pytest.mark.parametrize('lower', [False, True])
+def test_legacy_tmux_confirms_the_stable_single_slash_picker(protocol, monkeypatch, text, race, lower):
     before = PICKERS['agy']['before']
     after = before if text == '/exit' else {
         'meta': before['meta'],
         'lines': ['MCP Servers', '✓ fixture-server  Tools: fixture_tool',
                   'Keyboard: ↑/↓ Navigate  enter Actions  esc Exit', 'auto'],
     }
+    view = agy_single_slash(text)
+    if lower:
+        view['lines'] = [line.lower() if '↑/↓' in line else line for line in view['lines']]
+        if text == '/mcp':
+            after['lines'][-2] = after['lines'][-2].lower()
     result, keys, attempted, reasons = submit_picker(
-        protocol, monkeypatch, before, agy_single_slash(text), text, after=after,
+        protocol, monkeypatch, before, view, text, after=after,
         generation='', race=race, prepare_mcp=text == '/mcp')
     assert set(attempted) == {'C-m'}
     if race == 'dispatch':
