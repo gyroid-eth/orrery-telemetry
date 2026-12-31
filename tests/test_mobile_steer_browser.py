@@ -163,7 +163,7 @@ def test_mobile_no_second_attempt_after_uncertain_input(phone):
 
 @pytest.mark.parametrize('phone', [dict(steer=True, commit_state='refused')], indirect=True)
 @pytest.mark.parametrize('harness', ['antigravity', 'agy'])
-def test_mobile_antigravity_steer_trims_only_the_submitted_draft(phone, harness):
+def test_mobile_antigravity_steer_preserves_the_submitted_draft(phone, harness):
     _, js, wait, state = phone
     state['snapshot']['agents'][0]['harness'] = harness
     js('OrreryMobileAgents.refresh()')
@@ -174,9 +174,9 @@ def test_mobile_antigravity_steer_trims_only_the_submitted_draft(phone, harness)
     assert js(f"!{MENU}.hidden && !{CURRENT}.disabled")
     js(f"const send={CURRENT};send.click();send.click()")
     wait("!!document.querySelector('.reader-receipt.refused')")
-    assert state['draft'] == original.strip()
+    assert state['draft'] == original
     assert [(body.get('mode'), body['text']) for op, body in state['calls'] if op == 'prepare'] == [
-        ('steer', original.strip()),
+        ('steer', original),
     ]
     wait("document.querySelector('.reader-receipt.refused') !== null")
     assert sum(op == 'commit' for op, _ in state['calls']) == 1
@@ -200,13 +200,9 @@ def test_mobile_steer_explains_invalid_drafts_and_stale_observations(phone):
     wait(READY)
     js(f"{TOGGLE}.click()")
     for text, reason, queue_enabled in (
-        ('First line\nSecond line', 'Use a single line for the current turn.', True),
-        ('First line\r\nSecond line', 'Use a single line for the current turn.', True),
-        ('First line\rSecond line', 'Use a single line for the current turn.', True),
-        ('First line\u2028Second line', 'Use a single line for the current turn.', True),
-        ('First line\u2029Second line', 'Use a single line for the current turn.', True),
-        ('First line\u0085Second line', 'Use a single line for the current turn.', True),
-        ('First line\n', 'Use a single line for the current turn.', True),
+        ('First line\u2028Second line', 'Remove unsupported control or formatting characters.', True),
+        ('First line\u2029Second line', 'Remove unsupported control or formatting characters.', True),
+        ('First line\u0085Second line', 'Remove unsupported control or formatting characters.', True),
         (' /status ', 'Send commands using Queue.', True),
         (' !pwd ', 'Send commands using Queue.', True),
         (' $skill ', 'Send commands using Queue.', True),
@@ -249,28 +245,40 @@ def test_mobile_steer_explains_invalid_drafts_and_stale_observations(phone):
     assert js(f"{TOGGLE}.hidden")
 
 
-@pytest.mark.parametrize('phone', [dict(steer=True, images=True)], indirect=True)
-def test_mobile_steer_explains_attachments_and_reference_replies(phone):
+@pytest.mark.parametrize('phone', [dict(steer=True, images=True, commit_state='refused',
+                                      commit_error='steer-unavailable')], indirect=True)
+@pytest.mark.parametrize('draft', ['', 'Read\n\n  資料'])
+def test_mobile_steer_preserves_attachment_on_refusal(phone, draft):
     client, js, wait, state = setup(phone)
     state['snapshot']['agents'][0]['harness'] = 'antigravity'
     js('OrreryMobileAgents.refresh()')
     wait("document.querySelector('#terminal-image-file:enabled') !== null")
     select_images(js, 1)
     wait("document.querySelector('.reader-image-remove') !== null")
+    if draft:
+        fill(js, draft)
     wait(READY)
-    assert js("document.querySelector('#terminal-text').value === ''")
-    js(f"{TOGGLE}.click()")
-    assert_steer_disabled(js, 'Remove attachments to send to the current turn.', queue_enabled=True)
-    js("document.querySelector('.reader-image-remove').click()")
+    js(f"{TOGGLE}.click();{CURRENT}.click()")
+    wait("!!document.querySelector('.reader-receipt.refused')")
+    assert state['steer_version'] == '2'
+    assert state['draft'].startswith((draft+' ' if draft else '')+'[image:')
+    assert js("document.querySelector('#terminal-text').value") == draft
+    assert js("!!document.querySelector('.reader-image-remove')")
+    assert [op for op, _ in state['calls'] if op in ('commit','queue')] == ['commit']
 
+
+@pytest.mark.parametrize('phone', [dict(steer=True)], indirect=True)
+def test_mobile_steer_reference_reply(phone):
+    client, js, wait, state = setup(phone)
+    state['snapshot']['agents'][0]['harness'] = 'codex'
+    js('OrreryMobileAgents.refresh()')
     fill(js, 'Use this context.')
+    wait(READY)
     stage(client, js, wait)
-    js(f"{TOGGLE}.click()")
-    assert_steer_disabled(js, 'Remove the reference reply to send to the current turn.', queue_enabled=True)
-    js(f"{QUEUE}.click()")
+    js(f"{TOGGLE}.click();{CURRENT}.click()")
     wait("!!document.querySelector('.reader-receipt.accepted')")
     assert [(body.get('mode'), body['text'].endswith('Reply: Use this context.'))
-            for op, body in state['calls'] if op == 'prepare'] == [(None, True)]
+            for op, body in state['calls'] if op == 'prepare'] == [('steer', True)]
 
 
 @pytest.mark.parametrize('theme', ['dark', 'light'])

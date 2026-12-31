@@ -344,7 +344,14 @@ def _supports_agy_steer(version):
 def _observe_steer_status(env, payload):
     path = env.get("AGENTSTACK_GEMINI_STEER_READY")
     if not path:
-        _withdraw_steer_proof(env)
+        # A managed pre-observer launch has neither marker. Do not confuse a
+        # configured opt-out, a pending queue or a stale proof with this case.
+        legacy = (env.get("AGENTSTACK_AGY_HISTORY_LAUNCH") and not env.get("AGENTSTACK_AGY_STEER_LAUNCH")
+                  and payload.get("product") == "antigravity" and _supports_agy_steer(payload.get("version"))
+                  and payload.get("agent_state") in ("working", "tool_use")
+                  and not payload.get("pending_input_count") and not payload.get("tool_confirmation_pending")
+                  and _steer_settings(Path.home(), env))
+        _set_steer_proof(env, "v1:reopen" if legacy else None)
         return
     observed_ns = time.monotonic_ns()
     pending = payload.get("pending_input_count", 0)
@@ -1354,6 +1361,7 @@ def run(runtime, name, task_file=None, conversation=None, *, full_access=False):
             env=env, text=True, timeout=5).strip()
         if _instance_active():
             env["AGENTSTACK_GEMINI_LAUNCH_HOOK"] = "1"
+        env["AGENTSTACK_AGY_STEER_LAUNCH"] = "1"
         steer_settings = _steer_settings(Path.home(), env)
         with (tempfile.TemporaryDirectory(prefix="agy-steer-", dir=runtime.resolve())
               if steer_settings else nullcontext()) as observation_dir:

@@ -1652,7 +1652,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send(403,{'error':'input_request_denied'});return
         try:
             steer=self.headers.get_all(mobile_input.STEER_HEADER,[])
-            if steer and (steer!=['1'] or operation not in mobile_input.STEER_OPERATIONS):
+            if steer and not (steer==['1'] and operation in mobile_input.STEER_OPERATIONS
+                              or steer==['2'] and operation in ('prepare','commit','queue')):
                 raise ValueError('input_header_invalid')
             instance_identity=self.headers.get_all(mobile_input.INSTANCE_IDENTITY_HEADER,[])
             if instance_identity and (instance_identity!=['1'] or operation not in mobile_input.INSTANCE_IDENTITY_OPERATIONS):
@@ -1662,12 +1663,12 @@ class Handler(BaseHTTPRequestHandler):
             sends = isinstance(payload, dict) and (operation == 'commit' or operation == 'queue' and payload.get('action') == 'queue')
             ink = payload.pop('inkTicket', None) if sends else None
             if ink is not None and (not isinstance(ink,str) or not re.fullmatch('[0-9a-f]{48}',ink)):raise ValueError
-            if not mobile_input.request_fields(operation,payload,steer=bool(steer),instance_identity=bool(instance_identity)):raise ValueError('input_json_invalid')
+            if not mobile_input.request_fields(operation,payload,steer=2 if steer==['2'] else bool(steer),instance_identity=bool(instance_identity)):raise ValueError('input_json_invalid')
         except (ValueError,OSError):
             self._send(400,{'error':'input_request_invalid'});return
         try:
             options={}
-            if steer:options['steer']=True
+            if steer:options['steer']=2 if steer==['2'] else True
             if instance_identity:options['instance_identity']=True
             # Stamp on the destination relay, before dispatch. History can
             # already contain the prompt when the adapter returns.
@@ -2047,7 +2048,7 @@ class Handler(BaseHTTPRequestHandler):
                 return None
             if vals:
                 clean = _sanitize_peer_relay_header(vals[0])
-                if clean is None or (hdr == mobile_input.STEER_HEADER and clean != '1'):
+                if clean is None or (hdr == mobile_input.STEER_HEADER and clean not in ('1','2')):
                     self._send(400, {'ok': False, 'error': 'invalid_request'})
                     return None
                 req_headers[hdr] = clean

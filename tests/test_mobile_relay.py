@@ -87,13 +87,16 @@ def test_input_steer_negotiation_and_refusal_preserve_the_intent(supports_steer)
         def do_POST(self):
             payload = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
             operation = self.path.rsplit('/', 1)[-1]
-            opted_in = self.headers.get_all(STEER_HEADER, []) == ['1']
+            opted_in = self.headers.get_all(STEER_HEADER, []) in (['1'], ['2'])
             calls.append((operation, opted_in, payload))
             value = dict(contract=CONTRACT, epoch=epoch)
             if operation == 'capability':
                 value.update(api=31, supported='legacy-managed-pane', enabled=True, ack='tmux-command-accepted')
                 if opted_in and supports_steer:
                     value['steer'] = True
+            elif operation == 'queue':
+                assert self.headers.get_all(STEER_HEADER) == ['2']
+                value.update(state='accepted', queueId='4' * 32)
             else:
                 value.update(target=target, intent=intent, state='refused')
                 if opted_in and supports_steer:
@@ -118,7 +121,7 @@ def test_input_steer_negotiation_and_refusal_preserve_the_intent(supports_steer)
                     'Origin': 'https://viewer.example.ts.net:9443', 'Content-Type': 'application/json'}
 
             def interact(operation='', value=None, *, steer=True):
-                headers = {**base, **({STEER_HEADER: '1'} if steer else {})}
+                headers = {**base, **({STEER_HEADER: '2' if steer == 2 else '1'} if steer else {})}
                 connection = http.client.HTTPConnection('127.0.0.1', port, timeout=3)
                 try:
                     path = '/view/terminal' + ('/' + operation if operation else '')
@@ -151,6 +154,18 @@ def test_input_steer_negotiation_and_refusal_preserve_the_intent(supports_steer)
                 assert [operation for operation, _, _ in calls[2:]] == ['prepare', 'commit', 'status', 'cancel']
             assert not calls[0][1] and all(opted_in for _, opted_in, _ in calls[1:])
             assert calls[2][2]['mode'] == 'steer'
+            wire = 'Notes\n\n  資料 @file '
+            assert interact('prepare', dict(prepare, text=wire), steer=2)[0] == (200 if supports_steer else 503)
+            assert calls[-1][2]['text'] == wire
+            queue = dict(epoch=epoch, choice=choice, revision=revision, text=wire, action='queue')
+            assert interact('queue', queue, steer=2)[1]['queueId'] == '4'*32
+            for action in ('queue-status', 'promote'):
+                request = dict(queue, action=action)
+                assert interact('queue', request, steer=2)[0] == 400
+                assert interact('queue', dict(request, queueId='5'*32), steer=2)[0] == 503
+                assert interact('queue', dict(request, queueId='4'*32), steer=2)[0] == 200
+            for invalid in ('a\rb', 'x'*4097, 'a\x1bb'):
+                assert interact('prepare', dict(prepare, text=invalid), steer=2)[0] == 400
 
 
 @pytest.fixture

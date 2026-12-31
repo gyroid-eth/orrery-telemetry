@@ -379,10 +379,13 @@ def serve_reader(session=None, root=None):
                         extra = {'error': state['queue_error']} if 'queue_error' in state else {}
                         return self.send(dict(contract, state=outcome, **extra))
                     state['queue_tail'] = payload['text']
-                matches = state.get('queue_tail') == payload['text']
+                    state['queue_id'] = os.urandom(16).hex()
+                matches = (state.get('queue_tail') == payload['text'] and
+                           (action == 'queue' or state.get('queue_id') == payload.get('queueId')))
                 if action == 'promote' and matches:
                     state['queue_tail'] = None
-                return self.send(dict(contract, state='accepted' if matches else 'refused'))
+                return self.send(dict(contract, state='accepted' if matches else 'refused',
+                                      **({'queueId':state['queue_id']} if matches else {})))
             if operation == 'preview':
                 if state.get('preview_failures',0):
                     state['preview_failures'] -= 1
@@ -443,12 +446,13 @@ def serve_reader(session=None, root=None):
                 state['prepared_target'] = selected
                 state['prepared_mode'] = {'mode':'steer'} if payload.get('mode')=='steer' else {}
                 if state['prepared_mode']:
-                    assert self.headers.get('X-ORRERY-Mobile-Steer')=='1'
+                    state['steer_version']=self.headers.get('X-ORRERY-Mobile-Steer')
+                    assert state['steer_version'] in ('1','2')
                 return self.send(dict(contract, state='prepared', target=selected, text=payload['text'], expires_in=30,
                                       intent='fixture-intent', confirmation='fixture-confirmation', **state['prepared_mode']))
             if operation == 'commit':
                 mode=state.get('prepared_mode',{})
-                if mode:assert self.headers.get('X-ORRERY-Mobile-Steer')=='1'
+                if mode:assert self.headers.get('X-ORRERY-Mobile-Steer')==state['steer_version']
                 return self.send(dict(contract, state=state.get('commit_state','accepted'), target=state.get('prepared_target',choice), intent='fixture-intent',
                                       commit_received_ms=int(time.time()*1000), **mode,
                                       **({'error':state['commit_error']} if 'commit_error' in state else {})))
