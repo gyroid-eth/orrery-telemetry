@@ -3166,9 +3166,9 @@ function clear(){
 // Only the tablet's side-by-side Reader leaves Orbit interactive.
 let alongside=false;
 function presentReader(){
- const next=history&&!pane&&document.body.classList.contains('tablet-layout');
+ const next=history&&!pane&&Boolean(document.body?.classList?.contains?.('tablet-layout'));
  if(sheet.open&&next===alongside)return;
- const focus=sheet.contains(document.activeElement)?document.activeElement:null;
+ const focus=sheet.contains?.(document.activeElement)?document.activeElement:null;
  // Changing modality requires closing the native dialog, not the session.
  if(sheet.open)sheet.close();
  alongside=next;
