@@ -86,9 +86,9 @@ def test_limited_tips_dirty_rotation_parallel_octopus(repos, request_card, monke
     real = dag._log
     counts = []
 
-    def bounded(place, deadline, tips):
+    def bounded(place, deadline, tips, *args):
         counts.append(len(tips))
-        return real(place, deadline, tips)
+        return real(place, deadline, tips, *args)
 
     monkeypatch.setattr(dag, "_log", bounded)
     monkeypatch.setattr(wt.prs, "snapshots", lambda *_: pytest.fail("unexpected GitHub refresh"))
@@ -270,6 +270,8 @@ def test_demo_overflow_never_writes_search(phone):
     """)
     js("document.documentElement.dataset.demo='pending'")
     wait("!q('.wt-view').innerHTML.includes('Private')")
+    js("window.OrreryDemo={on:true,mask:()=>'(hidden)'};document.documentElement.dataset.demo='on'")
+    wait("!!q('.wd-row') && !q('.wt-view').innerHTML.includes('Private')")
     js("all('.wt-more').find(e=>e.innerText.includes('more branches')).click()")
     assert js("q('.wt-search').value")==''
     assert js("!q('.wt-view').innerHTML.includes('Private')")
@@ -324,3 +326,117 @@ def test_activity_search_and_day_fold(phone):
     js("q('.wt-search').value='Unloaded';q('.wt-search').dispatchEvent(new Event('input'))")
     wait("q('.wt-history').innerText.includes('Unloaded branch')")
     assert js("calls.some(u=>u.endsWith('/inventory'))")
+
+
+def test_shared_inventory_follows_refs_and_scope(repos, monkeypatch):
+    root, main, feature = repos
+    import time
+    real = wt.work._git_reader
+    calls = []
+
+    def count(place, deadline):
+        git_read = real(place, deadline)
+        def read(*args):
+            if args[:2] == ("worktree", "list"):
+                calls.append(place)
+            return git_read(*args)
+        return read
+
+    monkeypatch.setattr(wt.work, "_git_reader", count)
+    scope = wt._scope([root], None)
+    place, common = wt._locate(main, scope[0])
+    src = dag.Source(scope, False, common, place, {}, None, {})
+    def read(source):
+        end = time.monotonic()+5
+        return dag.inventory(source, source.scope[0], end, wt._git_stamp(common, place, end))
+
+    wt._inventory(place, common, time.monotonic()+5, scope)
+    refs, checkouts = read(src)
+    refs.clear()
+    checkouts.clear()
+    assert read(src)[1] and len(calls) == 1
+    read(dag.replace(src, export=True))
+    assert len(calls) == 2
+    assert all(t.folder != feature for t, _, _ in read(dag.replace(src, scope=((main,), None)))[1])
+    assert len(calls) == 3
+    git(main, "branch", "nested/test")
+    assert "refs/heads/nested/test" in read(src)[0]
+    git(main, "pack-refs", "--all")
+    git(main, "branch", "-D", "nested/test")
+    assert "refs/heads/nested/test" not in read(src)[0]
+    commit(feature, "next")
+    sha = git(feature, "rev-parse", "HEAD").decode().strip()
+    assert read(src)[0]["refs/heads/feat/test"][0] == sha
+    git(feature, "checkout", "--detach")
+    assert any(t.folder == feature and branch is None for t, branch, _ in read(src)[1])
+
+
+def test_small_first_page_reaches_all_parents(repos, request_card, monkeypatch):
+    _, main, feature = repos
+    monkeypatch.setattr(dag, "FIRST_POINTS", 2)
+    for index in range(4):
+        commit(main, f"advance-{index}")
+    r = next(r for r in catalog(request_card)["repos"] if r["name"] == "launch")
+    url = "/history?repo="+r["id"]+"&page="
+    first = catalog(request_card, url+r["dag"])
+    assert len(first["dag"]) == 2 and first["older"]
+    found = {n["oid"] for n in first["dag"]}
+    todo = [first["older"]]
+    seen = set()
+    while todo:
+        token = todo.pop()
+        assert token not in seen and len(seen) < 20
+        seen.add(token)
+        page = catalog(request_card, url+token)
+        found.update(n["oid"] for n in page["dag"])
+        todo.extend(page[k] for k in ("older","more") if page[k])
+    assert set(git(main, "rev-list", "HEAD").decode().splitlines()) <= found
+
+
+def test_graph_immediate_reopen_and_late_response(phone):
+    js, wait = setup_graph(phone, "")
+    js("""const closeTrees=()=>q('.wt-switch button:first-child').click();
+      const openTrees=()=>q('.wt-switch button:last-child').click();
+      const previousFetch=window.fetch, pending=[];
+      window.fetch=(url,opts)=>url.includes('worktrees/history?')
+        ?new Promise(resolve=>pending.push({resolve,signal:opts.signal})):previousFetch(url,opts);
+      closeTrees();openTrees();window.instant=!!q('.wd-row')""")
+    assert js("instant")
+    wait("pending.length===1")
+    js("closeTrees();openTrees()")
+    wait("pending.length===2")
+    assert js("pending[0].signal.aborted")
+    js("""const finish=(i,title)=>pending[i].resolve(Response.json({...graph,
+        dag:[point('base',[],{title})]}));finish(1,'Fresh')""")
+    wait("q('.wd-body').textContent.includes('Fresh')")
+    js("finish(0,'Late');new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))")
+    assert js("q('.wd-body').textContent.includes('Fresh')&&!q('.wd-body').textContent.includes('Late')")
+    js("closeTrees();document.documentElement.dataset.demo='pending';openTrees()")
+    assert js("!q('.wt-view').textContent.includes('Fresh')")
+
+
+def test_reopen_expires_without_a_background_timer(phone):
+    js, wait = setup_graph(phone, "")
+    js("""q('.wt-switch button:first-child').click();
+      const realNow=Date.now;
+      Date.now=()=>realNow()+301000;
+      q('.wt-switch button:last-child').click();
+      window.stale=!!q('.wd-row');Date.now=realNow""")
+    assert not js("stale")
+    wait("!!q('.wd-row')")
+
+
+def test_graph_pool_bounds_and_aborts(phone):
+    js, wait = setup_graph(phone, "")
+    js("""q('.wt-switch button:first-child').click();
+      const pending=[],previousFetch=window.fetch;
+      local.repos=Array.from({length:6},(_,i)=>({...repo,id:String(i),repoKey:String(i)}));
+      window.fetch=(url,opts)=>url.includes('worktrees/history?')
+        ?new Promise(resolve=>pending.push({resolve,signal:opts.signal})):previousFetch(url,opts);
+      q('.wt-switch button:last-child').click()""")
+    wait("pending.length===3")
+    js("pending[2].resolve(Response.json(graph))")
+    wait("pending.length===4")
+    js("""q('.wt-switch button:first-child').click();
+      pending.forEach(p=>p.resolve(Response.json(graph)));new Promise(resolve=>setTimeout(resolve,50))""")
+    assert js("pending.length===4&&pending.every(p=>p.signal.aborted)&&!q('.wd-row')")
