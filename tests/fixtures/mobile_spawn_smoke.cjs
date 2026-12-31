@@ -48,6 +48,7 @@ async function smoke() {
     return elements.get(id);
   };
   const document = {
+    documentElement: new Element('html'),
     getElementById: id => id === 'spawn-ego-auth' ? null : element(id),
     createElement: tag => new Element(tag),
     createElementNS: (namespaceURI, tag) => Object.assign(new Element(tag), {namespaceURI}),
