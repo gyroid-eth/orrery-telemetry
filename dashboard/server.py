@@ -13984,7 +13984,6 @@ def _jump_with_model(session, module, model, *, open_terminal, say=None, **choic
     return result
 
 
-@_log_resume_refusal
 def _operator_ready():
     try:
         http_operator.read_capability(Path(RUNTIME_DIR).parent)
@@ -14136,6 +14135,7 @@ def _reconfigure(path, body, actor):
         return dict(ok=False, error="Stopped. Resume with previous settings.")
 
 
+@_log_resume_refusal
 def do_jump(session: str, *, open_terminal: bool | None = None, model=_TOOLS_UNSET,
             base=_TOOLS_UNSET, tools=_TOOLS_UNSET, permission=_TOOLS_UNSET, check_only=_TOOLS_UNSET,
             expected_start=_TOOLS_UNSET, resume_expected=_TOOLS_UNSET) -> dict:

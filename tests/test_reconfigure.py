@@ -39,10 +39,27 @@ def endpoint(tmp_path, monkeypatch):
             finally:
                 conn.close()
         try:
+            post.address = httpd.server_address
             yield post
         finally:
             httpd.shutdown()
             thread.join()
+
+
+def test_operator_ready_and_version(endpoint, monkeypatch):
+    monkeypatch.setattr(server, "_child_resume_module", lambda: child_resume)
+    monkeypatch.setattr(server, "_roster_scope", lambda: {})
+    assert server._operator_ready() is True
+    with contextlib.closing(http.client.HTTPConnection(*endpoint.address, timeout=5)) as conn:
+        conn.request("GET", "/api/version")
+        reply = conn.getresponse()
+        assert reply.status == 200
+        assert json.loads(reply.read())["reconfigure_v1"] is True
+
+
+def test_resume_refusal_logged_at_jump_boundary(caplog):
+    assert server.do_jump("invalid session")["ok"] is False
+    assert "Resume refused agent=invalid session" in caplog.text
 
 
 def test_no_bearer(endpoint):
