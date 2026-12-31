@@ -58,7 +58,7 @@ def repository_key(url):
 def _fetch(repo, base):
     raw = subprocess.run(
         ["gh", "pr", "list", "--repo", repo, "--base", base, "--state", "all", "--limit", "1000",
-         "--json", "title,state,baseRefName,headRefOid"],
+         "--json", "title,state,baseRefName,headRefOid,number"],
         cwd=Path(__file__).resolve().parent, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL, timeout=15, check=True,
         env=dict(os.environ, GH_PROMPT_DISABLED="1", GH_NO_UPDATE_NOTIFIER="1",
@@ -75,7 +75,10 @@ def _fetch(repo, base):
             raise ValueError
         if not isinstance(title, str) or not title.isprintable():
             raise ValueError
-        indexed.setdefault(oid, []).append((state, title.strip()[:160]))
+        number = row.get("number")
+        if number is not None and (type(number) is not int or number <= 0):
+            raise ValueError
+        indexed.setdefault(oid, []).append((state, title.strip()[:160], number))
     return indexed, len(rows) < 1000
 
 
@@ -117,7 +120,7 @@ def classify(snapshot, head, ancestor):
     rows, complete = snapshot or ({}, False)
     matches = rows.get(head, [])
     merge = "Merge unknown"
-    if ancestor or any(state == "MERGED" for state, _ in matches):
+    if ancestor or any(match[0] == "MERGED" for match in matches):
         merge = "Merged"
     elif len(matches) == 1:
         merge = matches[0][0].capitalize()

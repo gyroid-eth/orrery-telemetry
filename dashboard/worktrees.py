@@ -190,6 +190,23 @@ def _locate(path, roots):
     return None, None
 
 
+def allowed_checkouts(listing, common, roots, deadline):
+    """Yield only current, authorized physical checkouts from Git porcelain."""
+    for record in listing.split(b"\0\0"):
+        if time.monotonic() >= deadline:
+            raise TimeoutError
+        fields = dict(field.partition(" ")[::2] for field in os.fsdecode(record).split("\0"))
+        if "HEAD" not in fields or "prunable" in fields or "bare" in fields:
+            continue
+        folder = fields.get("worktree", "")
+        if not folder.isprintable() or work._boundary(Path(folder), roots) is None:
+            continue
+        item, actual = _locate(folder, roots)
+        if actual == common and item.folder == Path(folder):
+            branch = fields.get("branch", "").removeprefix("refs/heads/") or None
+            yield item, branch, fields["HEAD"]
+
+
 def _scan(place, common, roots, deadline, scope):
     git = work._git_reader(place, deadline)
     listing = git("worktree", "list", "--porcelain", "-z")
@@ -246,20 +263,7 @@ def _scan(place, common, roots, deadline, scope):
         except _errors:
             pass
     rows = {}
-    for record in listing.split(b"\0\0"):
-        if time.monotonic() >= deadline:
-            raise TimeoutError
-        fields = dict(field.partition(" ")[::2] for field in os.fsdecode(record).split("\0"))
-        if "HEAD" not in fields or "prunable" in fields or "bare" in fields:
-            continue
-        folder = fields["worktree"]
-        if not folder.isprintable() or work._boundary(Path(folder), roots) is None:
-            continue
-        item, actual = _locate(folder, roots)
-        if actual != common or item.folder != Path(folder):
-            continue
-        branch = fields.get("branch", "").removeprefix("refs/heads/") or None
-        head = fields["HEAD"]
+    for item, branch, head in allowed_checkouts(listing, common, roots, deadline):
         if branch and refs.get(branch, (None,))[0] != head:
             continue
         date, subject = refs[branch][1:] if branch else (0, None)
@@ -563,6 +567,8 @@ def _list(scope, sources, active, deadline, entries, roster, export, inventory, 
             issued[repo["id"]] = now, (scope, common, place, meta["base"], meta["remote"],
                                        pr_key[2].split("/")[1] if pr_key else None, repo["repoKey"])
         result.append(dict(repo, trees=trees, history_available=repo["id"] in issued))
+        if not inventory:
+            result[-1]["dag"] = _dag().issue(scope, export, common, place, repo, pr_key, trees)
         if inventory and base:
             pending.extend((t, place, base, rows[t["id"]][3], snapshot)
                            for i, t in enumerate(trees[:12]) if i < 6 or t["agents"])
@@ -714,8 +720,18 @@ def save(raw, roots, managed, runtime):
         return 503, {}
 
 
+def _dag():
+    if __package__:
+        from . import worktree_dag
+    else:
+        import worktree_dag
+    return worktree_dag
+
+
 def read(path, allowed_roots, agents, *, managed=None, history=None, runtime=None, export=False):
-    if path.startswith("/api/worktrees/history"):
+    page = re.fullmatch(r"/api/worktrees/history\?repo=([0-9a-f]{32})&page=([0-9a-f]{32})", path)
+    dag = page and _dag().resolve(_scope(allowed_roots, managed), export, *page.groups())
+    if not dag and path.startswith("/api/worktrees/history"):
         if __package__:
             from . import worktree_history
         else:
@@ -725,7 +741,7 @@ def read(path, allowed_roots, agents, *, managed=None, history=None, runtime=Non
         return worktree_history.read(path, _scope(allowed_roots, managed), runtime,
                                      _export_sources if export else _history_sources)
     detail = re.fullmatch(r"/api/worktrees/detail\?id=([0-9a-f]{32})", path)
-    if not detail and path not in ("/api/worktrees","/api/worktrees/revision","/api/worktrees/inventory"):
+    if not dag and not detail and path not in ("/api/worktrees","/api/worktrees/revision","/api/worktrees/inventory"):
         return 400, {}
     scope = _scope(allowed_roots, managed)
     deadline = time.monotonic() + work.REQUEST_BUDGET
@@ -749,6 +765,8 @@ def read(path, allowed_roots, agents, *, managed=None, history=None, runtime=Non
                 entries = _entries(Path(runtime) / "worktree-titles.json" if runtime else None)
             except _errors:
                 entries = None
+            if dag:
+                return _dag().read(dag, page[2], entries, runtime, deadline)
             if detail:
                 return _detail(detail[1], scope, agents, deadline, entries)
             roster = list(agents())
