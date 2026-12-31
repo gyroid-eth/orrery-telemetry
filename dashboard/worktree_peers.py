@@ -1,6 +1,7 @@
 """Read-only worktree projections. No remote reference is a local action token."""
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor, wait
+from copy import deepcopy
 import json
 import re
 import threading
@@ -20,6 +21,7 @@ _pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="worktree-peer")
 _lock = threading.Lock()
 _refs = OrderedDict()
 _versions = OrderedDict()
+_inflight = {}
 
 
 def local_path(path):
@@ -422,11 +424,25 @@ def collect(path, config, scope, timed, relay):
                        if p.get("mail_only") is False and _text(name)}
     deadline = time.monotonic() + (3.5 if repo else 1.8)
     jobs = {}
+    shared = {}
     for name, source in targets.items():
         rid, _, cursor = source[:3]
         suffix = "?repo="+rid if rid else "/revision" if version else ""
         if action and cursor:
             suffix += "&"+action+"="+cursor
+        if action == "page" and source[1] == "dag":
+            # Coalesce only overlapping reads of the same authorized grant.
+            # Only the exporting host can validate its Git stamp on a later read.
+            key = generation, name, token, suffix
+            with _lock:
+                job = _inflight.get(key)
+                if job is None or job.done():
+                    job = _pool.submit(_fetch, cfg, name, suffix, deadline, timed, relay)
+                    if len(_inflight) < 64:
+                        _inflight[key] = job
+                jobs[name] = job
+                shared[name] = key
+            continue
         if not version:
             jobs[name] = _pool.submit(_fetch, cfg, name, suffix, deadline, timed, relay)
             continue
@@ -442,19 +458,23 @@ def collect(path, config, scope, timed, relay):
                     _versions.popitem(last=False)
             jobs[name] = job
     wait(jobs.values(), timeout=max(0,deadline-time.monotonic()))
+    with _lock:
+        for name, key in shared.items():
+            if _inflight.get(key) is jobs[name]:
+                del _inflight[key]
     if jobs and cfg != config():
         return 409, {}
     answers, states = {}, {}
     for name in sorted(jobs):
         job = jobs[name]
         if not job.done():
-            if not version:
+            if not version and name not in shared:
                 job.cancel()
             states[name] = "unavailable"
         else:
             result = job.result()
             if isinstance(result, dict):
-                answers[name] = result
+                answers[name] = deepcopy(result) if name in shared else result
             else:
                 states[name] = result
     if repo and action in (None, "before"):

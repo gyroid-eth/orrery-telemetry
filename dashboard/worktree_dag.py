@@ -14,6 +14,8 @@ else:
 
 TIPS = 20
 POINTS = 2000
+FIRST_POINTS = 384
+_walks = OrderedDict()
 PROBES = 3
 _pages = OrderedDict()
 _checks = OrderedDict()
@@ -55,18 +57,19 @@ def resolve(scope, export, repo, token):
             return src
 
 
-def inventory(place, common, roots, deadline):
+def inventory(src, roots, deadline, stamp):
     """One ref listing plus validated physical checkouts. No status, fetch or mutation."""
-    git = wt.work._git_reader(place, deadline)
+    common = src.common
+    raw, listing = wt._git_inventory(src.place, common, deadline, src.scope, src.export, stamp)
     refs = {}
-    fmt = "%(refname)%00%(objectname)%00%(objecttype)%00%(*objectname)%00%(*objecttype)%00%(creatordate:unix)"
-    for line in git("for-each-ref", "--format="+fmt).decode(errors="replace").splitlines():
-        name, oid, kind, target, peeled, date = line.split("\0")
+    for line in raw.decode(errors="replace").split("\n"):
+        if not line:
+            continue
+        name, oid, kind, target, peeled, date, _ = line.split("\0", 6)
         if kind == "tag":
             kind, oid = peeled, target
         if kind == "commit" and history._SHA.fullmatch(oid):
             refs[name] = oid, int(date or 0)
-    listing = git("worktree", "list", "--porcelain", "-z")
     checkouts = []
     for item, branch, sha in wt.allowed_checkouts(listing, common, roots, deadline):
         if not history._SHA.fullmatch(sha):
@@ -103,23 +106,37 @@ def _catalog(src, refs, checkouts, entries, snapshot, observations, deadline, ro
         candidates.append((priority, uid, item, branch, sha, agents))
     candidates.sort()
     now = time.monotonic()
-    due = [c for c in candidates if _checks.get((src.scope, c[1], c[4]), (0,))[0] <= now]
-    if len(due) > PROBES:
-        oldest = min(due[PROBES-1:], key=lambda c: _checks.get((src.scope, c[1], c[4]), (0,))[0])
+
+    def check_key(c):
+        return src.scope, src.export, src.common, c[2], c[1], c[4], bool(c[5])
+
+    due = [c for c in candidates if _checks.get(check_key(c), (0,))[0] <= now]
+    # On a large initial page spend at most one status call. A rapid reopen
+    # reuses that observation instead of probing the next idle checkout.
+    first = not src.pending and not src.frontier and len(candidates) > 32
+    last = max((_checks.get(check_key(c), (0, None, 0))[2] for c in candidates), default=0)
+    if first and last > now-2:
+        due = []
+    elif first and not last:
+        due = due[:1]
+    elif len(due) > PROBES:
+        oldest = min(due[PROBES-1:], key=lambda c: _checks.get(check_key(c), (0,))[0])
         due = due[:PROBES-1] + [oldest]
     probe = {c[1] for c in due}
     by_oid = defaultdict(list)
-    for _, uid, item, branch, sha, agents in candidates:
-        key = src.scope, uid, sha
-        expires, dirty = _checks.get(key, (0, None))
+    for candidate in candidates:
+        _, uid, item, branch, sha, agents = candidate
+        key = check_key(candidate)
+        expires, dirty, _ = _checks.get(key, (0, None, 0))
         if expires <= now:
             dirty = None
             if uid in probe and time.monotonic() < deadline - .15:
                 try:
-                    dirty = _probe(item, sha, branch, roots, src.common, deadline)
+                    limit = min(deadline, now + .12) if first and not last else deadline
+                    dirty = _probe(item, sha, branch, roots, src.common, limit)
                 except wt._errors:
                     pass
-                _checks[key] = now + (15 if agents else 120), dirty
+                _checks[key] = now + (2 if dirty is None else 15 if agents else 120), dirty, now
                 _checks.move_to_end(key)
         _, (row, _, _, meta) = wt._row(src.common, item, branch, sha, src.repo["tracking"], None, None, False)
         fields = wt._fields(row, meta, entries, snapshot)
@@ -131,13 +148,13 @@ def _catalog(src, refs, checkouts, entries, snapshot, observations, deadline, ro
     return by_oid
 
 
-def _log(place, deadline, tips):
+def _log(place, deadline, tips, limit=None):
     if not tips:
         return []
     # No path filtering, simplification or first-parent traversal. Never accept
     # a client-supplied revision. Keep ordinary commit bodies out of this walk.
     raw = history._git(place, deadline, "log", "--no-notes", "--date-order", "-z",
-                       "--format=%H%x00%P%x00%ct%x00%s", "-"+str(POINTS), *tips, "--")
+                       "--format=%H%x00%P%x00%ct%x00%s", "-"+str(limit or POINTS), *tips, "--")
     parts = raw.removesuffix("\0").split("\0") if raw else []
     nodes = []
     for i in range(0, len(parts), 4):
@@ -205,7 +222,8 @@ def read(src, token, entries, runtime, deadline):
     roots = roots + (managed,) if managed else roots
     if wt._locate(src.place.folder, roots) != (src.place, src.common):
         return 409, {}
-    refs, checkouts = inventory(src.place, src.common, roots, deadline)
+    stamp = wt._git_stamp(src.common, src.place, deadline)
+    refs, checkouts = inventory(src, roots, deadline, stamp)
     if src.repo.get("repoKey"):
         git = wt.work._git_reader(src.place, deadline)
         url = git("config", "--get-all", "remote.origin.url").decode().removesuffix("\n")
@@ -249,7 +267,28 @@ def read(src, token, entries, runtime, deadline):
         remaining = [oid for oid in tips if oid not in selected]
     if src.frontier and not all(history._SHA.fullmatch(x) for x in selected):
         return 409, {}
-    nodes = _log(src.place, deadline, [s for s in selected if s.strip("0")])
+    tips = [s for s in selected if s.strip("0")]
+    titles = None
+    if src.pending or src.frontier:
+        nodes = _log(src.place, deadline, tips)
+    else:
+        # Never cache projection, dirty state, actors or grants. They are
+        # recomputed below from this request's authorized checkouts and evidence.
+        key = src.scope, src.export, src.common, src.place, stamp, token, tuple(tips)
+        cached = _walks.get(key) if stamp else None
+        if cached and cached[0] > time.monotonic():
+            _walks.move_to_end(key)
+            titles = cached[2]
+            nodes = [dict(n, parents=list(n["parents"])) for n in cached[1]]
+        else:
+            nodes = _log(src.place, deadline, tips, min(POINTS, FIRST_POINTS))
+            if stamp:
+                # PR subjects come from the same immutable commits. Do not store bodies.
+                titles = _pr_titles(src.place, deadline, nodes)
+                frozen = tuple(dict(n, parents=tuple(n["parents"])) for n in nodes)
+                _walks[key] = time.monotonic()+60, frozen, titles
+                while len(_walks) > 24:
+                    _walks.popitem(last=False)
     for sha in selected:
         if not sha.strip("0"):
             nodes.insert(0, dict(oid=sha, parents=[], title="First changes", at=int(time.time())))
@@ -273,7 +312,8 @@ def read(src, token, entries, runtime, deadline):
         nodes = [n for n in nodes if n["oid"] in keep]
     if evidence:
         _actors(nodes, evidence)
-    titles = _pr_titles(src.place, deadline, nodes)
+    if titles is None:
+        titles = _pr_titles(src.place, deadline, nodes)
     costs = 0
     visible = []
     parent_ids = set()

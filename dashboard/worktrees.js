@@ -42,8 +42,9 @@ window.OrreryWorktrees = (() => {
     pane.append(find, message, list);
     host.append(pane);
     let session, detail, timer, selected, data, masked, away = false;
-    const fictional = !phone && (window.AGENTSTACK_DEMO_FORCE ||
+    const isFictional = () => !phone && (!!window.AGENTSTACK_DEMO_FORCE ||
       new URLSearchParams(location.search).get('demo') === '1');
+    let fictional=isFictional(), validUntil=0, privacy;
     const plain = text => text, withheld = () => '…';
     let parentRoot;
     try { parentRoot = parent.document.documentElement; } catch {}
@@ -57,17 +58,21 @@ window.OrreryWorktrees = (() => {
       return mode === 'on' || demo?.on ? demo?.mask || withheld : plain;
     }
     function mask() {
+      fictional=isFictional();
       const next = masker();
-      if (masked === next) return;
+      const mode=JSON.stringify([fictional,parentRoot?.dataset.demo,parentRoot?.dataset.demoSync]);
+      if (masked === next && privacy === mode) return;
+      privacy=mode;
+      stop();
+      forget();
       masked = next;
       pane.classList.toggle('wt-masked', masked !== plain);
       expanded.clear();
       edit = null;
       search.disabled = false;
       search.value = '';
-      render();
     }
-    const observer = new MutationObserver(mask);
+    const observer = new MutationObserver(sync);
     for (const root of new Set([document.documentElement, parentRoot])) {
       if (root) observer.observe(root, {attributes:true, attributeFilter:['data-demo','data-demo-sync']});
     }
@@ -768,12 +773,17 @@ window.OrreryWorktrees = (() => {
       const {key,repo,remote,machine}=source;
       const prior=graphs.get(key);
       if(prior?.busy||signal.aborted)return;
-      const entry={...prior,busy:true,failed:false};
+      if(append && (!prior?.points || prior.token!==source.token))return;
+      const entry={...prior,busy:true,failed:false,remote,token:source.token};
       graphs.set(key,entry);
       try{
         const path=remote?'/peers':'/history';
         const page=await request(path+'?repo='+repo.id+'&page='+token,signal);
         if(signal.aborted||graphs.get(key)!==entry)return;
+        if(edit){
+          if(prior)graphs.set(key,prior);else graphs.delete(key);
+          return;
+        }
         if(page.page!==token||!Array.isArray(page.dag))throw Error();
         const points=append?entry.points:new Map();
         if(!append){entry.extended=false;entry.consumed=new Set();}
@@ -784,7 +794,10 @@ window.OrreryWorktrees = (() => {
         for(const next of [page.more,page.older])if(next&&next!==token&&!entry.consumed.has(next))cursors.add(next);
         Object.assign(entry,{points,cursors,base:page.base,root:page.root,machine});
       }catch{
-        if(!signal.aborted)entry.failed=true;
+        if(!signal.aborted){
+          entry.failed=true;
+          if(!append)delete entry.points;
+        }
       }finally{
         entry.busy=false;
         if(!signal.aborted)redraw();
@@ -793,12 +806,26 @@ window.OrreryWorktrees = (() => {
     async function refreshGraphs(signal,remote){
       const sources=graphSources().filter(s=>s.remote===remote);
       for(const [key,g] of graphs)if(g.remote===remote&&!sources.some(s=>s.key===key))graphs.delete(key);
-      for(const s of sources){
-        if(signal.aborted||edit)return;
-        const prior=graphs.get(s.key);
-        // Refresh dirty state even when only the working files changed.
-        await graphPage(s,s.token,signal,prior?.extended&&prior.token===s.token);
-        if(!signal.aborted&&graphs.has(s.key))Object.assign(graphs.get(s.key),{token:s.token,remote});
+      // One pool per visible session. A late completion cannot take a
+      // slot from the next session or write its token into a new graph.
+      const pool=graphPool;
+      await Promise.all(sources.map(s=>new Promise(done=>{
+        pool.queue.push(async()=>{
+          try{
+            if(signal.aborted||edit)return;
+            const prior=graphs.get(s.key);
+            if(prior?.token!==s.token)graphs.delete(s.key);
+            await graphPage(s,s.token,signal,graphs.get(s.key)?.extended);
+          }finally{done();}
+        });
+        drainGraphs(pool);
+      })));
+    }
+    let graphPool;
+    function drainGraphs(pool){
+      while(pool.active<3&&pool.queue.length){
+        pool.active++;
+        pool.queue.shift()().finally(()=>{pool.active--;drainGraphs(pool);});
       }
     }
     function graphGroups(sources){
@@ -808,7 +835,7 @@ window.OrreryWorktrees = (() => {
         if(!groups.has(s.group))groups.set(s.group,{key:s.group,repo:s.repo,points:new Map(),sources:[]});
         const g=groups.get(s.group);
         g.sources.push(s);
-        if(!page?.points)continue;
+        if(!page?.points||page.token!==s.token)continue;
         g.root ||= page.root;
         const base={name:page.base||'HEAD',machine:s.machine,root:page.root,seen:new Set(),gap:false};
         const todo=[base.root];
@@ -1017,7 +1044,7 @@ window.OrreryWorktrees = (() => {
       const states=Object.entries(peers?.status||{}).map(([name,s])=>masked(name)+' '+(s==='unsupported'?'needs update':s));
       for(const r of peers?.repos||[])for(const m of r.machines||[])
         if(!r.graphs?.[m])states.push(masked(m)+' needs update');
-      if(sources.some(s=>!graphs.has(s.key)||graphs.get(s.key).busy))states.push('Syncing…');
+      if(loading||sources.some(s=>!graphs.has(s.key)||graphs.get(s.key).busy))states.push('Syncing…');
       head.append(node('small','',[...new Set(states)].join(' · ')));
       const box=node('div','wd-body');
       history.append(head,box);
@@ -1168,7 +1195,7 @@ window.OrreryWorktrees = (() => {
       if(order.length>graphLimit)history.append(button('wt-more','Show more',()=>{graphLimit+=100;render();}));
       for(const s of sources){
         const entry=graphs.get(s.key);
-        if(!entry||entry.busy||graphFilter&&s.group!==graphFilter)continue;
+        if(!entry||entry.busy||entry.token!==s.token||graphFilter&&s.group!==graphFilter)continue;
         if(entry.failed)history.append(button('wt-more','Retry · '+masked(s.repo.name),()=>graphPage(s,s.token,session.signal)));
         else for(const cursor of entry.cursors){
           history.append(button('wt-more','Load more · '+masked(s.repo.name),()=>{
@@ -1215,6 +1242,7 @@ window.OrreryWorktrees = (() => {
           redraw();return;
         }
         if(!next.revision&&!fictional)next.unsupported=true;
+        validUntil=Date.now()+300000;
         if(remote)peers=next;
         else {data=next;message.textContent=next.unsupported?'Worktrees needs update':'';}
         const available=next.repos.filter(r=>r.history_available&&!r.dag&&!r.graphs);
@@ -1236,7 +1264,7 @@ window.OrreryWorktrees = (() => {
       if(!edit){
         retry=false;
         const now=fictional?today:localDay(new Date());
-        if(now!==today){today=now;force=true;channels.clear();}
+        if(now!==today){stop();forget();sync();return;}
         const refreshSide=async remote=>{
           await update(remote,signal,force);
           if(!signal.aborted&&!edit)await refreshGraphs(signal,remote);
@@ -1261,10 +1289,21 @@ window.OrreryWorktrees = (() => {
       }
       render();
     }
+    function forget(){
+      validUntil=0;data=peers=loaded=null;selected=null;
+      graphs.clear();expanded.clear();
+      message.textContent='';
+      history.replaceChildren();active.replaceChildren();
+    }
     function stop(){
-      hideGraphCard();graphs.clear();picked='';graphLimit=100;graphFilter='';
+      hideGraphCard();picked='';graphLimit=100;graphFilter='';
       clearTimeout(timer);clearTimeout(debounce);cancelAnimationFrame(frame);frame=0;
       more.disconnect();session?.abort();session=null;loading=0;
+      // Never retain in-flight objects: even their finally blocks can run late.
+      for(const [key,g] of graphs){
+        if(!g.points)graphs.delete(key);
+        else graphs.set(key,{...g,busy:false,extended:false});
+      }
       running=null;
       for(const job of remoteQueue.splice(0))job.resolve(null);
       inventoryJob?.abort();inventoryJob=null;inventory=null;
@@ -1272,15 +1311,23 @@ window.OrreryWorktrees = (() => {
     }
     function sync(){
       if(disposed)return;
+      mask();
+      // A pending privacy transition must not refetch the data just purged.
+      if(!fictional && [parentRoot?.dataset.demo,parentRoot?.dataset.demoSync].includes('pending'))return;
       if(pane.hidden||host.hidden||document.hidden||away||!visible()){
         stop();
         if(!pane.hidden&&(document.hidden||away)&&edit)return;
-        data=peers=loaded=edit=null;selected=null;
+        loaded=edit=selected=null;
+        if(Date.now()>=validUntil)forget();
         search.disabled=false;
         history.replaceChildren();active.replaceChildren();
       }else if(!session){
-        mask();
+        const day=fictional?'2026-12-30':localDay(new Date());
+        if(!edit&&(today!==day||Date.now()>=validUntil))forget();
+        today=day;
+        graphPool={active:0,queue:[]};
         session=new AbortController();
+        if(!edit&&(data||peers))render();
         if(edit)edit.check?.(session.signal);
         refresh(session.signal,true);
         if(search.value)findRows();
@@ -1292,7 +1339,7 @@ window.OrreryWorktrees = (() => {
       if(pane.hidden===on){pane.hidden=!on;host.classList.toggle('wt-active',on);change(on);sync();}
     }
     function dispose(){
-      disposed=true;stop();life.abort();observer.disconnect();sizes.disconnect();pane.remove();toggle.remove();
+      disposed=true;stop();forget();life.abort();observer.disconnect();sizes.disconnect();pane.remove();toggle.remove();
     }
     const opts={signal:life.signal};
     pane.addEventListener('scroll',hideGraphCard,opts);
