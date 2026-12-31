@@ -4,6 +4,26 @@ import pytest
 from mobile_reader_browser import phone
 
 
+@pytest.mark.parametrize("phone", [(1180, 820)], indirect=True)
+def test_message_reopens_same_reader_but_keeps_refused_switch(phone):
+    _, js, wait, _ = phone
+    js("""window.q=s=>document.querySelector(s);
+        window.reader=q('#terminal-sheet');window.message=q('#message-sheet')""")
+    wait("reader.open && !reader.matches(':modal') && !!q('#terminal-text')")
+    js("""window.draft=q('#terminal-text');
+        draft.value='Unsent';draft.dispatchEvent(new Event('input'));
+        message.showModal();
+        OrreryMobileTerminal.mail({source:'SampleAgent',target:'OtherAgent'});
+        window.buttons=message.querySelectorAll('.terminal-mail-person .terminal-entry')""")
+    assert js("buttons.length===2 && [...buttons].every(b=>!b.disabled)")
+    js("buttons[1].click()")
+    assert js("message.matches(':modal') && OrreryMobileTerminal.current()==='SampleAgent'")
+    assert js("q('#terminal-text')===draft && draft.value==='Unsent'")
+    js("buttons[0].click()")
+    assert js("!message.open && reader.open && !reader.matches(':modal')")
+    assert js("OrreryMobileTerminal.current()==='SampleAgent' && q('#terminal-text')===draft && draft.value==='Unsent'")
+
+
 @pytest.mark.parametrize("phone", [(1180, 820), (820, 1180)], indirect=True)
 def test_tablet_panels(phone):
     _, js, wait, _ = phone

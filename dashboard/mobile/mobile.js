@@ -3249,7 +3249,8 @@ function livePeerKey(peer){
 async function open(n,identity=null,initialTab=null,onClose=null,verifyIdentity=null){
  if(busy()||sheet.open&&phase==='unknown'||document.hidden)return;
  const profile=window.OrreryMobileProfile,resolved=profile?.target?.(n)||null;
- if(!verifyIdentity&&window.location.hash!=='#notify='+n&&keepGraphReader(n,identity))return;
+ if(!verifyIdentity&&window.location.hash!=='#notify='+n&&
+    keepGraphReader(n,identity,()=>profile?.closeReaderSources?.()))return;
  if(profile?.mailOnly?.(resolved?.agent)){
   if(window.location.hash==='#notify='+n)consumeNotification();
   if(!pane&&sheet.open)close();
@@ -5735,13 +5736,16 @@ function revealFoldedReader(){
  if(alongside&&sheet.open&&!pane&&document.body.classList.contains('tablet-folded'))
   sheet.querySelector('.tablet-restore')?.click();
 }
-function keepGraphReader(next,identity){
+function keepGraphReader(next,identity,onSameTarget){
  if(!alongside||!sheet.open||pane)return false;
  revealFoldedReader();
  const resolved=window.OrreryMobileProfile?.target?.(next);
  const wanted=ref(resolved?.isRemote?resolved.agent:identity);
  if(next===name&&relayPrefix===(resolved?.isRemote?resolved.relayPrefix:'')&&
-    wanted?.mail_instance_id===selector?.mail_instance_id&&wanted?.mail_agent_id===selector?.mail_agent_id)return true;
+    wanted?.mail_instance_id===selector?.mail_instance_id&&wanted?.mail_agent_id===selector?.mail_agent_id){
+  onSameTarget?.();
+  return true;
+ }
  if(window.OrreryMobileTerminal.computerState()==='clear'&&!hasPins(pinKey())&&
     !window.OrreryMobileDocComments?.hasUnsentDraft?.()&&
     !sheet.querySelector('.doc-comment-popover:not([hidden]),.conversation-ink-layer canvas,.pin-group'))return false;
