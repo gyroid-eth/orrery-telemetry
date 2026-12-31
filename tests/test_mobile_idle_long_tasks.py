@@ -170,7 +170,7 @@ def test_animated_graph_does_not_measure_layout_on_every_frame(phone):
        "testNetwork.update(testNetwork.snapshot)")
     wait("testNetwork.raf===0", 20)  # at most 150 frames
     js(FLUSH)
-    assert js("!testNetwork.net.classList.contains('overview')&&document.querySelectorAll('.annot-lab').length===8")
+    assert js("!testNetwork.net.classList.contains('overview')&&document.querySelectorAll('text.annot-lab').length===8")
     assert js("views") > 10
     assert js("bboxCalls") <= 2 * 8 + 3, js("bboxCalls")  # each label when drawn and when shown, and the clouds
     assert js("rectCalls") <= 4

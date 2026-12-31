@@ -32,17 +32,28 @@ function tuning(bindings){
 }
 function svgEl(t,attrs){const e=document.createElementNS(SVGNS,t);for(const k in attrs)e.setAttribute(k,attrs[k]);return e;}
 const LABEL_CHAR_WIDTH=6.4;
-function nodeLabelWidth(name,g){
-  // Deliberately a text estimate: labels are measured before the webfont has
-  // settled and again after, so a one-shot DOM measurement would seed the
-  // layout with the fallback font. A little over is safer than a little under.
-  const text=String((g&&g.displayName)||name||'');
-  // The role pill is drawn below the name from the same anchor, so a long
-  // role can overlap a neighbour's name even when the names themselves fit.
-  const annot=g&&g.annot?String(g.annot.role||'').trim():'';
-  const chars=Math.max(text.length,Math.ceil(annot.length*0.92));
-  return Math.max(24,chars*LABEL_CHAR_WIDTH+14);
+// Estimate in font units (including tracking), independent of webfont loading.
+const WIDE_GLYPH=/[\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff\uff01-\uff60]|\p{Extended_Pictographic}/u;
+function textWidth(text,ascii,wide){
+  let width=0;
+  for(const c of text)width+=WIDE_GLYPH.test(c)?wide:ascii;
+  return width;
 }
+function labelBounds(name,g,scale){
+  const text=String(g.displayName||name),role=String(g.roleLabel??g.annot?.role??'');
+  let m=g._labelMetrics;
+  if(!m||m.text!==text||m.role!==role){
+    const mobile=g.roleLabel!=null;
+    const width=textWidth(text,LABEL_CHAR_WIDTH,11)+14;
+    const pill=mobile?Math.min(110,textWidth(role,5.5,9)+10):textWidth(role,5.2,8)+10;
+    m=g._labelMetrics={text,role,width:Math.max(24,width),pill};
+  }
+  const visible=role&&g._rolesVisible!==false;
+  g._labelWidth=(visible?Math.max(m.width,m.pill):m.width)*scale;
+  // Pill bottom at y=45, plus the next portrait's outer ring and clearance.
+  g._labelHeight=visible?70*scale:0;
+}
+
 function detachNodeLabels(grp,layer,name){
   if(!grp||!grp.children||!layer)return null;
   // network_node.js marks the text it owns; the medallion and the role pill
@@ -660,7 +671,7 @@ function rasterizeClouds(gEls,zoom){
 
 function buildElements(gsvg,gmap,gedges,gspawn,options){
   const LWMUL=options.widthMultiplier;
-  [...gsvg.querySelectorAll('.edge,.edge-hit,.edge-count,.node,.node-labels-layer,.peer-clouds-layer,[data-peer-cloud-def="1"]')].forEach(n=>n.remove());
+  [...gsvg.querySelectorAll('.edge,.edge-hit,.edge-count,.node,.node-roles-layer,.node-labels-layer,.peer-clouds-layer,[data-peer-cloud-def="1"]')].forEach(n=>n.remove());
   const gEls={node:new Map(),edge:[],badge:[],clouds:[]};
   const machines=collectMachines(gmap);
   if(machines.length>0){
@@ -768,11 +779,12 @@ function buildElements(gsvg,gmap,gedges,gspawn,options){
   // 「昔は出ていたのに消えた」ように見えていた）。レイアウトは force-directed で
   // 毎回変わるため、この事故は再現したりしなかったりして目視検査をすり抜ける。
   const attnGrps=[];
+  gEls.roles=svgEl('g',{class:'node-roles-layer','pointer-events':'none','aria-hidden':'true'});
   for(const[name,g]of gmap){
     g.role=PAR.has(name)&&CHI.has(name)?'both':
       PAR.has(name)?'parent':CHI.has(name)?'child':'none';
     const st=g.retired?'retired':(g.state||(g.running?'run':g.present?'finished':'gone'));
-    g._labelWidth=nodeLabelWidth(name,g);
+    labelBounds(name,g,1);
     const grp=options.render(name,g);
     if(st==='run'){
       runGrps.push(grp);
@@ -963,7 +975,7 @@ function step(gmap,gedges,gspawn,dims,params,simCool=1){
     }
     // Gentle elliptical intra-cloud separation keeps sibling 12-16 char labels
     // clear without inflating cloud radii or altering single-machine graphs.
-    const minSepX=118,minSepY=56;
+    const minSepX=118;
     for(const st of list){
       const sn=st.nodes;
       if(sn.length<2||sn.length>256)continue;
@@ -975,6 +987,7 @@ function step(gmap,gedges,gspawn,dims,params,simCool=1){
           // A long pair of names needs more horizontal room than the default.
           const pairSepX=(a._labelWidth&&b._labelWidth)
             ?Math.max(minSepX,(a._labelWidth+b._labelWidth)/2+8):minSepX;
+          const minSepY=Math.max(56,a._labelHeight||0,b._labelHeight||0);
           const ex=dx/pairSepX,ey=dy/minSepY,e2=ex*ex+ey*ey;
           if(e2>=1)continue;
           const ed=Math.sqrt(e2);
@@ -1041,6 +1054,42 @@ function setCloudAttribute(node,name,value){
   if(node.getAttribute(name)!==value)node.setAttribute(name,value);
 }
 
+// Keep the originals measurable in their node for the desktop and mobile
+// fitters. SVG instances track truncation and font changes without copying text.
+let roleId=0;
+function syncRole(o,layer,transform){
+  if(o.roleSource?.parentNode!==o.grp){
+    o.role?.remove();
+    o.role=null;
+    const label=o.grp.querySelector?.('text.annot-lab');
+    o.roleSource=label;
+    if(label){
+      const svg=o.grp.parentNode;
+      if(!layer.parentNode&&svg)svg.insertBefore(layer,svg.querySelector(':scope > .node'));
+      o.roleState=null;
+      o.role=svgEl('g',{class:'node'});
+      for(const el of [o.grp.querySelector('.annot-pill'),label]){
+        if(!el)continue;
+        el.id='orrery-role-'+(++roleId);
+        el.style.transition='none';
+        el.style.opacity='var(--role-instance,0)';
+        o.role.appendChild(svgEl('use',{href:'#'+el.id,class:el.getAttribute('class'),style:'--role-instance:1'}));
+      }
+      layer.appendChild(o.role);
+    }
+  }
+  if(o.role){
+    // Never copy selection/interaction classes onto a non-interactive layer.
+    const state=o.grp.getAttribute('class');
+    if(o.roleState!==state){
+      o.roleState=state;
+      const flags=state.split(/\s+/).filter(c=>['finished','gone','retired','hl','has-mail-arrival'].includes(c));
+      o.role.setAttribute('class',['node',...flags].join(' '));
+    }
+    if(o.role.getAttribute('transform')!==transform)o.role.setAttribute('transform',transform);
+  }
+}
+
 function paint(gmap,gEls,NSIZE=13,stretchClouds=false){
   for(const o of gEls.edge){
     const a=gmap.get(o.s),b=gmap.get(o.t);if(!a||!b)continue;
@@ -1065,10 +1114,12 @@ function paint(gmap,gEls,NSIZE=13,stretchClouds=false){
       changedMachines.add(String(o.machineId)).add(String(g?.machineId));
     }
     if(!g)continue;
-    g._labelWidth=nodeLabelWidth(nm,g)*nsc;
+    labelBounds(nm,g,nsc);
     const transform=`translate(${g.x.toFixed(1)} ${g.y.toFixed(1)})`
       +(nsc!==1?` scale(${nsc.toFixed(3)})`:'');
     o.grp.setAttribute('transform',transform);
+    if(gEls.roles&&g._labelMetrics.role)syncRole(o,gEls.roles,transform);
+    else if(o.role){o.role.remove();o.role=null;o.roleSource=null;}
     if(gEls.labelLayer){
       // Mobile replaces a node group in place when metadata changes; that new
       // group brings its label children back inside the medallion. Re-lift
@@ -1170,13 +1221,13 @@ function paint(gmap,gEls,NSIZE=13,stretchClouds=false){
 // separating by the portrait radius alone still overlaps the labels. When the
 // caller has labeled the nodes, require a box wide enough for both names (and
 // role pills) and tall enough that one medallion cannot cover the other's label.
-function separateNodes(gmap,spacing){
+function separateNodes(gmap,spacing,passes=6){
   const nodes=[...gmap.values()];
   const labeled=nodes.some(node=>Number.isFinite(node._labelWidth));
-  const cellSize=labeled?Math.max(spacing,...nodes.map(node=>node._labelWidth||0))+8:spacing;
+  const cellSize=labeled?Math.max(spacing,...nodes.map(node=>Math.max(node._labelWidth||0,node._labelHeight||0)))+8:spacing;
   const limit=spacing*spacing;
   let maxMove=0;
-  for(let pass=0;pass<6;pass++){
+  for(let pass=0;pass<passes;pass++){
     const cells=new Map();
     let moved=false;
     for(const node of nodes){
@@ -1192,7 +1243,7 @@ function separateNodes(gmap,spacing){
             const rx=Math.max(spacing,((node._labelWidth||0)+(other._labelWidth||0))/2+8);
             // Tall enough that a medallion cannot sit on the neighbour's label,
             // which starts at NR+16 and can carry a role pill below that.
-            const ry=Math.max(spacing,54);
+            const ry=Math.max(spacing,54,node._labelHeight||0,other._labelHeight||0);
             const needX=rx-Math.abs(dx),needY=ry-Math.abs(dy);
             if(needX<=0||needY<=0)continue;
             if(needX<needY){
