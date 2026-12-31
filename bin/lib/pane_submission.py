@@ -3,9 +3,11 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 import time
@@ -143,7 +145,8 @@ KEY_STATE = ('#{pane_output_generation}:#{pid}:#{pane_id}:#{pane_pid}:#{cursor_y
 KEY_STATE_VALUE = re.compile(r'[0-9]*:[0-9]+:%[0-9]+(?::[0-9]+){6}:[01]:[01]')
 METADATA = ('#{socket_path}\t#{pid}\t#{pane_id}\t#{pane_pid}\t#{cursor_y}\t#{pane_in_mode}'
             '\t#{cursor_x}\t#{bracket_paste_flag}\t#{pane_current_command}'
-            '\t#{' + MCP_PREPARING + '}\t#{pane_width}\t#{pane_height}\t' + KEY_STATE)
+            '\t#{' + MCP_PREPARING + '}\t#{pane_width}\t#{pane_height}\t' + KEY_STATE
+            + '\t#{session_name}|#{session_id}|#{session_created}')
 DRAFT_PROBE_TIMEOUT = 2.0
 WATCHER_CLEAR_GRACE = .75
 CLAUDE_NOTICE_RENDER_GRACE = 7.0
@@ -223,6 +226,7 @@ class Frame(_core.FrameProperties):
     command_after_separator: bool = False
     claude_colorless_queue_hint: bool = False
     recovery_shell: bool = False
+    agy_idle_proof: tuple | None = None
 
 
 def needs_wrapped_editor(view, text):
@@ -357,8 +361,39 @@ def _claude_compacting(above, footer):
     return bool(rows and CLAUDE_COMPACTING.fullmatch(rows[-1].strip()))
 
 
-def frame(metadata, lines, pane):
+def _agy_background(identity, owner, width, lines, pasted, composer):
+    # Compare the whole native idle screen, except for the exact single-line
+    # draft this submission has just pasted. Never normalize a user's draft.
+    tail, y = composer.tail, composer.cursor
+    if (not re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]*\|\$\d+\|\d+\|\d+', identity)
+            or composer.start != y or composer.plain[y] not in ('>', '> ', '> ' + pasted)
+            or len(tail) < 4 or not _core.BORDER.fullmatch(tail[-2])
+            or not all(_core.AGY_TOOL_RUNNING.fullmatch(row) for row in tail[1:-2])
+            or not tail[-1].startswith(('auto · ', 'plan · ', 'accept-edits · '))
+            or any(_core.AGY_SPINNER.fullmatch(row.strip()) for row in composer.above[-5:])):
+        return False
+    root = Path(os.environ.get('AGENTSTACK_RUNTIME_DIR') or Path.home() / '.agentstack/runtime')
+    path = root / 'child-agents' / (identity.split('|')[0] + '.agy-status.json')
+    try:
+        with open(path, 'rb', opener=lambda p, flags: os.open(p, flags | os.O_NOFOLLOW | os.O_NONBLOCK)) as f:
+            info = os.fstat(f.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                    or info.st_mode & 0o077 or info.st_size > 16384):
+                return False
+            record = json.loads(f.read(16385))
+        rows = [str(width), str(y), *lines[:y], '>', *lines[y+1:]]
+        if (record['tmux'] == identity and record['pane_owner'] == owner
+                and record['activity'] == 'wait' and record['tool_confirmation_pending'] is False
+                and record['idle_footer'] == tail[-1]
+                and record['idle_screen'] == hashlib.sha256('\n'.join(rows).encode()).hexdigest()):
+            return identity, owner, record['idle_screen'], info.st_ino, info.st_mtime_ns
+    except (OSError, ValueError, KeyError, TypeError, OverflowError, RecursionError):
+        return False
+
+
+def frame(metadata, lines, pane, *, agy_paste=''):
     fields = metadata.split('\t')
+    session = fields.pop() if len(fields) == 14 else None
     state = fields.pop() if len(fields) == 13 else None
     if state is not None and not KEY_STATE_VALUE.fullmatch(state):
         state = None  # Keep the legacy frame readable when tmux omits proof fields.
@@ -371,7 +406,10 @@ def frame(metadata, lines, pane):
         if width.isdigit() and height.isdigit() and int(width) > 0 and int(height) == len(lines):
             size = int(width), int(height)
     preparing = len(fields) == 10 and fields.pop() == '1'
-    view = _frame(fields, lines, pane, size=size)
+    launch = None
+    if session and state and size and size[0]:
+        launch = (session + '|' + fields[1], pane + '|' + fields[3], size[0], lines, agy_paste)
+    view = _frame(fields, lines, pane, size=size, agy_launch=launch)
     return replace(view, mcp_preparing=preparing, key_state=state) if view is not None else None
 
 
@@ -382,9 +420,10 @@ def _codex_running(lines, plain):
 class _TelemetryParser(_core.ScreenParser):
     colorless_scroll = True
 
-    def __init__(self, size):
+    def __init__(self, size, agy_launch=None):
         super().__init__(Frame, normalize_agy_spinner=False)
         self.size = size
+        self.agy_launch = agy_launch
 
     def redrawing_frame(self, unavailable):
         return Frame(*unavailable.identity, None, False, redrawing=True)
@@ -422,17 +461,19 @@ class _TelemetryParser(_core.ScreenParser):
         claude_paste = (draft if editor == 'claude' and framed and composer.cursor == start
                         and composer.column == _row_width(plain[start]) and COLLAPSED.fullmatch(draft)
                         and any(CLAUDE_EXPAND_PASTE.fullmatch(row) for row in tail[1:]) else None)
+        agy_busy = editor == 'agy' and _core.agy_running(composer.above, tail, menu=composer.menu)
+        proof = agy_busy and self.agy_launch and _agy_background(*self.agy_launch, composer)
         running = (
             composer.flat_busy
             or (composer.hermes_busy and self._hermes_running(lines, plain, start))
             or (editor == 'claude' and any(' · esc to interrupt' in row for row in tail[1:]))
             or (editor == 'codex' and _codex_running(lines[max(0,start-16):start], plain[max(0,start-16):start]))
             or (editor == 'dsh' and 'esc to interrupt' in tail[1:])
-            or (editor == 'agy' and _core.agy_running(composer.above, tail, menu=composer.menu))
+            or (agy_busy and not proof)
         )
         size = self.size
         return dict(
-            running=running or compacting, compacting=compacting,
+            running=running or compacting, compacting=compacting, agy_idle_proof=proof or None,
             recovery_shell=composer.prompt[2] == '!',
             claude_notice_size=(size[0], _claude_notice_rows(size[1], start))
             if size is not None and editor == 'claude' else None,
@@ -460,8 +501,8 @@ def _hermes_running(lines, plain, start):
     return _parser._hermes_running(lines, plain, start)
 
 
-def _frame(fields, lines, pane, *, size=None):
-    parser = _parser if size is None else _TelemetryParser(size)
+def _frame(fields, lines, pane, *, size=None, agy_launch=None):
+    parser = _parser if size is None else _TelemetryParser(size, agy_launch)
     return parser.parse(fields, lines, pane)
 
 
@@ -641,7 +682,7 @@ def capture_text(output, *, verify=False):
     return metadata, screen
 
 
-def capture(command, pane, *, on_frame=None, verify=False):
+def capture(command, pane, *, on_frame=None, verify=False, agy_paste=''):
     meta = metadata_command(pane)
     trailer = [';', *meta] if verify else []
     result = command(*meta, ';', *screen_command(pane), *trailer)
@@ -652,7 +693,7 @@ def capture(command, pane, *, on_frame=None, verify=False):
     lines = screen.splitlines()
     if on_frame is not None:
         on_frame(metadata, lines)
-    return frame(metadata,lines,pane)
+    return frame(metadata, lines, pane, agy_paste=agy_paste)
 
 
 def notice_prefix(text):
@@ -917,7 +958,7 @@ def _discard_unsubmitted_slash(command, admit, pane, before, text):
 def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=None,discard_unsubmitted=False,
            prepare_mcp=False,on_owned_draft=None,on_trace=None,on_draft_failure=None,retry_pending=False,
            enter_handoff=None,message_read=None,before_submit_key=None,require_idle=False,recovery_target=None,
-           own_draft=False,while_working=False):
+           own_draft=False,while_working=False,agy_proof=None):
     """Watcher path. Refused means a prompt was never pasted.
 
     ``while_working`` sends a command Codex runs at once during a turn, such as
@@ -928,6 +969,7 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
     end = time.monotonic() + timeout if deadline is None else deadline
     fd=None
     pasted=False
+    agy_paste = ''
     draft_frame = None
 
     def remember_frame(metadata, lines):
@@ -957,6 +999,8 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
 
     def capture_input(*, verify=False):
         options = {'verify': True} if verify else {}
+        if agy_paste:
+            options['agy_paste'] = agy_paste
         if on_draft_failure is not None:
             options['on_frame'] = remember_frame
         view = capture(command, pane, **options)
@@ -966,6 +1010,13 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
         return while_working and view.editor == 'codex'
 
     def working(view):
+        # Pin the first idle exception through the final key check. Even losing
+        # the task row (so the normal parser sees idle) invalidates this paste.
+        nonlocal agy_proof
+        if require_idle or text == '/exit':
+            agy_proof = agy_proof or view.agy_idle_proof
+            if agy_proof and view.agy_idle_proof != agy_proof:
+                return True
         return require_idle and not runs_now(view) and (view.running or view.codex_queue_hint)
 
     def capture_draft(identity):
@@ -986,6 +1037,8 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
         current=capture(command,pane)
         if current is None:
             return defer('refused', 'input_not_found')
+        if require_idle or text == '/exit':
+            agy_proof = agy_proof or current.agy_idle_proof
         fd=try_lock(current)
         if fd is None:
             return defer('refused', 'pane_locked')
@@ -1194,6 +1247,8 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
                     trace('paste', 'failed')
                     return defer('unknown', 'paste_failed')
                 trace('paste', 'written')
+                if current.editor == 'agy' and (require_idle or text == '/exit'):
+                    agy_paste = text
                 if recovery_target:
                     receipt = _core.DraftReceipt.start(before, recovery_target, text,
                                                        notice=getattr(enter_handoff, 'key', None))
@@ -1242,6 +1297,8 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
                     time.sleep(POLL)
                     continue
                 if not view or view.identity!=before.identity:return defer('unknown', 'pane_changed')
+                if agy_proof and view.agy_idle_proof != agy_proof:
+                    return incomplete('draft_not_confirmed', view)
                 if output_generation_lost(view):
                     return defer('unknown', 'completion_generation_unavailable')
                 latest=view
@@ -1415,7 +1472,8 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
             if hasattr(enter_handoff, 'pasted_here'):
                 enter_handoff.pasted_here = False
             if name is not None:
-                if discard_unsubmitted and pasted and not (submit_key_attempted or lost_output_generation):
+                # On a lost idle proof even cleanup keystrokes could hit a new turn.
+                if discard_unsubmitted and pasted and not (submit_key_attempted or lost_output_generation or agy_proof):
                     try:
                         _discard_unsubmitted_slash(command, admit, pane, before, text)
                     except (OSError, RuntimeError, subprocess.TimeoutExpired):
