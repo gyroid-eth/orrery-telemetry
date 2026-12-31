@@ -5558,7 +5558,11 @@ function render({restoreFocus=true}={}){
  const reading=tab==='conversation';
  sheet.classList.toggle('reader-fullscreen',history);
  if(history)readerBar();else{
- const header=make('div','terminal-header'),title=make('h2','',phase==='review'?'Check resend':reading?'Conversation':'Terminal');title.id='terminal-title';header.append(title,action('Close','terminal-close',close));sheet.append(header);
+ const header=make('div','terminal-header'),title=make('h2','',phase==='review'?'Check resend':reading?'Conversation':'Terminal');title.id='terminal-title';
+ const dismiss=make('button','terminal-close icon-button');
+ dismiss.type='button';dismiss.onclick=close;dismiss.title='Close';dismiss.setAttribute('aria-label','Close');
+ dismiss.innerHTML='<svg class="mobile-icon" aria-hidden="true"><use href="#icon-close"/></svg>';
+ header.append(title,dismiss);sheet.append(header);
  const who=make('div','terminal-identity'),copy=make('div'),portrait=make('img');portrait.src=window.AGENTSTACK_DEMO.portraitURL(name);portrait.alt='';window.AGENTSTACK_DEMO.attachPortraitFallback?.(portrait,name,()=>portrait.remove());copy.append(make('strong','',baseName||name),make('small','',reading?'Conversation record · read-only':'Cockpit session'));
  if(remoteMachine&&window.OrreryNetworkCore?.machineBadgeNode){const badge=window.OrreryNetworkCore.machineBadgeNode(remoteMachine,false);badge.classList.add('reader-machine-badge');copy.append(badge);}
  who.append(portrait,copy);

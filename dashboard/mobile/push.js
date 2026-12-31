@@ -35,7 +35,10 @@ const TIMEOUT_MSG='The request timed out. Try again.';
 const explain=code=>({device_limit:'This computer already has eight phones. Remove an unused phone before adding this one.',agent_limit:'Too many agents selected. Turn off an unused agent first.',agent_unavailable:'This agent is no longer available.',subscription_invalid:'This browser subscription is out of date. Disable it on this phone and enable again.',roster_timeout:BUSY_MSG,roster_unavailable:BUSY_MSG,request_timeout:TIMEOUT_MSG}[code]||'Could not update notifications. Check the connection and try again.');
 function draw(){
  if(!panel)return;panel.replaceChildren();
- const handle=make('div','push-handle'),head=make('div','push-head'),title=make('h2','','Agent notifications'),done=make('button','','Done');done.type='button';done.onclick=close;head.append(title,done);panel.append(handle,head,make('p','push-agent',agent));
+ const handle=make('div','push-handle'),head=make('div','push-head'),title=make('h2','','Agent notifications'),done=make('button','icon-button');
+ done.title='Close notifications';done.setAttribute('aria-label',done.title);
+ done.innerHTML='<svg class="mobile-icon" aria-hidden="true"><use href="#icon-close"/></svg>';
+ done.type='button';done.onclick=close;head.append(title,done);panel.append(handle,head,make('p','push-agent',agent));
  const note=make('p','push-message',message);note.setAttribute('role','status');panel.append(note);
  if(!current.enabled){
   const enable=make('button','push-enable','Enable on this phone');enable.type='button';enable.disabled=busy||!available;enable.onclick=enablePhone;panel.append(enable);

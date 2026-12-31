@@ -133,7 +133,7 @@
     </div>
     <div id="orbit-inline" hidden>
       <label><output></output><input id="entry-range" aria-label="Time range" type="range" min="0" max="1000"><small>1h</small><small>7d</small></label>
-      <button id="entry-done">Done</button>
+      <button id="entry-done" class="icon-button" type="button" aria-label="Close time range" title="Close time range"><svg class="mobile-icon" aria-hidden="true"><use href="#icon-close"/></svg></button>
     </div>
   </div>
   <nav id="home-tabs" class="home-glass" aria-label="Home">
@@ -155,7 +155,7 @@
   </section>
   <section id="orbit-controls" class="home-glass home-sheet" aria-label="Orbit controls" hidden>
     <button class="home-handle" aria-label="Close"></button>
-    <div class="home-row"><button id="orbit-back">Orbit</button><button id="orbit-done">Done</button></div>
+    <div class="home-row"><button id="orbit-back">Orbit</button><button id="orbit-done" class="icon-button" type="button" aria-label="Close Orbit controls" title="Close Orbit controls"><svg class="mobile-icon" aria-hidden="true"><use href="#icon-close"/></svg></button></div>
     <div id="orbit-main">
       <div class="home-row"><label for="orbit-range">Time range　<output id="orbit-value"></output></label><button id="orbit-history">All history</button></div>
       <input id="orbit-range" type="range" min="0" max="1000" step="1">
@@ -272,25 +272,25 @@
   <div id="usage-details"><p>Loading usage…</p></div>
 </dialog>
 <aside id="settings" role="dialog" aria-labelledby="settings-title" aria-hidden="true" hidden>
-  <div class="st-bar"><h2 id="settings-title">Network settings</h2><button id="settings-close" type="button" aria-label="Close settings">×</button></div>
+  <div class="st-bar"><h2 id="settings-title">Network settings</h2><button id="settings-close" class="icon-button" type="button" aria-label="Close settings" title="Close settings"><svg class="mobile-icon" aria-hidden="true"><use href="#icon-close"/></svg></button></div>
   <div id="nctl-rows"></div>
   <div class="st-foot"><button type="button" id="nc-reset">Reset</button></div>
 </aside>
 <dialog id="period-sheet" aria-labelledby="period-title">
-  <div class="period-head"><h2 id="period-title" title="Applies to Graph and Activity">Time range</h2><button id="period-close" type="button">Done</button></div>
+  <div class="period-head"><h2 id="period-title" title="Applies to Graph and Activity">Time range</h2><button id="period-close" class="icon-button" type="button" aria-label="Close time range" title="Close time range"><svg class="mobile-icon" aria-hidden="true"><use href="#icon-close"/></svg></button></div>
   <label for="time-window" class="period-current"><output id="period-label">Last 24h</output></label>
   <div class="mobile-scrubber"><input id="time-window" type="range" min="0" max="1000" step="1" value="573" aria-label="Observation period"></div>
   <div class="period-foot"><button id="all-history" type="button" aria-pressed="false">All history</button></div>
 </dialog>
 <dialog id="pair-sheet" class="mail-sheet" aria-labelledby="pair-title">
-  <div class="period-head"><h2 id="pair-title">Mail between agents</h2><button id="pair-close" type="button">Done</button></div>
+  <div class="period-head"><h2 id="pair-title">Mail between agents</h2><button id="pair-close" class="icon-button" type="button" aria-label="Close mail between agents" title="Close mail between agents"><svg class="mobile-icon" aria-hidden="true"><use href="#icon-close"/></svg></button></div>
   <p id="pair-period" class="quiet"></p>
   <nav id="pair-directions" aria-label="Mail direction"><button type="button" data-direction="both" aria-pressed="true">Both</button><button type="button" data-direction="forward">Forward</button><button type="button" data-direction="reverse">Reverse</button></nav>
   <p id="pair-status" class="quiet" role="status"></p><div id="pair-events"></div>
   <nav class="mail-paging" aria-label="Pair Mail pages"><button id="pair-newer" type="button" disabled>Newer</button><span id="pair-page-label"></span><button id="pair-older" type="button" disabled>Older</button></nav>
 </dialog>
 <dialog id="message-sheet" class="mail-sheet" aria-labelledby="message-title">
-  <div class="period-head"><h2 id="message-title">Message</h2><button id="message-close" type="button">Back</button></div>
+  <div class="period-head"><h2 id="message-title">Message</h2><button id="message-close" class="icon-button" type="button" aria-label="Close message" title="Close message"><svg class="mobile-icon" aria-hidden="true"><use href="#icon-close"/></svg></button></div>
   <p id="message-route" class="quiet"></p><p id="message-status" class="quiet" role="status"></p>
   <h3 id="message-subject"></h3><div id="message-body" class="conversation-text"></div>
 </dialog>

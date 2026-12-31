@@ -2,7 +2,6 @@
 .push-sheet::backdrop{background:color-mix(in srgb,var(--shade) 55%,transparent)}
 .push-handle{width:30px;height:3px;border-radius:5px;margin:0 auto 20px;background:var(--hair)}
 .push-head{display:flex;align-items:center;justify-content:space-between;gap:10px}.mobile .push-head h2{font:500 25px/1.3 var(--serif)}
-.push-head button{font:11px var(--mono);border:1px solid var(--hair);border-radius:7px;padding:8px 10px;background:var(--bg)}
 .push-agent{font:11px var(--mono);color:var(--ink-dim);padding:8px 0}.push-message{font:11px/1.7 var(--mono);color:var(--ink-dim);padding:6px 0}.push-message:empty{display:none}
 .mobile .push-enable{margin:14px 0 8px;padding:13px 15px;width:100%;background:var(--amber);color:var(--bg);border:1px solid var(--amber);border-radius:9px;font:500 12px var(--mono)}
 .push-enabled{color:var(--amber);font:11px var(--mono);padding:15px 0}
@@ -896,7 +895,6 @@ html[data-color-theme=light] .spawn-provider-tab img{filter:invert(.82) sepia(.2
 #period-sheet::backdrop{background:color-mix(in srgb,var(--shade) 28%,transparent)}
 #period-sheet:before{content:'';display:block;width:28px;height:3px;margin:-11px auto 19px;background:var(--hair);border-radius:3px}
 .period-head{display:flex;justify-content:space-between;align-items:center;gap:12px}.mobile .period-head h2{font:500 21px var(--serif)}
-#period-close{min-height:44px;background:none;border:1px solid var(--hair);border-radius:8px;padding:7px 11px;color:var(--ink);font:inherit}
 .period-current{display:block;color:var(--ink-dim);margin:7px 0 8px;font-variant-numeric:tabular-nums}
 .mobile-scrubber:not(.om-range)>input[type=range]{display:block;width:100%;height:44px;margin:0;accent-color:var(--amber)}
 .period-foot{display:flex;justify-content:flex-end;margin-top:8px}
@@ -973,7 +971,6 @@ html.graph-fullscreen #settings{z-index:40}
 .terminal-sheet:before{content:'';display:block;flex:none;width:30px;height:3px;background:var(--hair);border-radius:4px;margin:9px auto 6px}
 .terminal-header{flex:none;display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px}
 .mobile .terminal-header h2{font:500 25px/1.2 var(--serif)}
-.mobile .terminal-close{font:11px var(--mono);color:var(--ink-dim);background:none;border:0;min-height:36px;padding:6px 0 6px 12px}
 .terminal-identity{flex:none;display:flex;gap:11px;align-items:center;margin-bottom:12px}
 .terminal-identity img{width:35px;height:35px;object-fit:cover;filter:grayscale(1);border-radius:50%;border:1px solid var(--hair)}
 .terminal-identity>div{min-width:0;flex:1}.terminal-identity strong{display:block;font:500 21px/1.2 var(--serif)}.terminal-identity small{font:10px/1.7 var(--mono);color:var(--ink-dim)}
@@ -2114,7 +2111,6 @@ body.mobile:has(#mobile-main.workspace-picking,.workspace-picker[open]) #phone-h
 #phone-home button:focus-visible{outline:2px solid var(--gold);outline-offset:-2px;border-radius:16px}
 #phone-home #orbit-back,#phone-home #orbit-done{min-width:44px}
 #phone-home #orbit-back{justify-content:start}
-#phone-home #orbit-done{justify-content:end}
 .home-handle:before{content:"";position:absolute;top:14px;width:32px;height:3px;border-radius:2px;background:var(--home-sub);opacity:.48}
 #phone-home #home-menu{padding:32px 18px 12px}
 #phone-home #home-menu button[data-home]{width:100%;min-height:50px;justify-content:space-between}
@@ -2160,7 +2156,6 @@ body.mobile:has(#mobile-main.workspace-picking,.workspace-picker[open]) #phone-h
 #orbit-inline output{top:0;left:clamp(38px,var(--at),100% - 38px);line-height:15px}
 #orbit-inline small{bottom:0;left:19%;color:var(--home-sub);line-height:13px}
 #orbit-inline small:last-child{left:80%}
-#phone-home #orbit-inline button{min-width:44px;padding-inline:10px}
 /* Match the first row centers despite the 56px New agent and 44px Orbit rows. */
 #phone-home #orbit-controls{padding-top:38px;height:min(424px,55%);padding-bottom:10px}
 #phone-home #orbit-controls:has(.home-needs){height:min(468px,55%)}

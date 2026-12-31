@@ -798,3 +798,20 @@ def test_ios_working_arc_stays_in_transformed_node(phone):
     graph(js, wait, state)
     assert js("""[...testNetwork.elements.node.values()].every(({grp})=>
         grp.hasAttribute('transform') && !!grp.querySelector('circle.motion-ring') && !grp.querySelector('.spin-slot'))""")
+
+
+def test_sheet_close_icons(phone):
+    _, js, wait, state = phone
+    graph(js, wait, state, 3)
+    start(js, wait)
+    for name in ('message-close', 'pair-close', 'period-close', 'entry-done',
+                 'orbit-done', 'settings-close'):
+        assert js(f"""(() => {{
+            const b = q('#{name}');
+            return !!(b.title && b.getAttribute('aria-label') &&
+                      b.querySelector('svg use[href="#icon-close"]'));
+        }})()"""), name
+    js("tap('#home-orbit')")
+    wait("q('#orbit-done').offsetWidth === 44 && q('#orbit-done').offsetHeight === 44")
+    js("tap('#orbit-done')")
+    wait("!q('#orbit-done').offsetWidth")
