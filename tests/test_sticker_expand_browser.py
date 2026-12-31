@@ -123,8 +123,11 @@ def test_paired_transport(paired):
 
 
 @pytest.mark.parametrize('phone', [{'block_quota':True}], indirect=True)
-@pytest.mark.parametrize('paired,reply_first',[('plate.obj',False),('plate.obj',True),('chart.png',True)],indirect=['paired'])
-def test_paired_touch(phone, paired, reply_first):
+@pytest.mark.parametrize('paired,reply_first,width', [
+    ('plate.obj', False, 390), ('plate.obj', True, 390), ('chart.png', True, 390),
+    ('chart.png', False, 390), ('chart.png', False, 820),
+], indirect=['paired'])
+def test_paired_touch(phone, paired, reply_first, width):
     from PIL import Image
     from test_mobile_ink import take
     import math
@@ -137,7 +140,8 @@ def test_paired_touch(phone, paired, reply_first):
                  sticker_transport=paired, peer_snapshot=dict(agents=[peer], machines=[], configured=True, version=1, messages=[]),
                  visual_assets={'/view/visual/'+p.name:p.read_bytes() for p in bridge.glob('conversation_*.js')})
     client.call('Emulation.setTouchEmulationEnabled', enabled=True)
-    client.call('Emulation.setDeviceMetricsOverride',width=390,height=844,deviceScaleFactor=1,mobile=True)
+    client.call('Emulation.setDeviceMetricsOverride',width=width,
+                height=1180 if width==820 else 844,deviceScaleFactor=1,mobile=True)
     js("""window.remoteAgent=""" + json.dumps(peer) + """;
         window.query=s=>document.querySelector(s);
         const target=OrreryMobileProfile.target;
@@ -195,16 +199,36 @@ def test_paired_touch(phone, paired, reply_first):
     snap()
     js("q('.doc-comment-close-x').click()")
     check("!!q('.conversation-ink-layer button')")
+    if width == 820:
+        js("frameDoc().documentElement.dataset.colorTheme='light'")
+    check("q('.sticker-return-draft')?.offsetHeight>=44")
+    assert js("frameDoc().documentElement.scrollWidth<=frameDoc().documentElement.clientWidth")
     if reply_first:
         tap('.conversation-preview-close')
+        check("!!q('.pin-line')&&!!q('#terminal-review:enabled')")
+        tap('.terminal-close')
         check("!query('.sticker-preview')")
         js("query('[title=\"Send reply\"]').click()")
         check("!query('.sticker-deck[open]')")
         js("OrreryMobileTerminal.close();OrreryMobileTerminal.open('SampleAgent@node-b',remoteAgent)")
         check("!!query('.pin-line')&&!!query('#terminal-review:enabled')")
         tap('#terminal-review',True)
-        check("!!query('.reader-receipt.accepted')||!!query('.pin-card .doc-comment-status')?.textContent.match(/expired|unavailable|changed/i)")
+        if paired.image:
+            # After the separate sticker reply the crop grant is no longer live.
+            check("query('.pin-card .doc-comment-status')?.textContent.includes('Sticker closed or changed')")
+            assert not any(path.endswith('/commit') for path in state['post_paths'])
+            assert 'Check bore' in js("localStorage.getItem(OrreryMobileTerminal.pinKey())")
+            return
+        check("!!query('.reader-receipt.accepted')")
         assert 'Check bore' in state['draft'], js("query('.pin-card .doc-comment-status')?.textContent")
+        assert '/view/peer-relay/node-b/view/terminal/commit' in state['post_paths']
+        return
+    if paired.image:
+        tap('.sticker-return-draft' if width == 820 else '.conversation-preview-close')
+        check("!!q('.pin-line')&&!!q('#terminal-review:enabled')")
+        tap('#terminal-review')
+        check("!!q('.reader-receipt.accepted')")
+        assert 'Check bore' in state['draft']
         assert '/view/peer-relay/node-b/view/terminal/commit' in state['post_paths']
         return
     tap('.doc-comment-badge')

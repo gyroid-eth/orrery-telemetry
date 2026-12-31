@@ -315,3 +315,28 @@ def test_graph_assets_and_subject_are_served_through_the_existing_owner_gate():
         for worker in workers:
             worker.join(3)
             assert not worker.is_alive()
+
+
+def test_stationary_arrival_hides_role_and_restores_it_without_repaint(phone):
+    _, js, _, _ = prepare_effects(phone, 2)
+    assert js("""(()=>{
+      const n=testNetwork, name='Agent1', node=n.map.get(name);
+      node.roleLabel='担当者の役割';
+      n.drawElements();
+      const {grp,role,lbl}=n.elements.node.get(name);
+      const layers=[grp,role,lbl];
+      const synced=active=>layers.every(el=>el.classList.contains('has-mail-arrival')===active)
+        && [...role.children].every(el=>getComputedStyle(el).visibility===(active?'hidden':'visible'));
+      n.comets.arrivals.show(name,'Check delivery',1);
+      const caption=n.comets.captions.get(name).shape;
+      const start=synced(true)&&getComputedStyle(caption).visibility==='visible';
+      const vx=n.view.vx;
+      n.view.vx=node.x+1;n.comets.placeCaptions();
+      const outside=synced(false)&&caption.getAttribute('visibility')==='hidden';
+      n.view.vx=vx;n.comets.placeCaptions();
+      const back=synced(true);
+      OrreryNetworkCore.paint(n.map,n.elements,n.params.NSIZE);
+      const during=synced(true);
+      n.comets.arrivals.clear();
+      return [start,outside,back,during,synced(false)&&!caption.isConnected];
+    })()""")==[True]*5

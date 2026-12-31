@@ -605,3 +605,20 @@ console.log(JSON.stringify({
     assert [box[0] for box in got['boxes']]==['A','B']
     assert got['boxes'][0][1]=='translate(100.0 100.0)'
     assert [box[2] for box in got['boxes']]==['A','B']
+
+
+def test_role_bounds_follow_content_and_scale_without_remeasuring():
+    assert node("""
+const g={x:0,y:0,annot:{role:'abcdefghij'}},map=new Map([['A',g]]);
+const els={node:new Map([['A',{grp:{setAttribute(){}}}]]),edge:[]};
+c.paint(map,els,13);
+const latin=g._labelWidth;
+g.annot.role='日本語の役割を確認中';
+c.paint(map,els,13);
+const wide=g._labelWidth,cache=g._labelMetrics;
+c.paint(map,els,26);
+const scaled=g._labelWidth===2*wide&&g._labelHeight===140&&cache===g._labelMetrics;
+g.displayName='A new display name';
+c.paint(map,els,13);
+console.log(JSON.stringify([wide>latin,scaled,cache!==g._labelMetrics]));
+""")==[True,True,True]

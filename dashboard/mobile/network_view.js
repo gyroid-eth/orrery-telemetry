@@ -473,6 +473,7 @@ class NetworkView{
    this.rolePillsFitted=false;
    return;
   }
+  const entering=!this.rolePillsFitted;
   this.rolePillsFitted=true;
   const pending=[];
   for(const {grp} of this.elements.node.values()){
@@ -496,6 +497,14 @@ class NetworkView{
    const x=String(box.x-ROLE_PILL_PAD),width=String(box.width+2*ROLE_PILL_PAD);
    if(pill.getAttribute('x')!==x)pill.setAttribute('x',x);
    if(pill.getAttribute('width')!==width)pill.setAttribute('width',width);
+  }
+  // A settled graph has no physics ticks during a pinch. Resolve once on
+  // entering the labelled view, never on pan or subsequent zoom frames.
+  if(entering&&this.userView&&[...this.map.values()].some(g=>g.roleLabel)){
+   const origins=Array.from(this.map.values(),g=>[g,g.x,g.y]);
+   core.separateNodes(this.map,this.portraitSpacing(),this.map.size<=64?18:6);
+   for(const [g,x,y] of origins)g._roleShift={x:g.x-x,y:g.y-y};
+   core.paint(this.map,this.elements,this.params.NSIZE);
   }
  }
  syncFocusNames(){
@@ -650,7 +659,8 @@ class NetworkView{
     node.setAttribute('aria-label',(this.mode==='focus'&&name!==this.selected?'Focus on ':'Open Reader for ')+label+(g.roleLabel?' · '+g.roleLabel:''));
     node.addEventListener('keydown',event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();this.activateNode(name,{keyboard:true});}});
     node.dataset.name=name;node.dataset.ringAgentKey=g.ringAgentKey;
-    if(node.classList.contains('act-work')){
+    // Keep the SVG transform on iOS, where composited foreignObjects can paint at the origin.
+    if(node.classList.contains('act-work')&&!CSS.supports('-webkit-touch-callout','none')){
      // Rotate an HTML box so each frame can reuse the painted SVG arc.
      const arc=node.querySelector('.motion-ring');
      const slot=core.svgEl('foreignObject',{class:'spin-slot',x:-40,y:-40,width:80,height:80,'pointer-events':'none'});
@@ -664,6 +674,7 @@ class NetworkView{
  }
  drawElements(){
   const priorPhases=this.captureWorkingRingPhases();
+  for(const g of this.map.values())g._rolesVisible=this.rolesVisible===true;
   this.elements=core.buildElements(this.svg,this.map,this.edges,this.spawn,{
    widthMultiplier:this.params.LWMUL,
    render:(name,g)=>this.renderNode(name,g),
@@ -711,8 +722,9 @@ class NetworkView{
    ln.classList.toggle('hl',connected);
    if(connected)adjacent.add(s===selected?t:s);
   }
-  for(const [node,{grp}] of this.elements.node){
+  for(const [node,{grp,role}] of this.elements.node){
    grp.classList.toggle('hl',adjacent.has(node));
+   role?.classList.toggle('hl',adjacent.has(node));
   }
   for(const {tx,s,t} of this.elements.badge)tx.classList.toggle('hl',Boolean(selected&&(s===selected||t===selected)));
   this.net.classList.toggle('focus',Boolean(selected));
@@ -832,10 +844,22 @@ class NetworkView{
   if(label.textContent!==zoom)label.textContent=zoom;
   const overview=v.k<.75;
   this.net.classList.toggle('overview',overview);
+  const roles=!overview&&!this.compactFocus();
+  if(this.rolesVisible!==roles){
+   this.rolesVisible=roles;
+   for(const g of this.map.values()){
+    g._rolesVisible=roles;
+    if(!roles&&g._roleShift){
+     if(!g.fixed){g.x-=g._roleShift.x;g.y-=g._roleShift.y;}
+     delete g._roleShift;
+    }
+   }
+   core.paint(this.map,this.elements,this.params.NSIZE);
+  }
   // Labels have a width only while shown. Zoom scales text and pill together,
   // so measuring again for each zoom would force layout throughout a pinch.
-  if(overview)this.rolePillsFitted=false;
-  else if(!this.rolePillsFitted&&!this.compactFocus())this.scheduleRolePills();
+  if(!roles)this.rolePillsFitted=false;
+  else if(!this.rolePillsFitted)this.scheduleRolePills();
  }
  zoom(factor){
   const d=this.dimensions(),v=this.view,cx=v.vx+d.w/v.k/2,cy=v.vy+d.h/v.k/2;
@@ -1019,6 +1043,7 @@ class NetworkView{
     this.syncDragState();
     if(draggedNodes.size===1&&bgPointers.size===0)highlight(held.name);
     const wp=this.screenToWorld(e.clientX,e.clientY);
+    delete node._roleShift;
     node.fixed=true;node.x=wp.x+held.offsetX;node.y=wp.y+held.offsetY;node.vx=node.vy=0;
     this.separateFocusNodes();
     core.paint(this.map,this.elements,this.params.NSIZE);

@@ -305,7 +305,7 @@ def test_expand_and_return(phone, back):
     assert js("reads") == 1
 
 
-@pytest.mark.parametrize('ext', ['png','pdf','docx','pptx','xlsx','html','md','txt','webm','stl','after_reply','pending_photo','draft_text','draft_back'])
+@pytest.mark.parametrize('ext', ['png','png_close','png_button','png_plain','png_quota','pdf','docx','pptx','xlsx','html','md','txt','webm','stl','after_reply','pending_photo','draft_text','draft_back'])
 def test_sticker_reader_formats(phone, ext):
     """Each viewer opens in the pane. Exercise its comment session with a supplied selection."""
     from test_mobile_pdf_viewer_browser import make_text_pdf
@@ -325,6 +325,11 @@ def test_sticker_reader_formats(phone, ext):
     comments=Path(__file__).parents[1]/'dashboard/mobile/conversation_doc_comments.js'
     state['visual_assets']['/conversation_doc_comments.js']=comments.read_bytes().replace(
         b'return {penUnavailable,', b'return window.selectionSession={penUnavailable,')
+    route = ext if ext.startswith('png_') else ''
+    if route:
+        ext = 'png'
+        client.call('Emulation.setDeviceMetricsOverride', width=390, height=844,
+                    deviceScaleFactor=1, mobile=True)
     after_reply = ext == 'after_reply'
     pending_photo, draft_text = ext == 'pending_photo', ext in ('draft_text','draft_back')
     back = ext == 'draft_back'
@@ -373,7 +378,9 @@ def test_sticker_reader_formats(phone, ext):
         document.querySelector('.sticker-expand').click()""")
     wait(f"!!q({ready!r})",12)
     assert not js("document.querySelector('.sticker-preview').getAnimations().length")
-    if ext=='txt':
+    if route:
+        assert not js("q('.sticker-return-draft')?.offsetWidth")
+    if ext=='txt' or route=='png_plain':
         js("q('.conversation-preview-close').click()")
     else:
         if ext in ('webm','stl'):
@@ -382,6 +389,14 @@ def test_sticker_reader_formats(phone, ext):
             wait("!!frame()?.selectionSession&&!!q('#terminal-text:enabled')", 10)
         except AssertionError:
             pytest.fail(str(js("[!!frame()?.selectionSession,!!q('.doc-comment-badge'),!!frame()?.OrreryMobileDocComments,frame()?.OrreryMobileTerminal.pinKey(),frame()?.document.body.innerText]")))
+        if route == 'png_quota':
+            js("""(()=>{
+              const proto=frame().Storage.prototype,write=proto.setItem;
+              proto.setItem=function(k,v){
+                if(k===frame().OrreryMobileTerminal.pinKey())throw new DOMException('Full','QuotaExceededError');
+                return write.call(this,k,v);
+              };
+            })()""")
         if ext in ('pdf','docx','pptx'):
             from test_mobile_ink import take
             import math
@@ -407,7 +422,7 @@ def test_sticker_reader_formats(phone, ext):
               const w=frame(),dt=new w.DataTransfer(),proto=w.XMLHttpRequest.prototype,send=proto.send;
               proto.send=function(body){w.resumeUpload=()=>send.call(this,body)};
               w.HTMLInputElement.prototype.click=function(){w.picker=this};
-              q('[title="Attach photo or file"]').click();
+              q('.doc-comment-popover [title="Attach photo or file"]').click();
               dt.items.add(new w.File([new Uint8Array([137,80,78,71])],'photo.png',{type:'image/png'}));
               w.picker.files=dt.files;w.picker.dispatchEvent(new w.Event('change'));
             })()""")
@@ -430,6 +445,8 @@ def test_sticker_reader_formats(phone, ext):
         wait("!!q('.doc-comment-badge span')")
         if after_reply:
             js("q('.conversation-preview-close').click()")
+            wait("!!q('.pin-line')")
+            js("q('.terminal-close').click()")
             wait("!document.querySelector('.sticker-preview')")
             js('''(()=>{
                 const request=fetch;
@@ -455,8 +472,25 @@ def test_sticker_reader_formats(phone, ext):
             wait("!!document.querySelector('.reader-receipt.accepted')")
             assert 'Check this' in state['draft'], js("document.querySelector('.pin-card .doc-comment-status')?.textContent")
             return
-        js("q('.doc-comment-badge').click();q('.doc-comment-sheet-actions .is-primary').click()")
-        wait("!!q('.pin-line')")
+        if route in ('png_close','png_quota'):
+            js("q('.conversation-preview-close').click()")
+        elif route == 'png_button':
+            wait("q('.sticker-return-draft')?.offsetHeight>=44")
+            assert js("frame().document.documentElement.scrollWidth<=frame().innerWidth")
+            js("q('.sticker-return-draft').click()")
+        else:
+            js("q('.doc-comment-badge').click();q('.doc-comment-sheet-actions .is-primary').click()")
+        if route == 'png_quota':
+            wait("!!q('.pin-line')")
+            assert not js("localStorage.getItem(frame().OrreryMobileTerminal.pinKey())")
+            assert js("q('.pin-line .pin-text').value") == 'Check this'
+            js("q('.terminal-close').click()")
+            wait("!frame() || !!q('.reader-toast.on')")
+            assert js("!!frame()"), 'Reader discarded the unsaved pin'
+            assert 'not saved' in js("q('.reader-toast.on').innerText")
+            assert js("q('.pin-line .pin-text').value") == 'Check this'
+            return
+        wait("!!q('.pin-line') && !!q('#terminal-review:enabled')")
         if draft_text:
             js("q('#terminal-text').value='Keep me';q('#terminal-text').oninput();q('.pin-number').click()")
             wait("!!q('.conversation-preview-markdown')")

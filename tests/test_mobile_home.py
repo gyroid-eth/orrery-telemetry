@@ -22,7 +22,7 @@ def test_dock_and_more(phone):
     js("tap('#home-orbit');tap('#home-more')")
     assert js("q('.wt-view').hidden&&panel.hidden")
     assert js("[...document.querySelectorAll('#home-menu [data-home]')].map(b=>b.firstChild.textContent.trim())")==[
-        '+ New agent', 'Time range & Usage', 'Find agent', 'Split view', 'Machine resources', 'Computer', 'Theme']
+        '+ New agent', 'Usage', 'Find agent', 'Split view', 'Machine resources', 'Computer', 'Theme']
     js("window.was=document.documentElement.dataset.colorTheme;tap('[data-home=theme]')")
     wait("document.documentElement.dataset.colorTheme!==was")
     assert js("!q('#home-menu').hidden")
@@ -192,21 +192,17 @@ def test_demo_remasks_open_computer_and_menu(phone):
     assert js("!q('#phone-home').textContent.includes(location.hostname)")
 
 
-@pytest.mark.parametrize('tab', ['activity', 'trees'])
-@pytest.mark.parametrize('back', ["tap('#orbit-back')", 'history.back()'])
+@pytest.mark.parametrize('tab', ['orbit', 'activity', 'trees'])
+@pytest.mark.parametrize('back', ["tap('#usage-close')", 'history.back()'])
 def test_more_returns_through_parents(phone, tab, back):
     _, js, wait, _ = phone
     start(js, wait)
-    js(f"tap('#home-{tab}');tap('#home-more');tap('[data-home=info]')")
-    wait("q('#orbit-detail strong')?.textContent==='Usage & Info'")
-    js("tap('#orbit-detail button:last-child')")
-    wait("q('#orbit-detail strong')?.textContent==='Graph details'")
+    if tab!='orbit':
+        js(f"tap('#home-{tab}')")
+    js("tap('#home-more');tap('[data-home=info]')")
+    wait("q('#usage-sheet').open && history.state?.orreryLayer>0")
     js(back)
-    wait("q('#orbit-detail strong')?.textContent==='Usage & Info'")
-    js(back)
-    wait("!q('#home-menu').hidden&&panel.hidden")
-    js("tap('#home-shade')")
-    wait(f"q('#home-{tab}').ariaPressed==='true'&&panel.hidden")
+    wait(f"!q('#usage-sheet').open && q('#home-{tab}').ariaPressed==='true' && panel.hidden && q('#home-menu').hidden")
 
 
 @pytest.mark.parametrize('state_name', ['work', 'wait'])
@@ -480,7 +476,7 @@ def test_usage_geometry_and_theme(phone):
     }""")
     wait("aligned('[data-home=info]')")
     assert js("sheetSpacing('#home-menu','[data-home=new]')")==[14,43]
-    js("tap('[data-home=info]')")
+    js("tap('#home-shade');tap('#entry-open')")
     wait("aligned('#orbit-usage')")
     assert js("sheetSpacing('#orbit-controls','#orbit-back')")==[14,43]
     assert js("Math.round(box(q('#orbit-focus')).top-box(q('#orbit-usage b')).bottom)")==22
@@ -630,7 +626,7 @@ def test_provider_columns_and_pace_colors(phone,count):
     wait(f"grid.children.length==={count} && grid.dataset.columns==='{count}'")
     assert js("grid.scrollWidth===grid.clientWidth")
     js("""window.colors=el=>[...el.querySelectorAll('.provider-reading b')].map(e=>getComputedStyle(e).color);
-        window.menuColors=colors(grid);tap('[data-home=info]')""")
+        window.menuColors=colors(grid);tap('#home-shade');tap('#entry-open')""")
     wait("!panel.hidden")
     assert js("colors(q('#orbit-usage'))")==js("menuColors")
     js("tap('#orbit-usage')")
@@ -687,7 +683,110 @@ def test_partial_demo_mask_hides_both_sides_of_activity_target(phone, word):
     assert js("['#attention','#events'].every(s=>!/RemoteFeynman|node-b/i.test(q(s).outerHTML))")
     assert js("q('#events .activity-mail').ariaLabel.startsWith('Read Mail from Agent · To Agent')")
     wait("childLabels().length===4 && childLabels().every(x=>x.endsWith(' for Agent'))")
+    assert js("!q('#events .activity-mail .badge')")
     state['demo'] = OFF
     js("OrreryMobileDemo.refresh()")
     wait(visible)
     wait(restored)
+
+
+@pytest.mark.parametrize('tab', ['orbit', 'trees', 'activity'])
+def test_more_actions_return_to_tab(phone, tab):
+    from dashboard.mobile_spawn import MobileSpawn
+    from test_mobile_spawn import local_catalog
+    from test_mobile_models_browser import inventory
+    _, js, wait, state = phone
+    state['spawn_catalog'] = MobileSpawn(local_catalog, None, None).catalog('fixture', configurable=True)
+    state['snapshot']['model_inventory'] = True
+    state['inventory'] = inventory()
+    start(js, wait)
+    js("OrreryMobileAgents.refresh()")
+    wait("!q('#model-open').hidden && !q('#mobile-new-agent').hidden")
+    if tab != 'orbit':
+        js(f"tap('#home-{tab}')")
+    wait("!q('.workspace-home-divider').offsetHeight && q('.mobile-brand strong').offsetHeight===22")
+    if tab == 'activity':
+        assert js("q('#activity').getBoundingClientRect().top===52")
+    actions = {
+        'new': ('#spawn-sheet', "tap('#spawn-close')"),
+        'split': ('.workspace-picker', "tap('[aria-label=\"Close agent picker\"]')"),
+        'resources': ('#model-sheet', "tap('#model-close')"),
+        'find': ('#graph-search', "q('#agent-search').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))"),
+        'computer': ('.home-address', "tap('#orbit-done')"),
+        'theme': ('#home-menu', "tap('#home-shade')"),
+    }
+    for action, (selector, close) in actions.items():
+        for method in (close, 'history.back()'):
+            js("tap('#home-more')")
+            wait(f"q('[data-home={action}]').offsetWidth>0")
+            js(f"tap('[data-home={action}]')")
+            wait(f"q('{selector}')?.offsetWidth>0 && history.state?.orreryLayer>0")
+            js(method)
+            if action == 'computer' and method == 'history.back()':
+                wait("!q('#home-menu').hidden && panel.hidden")
+                js(method)
+            wait(f"!q('{selector}')?.offsetWidth && q('#home-{tab}').ariaPressed==='true' && q('#home-menu').hidden && panel.hidden && (history.state?.orreryLayer||0)==={int(tab=='activity')}")
+    assert not state.get('spawn_requests')
+
+
+def mail_sample(state):
+    from test_mobile_graph_no_redraw import peer_snapshot
+    snap = state['snapshot']
+    agents = [dict(snap['agents'][0], name=name, program='codex-cli', provider='openai', act_state='work')
+              for name in ('FoggyFranklin', 'SlateNewton')]
+    snap['agents'] = snap['graph']['nodes'] = agents
+    peer = state['peer_snapshot'] = peer_snapshot()
+    peer['agents'][0].update(name='FoggyFranklin', qualified_name='FoggyFranklin@node-b')
+    mail = dict(key='a'*32, source='FoggyFranklin', target='SlateNewton@node-a', kind='to', event_at=snap['observed_at'])
+    state['peer_relay'] = {'node-b': {'mail': [mail]}}
+    state['mail_page'] = snap['timeline']['mail'] = [dict(mail, key='b'*32, source='GitHub', target='Unknown')]
+
+
+@pytest.mark.parametrize('phone', [(360, 800), (820, 1180)], indirect=True)
+def test_activity_provider_identity_and_spacing(phone):
+    _, js, wait, state = phone
+    mail_sample(state)
+    js('location.reload()')
+    wait("window.OrreryMobileGraph?.agents().some(a=>a.isRemote)")
+    js("OrreryMobileTerminal.close();window.q=s=>document.querySelector(s)")
+    if js('innerWidth<740'):
+        js("q('#home-activity').click()")
+    js("q('[data-kind=mail]').click()")
+    wait("!!q('.activity-mail[data-event^=a] .badge')")
+    assert js("Array.from(document.querySelectorAll('.activity-mail .provider-logo'),e=>e.dataset.provider)") == ['anthropic','openai']
+    assert js("""[...q('.activity-mail[data-event^=a]').querySelectorAll('.person')].every(p=>{
+        const box=s=>p.querySelector(s).getBoundingClientRect(),name=p.querySelector('.name');
+        return box('.face').width===(innerWidth<740?22:26) && box('.badge').width===(innerWidth<740?12:14)
+          && box('.badge').right<=box('.name').left && name.scrollWidth<=name.clientWidth;
+    })""")
+
+
+@pytest.mark.parametrize('phone', [(360, 800)], indirect=True)
+def test_phone_brand_and_graph_details(phone):
+    _, js, wait, state = phone
+    start(js, wait)
+    js("document.documentElement.dataset.demo='on';OrreryStickers.observe({revision:41,count:12,origin_instance:'f'.repeat(32)})")
+    wait("q('.sticker-pill').offsetWidth===44")
+    for tab in ('trees', 'activity', 'orbit'):
+        js(f"tap('#home-{tab}')")
+        assert js("""(()=>{
+          const box=s=>q(s).getBoundingClientRect(), label=box('.mobile-brand strong'), logo=box('.phone-saturn');
+          return logo.top===14 && logo.height===28 && label.top>=logo.top && label.bottom<=logo.bottom &&
+            label.left>logo.right && box('.mobile-brand').right<box('.sticker-pill').left;
+        })()""")
+    js("""tap('#entry-open');tap('#orbit-adjust');
+        const legend=q('#peer-machines-legend');legend.hidden=false;
+        legend.replaceChildren(...['alpha','beta','gamma'].map(t=>Object.assign(document.createElement('span'),{textContent:t})));
+        [...q('#orbit-detail').querySelectorAll('button')].find(b=>b.textContent==='Graph details').click()""")
+    assert js("q('#orbit-detail').textContent.includes('alpha · beta · gamma')")
+
+
+@pytest.mark.parametrize('phone', [(1024, 768)], indirect=True)
+def test_ios_working_arc_stays_in_transformed_node(phone):
+    _, js, wait, state = phone
+    js("""const supports=CSS.supports.bind(CSS);
+        CSS.supports=(...args)=>args[0]==='-webkit-touch-callout'||supports(...args)""")
+    state['snapshot']['agents'][0]['act_state'] = 'work'
+    graph(js, wait, state)
+    assert js("""[...testNetwork.elements.node.values()].every(({grp})=>
+        grp.hasAttribute('transform') && !!grp.querySelector('circle.motion-ring') && !grp.querySelector('.spin-slot'))""")

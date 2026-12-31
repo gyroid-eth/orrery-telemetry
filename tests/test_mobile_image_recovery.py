@@ -185,6 +185,8 @@ def test_sticker_pin_through_prepare(phone, case):
     note = dict(id='one', path='chart.png', storagePath='chart.png', imageVersion=version, box=[1,2,3,4],
                 comment='Check units', source=dict(ref=old, expand=True, origin=origin))
     open_pins(js, wait, identity, [note])
+    # The text field is editable before the terminal preview verifies the target.
+    wait("!!document.querySelector('#terminal-review:enabled')")
     js("document.querySelector('#terminal-review').click()")
     if case in ('positions', 'wrong-grant'):
         wait("!!document.querySelector('.pin-card .doc-comment-status button')")

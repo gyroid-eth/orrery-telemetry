@@ -708,6 +708,7 @@ def static_assets(root=HERE):
         '/conversation_markdown.js': (root/'mobile/conversation_markdown.js', 'text/javascript; charset=utf-8'),
         '/conversation_document_quote.js': (root/'mobile/conversation_document_quote.js', 'text/javascript; charset=utf-8'),
         '/conversation_visual.js': (root/'mobile/conversation_visual.js', 'text/javascript; charset=utf-8'),
+        '/pasted_image_sync.js': (root/'mobile/pasted_image_sync.js', 'text/javascript; charset=utf-8'),
         '/conversation_doc_comments.js': (root/'mobile/conversation_doc_comments.js', 'text/javascript; charset=utf-8'),
         '/conversation_doc_comments.css': (root/'mobile/conversation_doc_comments.css', 'text/css; charset=utf-8'),
         '/html_view.js': (root/'mobile/html_view.js', 'text/javascript; charset=utf-8'),
@@ -1009,6 +1010,7 @@ class Handler(BaseHTTPRequestHandler):
                 operation=self.path.removeprefix('/view/terminal/')
                 limit=(MAX_CHILD_HANDOFF_BYTES if self.path=='/view/spawn'
                        else 4096 if self.path=='/view/worktrees/title'
+                       else 14000000 if self.path=='/view/conversation/pasted-image'
                        else 550000 if self.path=='/view/conversation/ink'
                        else 256*1024 if self.path=='/voice/pdf/split'
                        else 3200 if self.path in {'/voice/pdf/say','/voice/pdf/voices'}
@@ -1602,19 +1604,33 @@ class Handler(BaseHTTPRequestHandler):
             self._peer_relay_post();return
         if self.path=='/view/conversation/document' and self.server.mobile_config.history_enabled:
             self._document_post();return
-        if self.path=='/view/conversation/ink' and self.server.mobile_config.history_enabled:
+        if self.path in {'/view/conversation/ink','/view/conversation/pasted-image'} and self.server.mobile_config.history_enabled:
             self.close_connection=True
             if not self._admitted(write=True) or not self.server.mobile_can_send():
-                self._send(403, {'ok':False})
+                self._send(403, {'ok':False,'error':'forbidden'})
                 return
             try:
-                payload=self._request_json(550000, 5)
+                image=self.path.endswith('/pasted-image')
+                payload=self._request_json(14000000 if image else 550000, 5)
                 name=payload['name']
-                if not isinstance(name,str) or not NAME.fullmatch(name) or not self.server.ensure_known_name(name):
+                if not isinstance(name,str) or not NAME.fullmatch(name):
                     raise ValueError
+                if not self.server.ensure_known_name(name):
+                    self._send(403, {'ok':False,'error':'forbidden'})
+                    return
+                if image or 'room' in payload or 'pastes' in payload or (
+                        isinstance(payload.get('target'),dict) and 'pasted' in payload['target']):
+                    if not self.server.active_paste_agent(name):
+                        self._send(403, {'ok':False,'error':'forbidden'})
+                        return
+                    status,result=self.server.mobile_history.pasted(payload,image)
+                    if not self.server.mobile_can_send() or not self.server.active_paste_agent(name):
+                        status,result=403,{'ok':False,'error':'forbidden'}
+                    self._send(status,result,utf8=True)
+                    return
                 result=self.server.mobile_history.ink(name,payload)
             except (ValueError, TypeError, LookupError, OSError, mobile_history.HistoryUnavailable):
-                self._send(400, {'ok':False})
+                self._send(400, {'ok':False,'error':'invalid_request'})
                 return
             self._send(200,result)
             return
@@ -2360,6 +2376,16 @@ class ReaderServer(ThreadingHTTPServer):
             self._maybe_warm_snapshot('day')
             return self.mobile_store.known_name(name)
         return False
+
+    def active_paste_agent(self, name):
+        # Historical names and peer snapshots never grant access to a draft.
+        published = getattr(self.mobile_store, 'published_record', None)
+        record = published('day') if published else None
+        if not record:
+            return False
+        rows = [a for a in record[0]['agents'] if a.get('name') == name]
+        return (len(rows) == 1 and rows[0].get('running') is True
+                and not rows[0].get('retired') and not rows[0].get('isRemote'))
 
     def known_conversation(self, name):
         """An agent of the roster, or a recorded conversation that a search of all agents named."""

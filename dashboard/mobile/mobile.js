@@ -507,7 +507,12 @@ window.OrreryMobileProfile={forName:readerProfile,offHelp,paintPermissions,paint
  snapshotRefreshing:()=>snapshot?.refreshing===true,
  rosterObservation:()=>snapshot?.sources?.agents,
  refreshPermissions:refreshNow,face(name,model){const e=face(readerProfile(name,model)||findAgentEntry(name)?.agent||{name},1);e.setAttribute('aria-hidden','true');return e;}};
-function person(name){const a=findAgentEntry(name)?.agent||snapshot.agents.find(x=>x.name===name)||{name,provider:'',model:'',locality:null};const e=node('div','person');e.append(face(a),node('span','name',name));return e;}
+function person(name,party){
+ const agent=party&&findAgentEntry(party)?.agent;
+ const e=node('div','person');
+ e.append(face(agent||{name}),node('span','name',name));
+ return e;
+}
 let deferredSnapshot,deferredActivity;
 // Keep the graph at its home size. Only the grip and the existing sidebar
 // translate; neither list contents nor the network depend on drag progress.
@@ -663,7 +668,16 @@ function showView(view,animate=true){
  activitySlide.finish(move);
  if(view==='activity')remoteMailLoad('latest');
 }
+let searchOrigin='';
+function dismissSearch(){
+ const tab=searchOrigin;
+ setGraphSearch(false);
+ if(tab==='activity')showView('activity',false);
+ if(tab==='trees')treesView.switchTo(true);
+ graphToolFocus();
+}
 function setGraphSearch(open){
+ if(!open)searchOrigin='';
  const search=$('#graph-search'),toggle=$('#graph-search-toggle');
  search.hidden=!open;toggle.setAttribute('aria-expanded',String(open));
  if(open)$('#agent-search').focus({preventScroll:true});
@@ -844,7 +858,7 @@ function renderActivity(privacyChange=false){
    previousMailMinute=minute;
   }else previousMailMinute=null;
   const sig=base+'|'+(e.type==='mail'
-   ?[e.key,e.sort,e.source,e.target,e.kind,e._from||'',e._to||'',e._fromMachine||'',e._toMachine||'',e._fromColor||'',e._toColor||'',visual(e._from||e.source),visual(e._to||e.target)].join('\u0000')
+   ?[e.key,e.sort,e.source,e.target,e.kind,e._from||'',e._to||'',e._fromMachine||'',e._toMachine||'',e._fromColor||'',e._toColor||'',visual(e._parties?.[0]||e.source),visual(e._parties?.[1]||e.target)].join('\u0000')
    :[e.sort,e._source||'',e._targetName||e.name||'',e.to||'',e._machineName||'',e._machineColor||'',visual(e._targetName||e.name)].join('\u0000'))+'|'+(repeat?1:0);
   let key=e.type==='mail'?'m:'+e.key:'s:'+[e._source||'local',e.name,e.observed_at,e.to].join(':');
   if(seenKeys.has(key)){let n=2;while(seenKeys.has(key+'#'+n))n++;key+='#'+n;}
@@ -1297,7 +1311,7 @@ document.querySelectorAll('[data-view]').forEach(b=>b.onclick=()=>{
 $('#graph-search-toggle').onclick=()=>setGraphSearch($('#graph-search').hidden);
 $('#graph-search').addEventListener('keydown',event=>{
  if(event.key==='Escape'){
-  setGraphSearch(false);graphToolFocus();
+  dismissSearch();
  }
 });
 document.querySelectorAll('[data-kind]').forEach(b=>b.onclick=()=>{kind=b.dataset.kind;syncFilters();renderActivity();});
@@ -1376,12 +1390,13 @@ function mailButton(event,period,stamp=null,relay=''){
  const masked=OrreryPeople.masked();
  const fromName=masked?'Agent':event._from||event.source,toName=masked?'Agent':event._to||event.target;
  const fromMachine=masked?'':event._fromMachine,toMachine=masked?'':event._toMachine;
- const from=person(fromName),to=person(toName),recipient=event.kind==='cc'?'Cc':'To';
+ const [sender,receiver]=masked?[]:event._parties||[event.source,event.target];
+ const from=person(fromName,sender),to=person(toName,receiver),recipient=event.kind==='cc'?'Cc':'To';
  const paint=(el,nm,color)=>{
   const target=el.querySelector?.('.name')||el,resolved=color||(machineForAgentName(nm)?.color||'');
   if(resolved)target.style.setProperty('color',String(resolved));
  };
- paint(from,fromName,event._fromColor);paint(to,toName,event._toColor);
+ if(!masked){paint(from,sender,event._fromColor);paint(to,receiver,event._toColor);}
  for(const [el,nm,machine] of [[from,fromName,fromMachine],[to,toName,toMachine]]){
   if(machine){el.title=nm+' · '+machine;el.setAttribute('aria-label',nm+' ('+machine+')');}
  }
@@ -1585,8 +1600,8 @@ const openMenus=()=>[
  (!controls.hidden||!more.hidden)&&(()=>closeHome()),
  !$('#settings').hidden&&(()=>settings(false)),
  graphMenus.some(details=>details.open)&&(()=>closeGraphMenus()),
- !$('#graph-search').hidden&&(()=>{setGraphSearch(false);graphToolFocus();}),
- readingView==='activity'&&!tabletLayout&&!$('#mobile-main').matches('.workspace-active,.workspace-picking')&&(()=>showView('graph')),
+ !$('#graph-search').hidden&&dismissSearch,
+ (readingView==='activity'||searchOrigin==='activity')&&!tabletLayout&&!$('#mobile-main').matches('.workspace-active,.workspace-picking')&&(()=>showView('graph')),
 ].filter(Boolean);
 window.OrreryMobileMenus=openMenus;
 // Fullscreen the body, not the SVG/panel: modal sheets must remain descendants
@@ -1684,7 +1699,7 @@ const orbit=$('#home-orbit'),extras=$('#home-more'),slider=$('#orbit-range');
 const homeAction=name=>home.querySelector('[data-home="'+name+'"]');
 let homeParents=[],activeRoster=null,rosterVersion='';
 const entry=$('#orbit-entry'),direct=$('#orbit-inline'),axis=$('#entry-range'),sentence=$('#orbit-sentence');
-let inline=false,origin=null,fromMore=false,directRoster=false;
+let inline=false,origin=null,directRoster=false;
 try{localStorage.removeItem('orrery.mobile.orbitTrial');}catch{}
 function updateEntry(){
  const on=orbit.getAttribute('aria-pressed')==='true';
@@ -1701,9 +1716,6 @@ function updateEntry(){
  axis.setAttribute('aria-valuetext',period);
  direct.querySelector('output').textContent=period;
  direct.style.setProperty('--at',axis.value/10+'%');
- const info=homeAction('info');
- info.querySelector('span').textContent=on?'Time range & Usage':'Usage & Info';
- info.querySelector('small').textContent=on?period:'';
 }
 function endInline(){
  inline=false;updateEntry();window.OrreryMobileBack?.sync();
@@ -1715,7 +1727,7 @@ $('#entry-time').onclick=()=>{
 $('#entry-done').onclick=endInline;
 $('#entry-open').onclick=()=>showOrbit();
 for(const key of ['work','wait'])$('#entry-'+key).onclick=()=>{
- showOrbit(false,key==='work');
+ showOrbit(key==='work');
 };
 let priorRange;
 axis.onpointerdown=()=>{priorRange=axis.value;};
@@ -1725,7 +1737,7 @@ axis.onpointercancel=()=>{
 axis.oninput=()=>{slider.value=axis.value;slider.oninput();};
 direct.querySelector('label').onclick=()=>{if(range.disabled)showOrbit();};
 document.addEventListener('pointerdown',e=>{if(inline&&!entry.contains(e.target))endInline();},true);
-swipe(sentence,-1,showOrbit);
+swipe(sentence,-1,()=>showOrbit());
 new ResizeObserver(()=>{
  home.style.setProperty('--entry-height',entry.offsetHeight+'px');
  if(!home.hidden&&more.hidden)fitPanel();
@@ -1807,7 +1819,7 @@ function syncHome(){
 function closeHome(restore=true){
  if(controls.hidden&&more.hidden)return;
  const opener=origin||extras;
- origin=null;fromMore=false;directRoster=false;
+ origin=null;directRoster=false;
  extras.setAttribute('aria-expanded','false');orbit.setAttribute('aria-expanded','false');
  homeParents=[];activeRoster=null;
  controls.hidden=more.hidden=$('#home-shade').hidden=true;
@@ -1830,7 +1842,7 @@ function syncOrbit(){
  $('#orbit-all').setAttribute('aria-pressed',String(network.mode==='all'));
  $('#orbit-all').textContent=network.showPast?'All incl. exited':'All active';
 }
-function panelPage(title='',parents=[...(fromMore?[returnToMore]:[]),...(title?[()=>showOrbit(fromMore)]:[])]){
+function panelPage(title='',parents=title?[()=>showOrbit()]:[]){
  controls.scrollTop=0;
  homeParents=parents;activeRoster=null;
  detail.replaceChildren();detail.hidden=!title;
@@ -1839,10 +1851,8 @@ function panelPage(title='',parents=[...(fromMore?[returnToMore]:[]),...(title?[
  if(title)detail.append(node('strong','',title));
  syncOrbit();
 }
-function showOrbit(via=false,list=null){
- fromMore=via===true;
- if(!fromMore&&controls.hidden)origin=entry.contains(document.activeElement)?document.activeElement:orbit;
- if(fromMore)origin=extras;
+function showOrbit(list=null){
+ if(controls.hidden)origin=entry.contains(document.activeElement)?document.activeElement:orbit;
  inline=false;more.hidden=$('#home-shade').hidden=true;
  controls.hidden=false;orbit.setAttribute('aria-expanded','true');
  directRoster=list!==null;
@@ -1864,7 +1874,7 @@ $('#home-activity').onclick=()=>{if(readingView!=='activity')showView('activity'
 $('#orbit-back').onclick=homeBack;
 $('#orbit-done').onclick=$('#home-shade').onclick=()=>closeHome();
 network.onEmptyTap=()=>{
- if(!$('#graph-search').hidden)setGraphSearch(false);
+ if(!$('#graph-search').hidden)dismissSearch();
  closeHome(false);
 };
 document.addEventListener('keydown',e=>{
@@ -1967,7 +1977,11 @@ $('#orbit-adjust').onclick=()=>{
  }
  homeButton('Graph details',()=>{
   panelPage('Graph details',[...homeParents,()=>$('#orbit-adjust').click()]);
-  for(const item of $('.observation-content').children)if(!item.hidden)detail.append(node('p','',item.textContent));
+  for(const item of $('.observation-content').children){
+   if(item.hidden)continue;
+   const text=item.id==='peer-machines-legend'?[...item.children].map(el=>el.textContent).join(' · '):item.textContent;
+   detail.append(node('p','',text));
+  }
  });
  homeButton('More settings',()=>{closeHome();settings(true);});
  const select=$('[aria-label="Select agents on the graph"]');
@@ -2015,14 +2029,6 @@ function morePage(title,parents=[returnToMore]){
  panelPage(title,parents);
  $('#orbit-back').focus({preventScroll:true});
 }
-function usageInfo(){
- morePage('Usage & Info');
- homeButton('Usage',e=>window.OrreryUsage.open(e.currentTarget));
- homeButton('Graph details',()=>{
-  morePage('Graph details',[returnToMore,usageInfo]);
-  for(const item of $('.observation-content').children)if(!item.hidden)detail.append(node('p','',item.textContent));
- });
-}
 more.onclick=e=>{
  const key=e.target.closest('button')?.dataset.home;
  if(!key)return;
@@ -2033,12 +2039,15 @@ more.onclick=e=>{
  }
 
  if(key==='info'){
-  if(orbit.getAttribute('aria-pressed')==='true')showOrbit(true);else usageInfo();
+  closeHome(false);window.OrreryUsage.open(extras);
   return;
  }
  closeHome();
- if(['find','split','new'].includes(key))homeTab(false);
- if(key==='find')setGraphSearch(true);
+ if(key==='find'){
+  const tab=readingView==='activity'?'activity':network.worktrees?'trees':'';
+  homeTab(false);
+  searchOrigin=tab;setGraphSearch(true);
+ }
  else $(({new:'#mobile-new-agent',split:'.workspace-tools button',resources:'#model-open'})[key])?.click();
 };
 new MutationObserver(syncHome).observe($('#mobile-main'),{attributes:true,attributeFilter:['class']});
@@ -2312,6 +2321,32 @@ function startCommentDictation(write,onEnd,onStatus,taskOpen=null){
  return Boolean(commentDictation);
 }
 let activePicker=null;
+let pasteLoader,pasteSync;
+function syncPastedImages(){
+ if(!history||!enabled||pane?.sticker||!sheet.open){pasteSync?.stop();pasteSync=null;return;}
+ if(!window.OrreryPastedImageSync){
+  if(!pasteLoader&&typeof document.createElement==='function'){
+   pasteLoader=import('/pasted_image_sync.js').then(()=>{
+    if(sheet.open){syncPastedImages();if(attachments.some(a=>a.paste))render();}
+   }).catch(()=>{});
+  }
+  return;
+ }
+ pasteSync??=window.OrreryPastedImageSync.create({
+  list:()=>attachments,remote:()=>!!relayPrefix,
+  identity(){
+   const id=sessionIdentity();
+   if(!id||relayPrefix||!enabled||!sheet.open||!target||!previewOK||!identityVerified()||!attachmentRecipient().matches||
+      window.OrreryMobileAgent?.forName(name)?.running===false)return;
+   return {name,target:{pasted:1,...ref(id)},binding:JSON.stringify([name,id,capability.epoch,target.choice])};
+  },
+  refresh(){if(sheet.open)render();},warn(reason){message=reason;render();},
+  close:()=>conversation()?.closePreview(),preview:(p,data)=>conversation()?.pastedPreview(p,data),
+  remove(a){attachments=attachments.filter(x=>x!==a);if(a.url)URL.revokeObjectURL(a.url);}
+ });
+ pasteSync.sync();
+ for(const a of attachments)if(a.pasteEligible&&!a.paste)pasteSync.add(a);
+}
 function attachmentRecipient(){
  // Legacy terminal previews omit Mail fields. Capture the Reader identity and live roster too.
  const live=relayPrefix?window.OrreryMobileProfile?.agent?.(name):window.OrreryMobileIdentity?.forName(name);
@@ -2503,6 +2538,16 @@ function positionNotes(notes){
    comment:n.comment};
  });
 }
+async function encodeNotes({body,markers},reply,save){
+ let wire=[body,...markers].join(' '),bundleMarker='';
+ const candidate=()=>[wire,reply].filter(Boolean).join(' ');
+ if(inputError(candidate())){
+  const file=new File([body],'orrery-document-notes.txt',{type:'text/plain;charset=utf-8'});
+  bundleMarker=await save(file);
+  wire=['Document notes:',bundleMarker,...markers].join(' ');
+ }
+ return {wire,bundleMarker,error:inputError(candidate())};
+}
 async function sendDocNotes(notes,{agent,path,storageKey,unchanged,isCurrent,imageRegionTarget,pngBytes,onError,pins,mode=null,withoutImages=false}){
  if(!Array.isArray(notes)||(!notes.length&&!pins))return false;
  if(pane?.sticker&&pinKey()!==pane.sticker){
@@ -2646,25 +2691,22 @@ async function sendDocNotes(notes,{agent,path,storageKey,unchanged,isCurrent,ima
    note.cropRef=marker;
    if(pins)cropPreviews.push({kind:'image',file:cropFile,label:'Crop'});
   }
-  const {body,markers}=quoteApi.formatPins({notes:prepared,...(pins?{summary:text,attachments}:{})});
-  const reply=pins?'':draftText();
-  let wire=[body,...markers].join(' '),bundleMarker='';
-  const candidate=()=>[wire,reply].filter(Boolean).join(' ');
-  if(inputError(candidate())){
-   const file=new File([body],'orrery-document-notes.txt',{type:'text/plain;charset=utf-8'});
-   bundleMarker=await storeAttachment(file,{kind:'file',format:'txt'},where,controller);
-   wire=['Document notes:',bundleMarker,...markers].join(' ');
-  }
-  if(inputError(candidate())||!stillOk()){onError?.(inputError(candidate())||'Draft changed. Try again.');return false;}
+  // Paste preparation must add its notes and resolve original markers before
+  // deciding whether the entire message needs a text attachment.
+  const bundle=pins&&attachments.some(a=>a.paste)?{notes:prepared,summary:text}:null;
+  const {wire,bundleMarker,error}=bundle?{wire:''}:await encodeNotes(
+   quoteApi.formatPins({notes:prepared,...(pins?{summary:text,attachments}:{})}),pins?'':draftText(),
+   file=>storeAttachment(file,{kind:'file',format:'txt'},where,controller));
+  if(error||!stillOk()){onError?.(error||'Draft changed. Try again.');return false;}
   let inkTicket;
-  if(prepared.some(n=>n.ink)&&typeof window.OrreryInk?.claim==='function'){
+  if(!attachments.some(a=>a.paste&&!a.paste.local)&&prepared.some(n=>n.ink)&&typeof window.OrreryInk?.claim==='function'){
    inkTicket=await window.OrreryInk.claim(prepared.map(n=>n.ink),agent);
    if(!stillOk()){onError?.('Draft or recipient changed. Nothing sent.');return false;}
   }
   if(pins){
    attachmentController=null;
    if(phase==='accepted'){phase='editing';receipt=null;}
-   await prepareInput(undefined,false,mode,null,wire,{inkTicket,key:storageKey,batch:pins,isCurrent:stillOk,cropPreviews,checkStickers});
+   await prepareInput(undefined,false,mode,null,wire,{inkTicket,key:storageKey,batch:pins,isCurrent:stillOk,cropPreviews,checkStickers,bundle});
    return phase==='accepted';
   }
   const refValue={kind:'document-notes',agent,path,storageKey,sentIds,wire,inkTicket,bundleMarker,notes:prepared,isCurrent:isCurrent||(()=>true)};
@@ -2928,7 +2970,7 @@ function cancelIntent(){
  // Best effort cancellation never retries commit, and keeps no text or preview.
  request('cancel',{epoch:old.epoch,intent:old.intent},controller,2000,old.mode==='steer').catch(()=>{});
 }
-function stop(why='reader'){activePicker=null;stopCommentDictation();moved=null;clearTimeout(movedTimer);if(voice?.active())voice.close('Recipient changed',why);sendOptions?.close();keyOperation++;keyBusy='';clearTimeout(pollTimer);pollTimer=0;previewController?.abort();previewController=null;olderController?.abort();olderController=null;historyView=false;historyPossible=false;pagingSupported=true;historySnapshot=null;historyOffset=0;historyAtTop=true;historyClipped=false;historyText='';historyPreview=null;forceTail=false;operationController?.abort();operationController=null;attachmentController?.abort();attachmentController=null;attachmentProbeController?.abort();attachmentProbeController=null;attachmentAccess={image:false,file:false};attachmentProbe='';pendingAttachmentSelection?.batch.cancel();pendingAttachmentSelection?.comment?.progress(null);pendingAttachmentSelection?.comment?.onError('Recipient changed.');pendingAttachmentSelection=null;paused=false;checkingView=false;generation++;}
+function stop(why='reader'){pasteSync?.stop();pasteSync=null;activePicker=null;stopCommentDictation();moved=null;clearTimeout(movedTimer);if(voice?.active())voice.close('Recipient changed',why);sendOptions?.close();keyOperation++;keyBusy='';clearTimeout(pollTimer);pollTimer=0;previewController?.abort();previewController=null;olderController?.abort();olderController=null;historyView=false;historyPossible=false;pagingSupported=true;historySnapshot=null;historyOffset=0;historyAtTop=true;historyClipped=false;historyText='';historyPreview=null;forceTail=false;operationController?.abort();operationController=null;attachmentController?.abort();attachmentController=null;attachmentProbeController?.abort();attachmentProbeController=null;attachmentAccess={image:false,file:false};attachmentProbe='';pendingAttachmentSelection?.batch.cancel();pendingAttachmentSelection?.comment?.progress(null);pendingAttachmentSelection?.comment?.onError('Recipient changed.');pendingAttachmentSelection=null;paused=false;checkingView=false;generation++;}
 function clear(){
  checkedPinIntent=null;
  questionSelection={token:null,choices:new Set()};
@@ -3022,6 +3064,7 @@ async function open(n,identity=null,initialTab=null,onClose=null,verifyIdentity=
  if(/^#notify=/.test(window.location?.hash||''))consumeNotification();
  if(opening&&history&&!pane)backEntry=window.OrreryMobileBack?.enter({orreryConversation:true})||{};
  if(history){tab=initialTab==='terminal'&&enabled&&!noTerminal()?'terminal':'conversation';conversation().mount(n,{baseName,relayPrefix,machine:remoteMachine});}
+ syncPastedImages();
  if(pendingSavedIdentity){phase='loading';message='Verifying agent identity…';render();verifyPendingIdentity();return;}
  if(!enabled){phase='history-only';render();return;}
  render();await list();
@@ -3556,6 +3599,34 @@ async function probeAttachments(){
  }
 }
 function renderAttachments(panel){
+ // The first verified preview and later reconnects refresh the same bar in place.
+ const refresh=panel.refreshPrimary;
+ if(refresh)panel.refreshPrimary=()=>{syncPastedImages();refresh();};
+ syncPastedImages();
+ pasteSync?.renderRecovery(panel,make,action);
+ panel.onpaste=event=>{
+  const field=event.target,data=event.clipboardData;
+  if(field.id!=='terminal-text'||event.defaultPrevented||!data)return;
+  const files=Array.from(data.files||[]);
+  if(!files.length)for(const item of Array.from(data.items||[])){
+   const file=item.kind==='file'&&item.getAsFile();
+   if(file)files.push(file);
+  }
+  const images=files.filter(f=>f.type.startsWith('image/')||!f.type&&/\.(png|jpe?g|webp)$/i.test(f.name));
+  if(!images.length)return;
+  event.preventDefault();
+  if(!field.isConnected||field.disabled||field.readOnly)return;
+  const picker=panel.querySelector('#terminal-image-file');
+  const canAttach=picker&&!picker.disabled&&target&&previewOK&&!document.hidden&&
+     !conversation()?.reading?.()&&pasteSync&&!pasteSync.demo();
+  // Keep the caption even when image upload is unavailable.
+  const plain=data.getData('text/plain').split(/\r\n?|\n/).filter(line=>!/^\s*file:\/\//i.test(line)).join('\n');
+  if(plain){
+   field.setRangeText(plain,field.selectionStart,field.selectionEnd,'end');
+   field.dispatchEvent(new Event('input',{bubbles:true}));
+  }
+  if(canAttach)uploadAttachments(images,'photo');
+ };
  const batch=!pendingAttachmentSelection?.comment&&pendingAttachmentSelection?.batch;
  if(!attachments.length&&!batch)return;
  const list=make('div','reader-images');list.setAttribute('aria-label','Attachments');
@@ -3564,17 +3635,23 @@ function renderAttachments(panel){
  for(const attachment of attachments){
   const box=make('div','reader-image');
   const caption=attachment.kind==='image'?'Image '+(++imageIndex)+' of '+imageTotal:attachment.label;
-  if(attachment.url){
+  if(attachment.url&&!(attachment.paste&&pasteSync?.demo())){
    const image=make('img','reader-image-thumb');image.src=attachment.url;image.alt='Attached image '+imageIndex;box.append(image);
+   if(attachment.paste)void pasteSync?.decorate(attachment,image);
   }else{
    const icon=make('span','reader-file-mark');icon.innerHTML='<svg class="mobile-icon" aria-hidden="true"><use href="#icon-file"/></svg>';box.append(icon);
   }
   const label=make('span','reader-attachment-label',caption);label.title=caption;box.append(label);
+  if(attachment.paste&&pasteSync&&!pasteSync.demo()){
+   const notice=pasteSync.label(attachment.paste);
+   if(notice){label.textContent+=' · '+notice;label.style.whiteSpace='normal';}
+  }
   const remove=action('×','reader-image-remove',()=>{
+   if(attachment.paste&&pasteSync)return void pasteSync.remove(attachment);
    attachments=attachments.filter(value=>value!==attachment);if(attachment.url)URL.revokeObjectURL(attachment.url);render();
   });
   remove.setAttribute('aria-label',attachment.kind==='image'?'Remove attached image '+imageIndex:'Remove '+caption);
-  remove.disabled=!!attachmentController;box.append(remove);
+  remove.disabled=!!attachmentController||!!attachment.paste?.removing||busy();box.append(remove);
   list.append(box);
  }
  if(batch)batch.rows(list);
@@ -3817,7 +3894,13 @@ function uploadAttachments(files,source,comment=null,held=attachmentRecipient())
    if(!validText(draft)||!validText(inputText(draft)))throw Error(type.kind+'_text_too_large');
   }
   return {kind:type.kind,marker,uploaded:Date.now(),...(comment?{}:{file})};
- },item=>{if(comment)comment.onAdded(item);else attachments.push(item);},()=>{
+ },item=>{
+  if(comment)comment.onAdded(item);
+  else{
+   attachments.push(item);
+   if(item.kind==='image'&&item.file){item.pasteEligible=true;pasteSync?.add(item);}
+  }
+ },()=>{
   if(!current())return;
   if(!batch.jobs.length){pendingAttachmentSelection=null;if(!comment)attachmentLost=false;}
   if(comment)comment.progress(current()?batch:null);
@@ -3990,14 +4073,36 @@ async function prepareInput(option,fromApproval=null,mode=null,voiceGuard=null,v
  if(steer){
   draft=voiceWire??inputText([steerTarget.draft,...attachments.map(a=>a.marker)].filter(Boolean).join(' '));
   draft=draft.replace(/\r\n/gu,'\n');
-  if(expanded&&/^[/>]/u.test(draft.trimStart()))draft='Review:\n'+draft;
-  if(!validText(draft)||/^[\/!$>]/u.test(draft.trimStart())||/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(draft.replace(/\n/gu,''))){
-   message='Current turn requires a safe message within 4096 bytes. Draft kept.';render();return;
-  }
  }
  const g=generation,t=target,reference=pins?null:replyReference,controller=new AbortController();operationController=controller;phase='preparing';render();
  let reconnect=false;
  try{
+  let pasted;
+  if(attachments.some(a=>a.paste)){
+   if(!pasteSync||pins?.positions)throw Error('changed');
+   const notes=pins?.batch?.notes||reference?.value?.notes||[];
+   const ids=notes.flatMap(n=>n.ink?.items?.map(a=>a.uid).filter(Boolean)||[]);
+   const upload=(file,type={kind:'image'})=>storeAttachment(file,type,()=>{
+    if(controller.signal.aborted||g!==generation||!identityVerified()||target!==t)throw Error('changed');
+    return {epoch:capability.epoch,choice:t.choice,revision:t.revision};
+   },controller);
+   pasted=await pasteSync.prepare(draft,upload,ids,notes.reduce((count,n)=>count+
+     (n.attachments?.length||0)+(n.ink||n.imageVersion||n.visual?1:0),0),pins?.bundle);
+   if(pasted.formatted){
+    const encoded=await encodeNotes(pasted.formatted,'',file=>upload(file,{kind:'file',format:'txt'}));
+    if(encoded.error||!pasted.unchanged())throw Error('changed');
+    pasted.wire=encoded.wire;
+   }
+   draft=pasted.wire;
+   if(!validText(draft)||g!==generation||controller.signal.aborted)throw Error('changed');
+  }
+  // A paste bundle has no wire text until its notes and original markers are resolved.
+  if(steer){
+   if(expanded&&/^[/>]/u.test(draft.trimStart()))draft='Review:\n'+draft;
+   if(!validText(draft)||/^[\/!$>]/u.test(draft.trimStart())||/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(draft.replace(/\n/gu,''))){
+    phase='editing';message='Current turn requires a safe message within 4096 bytes. Draft kept.';render();return;
+   }
+  }
   const data=await request('prepare',{epoch:capability.epoch,choice:t.choice,revision:t.revision,text:draft,
    ...(answer?{question:answer}:{}),...(steer?{mode}:{})},controller,8000,expanded?2:steer);
   if(g!==generation||!sheet.open||document.hidden)return;
@@ -4014,7 +4119,10 @@ async function prepareInput(option,fromApproval=null,mode=null,voiceGuard=null,v
      text!==typed||inputText()!==held||question?.token!==prompt?.token||
      choice?.choice!==t.choice||data.target.pane_label!==choice.pane_label||hasPanePicker()&&!choice.pane_label)
    throw Error('changed');
-  preparedReference=reference;prepared=Object.freeze({...data,pins,retry,expanded,typed,held,approvalTell:Boolean(fromApproval?.tell||fromApproval?.other),question:Boolean(answer),keepText:!!selected.length,nativeQueue:queueCapability?.native_queue===true,target:Object.freeze({...data.target})});
+  const pasteTicket=pasted&&await pasted.claim();
+  if(pasted&&(!pasted.unchanged()||g!==generation||controller.signal.aborted||!identityVerified()||
+     destination!==replyDestination()||text!==typed||held!==inputText()||pins&&!pins.isCurrent()))throw Error('changed');
+  preparedReference=reference;prepared=Object.freeze({...data,pasted,pasteTicket,pins,retry,expanded,typed,held,approvalTell:Boolean(fromApproval?.tell||fromApproval?.other),question:Boolean(answer),keepText:!!selected.length,nativeQueue:queueCapability?.native_queue===true,target:Object.freeze({...data.target})});
   reviewUntil=Date.now()+data.expires_in*1000;receipt=null;phase='review';message='';
   if(voiceGuard){
    if(voiceGuard())return prepared;
@@ -4035,7 +4143,7 @@ async function send(voiceSend=false){
  if(steer&&(!steerTarget||steerTarget.reason||text!==prepared.typed||inputText()!==prepared.held)){
   cancelIntent();phase='editing';message='Current turn is no longer available.';render();return;
  }
- if(!referenceCurrent(preparedReference)){cancelIntent();phase='editing';message='';render();return;}
+ if(prepared.pasted&&!prepared.pasted.unchanged()||!referenceCurrent(preparedReference)){cancelIntent();phase='editing';message='';render();return;}
  if(Date.now()>=reviewUntil||prepared.epoch!==target?.epoch||
     prepared.target.choice!==target.choice||prepared.target.revision!==target.revision){
   cancelIntent();phase='editing';message='Pane changed. Check the pane and try again.';render();return;
@@ -4063,10 +4171,15 @@ async function send(voiceSend=false){
  const origin=box&&{top:box.top,right:box.right,width:box.width};
  const plain=lineEndings(text).replace(/\n+$/u,'');
  const display=pins?{direct:true,text:prepared.text,attachments:[...attachments,...pins.cropPreviews]}:{choice:prepared.target.choice,direct:true,text:steer||voiceSend===true?attachments.reduceRight((all,{marker})=>all.slice(0,-marker.length-1),prepared.text):inputText(plain,isNotesDraft()?plain:draftText()),attachments:attachments.map(({kind,label,file,marker})=>({kind,label,file,marker}))};
+ if(prepared.pasted?.previews.length){
+  display.text=prepared.pasted.formatted?.body??prepared.text;
+  display.attachments.push(...prepared.pasted.previews);
+ }
  const draft={text,reference:replyReference,attachments:attachments.map(({url,...attachment})=>attachment)};
- const p={pins,expanded:prepared.expanded,inkTicket:pins?.inkTicket||preparedReference?.value?.inkTicket,epoch:prepared.epoch,intent:prepared.intent,confirmation:prepared.confirmation,target:prepared.target,
+ const p={pins,expanded:prepared.expanded,pasted:prepared.pasted,inkTicket:prepared.pasteTicket||pins?.inkTicket||preparedReference?.value?.inkTicket,epoch:prepared.epoch,intent:prepared.intent,confirmation:prepared.confirmation,target:prepared.target,
   text:prepared.text,mode:prepared.mode,voiceSend:voiceSend===true,converse:voiceSend!==true&&!!voice?.conversing(),nativeQueue:prepared.nativeQueue,origin,at:Date.now(),display,draft,pending:null,question:prepared.question,
   approvalTell:prepared.approvalTell};
+ prepared.pasted?.pending();
  if(!prepared.keepText)dropDraft();
  prepared=null;preparedReference=replyReference=null;receipt=p;
  clearTimeout(expiryTimer);clearTimeout(pollTimer);previewController?.abort();previewController=null;
@@ -4162,6 +4275,7 @@ async function checkPins(key,pending,report,automatic=false){
  }catch(_){if(!automatic)report('Receipt unavailable. Check the terminal.');}
 }
 function showSendReceipt(p){
+ p.pasted?.settle(phase);
  if(p.pins)settlePins(p.pins.key,p.intent,phase,p.pins.savedVersion);
  const accepted=phase==='accepted';
  if(accepted&&p.inkTicket)window.dispatchEvent(new CustomEvent('ink-taken',{detail:p.inkTicket}));
@@ -5366,6 +5480,7 @@ function invalidateDocNotes(storageKey){
 }
 function hasPins(key){
  if(!key||key!==pinKey())return false;
+ if(window.OrreryMobileDocComments?.hasUnsavedPins?.(key))return true;
  try{
   if(localStorage.getItem(key))return true;
   // Drafts saved before instance IDs were normalized may use a dashed UUID.
@@ -5396,10 +5511,14 @@ window.OrreryMobileTerminal={bindView,restoringPeer:()=>!document.hidden&&restor
  finishTaskDictation:()=>{if(commentDictation?.taskOpen)voice.finishDictation();},
  keepStickerDraft(){
   const state=this.computerState();
-  if(this.canLeave()&&state!=='draft'&&state!=='sending')return false;
-  if(!pendingAttachmentSelection?.comment&&q('.conversation-preview-close'))conversation().closePreview(false);
+  // Saved pins survive closing Reader. Memory-only pins belong to this iframe.
+  const preview=q('.conversation-preview-close');
+  const unsaved=window.OrreryMobileDocComments?.hasUnsavedPins?.(pane?.sticker);
+  if(!unsaved&&this.canLeave()&&state!=='draft'&&state!=='sending'&&!(preview&&hasPins(pinKey())))return false;
+  if(!pendingAttachmentSelection?.comment&&preview)conversation().closePreview(false);
   else if(!pendingAttachmentSelection?.batch.explain()){
-   settingsWarning(state==='sending'?'Sending…':state==='draft'?'Send or clear your draft before closing.':'Please wait before closing.');
+   settingsWarning(unsaved?'Draft not saved. Keep this window open and check device storage.':
+    state==='sending'?'Sending…':state==='draft'?'Send or clear your draft before closing.':'Please wait before closing.');
    readerToast._hide=setTimeout(()=>readerToast.classList.remove('on'),3500);
   }
   return true;
