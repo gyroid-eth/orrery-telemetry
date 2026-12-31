@@ -1473,9 +1473,19 @@ def status(runtime, name, payload):
         record.update(pane_owner=owner, idle_footer=" · ".join(details))
         if isinstance(sid, str) and CONVERSATION_UUID.fullmatch(sid):
             record["idle_conversation"] = hashlib.sha256(sid.encode()).hexdigest()
-        unchanged = record == {k: v for k, v in old.items() if k != "idle_screen"}
-        record["idle_screen"] = (old.get("idle_screen") if unchanged else
-                                 _idle_screen(os.environ, record["idle_footer"]))
+        unchanged = record == {k: v for k, v in old.items() if k not in ("idle_screen", "idle_miss")}
+        proof, miss = old.get("idle_screen"), old.get("idle_miss")
+        if unchanged and isinstance(proof, str) and re.fullmatch("[0-9a-f]{64}", proof):
+            record["idle_screen"] = proof
+        elif unchanged and type(miss) is float and 0 <= time.monotonic() - miss < 1:
+            record["idle_miss"] = miss
+        else:
+            # The callback can precede the footer redraw. Retry only on a later idle callback.
+            proof = _idle_screen(os.environ, record["idle_footer"])
+            if proof:
+                record["idle_screen"] = proof
+            else:
+                record["idle_miss"] = time.monotonic()
     transcript = payload.get("transcript_path")
     transcript = transcript if isinstance(transcript, str) else ""
     workspace = payload.get("workspace")

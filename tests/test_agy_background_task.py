@@ -137,17 +137,64 @@ def test_native_revocation(managed, tmp_path, update):
     assert runtime["terminal_exit_state"](_command(pane), "%41", lambda _: None) == "working"
 
 
-def test_history_changes_after_own_paste_block_enter(managed):
+def test_idle_capture_retries_after_missed_footer(managed, monkeypatch, tmp_path):
+    sample = agy._idle_screen
+    attempts = []
+
+    def late_footer(env, footer):
+        attempts.append(footer)
+        return sample(env, "old footer" if len(attempts) == 1 else footer)
+
+    monkeypatch.setattr(agy, "_idle_screen", late_footer)
+    runtime, pane = managed(86, "idle", True)
+    state = runtime["terminal_exit_state"]
+    assert state(_command(pane), "%41", lambda _: None) == "working"
+    agy.status(tmp_path, "Example", pane.payload)
+    assert pane.samples == 1
+    now = time.monotonic()
+    monkeypatch.setattr(time, "monotonic", lambda: now + 2)
+    agy.status(tmp_path, "Example", pane.payload)
+    agy.status(tmp_path, "Example", pane.payload)
+    assert pane.samples == 2
+    assert state(_command(pane), "%41", lambda _: None) == "ready"
+
+
+@pytest.mark.parametrize("text", ["message", "/effort high", "/exit"])
+@pytest.mark.parametrize("change", ["history", "task_gone", "new_proof", "last_check"])
+def test_history_changes_after_own_paste_block_enter(managed, tmp_path, text, change):
     runtime, pane = managed(86, "idle", True)
     render = pane.render
+    final = False
+
+    def admit():
+        nonlocal final
+        final = bool(pane.input)
+        return True
 
     def changed():
         screen, row, col = render()
-        return (screen.replace("Done.", "Done!") if pane.input else screen), row, col
+        if pane.input and (change != "last_check" or final):
+            screen = screen.replace("Done.", "Done!")
+            if change in ("task_gone", "last_check"):
+                rows = screen.splitlines()
+                del rows[-3:-1]
+                screen = "\n".join([*rows, "", ""]) + "\n"
+            elif change == "new_proof":
+                # A newer idle snapshot matches this screen but did not admit this paste.
+                pane.input = ""
+                pane.render = lambda: (screen.replace("> " + text, "> "), row, 2)
+                agy.status(tmp_path, "Example", {"agent_state": "working"})
+                agy.status(tmp_path, "Example", pane.payload)
+                pane.input = text
+                pane.render = lambda: (screen, row, col)
+        return screen, row, col
 
     pane.render = changed
-    assert runtime["submit_terminal_text"](_command(pane), lambda: True, "%41", "message")
-    assert pane.mutations == [("paste", "message")]
+    if text == "/exit":
+        error, _ = runtime["submit_terminal_exit"](_command(pane), admit, "%41")
+    else:
+        error = runtime["submit_terminal_text"](_command(pane), admit, "%41", text)
+    assert error and pane.mutations == [("paste", text)]
 
 
 def test_turn_begins_before_paste_with_unchanged_screen(managed, tmp_path):

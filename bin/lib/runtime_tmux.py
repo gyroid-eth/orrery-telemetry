@@ -749,6 +749,7 @@ def submit_terminal_text(command, admit, pane, text, *, activity=None, deadline=
         reason = value
 
     status = submission['submit'](guarded_command, admit, pane, text,
+                                  agy_proof=view.agy_idle_proof if view else None,
                                   require_idle=True, discard_unsubmitted=True,
                                   on_wait=on_wait, deadline=deadline, while_working=while_working)
     if status == 'accepted':
