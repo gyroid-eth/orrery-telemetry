@@ -1777,13 +1777,19 @@ html[data-color-theme=light] .mobile .conversation-preview{border-color:var(--th
 /* Thumb deck shares the Reader's palette and type. */
 .mobile .sticker-pill,.mobile .sticker-deck{
  --gap:17px;--note:var(--amber);--sticker-font:"IBM Plex Sans","IBM Plex Sans JP",system-ui,sans-serif;color:var(--ink);font:14px/1.55 var(--sticker-font);
- background:color-mix(in srgb,var(--panel) 94%,transparent);backdrop-filter:blur(20px);
- border:1px solid var(--hair);box-shadow:0 8px 36px #0006;box-sizing:border-box
+ box-sizing:border-box
 }
+.mobile .sticker-deck{background:color-mix(in srgb,var(--panel) 94%,transparent);backdrop-filter:blur(20px);
+ border:1px solid var(--hair);box-shadow:0 8px 36px #0006}
+.mobile .sticker-pill{--paper:#211E19;--number:#F4C875;
+ background:var(--glass,rgb(21 19 16/.88));-webkit-backdrop-filter:blur(18px) saturate(112%);backdrop-filter:blur(18px) saturate(112%);
+ border:1px solid var(--rim,rgb(244 200 117/.31));
+ box-shadow:inset 0 1px 0 var(--hi,rgb(255 245 215/.17)),0 6px 20px var(--shade,rgb(0 0 0/.24))}
+html[data-color-theme=light] .mobile .sticker-pill{--paper:#FFF9EB;--number:#794909}
 .mobile .sticker-pill{position:fixed;inset:auto var(--gap) max(calc(94px + env(safe-area-inset-bottom)),var(--clear,0px)) auto;
  width:max-content;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;
  scroll-margin:calc(env(safe-area-inset-top) + 6px) calc(env(safe-area-inset-right) + 6px) calc(env(safe-area-inset-bottom) + 6px) calc(env(safe-area-inset-left) + 6px);
- z-index:72;display:flex;max-width:calc(100% - 2 * var(--gap));border-color:color-mix(in srgb,var(--amber) 52%,transparent);
+ z-index:72;display:flex;max-width:calc(100% - 2 * var(--gap));
  border-radius:28px;padding:3px 10px;align-items:center}
 .mobile .sticker-pill.beside-pins{flex-direction:column;width:54px;padding:3px}
 .mobile .beside-pins .sticker-action{position:relative;width:44px;min-height:44px}
@@ -1810,8 +1816,6 @@ html[data-color-theme=light] .mobile .conversation-preview{border-color:var(--th
 .mobile .conversation-preview-head>.sticker-pill:not([hidden],.floating){position:static;margin-block:-4px;flex-direction:row;width:max-content;max-width:100%;animation:none}
 .mobile .sticker-pill[hidden],.mobile .sticker-action[hidden]{display:none}
 /* Reserve a slot outside the graph and scrolling text, until the first drag. */
-.mobile .sticker-pill{--paper:#211E19;--rim:#997648;--number:#F4C875}
-html[data-color-theme=light] .mobile .sticker-pill{--paper:#FFF9EB;--rim:#A97738;--number:#794909}
 .mobile .sticker-pill:is(.auto-slot,.floating):not(.beside-pins){
  flex:none;width:52px;height:44px;max-width:none;padding:0;border:0;background:none;box-shadow:none}
 .mobile>.sticker-pill.auto-slot{inset:calc(env(safe-area-inset-top) + 8px) max(18px,env(safe-area-inset-right)) auto auto}
@@ -1821,17 +1825,29 @@ html[data-color-theme=light] .mobile .sticker-pill{--paper:#FFF9EB;--rim:#A97738
 .mobile .sticker-pill:is(.auto-slot,.floating) .sticker-action[title="Open stickers"]{gap:5px;color:var(--number)}
 .mobile .sticker-pill.auto-slot .sticker-action svg{width:16px;height:16px}
 .mobile .sticker-pill:is(.auto-slot,.floating) .sticker-count{padding:0;background:none;color:inherit;font:600 14px/18px var(--mono)}
-.mobile .sticker-pill.floating:not(.beside-pins){width:44px}
-.mobile .sticker-pill.floating [title="Open stickers"] svg{display:none}
-.mobile .sticker-pill.floating [title="Open stickers"]:after{content:"";position:absolute;right:6px;top:6px;width:6px;height:6px;border:solid currentColor;border-width:0 0 1px 1px}
+.mobile .sticker-pill.floating:not(.beside-pins){
+ width:44px;height:44px;min-width:44px;padding:0;border:0;border-radius:13px;overflow:visible;
+ background:var(--glass,rgb(21 19 16/.88));-webkit-backdrop-filter:blur(18px) saturate(112%);backdrop-filter:blur(18px) saturate(112%);
+ box-shadow:inset 0 0 0 .75px var(--rim,rgb(244 200 117/.31)),inset 0 1px 0 var(--hi,rgb(255 245 215/.17)),0 6px 20px var(--shade,rgb(0 0 0/.24))}
+.mobile .sticker-pill.floating .sticker-action[title="Open stickers"]{
+ flex:1 1 auto;min-width:0;height:44px;padding:0;gap:7px;overflow:visible;
+ display:flex;align-items:center;justify-content:center;color:var(--number)}
+.mobile .sticker-pill.floating .sticker-action[title="Open stickers"] svg{display:block;flex:none;width:21px;height:21px}
+.mobile .sticker-pill.floating .sticker-count{box-sizing:border-box;min-width:18px;height:18px;padding:0 5px;border-radius:999px;
+ background:var(--number);color:var(--bg);font:600 11px/18px var(--mono);text-align:center}
+.mobile .sticker-pill.floating:not(.expanded) .sticker-count{position:absolute;top:-5px;right:-5px;padding:0 4px;font-size:10px;
+ box-shadow:0 0 0 2px var(--glass,rgb(21 19 16/.88))}
+.mobile .sticker-pill.floating.expanded{width:auto;max-width:calc(100vw - 24px);padding:0 2px 0 14px;gap:4px;overflow:hidden}
+.mobile .sticker-pill.floating.expanded .sticker-action[title="Open stickers"]{justify-content:flex-start;overflow:hidden}
+.mobile .sticker-pill.floating .sticker-summary{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mobile .sticker-pill.floating [title="Collapse"]{flex:none;color:var(--ink-dim);opacity:.82}
+.mobile .sticker-pill.floating [title="Collapse"] svg{width:18px;height:18px}
 .mobile .sticker-pill:is(.auto-slot,.floating):before{content:"";position:absolute;inset:0;border-radius:8px;pointer-events:none;z-index:-1}
-.mobile .sticker-pill.floating:before{background:var(--paper);box-shadow:inset 0 0 0 1px var(--rim);border-radius:22px}
+.mobile .sticker-pill.floating:before{content:none}
 @media(prefers-reduced-motion:no-preference){
  .mobile .sticker-pill:is(.auto-slot,.floating):before{transition:border-radius 120ms,width 120ms;width:52px}
- .mobile .sticker-pill.floating:before{width:100%}
 }
 .mobile .sticker-pill.auto-slot:active{background:var(--control-active)}
-.mobile .sticker-pill.floating:has([title="Previous Reader"],.sticker-summary){width:auto;max-width:min(90vw,380px)}
 .mobile .sticker-pill.auto-slot:has([title="Previous Reader"]):has([title="Open stickers"]){width:96px}
 .mobile .auto-slot :is(.sticker-summary,[title="Collapse"]){
  position:absolute;top:100%;height:44px;background:var(--paper);line-height:44px;right:0}
