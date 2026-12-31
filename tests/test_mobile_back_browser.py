@@ -205,6 +205,24 @@ def test_closing_with_the_button_leaves_no_extra_back():
         back.left()
 
 
+def test_message_stays_on_refusal_but_closes_on_reader_switch():
+    with page(alone=True) as back:
+        back.open('message')
+        back.view.js("""async()=>{
+          Object.defineProperty(document,'hidden',{value:true,configurable:true});
+          try { await OrreryMobileTerminal.open('OtherAgent'); } finally { delete document.hidden; }
+        }""")
+        back.shows('message-sheet', 'terminal-sheet')
+        assert back.view.js("OrreryMobileTerminal.current()") == 'SampleAgent'
+        back.view.js("OrreryMobileTerminal.open('OtherAgent')")
+        back.shows('terminal-sheet')
+        assert back.view.js("OrreryMobileTerminal.current()") == 'OtherAgent'
+        back.enters(1)
+        back.press()
+        back.shows()
+        back.left()
+
+
 def test_a_reader_opened_from_a_roster_sticker_goes_back_to_the_roster():
     with page() as back:
         back.to_roster()
@@ -216,15 +234,19 @@ def test_a_reader_opened_from_a_roster_sticker_goes_back_to_the_roster():
         back.left()
 
 
-def test_a_reader_opened_over_a_message_returns_to_the_message():
+@pytest.mark.parametrize('source', ['message', 'pair message', 'search', 'usage', 'period', 'agents', 'settings'])
+def test_reader_replaces_roster_layers(source):
     with page() as back:
         back.to_roster()
-        back.view.js("document.querySelector('#message-sheet').showModal()")
-        back.view.until('history.state?.orreryLayer')
-        back.view.js("OrreryMobileTerminal.open('SampleAgent')")
-        back.shows('message-sheet', 'terminal-sheet')
+        for depth, layer in enumerate(source.split(), 1):
+            back.open(layer)
+            back.enters(depth)
+        back.open('reader')
+        back.shows('terminal-sheet')
+        assert not any(back.view.js(LAYERS[layer][1]) for layer in source.split())
+        back.deck()
         back.press()
-        back.shows('message-sheet')
+        back.shows('terminal-sheet')
         back.press()
         back.shows()
         back.left()
@@ -258,8 +280,8 @@ LAYERS = {
               "document.documentElement.classList.contains('graph-fullscreen')", '#graph-fullscreen'),
 }
 STACKS = ['reader deck', 'reader deck zoom', 'reader push', 'reader attach', 'deck', 'deck zoom', 'period', 'usage', 'pair',
-          'message', 'message reader', 'message reader deck', 'pair message reader', 'spawn', 'spawn model', 'settings',
-          'agents', 'search', 'search reader', 'search graph', 'graph deck', 'graph reader', 'graph reader deck']
+          'message', 'spawn', 'spawn model', 'settings',
+          'agents', 'search', 'search graph', 'graph deck', 'graph reader', 'graph reader deck']
 
 
 @pytest.mark.parametrize('stack', STACKS)
@@ -289,6 +311,10 @@ def test_a_sheet_the_browser_closes_itself_leaves_no_extra_back(stack):
     names = stack.split()
     with page() as back:
         back.to_roster()
+        if stack == 'message reader':
+            back.open('message')
+            back.enters(1)
+            names = ['reader']
         for count, name in enumerate(names, 1):
             back.open(name)
             back.enters(count)
@@ -340,16 +366,14 @@ def test_a_tapped_sticker_notification_closes_nothing(reader):
         back.left()
 
 
-def test_a_tapped_agent_notification_keeps_what_was_open():
+def test_a_tapped_agent_notification_replaces_message():
     with page(alone=True) as back:
         back.to_roster()
         back.view.js("document.querySelector('#message-sheet').showModal()")
         back.view.until('history.state?.orreryLayer')
         back.view.js("()=>{location.hash='notify=SampleAgent'}")
-        back.shows('message-sheet', 'terminal-sheet')
+        back.shows('terminal-sheet')
         back.view.page.wait_for_timeout(200)
-        back.press()
-        back.shows('message-sheet')
         back.press()
         back.shows()
         back.left()

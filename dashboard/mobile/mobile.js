@@ -501,7 +501,20 @@ window.OrreryMobileProfile={forName:readerProfile,offHelp,paintPermissions,paint
  harness:value=>HARNESS_LABELS[value]||'',browser:value=>BROWSER_LABELS[value]||'',
  agent:name=>findAgentEntry(name)?.agent||null,
  target:name=>findAgentEntry(name),
- mailOnly,showAgentActivity,
+ mailOnly,showAgentActivity,graphToolFocus,
+ closeReaderSources(){
+  if($('#message-sheet').open)clearDetail();
+  if($('#pair-sheet').open)clearPair();
+  for(const id of ['period-sheet','usage-sheet','model-sheet']){
+   const dialog=$('#'+id);
+   if(dialog?.open)dialog.close();
+  }
+  closeGraphMenus();
+  if(inline)endInline();
+  closeHome(false);
+  if(!$('#settings').hidden)settings(false);
+  if(!$('#graph-search').hidden)setGraphSearch(false);
+ },
  localMachine:()=>localPeerMachine(),
  machines:()=>remoteMailMachines().map(m=>({prefix:'/view/peer-relay/'+encodeURIComponent(m.slug||m.peer_id),machine:m.name||remoteMailKey(m),offline:String(m.connection?.state||'').toLowerCase()==='offline'})),
  snapshotRefreshing:()=>snapshot?.refreshing===true,
@@ -3016,7 +3029,10 @@ function close(fromBack=false,keepView=false){
  const entry=backEntry,remove=entry&&window.history.state?.orreryConversation===true,closedName=name,finished=afterClose,restore=previousFocus;
  backEntry=null;previousFocus=afterClose=null;clear();if(sheet.open)sheet.close();
  if(!document.hidden&&!keepView&&finished)finished(closedName);
- else if(!document.hidden&&restore?.isConnected)restore.focus({preventScroll:true});
+ else if(!document.hidden&&restore){
+  if(restore!==document.body&&restore.isConnected&&!restore.disabled&&restore.getClientRects().length&&!restore.closest('dialog:not([open]),[inert]'))restore.focus({preventScroll:true});
+  else if(!pane)window.OrreryMobileProfile?.graphToolFocus?.();
+ }
  if(remove&&fromBack!==true)window.OrreryMobileBack?.leave(entry);
 }
 window.addEventListener('popstate',event=>{if(!sheet.open||!backEntry||window.history.state?.orreryEntry===backEntry.id)return;event.stopImmediatePropagation();backEntry=null;close(true);},true);
@@ -3076,6 +3092,8 @@ async function open(n,identity=null,initialTab=null,onClose=null,verifyIdentity=
  }
  if(!(enabled||history))return;
  if(pane&&n!==pane.name){pane.openPeer(n,identity);return;}
+ // Only the top-level Reader owns the roster. A split pane shares its parent's profile.
+ if(!pane)profile?.closeReaderSources?.();
  const opening=!sheet.open;
  const key=livePeerKey(resolved);
  if(!opening&&key&&key===peerCallKey&&n===name&&relayPrefix===resolved.relayPrefix&&
