@@ -1,0 +1,164 @@
+"""Graph protocol, synthetic local repositories and isolated Chromium."""
+import json
+
+import pytest
+
+from dashboard import worktrees as wt, worktree_peers as peers, worktree_dag as dag, server
+from mobile_reader_browser import phone  # noqa: F401
+from test_unpushed_work import world, request_card, git, commit  # noqa: F401
+from test_worktrees import repos  # noqa: F401
+
+
+def catalog(request, suffix=""):
+    code, _, body = request("/api/worktrees"+suffix, headers=[(wt.HEADER, "1")])
+    assert code == 200
+    return json.loads(body)
+
+
+def sample(repos, request_card):
+    _, main, feature = repos
+    git(main, "remote", "remove", "origin")
+    git(feature, "branch", "checkpoint")
+    commit(feature, "stack")
+    git(main, "merge", "--no-ff", "feat/test", "-m", "Integrate the work")
+    commit(feature, "later")
+    (feature/"change").write_text("body never sent")
+    r = next(r for r in catalog(request_card)["repos"] if r["name"] == "launch")
+    return r, catalog(request_card, "/history?repo="+r["id"]+"&page="+r["dag"])
+
+
+def test_local_graph(repos, request_card, monkeypatch):
+    _, main, feature = repos
+    probes = []
+    real = wt.work._uncommitted
+
+    def probe(git):
+        probes.append(True)
+        return real(git)
+
+    monkeypatch.setattr(wt.work, "_uncommitted", probe)
+    r, page = sample(repos, request_card)
+    assert not r["history_available"] and page["base"] == "main"
+    assert len(probes) <= dag.PROBES
+    nodes = {p["oid"]: p for p in page["dag"]}
+    assert nodes[page["root"]]["parents"] == git(main, "show", "-s", "--format=%P", "HEAD").decode().split()
+    head = git(feature, "rev-parse", "HEAD").decode().strip()
+    assert nodes[head]["checkouts"][0]["dirty"] is True
+    assert any("checkpoint" in n.get("refs", []) for n in nodes.values())
+    assert not any(t["branch"] == "private" for n in nodes.values() for t in n.get("checkouts", []))
+    assert "body never sent" not in json.dumps(page)
+    assert dag.resolve(((main,), None), False, r["id"], r["dag"]) is None
+    assert dag.resolve(wt._scope([repos[0]], None), True, r["id"], r["dag"]) is None
+
+
+def test_peer_graph(repos, request_card):
+    r, page = sample(repos, request_card)
+    page["dag"][0].update(title="/private/path", remote="https://invalid.example", patch="test")
+    wire = peers.project(page)
+    assert wire == peers.project(wire)
+    assert not any(word in json.dumps(wire) for word in ["/private/", "invalid.example", "patch", "revision"])
+    cfg = {"peers": {"fixture": {"mail_only": False}}}
+    listing = peers.project(dict(repos=[r], unassigned=[]))
+
+    def relay(cfg, peer, method, path, *args, **kwargs):
+        return 200, "application/json", json.dumps(wire if "?" in path else listing).encode()
+
+    def read(suffix):
+        code, result = peers.collect(peers.PEERS+suffix, lambda: cfg, (), server._with_peer_relay_deadline, relay)
+        assert code == 200
+        return result
+
+    group = read("")["repos"][0]
+    result = read("?repo="+group["id"]+"&page="+group["graphs"]["fixture"])
+    assert result["machine"] == "fixture" and result["dag"] == wire["dag"]
+
+
+def test_limited_tips_dirty_rotation_parallel_octopus(repos, request_card, monkeypatch):
+    root, main, _ = repos
+    git(main, "remote", "remove", "origin")
+    parent = git(main, "rev-parse", "HEAD").decode().strip()
+    for i in range(26):
+        oid = git(main, "commit-tree", "HEAD^{tree}", "-p", parent, "-m", f"Work {i}").decode().strip()
+        git(main, "branch", f"side-{i}", oid)
+        if i < 5:
+            git(main, "worktree", "add", str(root/f"work-{i}"), f"side-{i}")
+    git(main, "merge", "--no-ff", "side-0", "side-1", "-m", "Local merge")
+    real = dag._log
+    counts = []
+
+    def bounded(place, deadline, tips):
+        counts.append(len(tips))
+        return real(place, deadline, tips)
+
+    monkeypatch.setattr(dag, "_log", bounded)
+    monkeypatch.setattr(wt.prs, "snapshots", lambda *_: pytest.fail("unexpected GitHub refresh"))
+    r = next(r for r in catalog(request_card)["repos"] if r["name"] == "launch")
+    url = "/history?repo="+r["id"]+"&page="
+    first = catalog(request_card, url+r["dag"])
+    second = catalog(request_card, url+first["more"])
+    assert counts[0] == 20 and 0 < counts[1] <= 20
+    assert len(next(n for n in first["dag"] if n["oid"] == first["root"])["parents"]) == 3
+    assert any(t["dirty"] is None for n in first["dag"] for t in n.get("checkouts", []))
+    assert len({n["oid"] for n in first["dag"] + second["dag"]}) >= 27
+
+
+def test_unborn_head_and_distinct_tracking_tips(repos, request_card):
+    root, main, _ = repos
+    git(root, "init", "-q", "-b", "trunk", "empty")
+    def read():
+        r = next(r for r in catalog(request_card)["repos"] if r["name"] == "launch")
+        return catalog(request_card, "/history?repo="+r["id"]+"&page="+r["dag"])
+    page = read()
+    heads = {ref:n["oid"] for n in page["dag"] for ref in n.get("refs", [])}
+    assert heads["origin/main"] == page["root"] != heads["main"]
+    empty = root/"empty"
+    (empty/"first").write_text("draft")
+    def agents():
+        return []
+    def query(suffix):
+        return wt.read("/api/worktrees"+suffix, [root], agents, history=lambda _: [str(empty)])[1]
+    r, = query("")["repos"]
+    graph = query("/history?repo="+r["id"]+"&page="+r["dag"])
+    point, = graph["dag"]
+    assert not graph["root"] and point["title"] == "First changes" and not point["parents"]
+
+
+@pytest.mark.parametrize("phone", [(390,844),(1440,900)], indirect=True)
+def test_graph_view(phone, repos, request_card):
+    client, js, wait, _ = phone
+    repo, page = sample(repos, request_card)
+    js("""OrreryMobileTerminal.close();OrreryMobileGraph.show();
+    const q=s=>document.querySelector(s), origFetch=window.fetch, calls=[], errors=[];
+    window.addEventListener('error',e=>errors.push(e.message));
+    const graph="""+json.dumps(page)+""",repo="""+json.dumps(repo)+""";
+    window.fetch=async (url,opts)=>{
+      if(!url.startsWith('/view/worktrees'))return origFetch(url,opts);
+      calls.push(url);
+      if(url.includes('history?'))return Response.json(graph);
+      return Response.json({v:2,revision:'v',repos:url.endsWith('/peers')?[]:[repo],activities:[]});
+    };
+    q('.wt-switch button:last-child').click()""")
+    wait("!!q('.wd-dirty')")
+    assert js("!!q('.wd-edge') && !!q('.wd-point') && !q('.wh-row')")
+    assert js("q('.wd-body').innerText.includes('Merged')")
+    js("const row=q('.wd-status.wd-dirty').closest('button');row.focus()")
+    if js("innerWidth>700"):
+        client.call("Input.dispatchKeyEvent", type="keyDown", key="ArrowDown", code="ArrowDown")
+        js("row.blur();row.focus()")
+        wait("!!q('.wd-hover') && !!q('.wd-lit')")
+        js("row.dispatchEvent(new PointerEvent('pointerenter',{pointerType:'mouse',clientX:1439,clientY:899}))")
+        wait("!!q('.wd-hover')")
+        assert js("q('.wd-hover').getBoundingClientRect().right<=innerWidth")
+        js("row.blur();row.focus();row.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}))")
+        assert js("!q('.wd-hover')")
+    js("row.click()")
+    wait("!!q('.wd-card:not(.wd-hover)')")
+    assert js("q('.wd-card').innerText.includes('feat/test') && !!q('.wd-lit')")
+    assert js("q('.wt-view').scrollWidth<=q('.wt-view').clientWidth")
+    js("document.documentElement.dataset.demo='pending'")
+    wait("!q('.wt-view').innerHTML.includes('feat/test')")
+    assert js("!q('.wd-faces img') && !q('.wt-view').innerHTML.includes('launch')")
+    js("q('.wt-switch button:first-child').click();window.count=calls.length")
+    js("document.dispatchEvent(new Event('visibilitychange'))")
+    js("new Promise(done=>setTimeout(done,350))")
+    assert js("!q('.wd-row') && calls.length===count && !errors.length")

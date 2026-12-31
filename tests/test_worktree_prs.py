@@ -49,18 +49,19 @@ def test_github_only():
 
 def test_responses(monkeypatch):
     sha = "a"*40
-    item = dict(baseRefName="main", headRefOid=sha, title="A change", state="OPEN")
+    item = dict(baseRefName="main", headRefOid=sha, title="A change", state="OPEN", number=42)
     rows = [item]
 
     def run(args, **kw):
         assert args == ["gh","pr","list","--repo","github.com/a/b","--base","main","--state","all",
-                        "--limit","1000","--json","title,state,baseRefName,headRefOid"]
+                        "--limit","1000","--json","title,state,baseRefName,headRefOid,number"]
         assert kw["timeout"] == 15 and kw["stdin"] == subprocess.DEVNULL
         return SimpleNamespace(stdout=json.dumps(rows).encode())
 
     monkeypatch.setattr(subprocess, "run", run)
     read = lambda: prs._fetch("github.com/a/b", "main")
     data = read()
+    assert data[0][sha][0][2] == 42
     assert prs.classify(data, sha, True)[0]["merge"] == "Merged"
     assert prs.classify(data, sha, False)[0]["merge"] == "Open"
     assert prs.classify(data, "b"*40, False)[0]["no_pr"]
