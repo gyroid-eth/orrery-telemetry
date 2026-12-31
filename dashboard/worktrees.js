@@ -21,7 +21,7 @@ window.OrreryWorktrees = (() => {
     parent.append(el);
     return el;
   }
-  function mount({host, toolbar, phone = false, visible = () => true, change, jump, portrait, avatarKey}) {
+  function mount({host, toolbar, phone = false, visible = () => true, change, jump, portrait, avatarKey, peerIdentity, verifyPeer}) {
     const url = phone ? '/view/worktrees' : '/api/worktrees';
     const toggle = node('div', 'wt-switch');
     const pane = node('section', 'wt-view');
@@ -134,6 +134,13 @@ window.OrreryWorktrees = (() => {
       if (!res.ok) throw Object.assign(Error(),{status:res.status});
       return res.json();
     }
+    // Bind at receipt, never on redraw (a cached row may outlive a launch).
+    function bindPeer(t,machine){
+      for(const a of t.agents){
+        a.launch=peerIdentity?.(a.name,machine);
+        if(roster?.has(keyOf({name:a.name,machine})))a.rosterVersion=generation;
+      }
+    }
     function liveTarget(a){
       if(!jump||fictional||masked!==plain||!status.has(a.state)||!a.name)return false;
       const machine=a.remote?a.machine:'';
@@ -157,12 +164,18 @@ window.OrreryWorktrees = (() => {
         const path=a.remote?'/peers':a.unassigned?'':'/detail?id='+encodeURIComponent(a.checkout);
         const fresh=await request(path,signal);
         if(!current())return;
-        // The peer revision covers the full roster including launch revisions
-        // and checkout grants. Never accept a name from a newer snapshot.
-        const valid=a.remote?
-          fresh.revision===a.peerRevision&&fresh.activities?.some(t=>t.machine===a.machine&&
-            t.agents.some(x=>x.name===a.name&&status.has(x.state))):
-          (a.unassigned?fresh.unassigned:fresh.agents)?.some(x=>
+        // The catalog revision also changes for unrelated peers. Require a
+        // live checkout and independent roster evidence across revisions.
+        let valid;
+        if(a.remote){
+          valid=!!fresh.revision&&fresh.activities?.some(t=>t.machine===a.machine&&
+            t.agents.some(x=>x.name===a.name&&status.has(x.state)));
+          if(valid&&verifyPeer){
+            valid=await verifyPeer(a.name,a.machine,a.launch,signal,fresh.revision===a.peerRevision);
+            if(!current())return;
+          }else if(roster)valid=valid&&version!=null&&a.rosterVersion===version;
+          else valid=valid&&fresh.revision===a.peerRevision;
+        }else valid=(a.unassigned?fresh.unassigned:fresh.agents)?.some(x=>
             x.name===a.name&&status.has(x.state)&&x.revision===a.revision);
         if(valid&&jump(a.name,control,a.remote?a.machine:'',version)!==false)return;
       }catch{
@@ -822,6 +835,7 @@ window.OrreryWorktrees = (() => {
         const batch=new Map(page.dag.map((n,i)=>[n.oid,i]));
         batch.shallow=page.shallow;
         for(const n of page.dag){
+          if(remote&&masked===plain)for(const t of n.checkouts||[])bindPeer(t,machine);
           if(masked===plain)points.set(n.oid,{...n,batch,peerRevision});
           else points.set(n.oid,{oid:n.oid,parents:n.parents,at:n.at,title:'…',refs:n.refs?.map(withheld)});
         }
@@ -1079,18 +1093,27 @@ window.OrreryWorktrees = (() => {
       return order;
     }
     let drawerJob;
-    function closeDrawer(){
+    let closePoint;
+    function closeDrawer(event){
       if(edit)return;
+      closePoint=event?.detail?[event.clientX,event.clientY]:null;
+      hideGraphCard();
       const drawer=history.querySelector('.wd-drawer');
       drawerJob?.abort();
-      const key=picked;
+      if(!picked)return;
+      picked='';
+      let done=false,timer;
       const finish=()=>{
-        if(picked!==key||!drawer?.isConnected)return;
-        picked='';render();
+        if(done)return;
+        done=true;clearTimeout(timer);
+        if(!picked&&drawer?.isConnected)render();
       };
       if(!drawer||matchMedia('(prefers-reduced-motion: reduce)').matches)return finish();
       drawer.classList.add('wd-out');
-      drawer.addEventListener('animationend',finish,{once:true});
+      drawer.addEventListener('animationend',e=>{
+        if(e.target===drawer&&e.animationName==='wd-out')finish();
+      });
+      timer=setTimeout(finish,260);
     }
     function personCard(a,signal){
       const card=node('section','wd-record'),line=node('div','wd-person');
@@ -1140,6 +1163,26 @@ window.OrreryWorktrees = (() => {
       if(a.included)card.append(node('div','wd-fact',a.folded?'Observed on folded branch':'Observed on merged branch'));
       return card;
     }
+    // Legacy exports omit checkout actor IDs. Group only unambiguous
+    // reservation facts for display. Never bind a reader by historical name.
+    function displayPeople(people){
+      const groups=new Map(),out=[];
+      for(const a of people.values()){
+        if(!a.remote||a.included||!a.name){out.push(a);continue;}
+        const key=keyOf(a);
+        if(!groups.has(key))groups.set(key,[]);
+        groups.get(key).push(a);
+      }
+      for(const group of groups.values()){
+        const live=group.find(a=>a.checkout&&a.reservation&&!a.actorId);
+        const past=group.find(a=>!a.checkout&&a.kind==='reserved'&&a.observed);
+        if(group.length===2&&live&&past){
+          out.push({...live,observations:past.observations?.length?past.observations:
+            [{kind:'reserved',at:past.observed}]});
+        }else out.push(...group);
+      }
+      return out;
+    }
     function showPeople(n,el,git){
       const signal=(drawerJob=new AbortController()).signal;
       const people=new Map(n.people);
@@ -1147,7 +1190,7 @@ window.OrreryWorktrees = (() => {
       el.append(records);
       function paint(){
         records.replaceChildren();
-        for(const a of people.values())records.append(personCard(a,signal));
+        for(const a of displayPeople(people))records.append(personCard(a,signal));
         if(!people.size)records.append(node('p','wd-meta','No agent record'));
       }
       paint();
@@ -1219,7 +1262,7 @@ window.OrreryWorktrees = (() => {
         showPeople(n,el,git);
         if(n.merge)git.append(node('p','','Merge operator not recorded. Visits and reservations do not establish authorship.'));
         el.append(git);
-      }else for(const a of n.people.values())el.append(node('div','wd-meta',agentName(a)));
+      }else for(const a of displayPeople(n.people))el.append(node('div','wd-meta',agentName(a)));
       return el;
     }
     function graphLanes(g,order,single){
@@ -1346,6 +1389,10 @@ window.OrreryWorktrees = (() => {
         for(const [e,a,b] of paths)e.classList.toggle('wd-lit',family.has(a)&&(!b||family.has(b)));
       }
       function preview(n,ev){
+        // Closing the drawer can expose a row under a stationary mouse.
+        if(closePoint&&ev.type==='pointerenter'&&
+           Math.hypot(ev.clientX-closePoint[0],ev.clientY-closePoint[1])<2)return;
+        closePoint=null;
         hideGraphCard();trace(n);
         if(ev.pointerType==='touch'||ev.type==='focus'&&!ev.target.matches(':focus-visible'))return;
         const show=()=>{
@@ -1383,7 +1430,7 @@ window.OrreryWorktrees = (() => {
         const when=n.dirty?'Now':new Date(n.at*1000).toTimeString().slice(0,5);
         if(!small)row.append(node('span','wd-when',when));
         const faces=node('span','wd-faces'),copy=node('span','wd-copy'),meta=node('span','wd-meta');
-        const all=[...n.people.values()],people=all.filter(a=>a.kind!=='visited'||a.reservation);
+        const all=displayPeople(n.people),people=all.filter(a=>a.kind!=='visited'||a.reservation);
         if(!all.length)faces.append(node('span','wd-unknown'));
         else if(!people.length)meta.append(node('span','wd-who','Visited only'));
         if(masked===plain)for(const a of (people.length?people:all).slice(0,small?1:2))faces.append(readerFace(a,true));
@@ -1498,7 +1545,10 @@ window.OrreryWorktrees = (() => {
         }
         if(!next.revision&&!fictional)next.unsupported=true;
         validUntil=Date.now()+300000;
-        if(remote)peers=next;
+        if(remote){
+          if(masked===plain)for(const t of next.activities||[])bindPeer(t,t.machine);
+          peers=next;
+        }
         else {data=next;message.textContent=next.unsupported?'Worktrees needs update':'';}
         const available=next.repos.filter(r=>r.history_available&&!r.dag&&!r.graphs);
         for(const c of channels.values())if(c.remote===remote&&!available.some(r=>r.id===c.repo.id))
