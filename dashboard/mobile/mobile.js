@@ -3836,16 +3836,6 @@ async function probeAttachments(){
   probe.next=Date.now()+1000*probe.attempt;
  }
 }
-function refreshAttachments(){
- if(!sheet.open)return;
- const panel=q('.reader-input-bar'),field=panel?.querySelector?.('#terminal-text');
- if(!field||field.disabled||field.readOnly||!panel.refreshAttachments||
-    !['editing','accepted','refused'].includes(phase)){render();return;}
- panel.refreshAttachments();
- panel.refreshAttachmentPicker?.();
- panel.refreshInput();
- const status=q('.terminal-message');if(status)status.textContent=message;
-}
 function mountAttachments(panel){
  // The first verified preview and later reconnects refresh the same bar in place.
  const refresh=panel.refreshPrimary;
@@ -4120,6 +4110,16 @@ function uploadBatch(files,save,added,paint){
   return true;
  }
  return {jobs,start,rows,cancel,explain,pause};
+}
+function refreshAttachments(){
+ if(!sheet.open)return;
+ const panel=sheet.querySelector?.('.reader-input-bar'),field=panel?.querySelector?.('#terminal-text');
+ if(!field||field.disabled||field.readOnly||!panel.refreshAttachments||
+    !['editing','accepted','refused'].includes(phase)){render();return;}
+ panel.refreshAttachments();
+ panel.refreshAttachmentPicker?.();
+ panel.refreshInput();
+ const status=sheet.querySelector?.('.terminal-message');if(status)status.textContent=message;
 }
 function uploadAttachments(files,source,comment=null,held=attachmentRecipient()){
  if(!files.length||pendingAttachmentSelection||attachmentController)return;
