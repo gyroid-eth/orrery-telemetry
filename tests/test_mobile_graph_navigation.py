@@ -146,7 +146,8 @@ def test_focus_peer_tap_changes_center_then_center_tap_opens_reader(phone,theme,
     assert js("testNetwork.elements.node.get('SampleAgent').grp.getAttribute('aria-label')")=='Open Reader for SampleAgent · Review'
     assert js("testNetwork.elements.node.get('Agent0').grp.getAttribute('aria-label')")=='Focus on Agent0 · Coordinator'
     assert js("""(()=>{
-      const v=OrreryNetworkCore.fit(testNetwork.map,testNetwork.dimensions(),{pad:testNetwork.portraitRadius(),insetX:28,insetY:64});
+      const v=testNetwork.fitPhone();
+      if(!v || v.k*2*testNetwork.params.NSIZE>33.01)return false;
       return ['vx','vy','k'].every(key=>Math.abs(v[key]-testNetwork.view[key])<.001);
     })()""")
     capture(client,'focus-'+theme+'-'+pointer+'-after')
@@ -202,8 +203,8 @@ def test_search_matches_role_and_focus_is_separate_from_opening_reader(phone):
     assert js("testNetwork.mode==='focus'&&testNetwork.selected==='Agent1'")
     assert js("document.querySelector('#agent-results').hidden&&!document.querySelector('#terminal-sheet').open")
     js("document.querySelector('#agent-search').value='review';document.querySelector('#agent-search').dispatchEvent(new Event('input'))")
-    assert js("document.querySelectorAll('.agent-result-open').length")==12
-    assert js("document.querySelector('.agent-search-note').textContent")=='Showing 12 of 17 · keep typing to narrow your search'
+    assert js("document.querySelectorAll('.agent-result-open').length")==17
+    assert js("document.querySelector('.agent-search-note').textContent")=='17 matching agents'
     capture(client,'search-by-role')
     js("document.querySelector('#search-clear').click()")
     assert js("document.querySelector('#agent-results').hidden&&document.activeElement.id==='agent-search'")
@@ -228,6 +229,7 @@ def test_search_uses_raw_identity_and_drag_does_not_open_reader(phone):
     assert js('opened')==[]
 
 
+@pytest.mark.parametrize('phone', [(900, 800)], indirect=True)
 def test_graph_tools_fold_into_one_goo_menu_and_outside_press_closes(phone):
     client,js,wait,state=phone
     graph(js,wait,state)
@@ -369,7 +371,7 @@ def test_mail_only_remote_detail_keeps_machine(phone, side):
     state['mail_page'] = [dict(event, key='d'*32)]
     js('testNetwork.peerSnap='+json.dumps(snap)+';testNetwork.update(testNetwork.snapshot)')
     client.call('Emulation.setTouchEmulationEnabled', enabled=True)
-    tap_mail_target(client, js, wait, '[data-view=activity]')
+    tap_mail_target(client, js, wait, '#home-activity')
     wait("!!document.querySelector('#mobile-main[data-mobile-view=activity]:not(.view-sliding)')")
     tap_mail_target(client, js, wait, '[data-event="'+event['key']+'"]')
     wait("document.querySelector('#message-subject').textContent==='Peer message'")
@@ -392,25 +394,27 @@ def test_mail_only_entry_points(phone, route):
         tap_mail_target(client, js, wait, selector)
 
     if route == 'roster':
-        tap('.graph-count.working')
-        tap('#graph-working-agents [data-name=Agent0]')
+        tap('#home-orbit')
+        tap('#orbit-work')
+        tap('#orbit-detail button')
     elif route == 'workspace':
-        tap('[aria-label="Open agent workspace"]')
+        tap('#home-more')
+        tap('[data-home=split]')
         wait("document.querySelector('.workspace-picker').open")
         capture(client, 'workspace-mail-picker')
         assert js("!document.querySelector('.workspace-agent-choice')")
         assert js("document.querySelector('.workspace-scopes button').getAttribute('aria-label')") == 'Live agents: 0'
         tap('[aria-label="Select from the graph"]')
+        wait("document.querySelector('#mobile-main').classList.contains('workspace-picking')")
+        js("testNetwork.userView=false;testNetwork.fit()")
         point = node_point(js, wait, 'Agent0')
         client.call('Input.dispatchTouchEvent', type='touchStart', touchPoints=[dict(point, id=1)])
         client.call('Input.dispatchTouchEvent', type='touchEnd', touchPoints=[])
     elif route == 'notification':
         js("location.hash='notify=Agent0'")
     else:
-        tap('.goo-trigger')
-        wait("document.querySelector('.graph-toolbar-actions').classList.contains('is-open')")
-        js("Promise.all(document.querySelector('.graph-toolbar-actions').getAnimations({subtree:true}).map(a=>a.finished))")
-        tap('#graph-search-toggle')
+        tap('#home-more')
+        tap('[data-home=find]')
         client.call('Input.insertText', text='Agent0')
         tap('.agent-result-open')
     wait("!document.querySelector('#activity').hidden && !document.querySelector('#agent-filter').hidden")

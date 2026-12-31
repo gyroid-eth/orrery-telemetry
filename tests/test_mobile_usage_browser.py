@@ -42,16 +42,16 @@ def test_usage_opens_from_header_and_labels_stale_unavailable_and_reset(phone):
     js('location.reload()')
     wait("document.querySelectorAll('.usage-compact').length===4&&!document.getElementById('terminal-sheet').open")
     assert js('innerWidth') == 390
-    assert js("document.getElementById('usage-strip').innerText.includes('Stale')")
+    assert js("document.getElementById('usage-strip').getAttribute('aria-label').includes('Stale')")
     assert js("document.getElementById('usage-strip').getAttribute('aria-label').includes('OpenCode Go Unavailable')")
     assert js("Array.from(document.querySelectorAll('.usage-compact')).every(el=>el.offsetTop===document.querySelector('.usage-compact').offsetTop)")
-    js("document.getElementById('usage-strip').click()")
+    js("document.getElementById('home-orbit').click();document.getElementById('orbit-usage').click()")
     assert js("document.getElementById('usage-sheet').matches(':modal')")
     sheet = js("document.getElementById('usage-details').innerText")
     for value in ('5h window', '7d window', '64%', '18%', '$8.40', 'Unavailable', 'Resets in', 'Reset passed'):
         assert value in sheet
     js("document.getElementById('usage-close').click()")
-    wait("document.activeElement.id==='usage-strip'")
+    wait("document.activeElement.id==='orbit-usage'")
 
     js("document.getElementById('usage-strip').click()")
     for event in ('mousePressed', 'mouseReleased'):
@@ -64,7 +64,46 @@ def test_usage_opens_from_header_and_labels_stale_unavailable_and_reset(phone):
     assert '64%' not in js("document.getElementById('usage-strip').innerText")
 
 
-def test_usage_strip_wraps_longer_readings_at_phone_width(phone):
+def test_phone_provider_cards_and_low_transition(phone):
+    _, js, wait, state = phone
+    now = int(time.time())
+    state['usage'] = dict(server_time=now, fresh_seconds=300, providers=[
+        dict(provider=p, status='available', windows=[
+            dict(window_seconds=18000, remaining_percent=value, status='available',
+                 observed_at=now-10, resets_at=now+3600)])
+        for p, value in zip(('claude','codex','antigravity','opencode-go'),(60,3,55,80))
+    ] + [dict(provider='dsh', status='available', windows=[], balance_usd='8.40',
+              balance_available=True, observed_at=now-10)])
+    js("""window.q=s=>document.querySelector(s);window.tap=s=>q(s).click();
+        window.refresh=()=>document.dispatchEvent(new Event('visibilitychange'));refresh()""")
+    wait("q('#orbit-usage .provider-grid').childElementCount===5")
+    js("tap('.reader-more')")
+    wait("q('.reader-tools .provider-grid')?.childElementCount===5")
+    js("q('.reader-tools').hidePopover();OrreryMobileTerminal.close();tap('#home-more')")
+    assert js("""(()=>{
+        const info=q('#home-menu button[data-home]:nth-of-type(3)');
+        return info.dataset.home==='info' && !info.hasAttribute('data-low') &&
+          info.querySelector('.provider-grid').childElementCount===5 &&
+          info.querySelector('small').scrollWidth<=info.querySelector('small').clientWidth &&
+          info.querySelector('.provider-grid').textContent===q('#orbit-usage .provider-grid').textContent
+    })()""")
+    js("tap('#home-shade')")
+    state['usage']['providers'][0]['windows'][0]['remaining_percent'] = 15
+    js("refresh()")
+    wait("!!q('[data-home=info][data-low]')")
+    js("tap('#entry-work')")
+    wait("!q('#orbit-detail').hidden && !!q('[data-home=info][data-low]')")
+    js("tap('#orbit-back');tap('#home-more')")
+    wait("q('[data-home=info]').offsetWidth>0 && !q('[data-home=info][data-low]')")
+    js("tap('[data-home=info]')")
+    wait("!q('#orbit-controls').hidden&&!q('[data-home=info][data-low]')")
+    js("tap('#orbit-usage');tap('#usage-close')")
+    wait("document.activeElement===q('#orbit-usage')")
+    js("tap('#orbit-back');refresh()")
+    wait("!q('#home-menu').hidden&&!q('[data-home=info][data-low]')")
+
+
+def test_usage_card_keeps_unavailable_readings_inside_phone_width(phone):
     _, js, wait, fixture = phone
     now = int(time.time())
     fixture['usage'] = dict(server_time=now, fresh_seconds=300, providers=[
@@ -74,10 +113,12 @@ def test_usage_strip_wraps_longer_readings_at_phone_width(phone):
     js('location.reload()')
     wait("document.querySelectorAll('.usage-compact').length===4")
     assert js("""(() => {
-        const strip = document.querySelector('#usage-strip').getBoundingClientRect();
-        const entries = Array.from(document.querySelectorAll('.usage-compact'), el => el.getBoundingClientRect());
+        OrreryMobileTerminal.close();
+        document.querySelector('#home-more').click();
+        const strip = document.querySelector('[data-home=info]').getBoundingClientRect();
+        const entries = Array.from(document.querySelectorAll('[data-home=info] .provider-reading'), el => el.getBoundingClientRect());
         return innerWidth === 390 && document.body.scrollWidth === 390
-          && entries.at(-1).top > entries[0].top
+          && entries.length===4 && entries[0].height>0
           && entries.every(entry => entry.right <= strip.right && entry.bottom <= strip.bottom);
     })()""")
 

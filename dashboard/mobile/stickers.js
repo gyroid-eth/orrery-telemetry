@@ -53,9 +53,13 @@ function mount(){
   spot=preview?previewSpot:readerSpot;
   if(preview)resized?.observe(preview);
  }
- const host=head||(reader.open?reader:document.body);
+ const toolbar=!spot&&!head&&!pill.hidden&&!draftCard&&(reader.open
+  ? reader.querySelector('.reader-bar')
+  : document.querySelector('body:has(.workspace-active:not(.workspace-picking)) .workspace-toolbar:not([hidden])'));
+ const host=head||toolbar||(reader.open?reader:document.body);
  if(pill.parentNode!==host){
   if(head)head.insertBefore(pill,head.querySelector('.conversation-preview-close'));
+  else if(toolbar)toolbar.insertBefore(pill,toolbar.querySelector('.reader-more')||toolbar.lastElementChild);
   else host.append(pill);
   place();
  }
@@ -63,6 +67,7 @@ function mount(){
  watch();
 }
 new MutationObserver(mount).observe(reader,{attributes:true,attributeFilter:['open'],childList:true});
+new MutationObserver(mount).observe(document.getElementById('mobile-main'),{attributes:true,attributeFilter:['class']});
 /* A dock can borrow space from the saved position without changing it. */
 const SPOT='orrery.mobile.sticker-spot';
 function savedSpot(key){
@@ -90,6 +95,7 @@ function avoidDraft(card){
  if(card===draftCard)return;
  draftCard=card;
  pill.classList.toggle('beside-pins',!!card);
+ mount();
  place();
 }
 function watchDrop(left,top,width,height){
@@ -106,6 +112,11 @@ function watchDrop(left,top,width,height){
  for(const el of draftCard.querySelectorAll('button,textarea'))overlap.observe(el);
 }
 function place(){
+ pill.classList.toggle('auto-slot',!spot&&!preview&&!draftCard);
+ if(pill.classList.contains('auto-slot')){
+  pill.style.left=pill.style.right=pill.style.top=pill.style.bottom=pill.style.visibility='';
+  if(pill.closest('.reader-bar,.workspace-toolbar')||document.body.matches('.phone-layout'))return;
+ }
  // Stay in the toolbar until the first drag. Keep the touch target mounted.
  pill.classList.toggle('floating',!!(preview&&spot));
  if(preview&&!spot){
@@ -177,12 +188,16 @@ function drop(cancelled){
   try{localStorage.setItem(preview?SPOT+'.preview':SPOT,JSON.stringify(spot));}catch{}
  }
  drag=null;
- if(dragged&&draftCard)place();
+ if(dragged){mount();place();}
 }
 window.addEventListener('pointermove',event=>{
  if(event.pointerId!==drag?.id)return;
  if(!event.buttons)return drop(false);
  if(!dragged&&Math.hypot(event.clientX-drag.fromX,event.clientY-drag.fromY)<10)return;
+ if(!dragged&&pill.classList.contains('auto-slot')){
+  pill.classList.remove('auto-slot');
+  (reader.open?reader:document.body).append(pill);
+ }
  dragged=true;
  const area=room(),left=clamp(event.clientX-drag.x,area.left,area.right),top=clamp(event.clientY-drag.y,area.top,area.bottom);
  const right=document.documentElement.clientWidth-pill.offsetWidth-left;
@@ -281,7 +296,9 @@ function badge(){
  const back=button('back','Previous Reader',()=>{const name=previous;previous='';visit(name);});
  const launch=button('note','Open stickers',()=>open());
  if(fresh)launch.append(make('span','sticker-summary',fresh.question));
- launch.append(make('b','sticker-count',title()));
+ const countLabel=make('b','sticker-count',title());
+ countLabel.dataset.count=String(total());
+ launch.append(countLabel);
  pill.replaceChildren();
  if(previous)pill.append(back);
  if(total())pill.append(launch);

@@ -17,7 +17,7 @@ if(location.pathname==='/reader-pane'){
 }
 window.AGENTSTACK_DSH_ENABLED=true;
 const $=s=>document.querySelector(s),node=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e;};
-const graphToolFocus=()=>($('.goo-trigger')||$('#graph-search-toggle')).focus({preventScroll:true});
+const graphToolFocus=()=>($('#home-more').offsetWidth?$('#home-more'):$('.goo-trigger')||$('#graph-search-toggle')).focus({preventScroll:true});
 function icon(name){
  const namespace='http://www.w3.org/2000/svg';
  const svg=document.createElementNS(namespace,'svg'),use=document.createElementNS(namespace,'use');
@@ -52,7 +52,8 @@ window.OrreryComputers={state:computerState,bind(){
  const button=node('button','icon-button');button.id='switch-computer';button.type='button';
  button.innerHTML='<svg class="mobile-icon" aria-hidden="true"><use href="#icon-launch-computer"/></svg>';
  button.onclick=()=>{
-  const r=button.getBoundingClientRect();
+  const anchor=document.querySelector('[data-home=computer]');
+  const r=(anchor?.offsetWidth?anchor:button).getBoundingClientRect();
   window.prompt('orrery:computers',JSON.stringify({right:(innerWidth-r.x-r.width/2)/innerWidth,
    top:r.bottom/innerHeight,theme:document.documentElement.dataset.colorTheme}));
  };
@@ -127,7 +128,7 @@ function noteUiVersion(version){
  showUpdateBar(version);
 }
 const mailRef=a=>a&&typeof a.mail_instance_id==='string'&&/^(?:[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/.test(a.mail_instance_id)&&Number.isSafeInteger(a.mail_agent_id)&&a.mail_agent_id>0?{mail_instance_id:a.mail_instance_id.replaceAll('-',''),mail_agent_id:a.mail_agent_id}:null;
-function markRef(element,value){if(typeof value?.name==='string')element.dataset.agentName=value.name;const ref=mailRef(value);if(ref){element.dataset.mailInstanceId=ref.mail_instance_id;element.dataset.mailAgentId=String(ref.mail_agent_id);}}
+function markRef(element,value){if(typeof value?.name==='string')OrreryPeople.identify(element,value.name);const ref=mailRef(value);if(ref){element.dataset.mailInstanceId=ref.mail_instance_id;element.dataset.mailAgentId=String(ref.mail_agent_id);}}
 let network=null;
 function findRemotePeerAgent(name){
  if(!name)return null;
@@ -269,6 +270,7 @@ function syncModelHosts(){
 }
 network=new window.OrreryMobileNetwork(null,(a,b)=>openPair(a,b),openGraphAgent,()=>{
  if(snapshot)renderGraphCounts(snapshot,lastRosterObserved,lastRosterFresh);
+ window.OrreryMobileWorkspace?.refresh();
  syncModelHosts();
  window.OrreryStickers?.peers(remoteMailMachines().map(m=>({name:remoteMailKey(m),stats:m.stickers,online:remoteMailConnected(m)&&!m.connection?.directory_stale})));
  if(readingView==='activity'||tabletLayout)remoteMailLoad('latest');
@@ -290,6 +292,7 @@ const treesView=window.OrreryWorktrees?.mount({
  jump:openGraphAgent,visible:()=>!network.covered,
  change:on=>{
   setGraphSearch(false);network.worktrees=on;
+  syncHome();
   if(on)network.pause();else if(network.snapshot)network.update(network.snapshot);
  }
 });
@@ -637,6 +640,7 @@ function syncView(){
   if(controls.contains(focus)&&!activity.hidden)focus.focus({preventScroll:true});
  }
  graphPanel.hidden=!showGraph;
+ syncHome();
  treesView?.sync();
  $('[data-view="activity"]').hidden=split||readingView==='activity';
  $('[data-view="graph"]').hidden=split||readingView==='graph';
@@ -777,7 +781,8 @@ function activityRow(e,merged,repeat,messages){
  }else{
   article.appendChild(stamp);
   const row=node('div','status-line'+(e.to==='ask'||e.to==='question'?' review':''));
-  const displayName=e._agentName||shortAgentName(e.name);
+  const masked=OrreryPeople.masked();
+  const displayName=masked?'Agent':e._agentName||shortAgentName(e.name);
   const targetName=e._targetName||e.name;
   markRef(row,targetName===e.name?e:{...e,name:targetName});
   const status=messages[e.to]||'Status changed',who=findAgentEntry(targetName)?.agent||snapshot.agents.find(a=>a.name===targetName)||{name:displayName,qualified_name:targetName};
@@ -785,18 +790,18 @@ function activityRow(e,merged,repeat,messages){
   state.append(icon(stateIcons[e.to]||'info'),node('span','sr-only',status));
   const nameEl=node('span','name',displayName);
   if(e._machineColor)nameEl.style.setProperty('color',String(e._machineColor));
-  if(e._machineName){
+  if(!masked&&e._machineName){
    row.title=displayName+' · '+e._machineName+' · '+status;
    nameEl.title=displayName+' · '+e._machineName;
    nameEl.setAttribute('aria-label',displayName+' ('+e._machineName+')');
   }
-  row.append(face(who),nameEl,state);article.appendChild(row);
+  row.append(face(masked?{name:displayName}:who),nameEl,state);article.appendChild(row);
  }
  return article;
 }
 let activityRows=new Map();
-function renderActivity(){
- if(activitySlide.dragging()){deferredActivity=true;return;}
+function renderActivity(privacyChange=false){
+ if(!privacyChange&&activitySlide.dragging()){deferredActivity=true;return;}
  if(!snapshot)return;
  const merged=remoteMail.active;
  const mail=merged?remoteMail.events:(mailPage?.events||snapshot.timeline.mail);
@@ -808,7 +813,7 @@ function renderActivity(){
  const container=$('#events');
  const messages={work:'Started working',wait:'Now waiting',ask:'Awaiting review',question:'Needs an answer',finished:'Finished',gone:'Stopped',retired:'Retired',idle:'Idle'};
  const down=merged?remoteMail.sources.filter(s=>s.machine&&remoteMail.errors[s.key]).map(s=>String(s.machine.name||s.machine.slug||s.key)):[];
- const mergedNote=merged?[down.length?'Other machine unavailable: '+down.join(', '):'',remoteMail.errors.local?'This machine’s Mail unavailable':''].filter(Boolean).join(' · '):'';
+ const mergedNote=merged?[down.length?'Other machine unavailable: '+(OrreryPeople.masked()?'Computer':down.join(', ')):'',remoteMail.errors.local?'This machine’s Mail unavailable':''].filter(Boolean).join(' · '):'';
  // Rows keep their element while their event and the agents it names stay
  // the same, so an unchanged poll touches no list DOM and a new Mail event
  // only builds one row.
@@ -819,7 +824,7 @@ function renderActivity(){
  for(const a of snapshot.agents)visuals.set(a.name,
   [a.displayName||'',a.provider||'',a.model||'',a.isRemote?1:0,a.machineSlug||'',a.machineName||'',a.machineColor||'',a.qualified_name||''].join('\u0000'));
  const visual=name=>visuals.get(name)||'';
- const base=JSON.stringify([merged,snapshot.window,mailPage?.window||'',kind,agentFilter,mergedNote]);
+ const base=JSON.stringify([OrreryPeople.masked(),merged,snapshot.window,mailPage?.window||'',kind,agentFilter,mergedNote]);
  // The roster can drop a past agent while its Mail filter is still active.
  const exactMail=agentFilter&&mailParty(agentFilter);
  const rows=[];let previousMailMinute=null;const seenKeys=new Set();
@@ -884,7 +889,7 @@ function renderActivity(){
  const cacheNote=$('#mail-cache-note');
  cacheNote.hidden=!cache;
  cacheNote.textContent=cache?'Mac 24h cache: '+cache.status+' · '+cache.messages+' messages. Cache coverage does not limit older message viewing.':'';
- $('#agent-filter').hidden=!agentFilter;$('#agent-filter').textContent=agentFilter+' ×';
+ $('#agent-filter').hidden=!agentFilter;$('#agent-filter').textContent=(OrreryPeople.masked()?'Agent':agentFilter)+' ×';
 }
 function showNotices(notices,data,label){
  lastNotices=notices;
@@ -904,6 +909,8 @@ function showNotices(notices,data,label){
   notice.classList.toggle('has-warning',Boolean(notices.length));
  }
  const healthLabel=$('#health-label'),warning=notices.length?label:'';
+ homeAction('info').title=notices.join(' ');
+ extras.classList.toggle('has-warning',!!notices.length);
  if(healthLabel.textContent!==warning)healthLabel.textContent=warning;
  for(const id of ['health','activity-health']){
   const health=$('#'+id);
@@ -946,7 +953,7 @@ new ResizeObserver(()=>{
 
 function paintGroupMeters(group,remainingByName){
  for(const button of group.menu.querySelectorAll('.graph-status-agent')){
-  const remaining=remainingByName.get(button.dataset.name);
+  const remaining=remainingByName.get(OrreryPeople.target(button));
   let meter=button.querySelector('.agent-context-meter');
   if(remaining===null||remaining===undefined){
    if(meter){meter.remove();button.removeAttribute('aria-description');}
@@ -1010,7 +1017,7 @@ function renderGraphCounts(data,observed,fresh){
    counts.multiMachine,
    groupedItems.map(({mg,agents})=>[
     mg.machineId,mg.machineName,mg.glyph,mg.emoji||'',mg.color,mg.tone_token,mg.isLocal?1:0,
-    agents.map(a=>[a.name,a.displayName||'',a.provider,a.model,a.locality,a.act_state,a.access_mode]),
+    agents.map(a=>[OrreryPeople.describe(a),a.name,a.displayName||'',a.provider,a.model,a.locality,a.act_state,a.access_mode]),
    ]),
   ]);
   // Context remaining moves on almost every poll. Building the rows again for
@@ -1023,13 +1030,12 @@ function renderGraphCounts(data,observed,fresh){
    continue;
   }
   group.signature=signature;group.meterKey=meterKey;
-  const focus=group.menu.contains(document.activeElement)?document.activeElement.dataset.name:'';
+  const focus=group.menu.contains(document.activeElement)?OrreryPeople.target(document.activeElement):'';
   group.menu.replaceChildren();
   const buildRow=a=>{
-   const displayLabel=a.displayName||a.name;
-   const button=node('button','graph-status-agent');button.type='button';button.dataset.name=a.name;
-   const portrait=face(a);portrait.setAttribute('aria-hidden','true');
-   button.append(portrait,node('span','graph-status-name',displayLabel));
+   const displayLabel=OrreryPeople.describe(a).label;
+   const button=node('button','graph-status-agent');button.type='button';OrreryPeople.identify(button,a.name,'name');
+   OrreryPeople.draw(button,a);
    if(a.running===true&&a.access_mode==='full')button.querySelector('.graph-status-name').append(accessMark());
    const meter=contextMeter(a);
    if(meter){
@@ -1049,7 +1055,8 @@ function renderGraphCounts(data,observed,fresh){
   if(counts.multiMachine){
    for(const {mg,agents} of groupedItems){
     const header=node('div','graph-status-machine');
-    if(core?.machineBadgeNode){
+    if(OrreryPeople.masked())header.append(node('span','machine-badge','•••'));
+    else if(core?.machineBadgeNode){
      header.append(core.machineBadgeNode(mg,mg.isLocal));
     }else{
      const badge=node('span','machine-badge',(mg.emoji?mg.emoji+' ':'')+mg.machineName);
@@ -1065,7 +1072,7 @@ function renderGraphCounts(data,observed,fresh){
    for(const {agents} of groupedItems)for(const a of agents)group.menu.append(buildRow(a));
   }
   if(!groupedItems.length)group.menu.append(node('p','',observed?'No '+label.toLowerCase()+' agents':'Agent observations unavailable'));
-  if(focus)(Array.from(group.menu.querySelectorAll('.graph-status-agent')).find(item=>item.dataset.name===focus)||group.trigger).focus({preventScroll:true});
+  if(focus)(Array.from(group.menu.querySelectorAll('.graph-status-agent')).find(item=>OrreryPeople.target(item)===focus)||group.trigger).focus({preventScroll:true});
  }
  const label=observed?(fresh?'':'Last known: ')+labels.join(', '):'Agent counts unavailable';
  const status=$('#graph-count-label');
@@ -1100,8 +1107,20 @@ function render(data){
  if(rosterObserved&&data.graph.unrepresented_edges)notices.push('Some Mail endpoints are outside the current roster.');
  if(data.period?.activity_unknown){const n=data.period.activity_unknown;notices.push(n+(n===1?' agent has an unknown activity time':' agents have unknown activity times')+(data.period.seconds===null?'.':n===1?' and is excluded from this period.':' and are excluded from this period.'));}
  showNotices(notices,data);
+ renderAttention(data,rosterObserved,rosterFresh);
+ renderActivity();network.update(data);
+ if(readingView==='activity'||tabletLayout)remoteMailLoad('latest');
+ window.OrreryMobileWorkspace?.refresh();
+ window.OrreryMobileConversation?.refreshProfiles?.();
+ window.OrreryMobileConversation?.refreshActivity?.();
+ for(const box of document.querySelectorAll('.reader-permissions[data-agent]'))paintPermissions(box);
+ for(const box of document.querySelectorAll('.reader-summary[data-agent]'))paintRuntime(box);
+ $('#snapshot-note').textContent='Snapshot observed '+time(data.observed_at)+'. Graph arcs show agent context remaining.';
+}
+function renderAttention(data,rosterObserved,rosterFresh){
  const attention=$('#attention');attention.replaceChildren();
  const needs=data.agents.filter(a=>needsReview(a)||a.state==='unknown');
+ renderHomeNotice(needs);
  const attentionCount=$('#attention-count');
  attentionCount.querySelector('b').textContent=rosterObserved?String(needs.length):'–';
  attentionCount.title=rosterObserved?'Needs attention: '+(rosterFresh?'':'last known ')+needs.length:'Attention count unavailable';
@@ -1111,9 +1130,9 @@ function render(data){
   const row=node('button','attention-row '+(review?'review':'unknown'));row.type='button';
   markRef(row,a);
   const reason=review?attentionReasons[a.act_state]:a.last_active?'Unknown · last active '+time(a.last_active):'Observation unavailable';
-  row.title=reason;row.setAttribute('aria-label',a.name+' · '+reason);
+  row.title=reason;row.setAttribute('aria-label',OrreryPeople.describe(a).label+' · '+reason);
   const status=node('span','attention-status');status.append(icon(review?'review':'unknown'));
-  row.append(face(a),node('span','name',a.name),status);
+  OrreryPeople.draw(row,a,'',reason);row.append(status);
   row.onclick=()=>{
    showAgentActivity(a.name,mailOnly(a)?'mail':'all');
   };
@@ -1124,14 +1143,6 @@ function render(data){
   more.title=(needs.length-3)+' more agents need attention';
   attention.append(more);
  }
- renderActivity();network.update(data);
- if(readingView==='activity'||tabletLayout)remoteMailLoad('latest');
- window.OrreryMobileWorkspace?.refresh();
- window.OrreryMobileConversation?.refreshProfiles?.();
- window.OrreryMobileConversation?.refreshActivity?.();
- for(const box of document.querySelectorAll('.reader-permissions[data-agent]'))paintPermissions(box);
- for(const box of document.querySelectorAll('.reader-summary[data-agent]'))paintRuntime(box);
- $('#snapshot-note').textContent='Snapshot observed '+time(data.observed_at)+'. Graph arcs show agent context remaining.';
 }
 function syncFilters(){
  document.querySelectorAll('[data-kind]').forEach(b=>{
@@ -1362,21 +1373,23 @@ window.addEventListener('pagehide',()=>{clearDetail();clearPair();cancelMail();a
 
 function mailButton(event,period,stamp=null,relay=''){
  const route=node('button','mail-route'+(stamp?' activity-mail':''));route.type='button';route.dataset.event=event.key;
- const fromName=event._from||event.source,toName=event._to||event.target;
+ const masked=OrreryPeople.masked();
+ const fromName=masked?'Agent':event._from||event.source,toName=masked?'Agent':event._to||event.target;
+ const fromMachine=masked?'':event._fromMachine,toMachine=masked?'':event._toMachine;
  const from=person(fromName),to=person(toName),recipient=event.kind==='cc'?'Cc':'To';
  const paint=(el,nm,color)=>{
   const target=el.querySelector?.('.name')||el,resolved=color||(machineForAgentName(nm)?.color||'');
   if(resolved)target.style.setProperty('color',String(resolved));
  };
  paint(from,fromName,event._fromColor);paint(to,toName,event._toColor);
- for(const [el,nm,machine] of [[from,fromName,event._fromMachine],[to,toName,event._toMachine]]){
+ for(const [el,nm,machine] of [[from,fromName,fromMachine],[to,toName,toMachine]]){
   if(machine){el.title=nm+' · '+machine;el.setAttribute('aria-label',nm+' ('+machine+')');}
  }
  const routeName=(nm,machine)=>machine?nm+' · '+machine:nm;
  to.classList.add('route-to');
  if(stamp){
-  route.title=routeName(fromName,event._fromMachine)+' → '+routeName(toName,event._toMachine)+' · '+recipient;
-  route.setAttribute('aria-label','Read Mail from '+routeName(fromName,event._fromMachine)+' · '+recipient+' '+routeName(toName,event._toMachine)+' · '+stamp.textContent);
+  route.title=routeName(fromName,fromMachine)+' → '+routeName(toName,toMachine)+' · '+recipient;
+  route.setAttribute('aria-label','Read Mail from '+routeName(fromName,fromMachine)+' · '+recipient+' '+routeName(toName,toMachine)+' · '+stamp.textContent);
   const forward=icon('forward');forward.classList.add('mail-forward');
   from.append(forward);to.prepend(icon('recipient'));
   route.append(from,stamp,to,icon('mail'));
@@ -1567,6 +1580,9 @@ setInterval(()=>{
 },5000);
 /* How to close each open roster panel, front first. */
 const openMenus=()=>[
+ inline&&endInline,
+ ...homeParents.map(()=>homeBack),
+ (!controls.hidden||!more.hidden)&&(()=>closeHome()),
  !$('#settings').hidden&&(()=>settings(false)),
  graphMenus.some(details=>details.open)&&(()=>closeGraphMenus()),
  !$('#graph-search').hidden&&(()=>{setGraphSearch(false);graphToolFocus();}),
@@ -1662,6 +1678,372 @@ function initGraphFullscreen(){
  return {exit};
 }
 graphFullscreen=initGraphFullscreen();
+// The dock mirrors the existing routes; the graph and Reader keep their own state.
+const home=$('#phone-home'),controls=$('#orbit-controls'),more=$('#home-menu'),detail=$('#orbit-detail');
+const orbit=$('#home-orbit'),extras=$('#home-more'),slider=$('#orbit-range');
+const homeAction=name=>home.querySelector('[data-home="'+name+'"]');
+let homeParents=[],activeRoster=null,rosterVersion='';
+const entry=$('#orbit-entry'),direct=$('#orbit-inline'),axis=$('#entry-range'),sentence=$('#orbit-sentence');
+let inline=false,origin=null,fromMore=false,directRoster=false;
+try{localStorage.removeItem('orrery.mobile.orbitTrial');}catch{}
+function updateEntry(){
+ const on=orbit.getAttribute('aria-pressed')==='true';
+ entry.hidden=!on||home.hidden;
+ if(entry.hidden)inline=false;
+ const period=range.disabled?'All history':$('.graph-period span').textContent;
+ const work=$('#working-count').textContent||'—',wait=$('#waiting-count').textContent||'—';
+ $('#entry-time').textContent=period;
+ $('#entry-work b').textContent=work;
+ $('#entry-wait b').textContent=wait;
+ sentence.hidden=inline;
+ direct.hidden=!sentence.hidden;
+ axis.value=range.value;axis.disabled=range.disabled;
+ axis.setAttribute('aria-valuetext',period);
+ direct.querySelector('output').textContent=period;
+ direct.style.setProperty('--at',axis.value/10+'%');
+ const info=homeAction('info');
+ info.querySelector('span').textContent=on?'Time range & Usage':'Usage & Info';
+ info.querySelector('small').textContent=on?period:'';
+}
+function endInline(){
+ inline=false;updateEntry();window.OrreryMobileBack?.sync();
+}
+$('#entry-time').onclick=()=>{
+ if(range.disabled){showOrbit();return;}
+ inline=true;updateEntry();axis.focus({preventScroll:true});window.OrreryMobileBack?.sync();
+};
+$('#entry-done').onclick=endInline;
+$('#entry-open').onclick=()=>showOrbit();
+for(const key of ['work','wait'])$('#entry-'+key).onclick=()=>{
+ showOrbit(false,key==='work');
+};
+let priorRange;
+axis.onpointerdown=()=>{priorRange=axis.value;};
+axis.onpointercancel=()=>{
+ if(priorRange!=null){axis.value=priorRange;axis.oninput();priorRange=null;}
+};
+axis.oninput=()=>{slider.value=axis.value;slider.oninput();};
+direct.querySelector('label').onclick=()=>{if(range.disabled)showOrbit();};
+document.addEventListener('pointerdown',e=>{if(inline&&!entry.contains(e.target))endInline();},true);
+swipe(sentence,-1,showOrbit);
+new ResizeObserver(()=>{
+ home.style.setProperty('--entry-height',entry.offsetHeight+'px');
+ if(!home.hidden&&more.hidden)fitPanel();
+}).observe(entry);
+new MutationObserver(updateEntry).observe($('#period-label'),{childList:true});
+$('#orbit-usage').onclick=e=>window.OrreryUsage?.open(e.currentTarget);
+
+function homeBack(){
+ if(inline){endInline();return;}
+ const parent=homeParents.at(-1);
+ if(parent)parent();else closeHome();
+}
+for(const tab of $('#home-tabs').children){
+ tab.insertAdjacentHTML('afterbegin','<svg aria-hidden="true" viewBox="0 0 16 12"><ellipse cx="8" cy="6" rx="7" ry="3.2" transform="rotate(-24 8 6)" fill="none" stroke="currentColor"/><circle cx="13" cy="2.4" r="1.5" fill="currentColor"/></svg>');
+}
+new MutationObserver(()=>{
+ const items=[...$('#usage-readings').children];
+ const low=items.filter(e=>e.textContent.includes('%')).sort((a,b)=>parseFloat(a.textContent)-parseFloat(b.textContent))[0];
+ for(const e of items)e.classList.toggle('low',e===low);
+}).observe($('#usage-readings'),{childList:true});
+function fitPanel(){
+ network.panelTop=controls.hidden?null:home.getBoundingClientRect().bottom-controls.offsetHeight-10;
+ network.labelBottom=network.panelTop==null?null:network.panelTop-12;
+ if(!network.userView&&!network.worktrees&&readingView==='graph'&&!home.hidden)network.fit();
+ else network.placeFocusNames();
+ syncLabelLimit();
+}
+function syncLabelLimit(){
+ const notice=$('#home-notice');
+ const bottom=network.panelTop!=null?network.panelTop-12:
+  notice.offsetHeight?notice.getBoundingClientRect().top-8:entry.offsetHeight?entry.getBoundingClientRect().top-8:null;
+ if(bottom!==network.labelBottom){
+  network.labelBottom=bottom;
+  network.placeFocusNames();
+ }
+}
+new ResizeObserver(()=>{
+ if(!home.hidden&&more.hidden)fitPanel();else syncLabelLimit();
+}).observe($('#home-notice'));
+new ResizeObserver(()=>{if(!controls.hidden)fitPanel();}).observe(controls);
+function renderHomeNotice(needs){
+ const notice=$('#home-notice'),first=needs[0];
+ for(const container of [more,controls]){
+  let button=container.querySelector('.home-needs');
+  if(!first){button?.remove();continue;}
+  if(!button){
+   button=node('button','home-needs');
+   button.onclick=()=>{closeHome();showView('activity',false);};
+   (container===more?homeAction('info'):$('#orbit-usage')).after(button);
+  }
+  button.textContent='Needs attention · '+needs.length;
+ }
+ notice.replaceChildren();
+ $('#home-activity').classList.toggle('has-notice',!!first);
+ notice.hidden=!first||readingView==='activity';
+ if(!first)return;
+ const row=node('button');
+ OrreryPeople.draw(row,first,'',attentionReasons[first.act_state]||'Observation unavailable');
+ row.onclick=()=>showAgentActivity(first.name,mailOnly(first)?'mail':'all');
+ notice.append(row);
+ if(needs.length>1){
+  const count=node('button','','+'+(needs.length-1));
+  count.onclick=()=>showView('activity',false);notice.append(count);
+ }
+}
+function syncHome(){
+ document.body.toggleAttribute('data-phone-shell',!tabletView.matches);
+ const enabled=!tabletView.matches&&!$('#mobile-main').matches('.workspace-active,.workspace-picking')
+  &&!document.documentElement.matches('[data-reader-pane],.graph-fullscreen');
+ document.body.classList.toggle('phone-layout',enabled);
+ home.hidden=!enabled;
+ if(!enabled)closeHome(false);
+ const tab=readingView==='activity'?'activity':network.worktrees?'trees':'orbit';
+ for(const b of $('#home-tabs').children)b.setAttribute('aria-pressed',String(b.id==='home-'+tab));
+ updateEntry();
+ $('#home-notice').hidden=!$('#home-notice').childElementCount||tab==='activity';
+ if(!controls.hidden&&tab!=='orbit'&&detail.hidden)closeHome(false);
+}
+function closeHome(restore=true){
+ if(controls.hidden&&more.hidden)return;
+ const opener=origin||extras;
+ origin=null;fromMore=false;directRoster=false;
+ extras.setAttribute('aria-expanded','false');orbit.setAttribute('aria-expanded','false');
+ homeParents=[];activeRoster=null;
+ controls.hidden=more.hidden=$('#home-shade').hidden=true;
+ opener.setAttribute('aria-expanded','false');
+ detail.replaceChildren();
+ if(network.panelTop!=null)fitPanel();
+ if(restore)opener.focus({preventScroll:true});
+}
+function syncOrbit(){
+ updateEntry();
+ if(controls.hidden)return;
+ slider.value=range.value;
+ slider.disabled=range.disabled;
+ slider.setAttribute('aria-valuetext',$('#period-label').textContent);
+ $('#orbit-history').setAttribute('aria-pressed',String(range.disabled));
+ $('#orbit-value').textContent=$('.graph-period span').textContent;
+ $('#orbit-work b').textContent=$('#working-count').textContent;
+ $('#orbit-wait b').textContent=$('#waiting-count').textContent;
+ $('#orbit-focus').setAttribute('aria-pressed',String(network.mode==='focus'));
+ $('#orbit-all').setAttribute('aria-pressed',String(network.mode==='all'));
+ $('#orbit-all').textContent=network.showPast?'All incl. exited':'All active';
+}
+function panelPage(title='',parents=[...(fromMore?[returnToMore]:[]),...(title?[()=>showOrbit(fromMore)]:[])]){
+ controls.scrollTop=0;
+ homeParents=parents;activeRoster=null;
+ detail.replaceChildren();detail.hidden=!title;
+ $('#orbit-main').hidden=!!title;
+ $('#orbit-back').textContent=title||parents.length?'‹ Back':'Orbit';
+ if(title)detail.append(node('strong','',title));
+ syncOrbit();
+}
+function showOrbit(via=false,list=null){
+ fromMore=via===true;
+ if(!fromMore&&controls.hidden)origin=entry.contains(document.activeElement)?document.activeElement:orbit;
+ if(fromMore)origin=extras;
+ inline=false;more.hidden=$('#home-shade').hidden=true;
+ controls.hidden=false;orbit.setAttribute('aria-expanded','true');
+ directRoster=list!==null;
+ if(directRoster)roster(list);
+ else{panelPage();window.OrreryUsage?.acknowledge();}
+ fitPanel();$('#orbit-done').focus({preventScroll:true});
+}
+function homeTab(trees){
+ setGraphSearch(false);
+ if(readingView!=='graph')showView('graph',false);
+ if(network.worktrees!==trees)treesView?.switchTo(trees);
+}
+orbit.onclick=()=>{
+ if(orbit.getAttribute('aria-pressed')!=='true')homeTab(false);
+ else if(controls.hidden)showOrbit();else closeHome();
+};
+$('#home-trees').onclick=()=>homeTab(true);
+$('#home-activity').onclick=()=>{if(readingView!=='activity')showView('activity',false);};
+$('#orbit-back').onclick=homeBack;
+$('#orbit-done').onclick=$('#home-shade').onclick=()=>closeHome();
+network.onEmptyTap=()=>{
+ if(!$('#graph-search').hidden)setGraphSearch(false);
+ closeHome(false);
+};
+document.addEventListener('keydown',e=>{
+ if(e.key==='Escape'&&!document.querySelector('dialog[open]'))homeBack();
+});
+function swipe(el,sign,action){
+ let start;
+ el.onpointerdown=e=>{
+  if(!e.isPrimary||e.button!==0)return;
+  start=e; e.target.setPointerCapture(e.pointerId);
+ };
+ el.onpointercancel=()=>{start=null;};
+ el.onpointerup=e=>{
+  if(start?.pointerId!==e.pointerId)return;
+  const dy=sign*(e.clientY-start.clientY),dx=Math.abs(e.clientX-start.clientX);
+  start=null;
+  if(dy>=24&&dy>1.5*dx){
+   // A captured touch may synthesize a click on the tab after pointerup.
+   const suppress=ev=>{ev.preventDefault();ev.stopImmediatePropagation();};
+   el.addEventListener('click',suppress,{once:true,capture:true});
+   setTimeout(()=>el.removeEventListener('click',suppress,true),350);
+   action();
+  }
+ };
+}
+swipe($('#home-tabs'),-1,()=>{if(orbit.getAttribute('aria-pressed')==='true')showOrbit();});
+for(const handle of home.querySelectorAll('.home-handle')){
+ handle.onclick=()=>closeHome();swipe(handle,1,()=>closeHome());
+}
+slider.oninput=()=>{
+ range.value=slider.value;
+ range.dispatchEvent(new Event('input',{bubbles:true}));syncOrbit();
+};
+$('#orbit-history').onclick=()=>{$('#all-history').click();syncOrbit();};
+$('#orbit-focus').onclick=()=>{$('[data-mode=focus]').click();syncOrbit();};
+$('#orbit-all').onclick=()=>{
+ if(network.showPast)$('#graph-past').click();
+ $('[data-mode=all]').click();syncOrbit();
+};
+function homeButton(text,action){
+ const b=node('button','',text);b.onclick=action;detail.append(b);return b;
+}
+function roster(working,refresh=false){
+ const exited=network.showPast?network.agents.filter(window.OrreryMobileNetwork.isPast):[];
+ const group=statusAgentMenus.find(g=>g.state===(working?'work':'wait'));
+ const version=JSON.stringify([group.signature,$('#graph-past').title,exited.map(a=>[a.name,OrreryPeople.describe(a)])]);
+ if(refresh&&version===rosterVersion)return;
+ rosterVersion=version;
+ const focused=detail.contains(document.activeElement)?OrreryPeople.target(document.activeElement):null;
+ const scroll=controls.scrollTop;
+ panelPage(working?'Working':'Waiting',directRoster?[]:undefined);
+ activeRoster=working;
+ for(const item of group.menu.children){
+  if(!OrreryPeople.target(item)){detail.append(item.cloneNode(true));continue;}
+  const b=homeButton('',()=>{
+   closeHome();
+   const name=OrreryPeople.target(item);
+   if(mailOnly(findAgentEntry(name)?.agent))openGraphAgent(name,orbit);
+   else network.focus(name);
+  });
+  b.classList.add('person-row');
+  b.append(...Array.from(item.children,e=>e.cloneNode(true)));
+  OrreryPeople.fitNames.observe(b.querySelector('.graph-status-name'));
+  OrreryPeople.identify(b,OrreryPeople.target(item),'name');
+  b.setAttribute('aria-label',item.getAttribute('aria-label')||item.textContent);
+ }
+ homeButton($('#graph-past').title,()=>{$('#graph-past').click();roster(working);});
+ if(exited.length)detail.append(node('strong','','Exited'));
+ for(const a of exited){
+  const b=homeButton('',()=>{closeHome();network.focus(a.name);});
+  OrreryPeople.draw(b,a);
+  OrreryPeople.identify(b,a.name,'name');
+ }
+ if(focused)([...detail.children].find(e=>OrreryPeople.target(e)===focused)||$('#orbit-back')).focus({preventScroll:true});
+ controls.scrollTop=scroll;
+}
+// Membership changes need not change the totals. The source lists are
+// rebuilt on identity changes; also track the exited-agents toggle.
+const rosterChanges=new MutationObserver(()=>{
+ if(activeRoster!==null)roster(activeRoster,true);
+});
+for(const group of statusAgentMenus)rosterChanges.observe(group.menu,{childList:true});
+rosterChanges.observe($('#graph-past-count'),{childList:true});
+$('#orbit-work').onclick=()=>roster(true);
+$('#orbit-wait').onclick=()=>roster(false);
+$('#orbit-adjust').onclick=()=>{
+ panelPage('Graph parameters');
+ for(const key of ['LWMUL','MCOHESION']){
+  const source=$('#net-'+key);
+  if(source.closest('.st-row').hidden)continue;
+  const label=node('label'),value=node('output'),input=node('input');
+  input.type='range';
+  for(const prop of ['min','max','step','value'])input[prop]=source[prop];
+  value.textContent=input.value;
+  input.oninput=()=>{
+   value.textContent=source.value=input.value;
+   source.dispatchEvent(new Event('input',{bubbles:true}));
+  };
+  label.append(source.getAttribute('aria-label')+' ',value,input);detail.append(label);
+ }
+ homeButton('Graph details',()=>{
+  panelPage('Graph details',[...homeParents,()=>$('#orbit-adjust').click()]);
+  for(const item of $('.observation-content').children)if(!item.hidden)detail.append(node('p','',item.textContent));
+ });
+ homeButton('More settings',()=>{closeHome();settings(true);});
+ const select=$('[aria-label="Select agents on the graph"]');
+ if(select&&!select.hidden)homeButton('Select agents',()=>{closeHome();select.click();});
+ homeButton('Full screen',()=>{closeHome();$('#graph-fullscreen').click();});
+};
+extras.onclick=()=>{
+ origin=extras;updateEntry();more.scrollTop=0;
+ more.hidden=$('#home-shade').hidden=false;extras.setAttribute('aria-expanded','true');
+ window.OrreryUsage?.acknowledge();
+ syncTheme();
+ syncComputer();
+ for(const [key,selector] of Object.entries({new:'#mobile-new-agent',split:'.workspace-tools button',resources:'#model-open'})){
+  const target=$(selector);homeAction(key).disabled=!target||target.hidden||target.disabled;
+ }
+ more.querySelector('.home-handle').focus({preventScroll:true});
+};
+function computerLabel(){
+ const html=document.documentElement;
+ return window.OrreryDemo?.on||html.dataset.demo==='on'||['pending','failed'].includes(html.dataset.demoSync)
+  ?'•••':location.hostname.replace(/\.tail[a-z0-9]+\.ts\.net$/i,'');
+}
+function syncTheme(){
+ homeAction('theme').querySelector('small').textContent=document.documentElement.dataset.colorTheme==='light'?'☀ Light':'☾ Dark';
+}
+function syncComputer(){
+ const label=computerLabel();
+ homeAction('computer').querySelector('small').textContent=label;
+ const address=detail.querySelector('.home-address');
+ if(address)address.textContent=label==='•••'?label:location.host;
+}
+OrreryPeople.onDemoChange(()=>{
+ syncComputer();
+ if(!snapshot)return;
+ renderActivity(true);
+ renderGraphCounts(snapshot,lastRosterObserved,lastRosterFresh);
+ renderAttention(snapshot,lastRosterObserved,lastRosterFresh);
+ if(activeRoster!==null)roster(activeRoster);
+});
+function returnToMore(){
+ closeHome(false);extras.onclick();
+}
+function morePage(title,parents=[returnToMore]){
+ more.hidden=true;controls.hidden=false;
+ panelPage(title,parents);
+ $('#orbit-back').focus({preventScroll:true});
+}
+function usageInfo(){
+ morePage('Usage & Info');
+ homeButton('Usage',e=>window.OrreryUsage.open(e.currentTarget));
+ homeButton('Graph details',()=>{
+  morePage('Graph details',[returnToMore,usageInfo]);
+  for(const item of $('.observation-content').children)if(!item.hidden)detail.append(node('p','',item.textContent));
+ });
+}
+more.onclick=e=>{
+ const key=e.target.closest('button')?.dataset.home;
+ if(!key)return;
+ if(key==='theme'){$('#mobile-theme').click();syncTheme();return;}
+ if(key==='computer'&&$('#switch-computer')){$('#switch-computer').click();closeHome();return;}
+ if(key==='computer'){
+  morePage('Computer');detail.append(node('p','home-address'));syncComputer();return;
+ }
+
+ if(key==='info'){
+  if(orbit.getAttribute('aria-pressed')==='true')showOrbit(true);else usageInfo();
+  return;
+ }
+ closeHome();
+ if(['find','split','new'].includes(key))homeTab(false);
+ if(key==='find')setGraphSearch(true);
+ else $(({new:'#mobile-new-agent',split:'.workspace-tools button',resources:'#model-open'})[key])?.click();
+};
+new MutationObserver(syncHome).observe($('#mobile-main'),{attributes:true,attributeFilter:['class']});
+new MutationObserver(syncHome).observe(document.documentElement,{attributes:true,attributeFilter:['class','data-reader-pane']});
+new MutationObserver(syncOrbit).observe($('#graph-count-label'),{childList:true});
 syncView();
 poll();
 })();
@@ -2563,10 +2945,12 @@ function close(fromBack=false,keepView=false){
 window.addEventListener('popstate',event=>{if(!sheet.open||!backEntry||window.history.state?.orreryEntry===backEntry.id)return;event.stopImmediatePropagation();backEntry=null;close(true);},true);
 function updateEntry(b){
  const profile=window.OrreryMobileProfile;
- const onlyMail=profile?.mailOnly?.(profile.agent(b.dataset.terminalName));
+ const target=OrreryPeople.target(b);
+ if(!target)return;
+ const onlyMail=profile?.mailOnly?.(profile.agent(target));
  const label=onlyMail?'Mail':history?'History':'Terminal';
  b.disabled=!onlyMail&&!(enabled||history);
- const actionLabel='Open '+label+' for '+b.dataset.terminalName;
+ const actionLabel='Open '+label+' for '+(OrreryPeople.masked()?'Agent':target);
  b.title=b.disabled?'Reader unavailable':actionLabel;
  b.setAttribute('aria-label',actionLabel);
  if(b.dataset.entryKind===label)return;
@@ -2575,14 +2959,14 @@ function updateEntry(b){
  b.innerHTML='<svg class="mobile-icon" aria-hidden="true"><use href="#icon-'+symbol+'"></use></svg>';
 }
 function entry(n,cls='',identity=null){
- const b=make('button','terminal-entry icon-button '+cls);b.type='button';b.dataset.terminalName=n;
+ const b=make('button','terminal-entry icon-button '+cls);b.type='button';OrreryPeople.identify(b,n);
  updateEntry(b);
  b.onclick=()=>open(n,identity);return b;
 }
 function entries(){
  if(pane)return;
- q('#attention').querySelectorAll(':scope > .attention-row').forEach(row=>{const n=row.dataset.agentName;if(!n)return;const wrap=make('div','terminal-attention');row.replaceWith(wrap);wrap.append(row,entry(n,'',rowRef(row)));});
- q('#events').querySelectorAll('.status-line').forEach(row=>{const n=row.dataset.agentName;if(n&&!row.querySelector('.terminal-entry'))row.append(entry(n,'',rowRef(row)));});
+ q('#attention').querySelectorAll(':scope > .attention-row').forEach(row=>{const n=OrreryPeople.target(row);if(!n)return;const wrap=make('div','terminal-attention');row.replaceWith(wrap);wrap.append(row,entry(n,'',rowRef(row)));});
+ q('#events').querySelectorAll('.status-line').forEach(row=>{const n=OrreryPeople.target(row);if(n&&!row.querySelector('.terminal-entry'))row.append(entry(n,'',rowRef(row)));});
  document.querySelectorAll('.terminal-entry:not(#terminal-graph-entry)').forEach(updateEntry);
  restoreSavedView();
 }
@@ -3831,7 +4215,7 @@ function checkReaderViewport(){
  });
 }
 function resizeSheet(){
- if(!sheet.open)return;
+ if(!sheet.open||document.documentElement.hasAttribute('data-workspace-compose-overlay'))return;
  const v=window.visualViewport,bounds=history&&standaloneViewport?standaloneReaderBounds():null;
  const h=bounds?.height||v?.height||innerHeight;
  sheet.style.height=(history?h:Math.min(1040,Math.max(120,h-(h<610?8:12))))+'px';sheet.style.maxHeight=(history?h:Math.max(120,h-8))+'px';
@@ -4007,7 +4391,7 @@ function checkingSettings(){
  sheet.querySelector('.reader-summary')?.refreshEffort?.();
  if(permissionTurn||effortTurn?.until)return relayPrefix?'peer':'local';
 }
-function wireRuntime(runtime,detail,toast){
+function wireRuntime(runtime,detail,toast,trigger){
  if(runtime.dataset.wired)return;
  runtime.dataset.wired='true';
  const profile=window.OrreryMobileProfile;
@@ -4282,7 +4666,7 @@ function wireRuntime(runtime,detail,toast){
   // Let the fade finish before the panel leaves the accessibility tree.
   clearTimeout(detail._hide);detail._hide=setTimeout(()=>{
    if(!detail.hasAttribute('data-open'))detail.hidden=true;},220);
-  if(focus&&runtime.isConnected)runtime.focus({preventScroll:true});
+  if(focus&&trigger.isConnected)trigger.focus({preventScroll:true});
   return true;
  };
  const openDetail=()=>{
@@ -4317,11 +4701,11 @@ function wireRuntime(runtime,detail,toast){
   }
  };
  let pressed=false,pressTimer=0;
- runtime.addEventListener('pointerdown',()=>{
+ trigger.addEventListener('pointerdown',()=>{
   pressed=false;clearTimeout(pressTimer);
   pressTimer=setTimeout(()=>{pressed=true;},450);
  });
- for(const type of ['pointerup','pointerleave','pointercancel'])runtime.addEventListener(type,()=>clearTimeout(pressTimer));
+ for(const type of ['pointerup','pointerleave','pointercancel'])trigger.addEventListener(type,()=>clearTimeout(pressTimer));
  runtime.addEventListener('click',()=>{
   // The release after a hold is the gesture the clipboard needs.
   if(pressed){pressed=false;void copyRaw();return;}
@@ -4393,13 +4777,24 @@ function readerBar(){
  }
  const icons={conversation:['Conversation','M3 4h6l3 2 3-2h6v15h-6l-3 2-3-2H3z M12 6v15'],terminal:['Terminal','m5 7 5 5-5 5 M13 17h6'],close:['Close Conversation','m6 6 12 12 M18 6 6 18']};
  const tools=make('div','reader-tools');
+ const owner=pane?.parent||window;
+ const phone=owner.document.body.hasAttribute('data-phone-shell')&&!pane?.sticker&&!!tools.showPopover;
+ bar.toggleAttribute('data-compact',phone);
+ if(phone){
+  title.tabIndex=0;title.title=runtime.title;title.setAttribute('role','button');
+  title.onclick=e=>{e.stopPropagation();runtime.click();};
+  title.onkeydown=e=>{if(['Enter',' '].includes(e.key)){e.preventDefault();title.click();}};
+ }
  for(const value of ['conversation','terminal','close']){
   if(value==='terminal'&&(!enabled||noTerminal()))continue;
   const finds=value==='conversation'&&tab===value&&conversation()?.findBox?.();
   const [label,path]=finds?['Find in conversation','m21 21-4.3-4.3M19 11a8 8 0 1 1-16 0 8 8 0 0 1 16 0']:icons[value],b=action('','reader-icon '+(value==='close'?'terminal-close':''),()=>value==='close'?(tab==='conversation'&&conversation()?.dismissPreview?.()?undefined:close()):value===tab&&finds?conversation().find():switchTab(value));b.setAttribute('aria-label',label);b.title=label;
   const svg=document.createElementNS('http://www.w3.org/2000/svg','svg'),line=document.createElementNS('http://www.w3.org/2000/svg','path');svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('aria-hidden','true');line.setAttribute('d',path);svg.append(line);b.append(svg);
   if(['conversation','terminal'].includes(value)){b.dataset.tab=value;b.setAttribute('aria-pressed',String(tab===value));b.disabled=busy();}
-  if(value==='terminal'&&tab==='conversation'&&tools.showPopover)tools.append(b);else bar.append(b);
+  if(phone&&value==='close'){
+   line.setAttribute('d','M15 5l-7 7 7 7');bar.prepend(b);
+  }else if(phone||value==='terminal'&&tab==='conversation'&&tools.showPopover)tools.append(b);
+  else bar.append(b);
   if(finds)bar.append(finds);
  }
  const bell=window.OrreryMobilePush?.button(name);
@@ -4410,7 +4805,13 @@ function readerBar(){
   if(unavailable)bell.title='Notifications unavailable. Check connection and sharing.';
   tools.append(bell);
  }
- if(!pane){const add=window.OrreryMobileWorkspace?.readerEntry(name,selector);if(add)tools.append(add);}
+ if(!pane){
+  const add=window.OrreryMobileWorkspace?.readerEntry(name,selector);
+  if(add)(phone?bar:tools).append(add);
+ }else if(phone&&pane.add){
+  const add=action('＋','reader-icon reader-add',pane.add);
+  add.setAttribute('aria-label','Add agents');bar.append(add);
+ }
  if(!tools.showPopover){
   for(const tool of Array.from(tools.children))bar.insertBefore(tool,bar.lastElementChild);
  }else if(tools.childElementCount||tab==='conversation'){
@@ -4419,9 +4820,19 @@ function readerBar(){
   tools.id='reader-tools';tools.setAttribute('popover','auto');
   more.setAttribute('popovertarget',tools.id);
   for(const tool of tools.children){
-   const label=tool===bell?'Notifications':tool.dataset.tab?'Terminal':'Workspace';
+   const label=tool===bell?'Notifications':tool.dataset.tab?tool.title:'Workspace';
    tool.append(make('span','',label));
    if(!tool.title)tool.title=label;
+  }
+  if(phone){
+   const usage=action('Usage','reader-icon usage-card',()=>owner.OrreryUsage.open(more));
+   usage.append(make('span','provider-grid'));
+   tools.append(usage);
+   for(const [id,text] of [['model-open','Machine resources'],['mobile-theme','Theme']]){
+    const target=owner.document.getElementById(id);
+    if(target)tools.append(action(text,'reader-icon',()=>target.click()));
+   }
+   if(pane?.alongside)tools.append(action('Graph and agent panes','reader-icon',pane.alongside));
   }
   const sound=make('input');
   if(tab==='conversation'){
@@ -4431,14 +4842,18 @@ function readerBar(){
    label.append(sound,make('span','','Pen wheel sound'));tools.append(label);
   }
   tools.ontoggle=()=>{
+   if(phone&&tools.matches(':popover-open')){
+    owner.OrreryUsage?.summary(tools.querySelector('.provider-grid'));
+    owner.OrreryUsage?.acknowledge();
+   }
    try{sound.checked=localStorage.getItem('orrery.pen.sound')!=='0';}catch{}
    window.OrreryMobileBack?.sync();
   };
   tools.addEventListener('click',e=>{if(e.target.closest('button')&&tools.matches(':popover-open'))tools.hidePopover();},true);
-  bar.insertBefore(more,bar.lastElementChild);bar.append(tools);
+  if(phone)bar.append(more);else bar.insertBefore(more,bar.lastElementChild);bar.append(tools);
  }
  // The summary is a pressable line under the name; its detail hangs from it.
- bar.append(runtime);sheet.prepend(bar,detail,toast);wireRuntime(runtime,detail,toast);
+ bar.append(runtime);sheet.prepend(bar,detail,toast);wireRuntime(runtime,detail,toast,phone?title:runtime);
  // Paint after the bar is in the dialog so the sheet learns it has a second line.
  window.OrreryMobileProfile?.paintRuntime?.(runtime);
  queueMicrotask(()=>{conversation()?.refreshActivity?.();refreshOutput();});
@@ -4783,8 +5198,17 @@ function render({restoreFocus=true}={}){
  }
  const scroll=kept||make('div','terminal-scroll'+(reading?' conversation-mode':history?' reader-terminal':''));
  if(!kept)sheet.append(scroll);
+ if(!reading&&pane?.ready&&!pane.sticker){
+  // Terminal states render synchronously below, including the initial pane search.
+  const ready=pane.ready;pane.ready=null;
+  queueMicrotask(ready);
+ }
  if(reading){
   const view=active||conversation()?.mount(name,{baseName,relayPrefix,machine:remoteMachine});if(view){if(!kept)scroll.append(view);queueMicrotask(()=>{conversation()?.restore();if(focus?.isConnected&&hadFocus)focus.focus({preventScroll:true});});}
+  if(view&&pane&&!pane.sticker&&pane.ready){
+   const ready=pane.ready;pane.ready=null;
+   ready();
+  }
   if(pane?.sticker&&pane.ready){
    const ready=pane.ready;pane.ready=null;
    queueMicrotask(()=>ready(conversation(),baseName,relayPrefix));

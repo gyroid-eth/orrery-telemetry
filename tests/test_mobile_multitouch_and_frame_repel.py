@@ -190,6 +190,10 @@ function bootMobile(initialStore = {}) {
   global.localStorage = {getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, v)};
   global.performance = {now: () => 0};
   global.requestAnimationFrame = () => 1;
+  global.ResizeObserver = class { observe() {} };
+  global.MutationObserver = class { observe() {} };
+  document.documentElement = {dataset: {demoSync: 'ready'}};
+  document.body = new El('body');
   eval(fs.readFileSync('./dashboard/mobile/network_view.js', 'utf8'));
   const nv = new window.OrreryMobileNetwork();
   const rows = byId.get('nctl-rows').children;

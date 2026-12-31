@@ -48,14 +48,14 @@ def test_phone_activity_and_tablet_split_use_the_same_views(phone):
     assert js("""(() => {
         const graph = document.querySelector('#net').getBoundingClientRect();
         const sidebar = document.querySelector('.mobile-sidebar').getBoundingClientRect();
-        return graph.bottom <= sidebar.top && sidebar.bottom <= innerHeight &&
+        return graph.height > innerHeight * .9 && !sidebar.height &&
             document.querySelector('#activity').hidden &&
             document.querySelector('#net').contains(document.querySelector('#summary'));
     })()""")
 
-    js("document.querySelector('button[data-view=activity]').click()")
+    js("document.querySelector('#home-activity').click()")
     assert js("!document.querySelector('#activity').hidden && document.querySelector('#graph-panel').hidden")
-    assert js("document.activeElement.dataset.view") == 'graph'
+    assert js("document.querySelector('#home-activity').ariaPressed") == 'true'
     js("window.timeVisibility = () => Array.from(document.querySelectorAll('.activity-mail time'), "
        "stamp => getComputedStyle(stamp).visibility)")
     assert js('timeVisibility()') == ['visible', 'visible', 'visible']
@@ -662,6 +662,10 @@ def test_ime_keys_stay_in_field(phone, field, key, code, android):
     press()
     assert js("[imeKey.key,imeKey.isComposing,imeKey.keyCode]") == [key, False, code]
     if field == "agent-search":
+        if android:
+            assert js("document.activeElement===imeField && imeField.value==='日本'")
+            code = 27 if key == "Escape" else 40
+            press()
         if key == "Escape":
             assert js("document.querySelector('#graph-search').hidden && !imeField.value")
         else:

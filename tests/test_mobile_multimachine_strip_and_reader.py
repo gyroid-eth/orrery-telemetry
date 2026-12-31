@@ -634,6 +634,7 @@ class El {
     this.tagName = String(tag).toUpperCase();
     this.tag = this.tagName.toLowerCase();
     this.attrs = {};
+    this.transform = {baseVal: {numberOfItems: 0}};
     this.children = [];
     this.parent = null;
     this.dataset = {};
@@ -779,6 +780,22 @@ const makeId = (tag, id, cls = '') => { const e = new El(tag); if (id) e.id = id
 const header = makeId('header', '');
 header.append(makeId('span', ''));
 makeId('main', 'mobile-main');
+const home = makeId('div', 'phone-home');
+for (const id of ['home-notice','orbit-entry','orbit-sentence','entry-time','entry-work','entry-wait',
+ 'entry-open','orbit-inline','entry-range','entry-done','home-tabs','home-orbit','home-trees',
+ 'home-activity','home-more','home-shade','home-menu','orbit-controls','orbit-detail','orbit-back',
+ 'orbit-done','orbit-main','orbit-history','orbit-range','orbit-value','orbit-usage','orbit-focus',
+ 'orbit-all','orbit-work','orbit-wait','orbit-adjust']) {
+  const el = new El('div'); el.id = id; home.append(el);
+  if (id === 'orbit-inline') el.append(new El('label'),new El('output'));
+  if (id.endsWith('-work') || id.endsWith('-wait')) el.append(new El('b'));
+  if (['home-menu','orbit-controls','orbit-detail'].includes(id)) el.hidden = true;
+}
+for (const key of ['info','theme','computer']) {
+  const button = new El('button'); button.dataset.home = key;
+  button.append(new El('span'),new El('small')); home.append(button);
+}
+makeId('div','','graph-period').append(new El('span'));
 const graphPanel = makeId('section', 'graph-panel');
 const net = makeId('div', 'net');
 const gsvg = makeId('svg', 'gsvg');
@@ -984,6 +1001,7 @@ const sandbox = {
   console,
   Object, Array, Map, Set, String, Number, Boolean, Math, JSON, Error, RegExp, Promise, WeakMap,
 };
+sandbox.document.documentElement.dataset.demoSync = 'ready';
 sandbox.window = sandbox;
 sandbox.globalThis = sandbox;
 sandbox.window.OrreryMobileComets = { MailComets: class { update() {} raise() {} placeCaptions() {} pause() {} } };
@@ -1036,7 +1054,7 @@ for (const file of [
     return {
       kind: 'state',
       name: st?.querySelector('.name')?.textContent || '',
-      agentName: st?.dataset?.agentName || '',
+      agentName: sandbox.OrreryPeople.target(st) || '',
       color: st?.querySelector('.name')?.style.getPropertyValue('color') || '',
       nameTitle: st?.querySelector('.name')?.title || '',
       nameAria: st?.querySelector('.name')?.getAttribute('aria-label') || '',

@@ -524,7 +524,8 @@ def test_chromium_phone_remote_reader_conversation_and_portrait_fallback(tmp_pat
                 wait("document.querySelector('#terminal-sheet')?.open === true")
                 # Choosing the pane rebuilds the header. The loading header can
                 # already have exhausted both portraits before that happens.
-                wait("document.querySelector('#terminal-title')?.title === 'IdleEuler@beta' && "
+                wait("document.querySelector('#terminal-title')?.textContent === 'IdleEuler' && "
+                     "document.querySelector('.reader-summary')?.dataset.agent === 'IdleEuler@beta' && "
                      "document.querySelector('#terminal-text')?.disabled === false && "
                      "document.querySelector('.reader-person img') === null")
 

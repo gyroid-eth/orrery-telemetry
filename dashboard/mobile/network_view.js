@@ -2,6 +2,102 @@
 (function(){
 'use strict';
 const core=window.OrreryNetworkCore;
+// Both pickers use only fields already visible to the mobile client.
+const folded=value=>String(value??'').trim().toLocaleLowerCase();
+function masked(){
+ const {demo,demoSync}=document.documentElement.dataset;
+ return demoSync!=='ready'||demo==='on'||window.OrreryDemo?.on;
+}
+function describe(a){
+ // A partial match on name@machine can expose the other half.
+ if(masked())return {name:'Agent',label:'Agent',role:'',pc:'',models:[],terms:['agent']};
+ const local=a.isRemote?null:window.OrreryMobileProfile?.localMachine?.();
+ const slug=a.machineSlug||a.machine_slug||local?.slug||'';
+ const pc=slug==='local'?'':slug||a.machineName||a.machine_name||'';
+ const name=a.displayName||a.baseName||a.name;
+ const role=String(a.role||'').trim()||String(a.annot?.role||'').trim();
+ const models=[a.model_display,a.model,a.model_id,a.model_raw].filter(Boolean);
+ const company=[a.program,a.provider,a.harness,a.harness_kind,window.OrreryMobileProfile?.harness?.(a.harness||a.program)];
+ const machine=[a.machineName,a.machine_name,local?.name,slug];
+ const fields=[name,role,...models,...company,...machine].filter(Boolean);
+ const terms=[a.name,a.baseName,a.qualified_name,pc&&name+'@'+pc,...fields,
+  (a.isRemote?[name,role,a.model,a.program,a.provider,a.machineName,slug]:[name,role]).filter(Boolean).join(' ')].filter(Boolean).map(folded);
+ return {name,role,pc,models,terms,label:[name,pc,role].filter(Boolean).join(' · ')};
+}
+function matches(a,term){return describe(a).terms.some(value=>value.includes(term));}
+// Use the actual text width, keeping both ends of long names.
+const fitNames=new ResizeObserver(entries=>{
+ for(const {target} of entries){
+  const text=target.getAttribute('aria-label');
+  if(!target.clientWidth||!text)continue;
+  const label=target.firstChild;
+  label.data=text;
+  if(target.scrollWidth<=target.clientWidth)continue;
+  const parts=roleSegmenter?Array.from(roleSegmenter.segment(text),p=>p.segment):Array.from(text);
+  let lo=1,hi=Math.ceil(parts.length/2);
+  const shorten=n=>parts.slice(0,n).join('')+'…'+parts.slice(-n).join('');
+  while(lo<hi){
+   const n=Math.ceil((lo+hi)/2);label.data=shorten(n);
+   if(target.scrollWidth>target.clientWidth)hi=n-1;else lo=n;
+  }
+  label.data=shorten(lo);
+ }
+});
+function draw(row,a,term='',reason=''){
+ const {name,role,pc,models,label}=describe(a);
+ row.classList.add('person-row');
+ const face=window.OrreryMobileProfile.face(masked()?name:a.name);
+ const copy=document.createElement('span');copy.className='person-copy';
+ const line=document.createElement('span');line.className='person-line';
+ const title=document.createElement('strong');title.className='graph-status-name name';
+ title.textContent=name;title.title=label;title.setAttribute('aria-label',name);line.append(title);fitNames.observe(title);
+ const model=term&&models.find(value=>folded(value).includes(term));
+ if(model){const hint=document.createElement('small');hint.textContent=model;line.append(hint);}
+ if(pc){const tag=document.createElement('small');tag.className='person-pc';tag.textContent=pc;line.append(tag);}
+ if(reason){const why=document.createElement('small');why.className='person-reason';why.textContent=reason;line.append(why);}
+ copy.append(line);
+ if(role){const sub=document.createElement('span');sub.className='person-role';sub.textContent=role;copy.append(sub);}
+ row.append(face,copy);
+}
+function onDemoChange(refresh){
+ const html=document.documentElement;
+ const state=()=>[html.dataset.demo,html.dataset.demoSync].join(':');
+ let previous=state();
+ new MutationObserver(()=>{
+  const next=state();
+  if(next===previous)return;
+  previous=next;
+  refresh();
+ }).observe(html,{attributes:true,attributeFilter:['data-demo','data-demo-sync']});
+}
+// Identity is independent of the display text and stays out of masked markup.
+const targets=new WeakMap();
+function identify(element,name,attribute){
+ targets.set(element,name);
+ if(attribute&&!masked())element.dataset[attribute]=name;
+}
+function bindSearch(input,update){
+ input.placeholder='Search by name, role, or model…';
+ input.setAttribute('aria-label',input.placeholder);
+ input.setAttribute('aria-description','Also searches provider and computer');
+ let composing=false,committed;
+ input.addEventListener('blur',()=>{composing=false;});
+ input.addEventListener('compositionstart',()=>{composing=true;});
+ input.addEventListener('compositionend',()=>{composing=false;committed=input.value;if(input.offsetWidth)update();queueMicrotask(()=>{committed=undefined;});});
+ input.addEventListener('input',e=>{
+  if(e.isComposing)composing=true;
+  if(!composing&&committed!==input.value)update();
+ });
+ input.addEventListener('keydown',e=>{
+  if((composing||e.isComposing||e.keyCode===229)&&['Escape','Enter','ArrowDown','ArrowUp','ArrowLeft','ArrowRight'].includes(e.key)){
+   if(e.key==='Escape'&&navigator.userAgent.includes('Chrome/'))e.preventDefault();
+   e.stopImmediatePropagation();
+  }
+ },true);
+ onDemoChange(()=>{composing=false;committed=undefined;input.value='';update();});
+ return ()=>composing;
+}
+window.OrreryPeople={describe,matches,draw,bindSearch,masked,fitNames,onDemoChange,identify,target:element=>targets.get(element)};
 const compare=(a,b)=>a<b?-1:a>b?1:0;
 const edgeKey=({source,target,kind,source_agent_id,target_agent_id})=>
  JSON.stringify([source,target,kind,source_agent_id,target_agent_id]);
@@ -29,7 +125,7 @@ function shortenRole(ctx,full){
  return shown;
 }
 const mobileDefaults=()=>{
- const out={...core.defaults};
+ const out={...core.defaults,LWMUL:.6};
  for(const[k,p]of Object.entries(core.parameters)){
   if(typeof p.mobileDefault==='number'&&Number.isFinite(p.mobileDefault))out[k]=p.mobileDefault;
  }
@@ -99,7 +195,10 @@ class NetworkView{
   const r=this.measure();
   if(r.w>0&&r.h>0){
    const ratio=Math.max(0.45,Math.min(2.2,r.h/r.w));
-   const area=baseW*baseH;
+   // A desktop-sized simulation leaves small phone rosters far apart.
+   // Grow the field with the roster rather than shrinking every portrait.
+   const phone=document.body.classList.contains('phone-layout');
+   const area=phone&&this.mode==='all'?Math.min(baseW*baseH,Math.max(18,size)*10000):baseW*baseH;
    return {w:Math.round(Math.sqrt(area/ratio)),h:Math.round(Math.sqrt(area*ratio))};
   }
   return {w:baseW,h:baseH};
@@ -176,7 +275,7 @@ class NetworkView{
    return;
   }
   const roster=[...this.agents].sort((a,b)=>compare(a.name,b.name));
-  const searchKey=JSON.stringify(roster.map(a=>[a.name,a.role]));
+  const searchKey=JSON.stringify(roster.map(a=>[a.name,describe(a)]));
   if(searchKey!==this.searchKey){this.searchKey=searchKey;this.search();}
   // Upstream sorts Mail edges by count. Use a stable topology order so even
   // a change that moves a row to the top can keep the existing SVG elements.
@@ -358,6 +457,7 @@ class NetworkView{
  }
  crowdedFocus(){return this.edges.length>this.map.size*2;}
  compactFocus(){
+  if(this.phoneBounds&&!this.userView)return true;
   return this.mode==='focus'&&(this.view.k<.75||
    this.crowdedFocus()&&this.portraitSpacing()*this.view.k<60);
  }
@@ -420,11 +520,35 @@ class NetworkView{
  }
  placeFocusNames(){
   const {k,vx}=this.view,radius=this.portraitRadius()*k;
+  const occupied=[];
   for(const [name,label] of this.focusNames){
    const node=this.map.get(name);
    if(!node)continue;
    const screenX=(node.x-vx)*k;
    const width=this.viewport?.w??this.dimensions().w;
+   if(this.phoneBounds){
+    const {top,labels}=this.phoneBounds,screenY=(node.y-this.view.vy)*k;
+    const bottom=this.labelBottom??this.phoneBounds.bottom;
+    const half=(label.textWidth??=label.querySelector('span').offsetWidth)/2;
+    const r=radius+4,h=NAME_HEIGHT/2;
+    const free=([x,y])=>{
+     if(x-half<12||x+half>width-12||y-h<top||y+h>bottom)return false;
+     const hits=(a,b,w,l)=>Math.abs(a-x)<half+w+4&&Math.abs(b-y)<h+l+4;
+     for(const p of this.map.values())if(hits((p.x-vx)*k,(p.y-this.view.vy)*k,r,r))return false;
+     return !occupied.some(box=>hits(...box))&&!labels.some(([a,b,w,l])=>hits((a-vx)*k,(b-this.view.vy)*k,w*k,l*k));
+    };
+    const choices=[[screenX,screenY-r-h-8],[screenX,screenY+r+h+8],[screenX+r+half+8,screenY],[screenX-r-half-8,screenY]];
+    if(name===this.selected)for(const x of [width/2,half+13,width-half-13])choices.push([x,bottom-h],[x,top+h]);
+    const spot=choices.find(free);
+    label.style.visibility=spot?'':'hidden';
+    if(!spot)continue;
+    const [x,y]=spot;occupied.push([x,y,half,h]);
+    label.setAttribute('x',x-screenX-NAME_WIDTH/2);
+    label.setAttribute('y',y-screenY-h);
+    label.setAttribute('transform',`translate(${node.x} ${node.y}) scale(${1/k})`);
+    continue;
+   }
+   label.style.visibility='';
    const left=Math.max(4,Math.min(width-NAME_WIDTH-4,screenX-NAME_WIDTH/2));
    label.setAttribute('x',left-screenX);
    label.setAttribute('y',name===this.selected?-radius-NAME_HEIGHT-4:radius+4);
@@ -655,11 +779,37 @@ class NetworkView{
   this.raf=requestAnimationFrame(frame);
  }
  pause(){this.cancelPointers();if(this.raf)cancelAnimationFrame(this.raf);this.raf=0;this.comets.pause();}
+ // Fit visible geometry in graph coordinates. Passing machineId to core.fit
+ // would reserve a second margin for the diffuse cloud around each group.
+ fitPhone(){
+  const size=this.dimensions(),points=new Map(),labels=[];
+  const box=(x,y,w,h)=>{
+   points.set(points.size,{x:x-w,y:y-h});points.set(points.size,{x:x+w,y:y+h});
+  };
+  const radius=this.params.NSIZE*1.12;
+  for(const p of this.map.values())box(p.x,p.y,radius,radius);
+  for(const cloud of this.elements.clouds||[]){
+   const t=cloud.labelGrp.transform.baseVal;
+   if(!t.numberOfItems)continue;
+   const {e,f}=t.getItem(0).matrix;
+   const label=[e,f,Number(cloud.pill.getAttribute('width'))/2,Number(cloud.pill.getAttribute('height'))/2];
+   labels.push(label);box(...label);
+  }
+  const home=document.getElementById('phone-home').getBoundingClientRect();
+  const top=Math.max(home.top+60,...Array.from(document.querySelectorAll('.phone-saturn,.sticker-pill.auto-slot'),e=>e.getBoundingClientRect().bottom+10));
+  const bottom=Math.min(home.bottom-86,...['orbit-entry','home-notice'].map(id=>document.getElementById(id).getBoundingClientRect().top-8).filter(y=>y>0));
+  const fitBottom=this.panelTop!=null?this.panelTop-12:bottom;
+  if(!size.w||fitBottom<=top)return;
+  this.phoneBounds={top,bottom,labels};
+  return core.fit(points,size,{pad:0,insetX:8,insetTop:top,insetBottom:size.h-fitBottom,minK:.01,maxK:33/(2*this.params.NSIZE)});
+ }
  fit(){
+  this.phoneBounds=null;
   const options=this.mode==='focus'
    ?{pad:this.portraitRadius(),insetX:this.crowdedFocus()?14:28,insetY:64,nsize:this.params.NSIZE,clouds:this.elements?.clouds}
    :{nsize:this.params.NSIZE,clouds:this.elements?.clouds};
-  const view=core.fit(this.map,this.dimensions(),options);
+  const phone=document.body.classList.contains('phone-layout');
+  const view=(phone&&this.fitPhone())||core.fit(this.map,this.dimensions(),options);
   if(view)this.view=view;
   this.applyView();
  }
@@ -732,31 +882,40 @@ class NetworkView{
   document.getElementById('agent-search').value='';this.search();
  }
  search(){
+  if(this.composing?.()){
+   // Removed peers must stop being selectable even during composition.
+   const available=new Set(this.agents.map(a=>a.name));
+   for(const row of document.querySelectorAll('#agent-results .agent-result')){
+    if(!available.has(targets.get(row)))row.remove();
+   }
+   return;
+  }
   const input=document.getElementById('agent-search'),results=document.getElementById('agent-results');
-  const query=input.value.trim().toLocaleLowerCase();
+  const query=folded(input.value);
+  const scroll=results.scrollTop;
+  const focus=results.contains(document.activeElement)?document.activeElement:null;
+  const selected=targets.get(focus?.closest('.agent-result'));
   document.getElementById('search-clear').hidden=!query;
   results.hidden=!query;results.replaceChildren();if(!query)return;
-  const matches=this.agents.filter(a=>(a.name+' '+(a.role||'')).toLocaleLowerCase().includes(query));
-  for(const a of matches.slice(0,12)){
+  const matches=this.agents.filter(a=>OrreryPeople.matches(a,query));
+  for(const a of matches){
    const row=document.createElement('div');row.className='agent-result';
    const open=document.createElement('button');open.type='button';open.className='agent-result-open';
-   const name=document.createElement('strong');name.textContent=a.name;
-   open.append(name);
-   if(a.role){
-    const role=document.createElement('span');role.textContent=a.role;open.append(role);
-   }
-   if(a.isRemote&&a.machineName&&core.machineBadgeNode){
-    open.append(core.machineBadgeNode({name:a.machineName,glyph:a.machineGlyph,glyph_id:a.machineGlyphId,emoji:a.machineEmoji,color:a.machineColor,tone_token:a.machineTone},false));
-   }
+   draw(open,a,query);
    open.onclick=()=>this.onOpen?.(a.name);
    const focus=document.createElement('button');focus.type='button';focus.className='agent-result-focus icon-button';
-   focus.title='Focus on '+a.name;focus.setAttribute('aria-label',focus.title);
+   focus.title='Focus on '+describe(a).label;focus.setAttribute('aria-label',focus.title);
    focus.innerHTML='<svg class="mobile-icon" aria-hidden="true"><use href="#icon-focus"></use></svg>';
    focus.onclick=()=>{this.focus(a.name);document.querySelector('[data-mode=focus]').focus();};
-   row.append(open,focus);results.append(row);
+   identify(row,a.name);row.append(open,focus);results.append(row);
   }
   const note=document.createElement('p');note.className='agent-search-note';note.setAttribute('role','status');
-  note.textContent=!matches.length?'No matching agents':matches.length>12?'Showing 12 of '+matches.length+' · keep typing to narrow your search':matches.length+' matching '+(matches.length===1?'agent':'agents');results.append(note);
+  if(selected){
+   const row=Array.from(results.children).find(e=>targets.get(e)===selected);
+   row?.querySelector(focus.matches('.agent-result-focus')?'.agent-result-focus':'.agent-result-open').focus({preventScroll:true});
+  }
+  results.scrollTop=scroll;
+  note.textContent=!matches.length?(this.snapshot?.sources?.agents?.status==='unavailable'?'Agent roster unavailable':'No matching agents'):matches.length+' matching '+(matches.length===1?'agent':'agents');results.append(note);
  }
  initControls(){
   const rows=document.getElementById('nctl-rows');
@@ -795,7 +954,7 @@ class NetworkView{
   }
   this.syncControls();
   document.getElementById('nc-reset').onclick=()=>{this.params=mobileDefaults();this.syncControls();save();this.drawElements();this.hot=150;this.run();};
-  document.getElementById('agent-search').addEventListener('input',()=>this.search());
+  this.composing=bindSearch(document.getElementById('agent-search'),()=>this.search());
   document.getElementById('agent-search').addEventListener('keydown',event=>{if(event.key==='Escape'){event.target.value='';this.search();}else if(event.key==='ArrowDown'){event.preventDefault();document.querySelector('.agent-result-open')?.focus();}});
   document.getElementById('search-clear').onclick=()=>{const input=document.getElementById('agent-search');input.value='';this.search();input.focus();};
   document.querySelectorAll('[data-mode]').forEach(b=>b.onclick=()=>{
@@ -913,6 +1072,7 @@ class NetworkView{
    if(old.moved||e.type!=='pointerup')return;
    if(old.node)this.activateNode(old.node);
    else if(old.edge)this.onMailPair?.(...old.edge);
+   else this.onEmptyTap?.();
   };
   for(const type of ['pointerup','pointercancel','lostpointercapture'])this.svg.addEventListener(type,end);
   this.svg.addEventListener('pointerleave',()=>{if(!draggedNodes.size&&!bgPointers.size)highlight('');});

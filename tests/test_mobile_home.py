@@ -1,0 +1,693 @@
+"""Phone home on the synthetic mobile relay."""
+import pytest
+
+from mobile_reader_browser import phone
+from test_mobile_graph_updates import graph
+
+
+def start(js, wait):
+    js("OrreryMobileTerminal.close();window.q=s=>document.querySelector(s);"
+       "window.tap=s=>q(s).click();window.panel=q('#orbit-controls')")
+    wait("q('#home-tabs').offsetHeight===56")
+
+
+def test_dock_and_more(phone):
+    _, js, wait, _ = phone
+    start(js, wait)
+    assert js("q('#home-notice').hidden")
+    js("tap('#home-trees');tap('#home-trees')")
+    assert js("!q('.wt-view').hidden&&panel.hidden")
+    js("tap('#home-activity')")
+    assert js("!q('#activity').hidden")
+    js("tap('#home-orbit');tap('#home-more')")
+    assert js("q('.wt-view').hidden&&panel.hidden")
+    assert js("[...document.querySelectorAll('#home-menu [data-home]')].map(b=>b.firstChild.textContent.trim())")==[
+        '+ New agent', 'Time range & Usage', 'Find agent', 'Split view', 'Machine resources', 'Computer', 'Theme']
+    js("window.was=document.documentElement.dataset.colorTheme;tap('[data-home=theme]')")
+    wait("document.documentElement.dataset.colorTheme!==was")
+    assert js("!q('#home-menu').hidden")
+    js("tap('[data-home=theme]');tap('#home-shade')")
+    assert js("q('#home-menu').hidden")
+
+
+def test_entry_time_rosters_and_inline_drag(phone):
+    client, js, wait, state = phone
+    graph(js, wait, state, 3)
+    start(js, wait)
+    js("tap('#entry-time')")
+    assert js("panel.hidden && q('#entry-range').offsetHeight>=44")
+    js("tap('#entry-done')")
+    for key in ('work','wait'):
+        js(f"tap('#entry-{key}')")
+        assert js("!panel.hidden && !q('#orbit-detail').hidden")
+        js("tap('#orbit-back')")
+        wait("panel.hidden")
+    js("tap('#entry-open')")
+    assert js("!panel.hidden && !q('#orbit-main').hidden")
+    js("tap('#orbit-done');tap('#entry-time')")
+    wait("q('#entry-range').offsetHeight>=44")
+    x, y, width = js("""(()=>{
+        const r=q('#entry-range').getBoundingClientRect();
+        return [r.left,r.top+22,r.width]
+    })()""")
+    assert js("""[...q('#orbit-inline').querySelectorAll('small,input')].every(e=>
+        e.getBoundingClientRect().bottom+8<=q('#home-tabs').getBoundingClientRect().top)""")
+    js("window.was=q('#entry-range').value;testNetwork.userView=false")
+    for event, pos in [('mousePressed',.57),('mouseMoved',.75),('mouseReleased',.75)]:
+        client.call('Input.dispatchMouseEvent',type=event,x=x+pos*width,y=y,button='left',
+                    buttons=int(event!='mouseReleased'),clickCount=1)
+    wait("q('#entry-range').value!==was && q('#time-window').value===q('#entry-range').value")
+    assert js("!testNetwork.userView && panel.hidden")
+    js("tap('#entry-done')")
+    assert js("panel.hidden && !q('#orbit-sentence').hidden")
+
+
+def test_phone_reader_one_line_and_alerts(phone):
+    _, js, wait, _ = phone
+    js("window.q=s=>document.querySelector(s)")
+    assert js("""(()=>{
+        const bar=q('.reader-bar').getBoundingClientRect();
+        const top=Math.max(bar.bottom,q('.conversation-list').getBoundingClientRect().top);
+        const bottom=Math.min(q('.reader-input-bar').getBoundingClientRect().top,
+                              q('.conversation-list').getBoundingClientRect().bottom);
+        return bar.height===48 && bottom-top>=innerHeight*.85 && !q('#usage-strip').offsetWidth;
+    })()""")
+    js("q('.reader-name h2').click()")
+    wait("!!q('.reader-detail[data-open]')")
+    js("q('.reader-detail-close').click();q('.reader-more').click()")
+    assert js("q('#reader-tools .usage-card').offsetWidth>0 && q('#home-menu').hidden")
+    js("""q('#reader-tools').hidePopover();q('.reader-state').dataset.state='ask';
+        q('.terminal-message').textContent='Connection lost'""")
+    assert js("q('.reader-state').offsetWidth>=10 && q('.terminal-message').getBoundingClientRect().top>=48")
+
+
+def test_orbit_controls(phone):
+    client, js, wait, state = phone
+    graph(js, wait, state, 3)
+    start(js, wait)
+    js("testNetwork.userView=false;testNetwork.fit();tap('#home-orbit')")
+    wait("panel.offsetHeight===424")
+    assert js("q('#orbit-adjust').getBoundingClientRect().bottom<=panel.getBoundingClientRect().bottom")
+    js("tap('#orbit-all');tap('#orbit-adjust')")
+    assert js("!panel.hidden&&testNetwork.mode==='all'")
+    js("let width=q('#orbit-detail input');width.value=1.2;width.dispatchEvent(new Event('input'))")
+    assert js("testNetwork.params.LWMUL===1.2&&!panel.hidden")
+    js("tap('#orbit-back');tap('#orbit-focus')")
+    wait("testNetwork.mode==='focus'&&q('#gsvg .node')")
+    wait("""(()=>{const r=q('#gsvg .node .ring').getBoundingClientRect();
+        return !!document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)?.closest('.node')})()""")
+    js("tap('#orbit-done')")
+    assert js("panel.hidden")
+    client.call('Emulation.setTouchEmulationEnabled', enabled=True)
+    for action,y in [('touchStart',795),('touchMove',744),('touchEnd',None)]:
+        client.call('Input.dispatchTouchEvent',type=action,touchPoints=[dict(x=72,y=y,id=1)] if y else [])
+    wait("!panel.hidden")
+    js("q('#orbit-range').value=0;q('#orbit-range').dispatchEvent(new Event('input'))")
+    wait("performance.getEntriesByType('resource').some(r=>r.name.includes('/view/snapshot?')&&r.name.includes('m15'))")
+    assert js("!panel.hidden&&q('#time-window').value==='0'")
+
+
+@pytest.mark.parametrize('phone',[{'agent_fields':{'act_state':'question'}}],indirect=True)
+def test_home_attention(phone):
+    _, js, wait, state = phone
+    start(js, wait)
+    wait("!q('#home-notice').hidden")
+    assert js("q('#home-notice').innerText.includes('Needs an answer')")
+    js("tap('#home-notice button')")
+    wait("!q('#activity').hidden&&q('#home-notice').hidden")
+    assert not state.get('sent')
+
+
+def test_all_active_fits_above_panel_without_resetting_manual_view(phone):
+    _, js, wait, state = phone
+    state['snapshot']['agents'][0]['act_state'] = 'wait'
+    graph(js, wait, state, 21)
+    start(js, wait)
+    js("tap('#home-orbit');tap('#orbit-all')")
+    wait("testNetwork.map.size===21&&testNetwork.raf===0", 20)
+    js("""window.fits=bottom=>{
+        const name=q('.focus-name-badges span').getBoundingClientRect();
+        return name.width>30&&name.height>12&&name.bottom<=bottom&&
+          [...document.querySelectorAll('#gsvg .node .ring')].every(e=>{
+            const r=e.getBoundingClientRect();
+            return r.left>=8&&r.right<=382&&r.top>=60&&r.bottom<=bottom&&
+              (r.right<name.left||r.left>name.right||r.bottom<name.top||r.top>name.bottom);
+          });
+    }""")
+    assert js("fits(panel.getBoundingClientRect().top)")
+    js("tap('#orbit-done')")
+    assert js("fits(q('#orbit-entry').getBoundingClientRect().top)")
+    diameter = js("2*testNetwork.params.NSIZE*testNetwork.view.k")
+    print('All active diameter', diameter)
+    assert 30 <= diameter <= 34
+    js("testNetwork.zoom(1.1);window.view=JSON.stringify(testNetwork.view);tap('#home-orbit')")
+    assert js("JSON.stringify(testNetwork.view)===view")
+    wait("testNetwork.labelBottom<=panel.getBoundingClientRect().top-8")
+    js("tap('#orbit-back')")
+    assert js("panel.hidden&&JSON.stringify(testNetwork.view)===view")
+    wait("testNetwork.labelBottom===q('#orbit-entry').getBoundingClientRect().top-8")
+    state['snapshot']['agents'][0]['act_state'] = 'question'
+    js("document.dispatchEvent(new Event('visibilitychange'))")
+    wait("!q('#home-notice').hidden&&testNetwork.labelBottom===q('#home-notice').getBoundingClientRect().top-8")
+    assert js("JSON.stringify(testNetwork.view)===view")
+    state['snapshot']['agents'][0]['act_state'] = 'wait'
+    js("document.dispatchEvent(new Event('visibilitychange'))")
+    wait("q('#home-notice').hidden&&testNetwork.labelBottom===q('#orbit-entry').getBoundingClientRect().top-8")
+    assert js("JSON.stringify(testNetwork.view)===view")
+
+
+def test_tap_face_and_empty_space_while_adjusting(phone):
+    from test_mobile_graph_navigation import focus_graph, node_point
+    client, js, wait, state = phone
+    focus_graph(js, wait, state)
+    start(js, wait)
+    js("tap('#home-orbit')")
+    client.call('Emulation.setTouchEmulationEnabled', enabled=True)
+
+    def touch(point):
+        client.call('Input.dispatchTouchEvent', type='touchStart', touchPoints=[dict(point, id=1)])
+        client.call('Input.dispatchTouchEvent', type='touchEnd', touchPoints=[])
+
+    point = node_point(js, wait, 'SampleAgent')
+    assert point['y'] < js("panel.getBoundingClientRect().top")
+    touch(point)
+    wait("testNetwork.selected==='SampleAgent'&&!panel.hidden")
+    touch(dict(x=4, y=81))
+    wait("panel.hidden")
+
+
+def test_demo_remasks_open_computer_and_menu(phone):
+    _, js, wait, _ = phone
+    start(js, wait)
+    js("tap('#home-more');window.hostLabel=q('[data-home=computer] small')")
+    assert js("hostLabel.textContent===location.hostname")
+    js("document.documentElement.dataset.demo='on'")
+    wait("hostLabel.textContent==='•••'")
+    js("document.documentElement.dataset.demo='off'")
+    wait("hostLabel.textContent===location.hostname")
+    js("tap('[data-home=computer]')")
+    assert js("q('.home-address').textContent===location.host")
+    js("document.documentElement.dataset.demo='on'")
+    wait("q('.home-address').textContent==='•••'&&hostLabel.textContent==='•••'")
+    assert js("!q('#phone-home').textContent.includes(location.hostname)")
+
+
+@pytest.mark.parametrize('tab', ['activity', 'trees'])
+@pytest.mark.parametrize('back', ["tap('#orbit-back')", 'history.back()'])
+def test_more_returns_through_parents(phone, tab, back):
+    _, js, wait, _ = phone
+    start(js, wait)
+    js(f"tap('#home-{tab}');tap('#home-more');tap('[data-home=info]')")
+    wait("q('#orbit-detail strong')?.textContent==='Usage & Info'")
+    js("tap('#orbit-detail button:last-child')")
+    wait("q('#orbit-detail strong')?.textContent==='Graph details'")
+    js(back)
+    wait("q('#orbit-detail strong')?.textContent==='Usage & Info'")
+    js(back)
+    wait("!q('#home-menu').hidden&&panel.hidden")
+    js("tap('#home-shade')")
+    wait(f"q('#home-{tab}').ariaPressed==='true'&&panel.hidden")
+
+
+@pytest.mark.parametrize('state_name', ['work', 'wait'])
+def test_home_roster_refresh_same_count(phone, state_name):
+    _, js, wait, state = phone
+    state['snapshot']['agents'][0]['act_state'] = state_name
+    graph(js, wait, state, 2)
+    start(js, wait)
+    js(f"tap('#home-orbit');tap('#orbit-{state_name}')")
+    wait("!!q('#orbit-detail [data-name=Agent1]')")
+    state['snapshot']['agents'][1]['name'] = 'Replacement'
+    js("document.dispatchEvent(new Event('visibilitychange'))")
+    wait("!!q('#orbit-detail [data-name=Replacement]')")
+    assert js("!q('#orbit-detail [data-name=Agent1]')")
+    state['snapshot']['agents'][1].update(running=False, state='gone', act_state=None)
+    js("document.dispatchEvent(new Event('visibilitychange'))")
+    wait("!q('#orbit-detail [data-name=Replacement]')&&q('#orbit-detail button:last-child').textContent.endsWith(': 1')")
+    js("tap('#orbit-detail button:last-child')")
+    wait("!!q('#orbit-detail [data-name=Replacement]')")
+    state['snapshot']['agents'][1]['name'] = 'OtherExited'
+    js("document.dispatchEvent(new Event('visibilitychange'))")
+    wait("!!q('#orbit-detail [data-name=OtherExited]')")
+    assert js("!q('#orbit-detail [data-name=Replacement]')")
+    assert js("!panel.hidden")
+
+
+def test_new_agent_top_edge_opens_form(phone):
+    from dashboard.mobile_spawn import MobileSpawn
+    from test_mobile_spawn import local_catalog
+
+    client, js, wait, state = phone
+    state['spawn_catalog'] = MobileSpawn(local_catalog, None, None).catalog('fixture', configurable=True)
+    start(js, wait)
+    wait("!q('#mobile-new-agent').hidden")
+    js("tap('#home-more');Promise.all(q('#home-menu').getAnimations().map(a=>a.finished))")
+    point = js("""(()=>{
+        const handle=q('#home-menu .home-handle').getBoundingClientRect();
+        const launch=q('[data-home=new]').getBoundingClientRect();
+        return {gap:launch.top-handle.bottom,x:launch.left+launch.width/2,y:launch.top+2};
+    })()""")
+    assert point.pop('gap') >= 0
+    for event in ['mousePressed','mouseReleased']:
+        client.call('Input.dispatchMouseEvent', type=event, button='left', clickCount=1, **point)
+    wait("q('#spawn-sheet').open&&!q('#spawn-editor').hidden")
+    assert not state.get('spawn_requests')
+
+
+@pytest.mark.parametrize('phone', [(390, 867)], indirect=True)
+def test_home_picker_and_selected_tab_clearance(phone):
+    client, js, wait, _ = phone
+    start(js, wait)
+    js("""window.rect=e=>e.getBoundingClientRect();
+        window.pill=()=>q('.sticker-pill');
+        OrreryStickers.observe({revision:41,count:12,origin_instance:'f'.repeat(32)})""")
+    wait("pill()?.offsetWidth===44")
+    for tab in ('trees', 'activity', 'orbit'):
+        js(f"tap('#home-{tab}')")
+        wait(f"q('#home-{tab}').getAttribute('aria-pressed')==='true'")
+        gaps = js("""(()=>{
+          const b=q('#home-tabs [aria-pressed=true]'), r=document.createRange();
+          r.selectNodeContents(b.lastChild);
+          const box=rect(b), text=rect(r), icon=rect(b.querySelector('svg'));
+          return [Math.min(icon.width?icon.left:text.left,text.left)-box.left-2,box.right-text.right-2]
+        })()""")
+        assert min(gaps) >= 4 and abs(gaps[0]-gaps[1]) < 2, gaps
+        assert js("""rect(pill()).left>=rect(q('.phone-saturn')).right && !q('#usage-strip').offsetWidth &&
+            rect(pill()).bottom<=rect(q('#net')).top+56 &&
+            !localStorage.getItem('orrery.mobile.sticker-spot')""")
+    js("tap('#home-more');tap('[data-home=split]')")
+    wait("q('.workspace-picker').open")
+    assert js("!q('#phone-home').getClientRects().length")
+    js("tap('[aria-label=\"Close agent picker\"]')")
+    wait("document.activeElement===q('#home-more') && q('#home-tabs').offsetHeight===56")
+
+    x, y = js("[rect(pill()).left+22,rect(pill()).top+22]")
+    for kind, dx, dy in [('mousePressed', 0, 0), ('mouseMoved', 100, 200), ('mouseReleased', 100, 200)]:
+        client.call('Input.dispatchMouseEvent', type=kind, x=x+dx, y=y+dy,
+                    button='left', buttons=int(kind!='mouseReleased'), clickCount=1)
+    wait("localStorage.getItem('orrery.mobile.sticker-spot') && !pill().classList.contains('auto-slot')")
+    assert js("rect(pill()).top>180")
+
+
+def test_single_pane_first_frame_and_unavailable(phone):
+    _, js, wait, _ = phone
+    js("""window.q=s=>document.querySelector(s);
+      OrreryStickers.observe({revision:1,count:1,origin_instance:'f'.repeat(32)})""")
+    wait("q('.reader-bar .sticker-pill')?.offsetWidth===44")
+    assert js("""q('.sticker-pill').getBoundingClientRect().bottom<=
+        q('.reader-bar').getBoundingClientRect().bottom""")
+    js("""q('#terminal-sheet [aria-label="Add SampleAgent to the workspace"]').click()""")
+    assert js("""(()=>{
+      document.documentElement.dataset.demoSync='pending';
+      q('.workspace-picker .workspace-commit').click();
+      const c=q('.workspace-card'), f=c.firstElementChild;
+      return f.tagName==='IFRAME' && f.inert && c.getAttribute('aria-busy')==='true' &&
+        c.querySelector('.workspace-loading strong').textContent==='Agent' &&
+        c.querySelector('.workspace-loading').offsetWidth>0 && !f.title.includes('SampleAgent')
+    })()""")
+    js("""document.documentElement.dataset.demoSync='ready';
+        window.first=q('.workspace-card iframe');
+        window.oldBinding=OrreryMobileWorkspace.viewFor(first);
+        oldBinding.unavailable()""")
+    wait("!!q('.workspace-unavailable') && !first.inert")
+    js("q('.workspace-unavailable button').click();oldBinding.ready()")
+    assert js("q('.workspace-card iframe')!==first && !!q('.workspace-loading')")
+    wait("!q('.workspace-loading') && !!q('.workspace-card iframe').contentDocument.querySelector('.reader-bar')")
+    assert js("q('#mobile-main').hasAttribute('data-single') && !q('.workspace-options').offsetWidth")
+
+
+@pytest.mark.parametrize('terminal_only', [True, False])
+def test_workspace_parent_controls_without_reader_replacements(phone, terminal_only):
+    client, js, wait, state = phone
+    state['history_enabled'] = not terminal_only
+    if not terminal_only:
+        peer = dict(state['snapshot']['agents'][0], name='Peer')
+        state['snapshot']['agents'].append(peer)
+        state['snapshot']['graph']['nodes'].append(peer)
+        state['workspace'] = True
+        js("document.dispatchEvent(new Event('visibilitychange'))")
+        client.call('Page.enable')
+        client.call('Page.addScriptToEvaluateOnNewDocument', source="""
+            delete HTMLElement.prototype.showPopover;
+            const original=Document.prototype.querySelector;
+            Document.prototype.querySelector=function(s) {
+              if(s.includes(':popover-open')&&!s.includes(':is('))throw new SyntaxError(s);
+              return original.call(this,s);
+            };
+        """)
+    js("""window.q=s=>document.querySelector(s);
+        q('#terminal-sheet [aria-label="Add SampleAgent to the workspace"]').click();
+        q('.workspace-picker .workspace-commit').click()""")
+    wait("!q('.workspace-loading') && !!q('.workspace-reader-frame')")
+    if not terminal_only:
+        assert js("!q('.workspace-reader-frame').contentWindow.HTMLElement.prototype.showPopover")
+    for selector in ('[aria-label="Add agents"]','[aria-label="Graph and agent panes"]','.workspace-options'):
+        assert js(f"q('{selector}').offsetWidth>0"), selector
+    js("q('.workspace-options').click();q('.workspace-menu .usage-card').click()")
+    wait("q('#usage-sheet').open")
+    js("""q('#usage-close').click();q('[aria-label="Graph and agent panes"]').click()""")
+    wait("q('#graph-panel').offsetHeight>0")
+    js("""q('[aria-label="Add agents"]').click()""")
+    wait("q('.workspace-picker').open")
+    if not terminal_only:
+        wait("!!q('.workspace-roster [data-agent=Peer]')")
+        js("""q('.workspace-roster [data-agent=Peer]').click();
+            q('.workspace-picker .workspace-commit').click();
+            q('[aria-label="Agent panes only"]').click()""")
+        wait("!q('.workspace-loading') && document.querySelectorAll('.workspace-reader-frame').length===2")
+        js("q('.workspace-options').click();q('.workspace-menu .usage-card').click()")
+        wait("q('#usage-sheet').open")
+
+
+def test_demo_and_terminal_warning_clear_first_message(phone):
+    _, js, wait, state = phone
+    state['terminal_request'] = lambda operation, payload: dict(error='input_unavailable')
+    js("document.documentElement.dataset.demo='on';window.q=s=>document.querySelector(s)")
+    js("OrreryMobileTerminal.close();OrreryMobileTerminal.open('SampleAgent')")
+    wait("q('.terminal-message')?.textContent.length>0")
+    assert js("""(()=>{
+        const bar=q('.reader-bar'), demo=getComputedStyle(bar,'::after');
+        const warning=q('.terminal-message').getBoundingClientRect();
+        const first=q('.conversation-byline').getBoundingClientRect();
+        return demo.content.includes('DEMO') && bar.offsetHeight===48 &&
+            warning.top>=bar.getBoundingClientRect().bottom+22 && first.top>=warning.bottom;
+    })()""")
+
+
+def test_terminal_only_workspace_releases_loading_frame(phone):
+    _, js, wait, state = phone
+    state['history_enabled'] = False
+    js("""window.q=s=>document.querySelector(s);
+        q('#terminal-sheet [aria-label="Add SampleAgent to the workspace"]').click()""")
+    assert js("""(()=>{
+        q('.workspace-picker .workspace-commit').click();
+        window.frameUnderTest=q('.workspace-card iframe');
+        return frameUnderTest.inert && !!q('.workspace-loading')
+    })()""")
+    wait("""!frameUnderTest.inert && !q('.workspace-loading') &&
+        frameUnderTest.contentDocument.querySelector('.terminal-identity')?.offsetHeight>0 &&
+        frameUnderTest.contentDocument.querySelector('.terminal-output')?.textContent.includes('Generated terminal tail')""")
+
+
+def test_two_panes_keep_header_inside_visual_viewport(phone):
+    _, js, wait, state = phone
+    state['snapshot']['agents'][0].update(model_display='Sample Model', harness='codex')
+    peer = dict(state['snapshot']['agents'][0], name='Peer')
+    state['snapshot']['agents'].append(peer)
+    state['snapshot']['graph']['nodes'].append(peer)
+    state['snapshot']['graph']['edges'] = [dict(source='SampleAgent', target='Peer', kind='to', count=4)]
+    state['workspace'] = True
+    js("""window.q=s=>document.querySelector(s);
+        document.dispatchEvent(new Event('visibilitychange'))""")
+    wait("!!q('#gsvg [data-name=Peer]')")
+    js("""q('#terminal-sheet [aria-label="Add SampleAgent to the workspace"]').click()""")
+    wait("!!q('.workspace-roster [data-agent=Peer]')")
+    assert js("""(()=>{
+        q('.workspace-roster [data-agent=Peer]').click();
+        q('.workspace-picker .workspace-commit').click();
+        return document.querySelectorAll('.workspace-card[aria-busy=true] .workspace-loading').length===2
+    })()""")
+    wait("!q('.workspace-loading') && document.querySelectorAll('.workspace-card').length===2")
+    js("""window.framesForTest=[...document.querySelectorAll('.workspace-reader-frame')];
+        window.tick=()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))));
+        window.vv=window.visualViewport;
+        window.heightForTest=(h,y)=>{
+          Object.defineProperty(vv,'offsetTop',{value:y,configurable:true});
+          Object.defineProperty(vv,'height',{value:h,configurable:true});
+          vv.dispatchEvent(new Event('resize'));
+          return tick()
+        };
+        window.bounds=f=>{
+          const doc=f.contentDocument, box=s=>doc.querySelector(s)?.getBoundingClientRect(),
+            outer=f.getBoundingClientRect(), bar=box('.reader-bar'), input=box('.reader-input-bar'),
+            send=box('.terminal-send-options')?.height ? box('.terminal-send-options') : box('.voice-mic'),
+            title=box('h2'), model=box('.reader-summary');
+          return [outer.top,outer.bottom,bar.top,bar.bottom,input.top,title.top,
+             model.top,send.bottom,doc.documentElement.clientHeight,f.getAnimations().length,
+             model.width>0 && (model.top>=title.bottom || model.left>=title.right),model.bottom]
+        }""")
+    for i in range(2):
+        js(f"window.f=framesForTest[{i}];window.doc=f.contentDocument")
+        wait("!!doc.querySelector('.workspace-compose-button')")
+        js("doc.querySelector('.workspace-compose-button').click()")
+        for height in (None, 844, 420, 305, 260, 190, 355, 844):
+            offset = 37 if height == 305 else 0
+            if height:
+                js(f"heightForTest({height},{offset})")
+            top, bottom, bar, end, entry, title, model, send, inner, motions, clear, model_end = js("bounds(f)")
+            assert clear and model_end <= end, js("bounds(f)")
+            assert top >= offset + 11 and bottom <= offset + (height or 844) - 11 and motions == 0, js("bounds(f)")
+            assert min(bar, title, model) >= 0 and end <= entry + 1 and send <= inner + 1, js("bounds(f)")
+        assert bottom-top >= 270
+        js("doc.querySelector('.workspace-collapse-button').click()")
+        wait("!f.hasAttribute('data-composer-overlay')")
+
+
+
+def quotas():
+    import time
+    now=int(time.time())
+    def provider(key,*amounts):
+        return dict(provider=key,status='available',windows=[
+            dict(window_seconds=secs, remaining_percent=n,status='available',
+                 observed_at=now-30,resets_at=now+reset)
+            for n,secs,reset in zip(amounts,([604800] if len(amounts)==1 else [18000,604800,None]),[15720,98600,907000])])
+    return dict(server_time=now,fresh_seconds=300,providers=[
+        provider('claude',99,3),provider('codex',60),provider('antigravity',95,33),
+        provider('opencode-go',100,100,100),
+        dict(provider='dsh',status='available',windows=[],balance_usd='3.68',
+             balance_available=True,observed_at=now-30)])
+
+
+@pytest.mark.parametrize("phone", [(390,867),(411,867)], indirect=True)
+def test_usage_geometry_and_theme(phone):
+    _,js,wait,state=phone
+    state['usage']=quotas()
+    js("location.reload()")
+    wait("document.querySelectorAll('.usage-compact').length===5")
+    start(js,wait)
+    js("""window.box=e=>e.getBoundingClientRect();
+        window.aligned=selector=>{
+          const card=q(selector), cells=[...card.querySelectorAll('.provider-reading')];
+          return box(card).left===28 && box(card).height===88 && cells.length===5 &&
+            cells.every(cell=>Math.abs(box(cell.querySelector('b')).bottom-box(cells[0].querySelector('b')).bottom)<=1);
+        };
+        tap('#home-more')""")
+    js("""window.sheetSpacing=(sheet,first)=>{
+        const handle=q(sheet+' .home-handle'), rect=box(q(first));
+        const y=box(handle).top+parseFloat(getComputedStyle(handle,'::before').top);
+        return [Math.round(y-box(q(sheet)).top),Math.round(rect.top+rect.height/2-y-3)];
+    }""")
+    wait("aligned('[data-home=info]')")
+    assert js("sheetSpacing('#home-menu','[data-home=new]')")==[14,43]
+    js("tap('[data-home=info]')")
+    wait("aligned('#orbit-usage')")
+    assert js("sheetSpacing('#orbit-controls','#orbit-back')")==[14,43]
+    assert js("Math.round(box(q('#orbit-focus')).top-box(q('#orbit-usage b')).bottom)")==22
+    js("tap('#orbit-usage')")
+    assert js("""[...document.querySelectorAll('.usage-window-pct,.usage-balance b,.usage-provider-head>span')]
+        .every(e=>Math.abs(box(e).right-innerWidth+28)<=1)""")
+    assert js("Math.abs(box(q('.usage-bar-meter')).width-innerWidth+252)<=1")
+    js("document.documentElement.dataset.colorTheme='light'")
+    wait("getComputedStyle(q('#usage-sheet')).backgroundColor===getComputedStyle(panel).backgroundColor && getComputedStyle(panel).backgroundColor.includes('255, 249, 235')")
+
+
+def test_person_search_and_composition(phone):
+    _,js,wait,state=phone
+    graph(js,wait,state,3)
+    start(js,wait)
+    js("""window.people=testNetwork.agents;
+        Object.assign(people[1],{role:'検索を確認する担当者'.repeat(8),model:'Nova',provider:'Acme',
+            machineSlug:'wsl',isRemote:true});
+        tap('#graph-search-toggle');
+        window.find=(el,term)=>{el.value=term;el.dispatchEvent(new Event('input'))};
+        window.field=q('#agent-search');""")
+    for term in ('  AGENT1 ', '検索', 'nova', 'acme', 'WSL'):
+        js(f"find(field,'{term}')")
+        assert js("q('.agent-result-open strong').textContent")== 'Agent1'
+    assert js("q('.person-row.agent-result-open .person-role').scrollWidth>q('.agent-result-open .person-role').clientWidth")
+    for theme,expected in [('dark',['rgb(248, 241, 225)','rgb(216, 203, 180)']),
+                           ('light',['rgb(48, 41, 30)','rgb(96, 84, 68)'])]:
+        js(f"document.documentElement.dataset.colorTheme='{theme}'")
+        wait("['strong','.person-role'].map(s=>getComputedStyle(q('.agent-result-open '+s)).color).join('|')===" + repr('|'.join(expected)))
+    js("""field.dispatchEvent(new CompositionEvent('compositionstart'));find(field,'Agent0');testNetwork.search()""")
+    assert js("q('.agent-result-open strong').textContent")== 'Agent1'
+    js("field.dispatchEvent(new CompositionEvent('compositionend'))")
+    assert js("q('.agent-result-open strong').textContent")== 'Agent0'
+    assert js("!q('.agent-result-open .person-role')&&q('.agent-result-open').offsetHeight===48")
+    js("document.documentElement.dataset.demo='on'")
+    wait("field.value==='' && !q('.agent-result-open')")
+    assert js("!OrreryPeople.matches(people[1],'検索') && !OrreryPeople.matches(people[1],'wsl')")
+
+
+def test_peer_search_both_pickers(phone):
+    from test_mobile_graph_no_redraw import peer_snapshot
+    _,js,wait,state=phone
+    peer=peer_snapshot()
+    peer['agents'][0].update(role='翻訳担当',model='Nova',provider='Acme')
+    state['peer_snapshot']=peer
+    js("location.reload()")
+    wait("window.OrreryMobileGraph?.agents().some(a=>a.isRemote)")
+    start(js,wait)
+    js("""tap('#graph-search-toggle');
+        window.find=(field,term)=>{field.value=term;field.dispatchEvent(new Event('input'))};
+        window.queries=['  remotefeynMAN ','翻訳','nova','ACME','node-b'];
+        window.check=(input,rows)=>queries.map(term=>{
+            find(q(input),term);
+            return [...document.querySelectorAll(rows)].map(e=>e.textContent).sort();
+        })""")
+    expected=[['RemoteFeynman']]*4+[['RemoteFeynman','RemoteTuring']]
+    assert js("check('#agent-search','.agent-result-open strong')")==expected
+    js("tap('#graph-search-toggle');tap('#home-more');tap('[data-home=split]')")
+    wait("q('.workspace-picker').open")
+    assert js("check('.workspace-picker-search','.workspace-agent-choice strong')")==expected
+    js("""window.field=q('.workspace-picker-search');
+        field.dispatchEvent(new CompositionEvent('compositionstart'));find(field,'翻訳');
+        OrreryMobileWorkspace.refresh()""")
+    assert js("document.querySelectorAll('.workspace-agent-choice').length")==2
+    js("field.dispatchEvent(new CompositionEvent('compositionend'))")
+    assert js("q('.workspace-agent-choice input').dataset.agent")=='RemoteFeynman@node-b'
+    js("document.documentElement.dataset.demoSync='failed'")
+    wait("field.value==='' && !q('.workspace-roster').textContent.includes('翻訳')")
+
+
+def test_legacy_entry_and_long_currency(phone):
+    _,js,wait,state=phone
+    state['usage']=quotas()
+    state['usage']['providers'][-1]['balance_usd']='123456.78'
+    js("localStorage.setItem('orrery.mobile.orbitTrial','2');location.reload()")
+    wait("document.querySelectorAll('.usage-compact').length===5")
+    start(js,wait)
+    assert js("q('#orbit-inline').hidden && !q('#orbit-sentence').hidden && !localStorage.getItem('orrery.mobile.orbitTrial')")
+    js("tap('#home-more');window.grid=q('[data-home=info] .provider-grid')")
+    wait("grid.dataset.columns==='3'")
+    js("grid.style.width='165px'")
+    wait("grid.dataset.columns==='1'")
+    assert js("grid.scrollWidth===grid.clientWidth && grid.textContent.includes('123,456.78')")
+
+
+
+@pytest.mark.parametrize('picker',[False,True])
+def test_same_demo_sync_preserves_search_during_and_after_ime(phone,picker):
+    _,js,wait,state=phone
+    graph(js,wait,state,3)
+    start(js,wait)
+    if picker:
+        js("tap('#home-more');tap('[data-home=split]')")
+        wait("q('.workspace-picker').open")
+    else:
+        js("tap('#graph-search-toggle')")
+    field='.workspace-picker-search' if picker else '#agent-search'
+    rows='.workspace-agent-choice' if picker else '.agent-result-open'
+    wait("document.documentElement.dataset.demoSync==='ready'")
+    js(f"window.field=q('{field}');window.rows=()=>document.querySelectorAll('{rows}')")
+    js("""window.readyAgain=()=>{document.documentElement.dataset.demoSync='ready'};
+        field.focus();field.value='Agent1';field.dispatchEvent(new Event('input'));
+        field.dispatchEvent(new CompositionEvent('compositionstart'));
+        field.value='Agent2';readyAgain()""")
+    js("OrreryMobileDemo.refresh()")
+    js("field.dispatchEvent(new Event('input'));testNetwork.search();OrreryMobileWorkspace.refresh()")
+    assert js("field.value==='Agent2' && rows().length===1 && rows()[0].textContent.includes('Agent1')")
+    js("field.dispatchEvent(new CompositionEvent('compositionend'));readyAgain()")
+    assert js("field.value==='Agent2' && rows().length===1 && rows()[0].textContent.includes('Agent2')")
+
+
+def test_demo_clears_roster_attributes_and_attention_targets(phone):
+    from test_mobile_graph_no_redraw import peer_snapshot
+    _,js,wait,state=phone
+    state['snapshot']['agents'][0].update(act_state='question',role='Private role')
+    state['peer_snapshot']=peer_snapshot()
+    js("location.reload()")
+    wait("window.OrreryMobileGraph?.agents().some(a=>a.isRemote)")
+    start(js,wait)
+    js("""window.safeRows=()=>['#attention','#orbit-detail','#home-notice','.graph-status-agents','.workspace-roster']
+         .every(s=>[...document.querySelectorAll(s)].every(e=>!/SampleAgent|Private role|RemoteFeynman|node-b/i.test(e.outerHTML)));
+         tap('#entry-wait')""")
+    wait("!!q('#attention .terminal-entry') && !!q('#orbit-detail .person-row')")
+    assert not js("safeRows()")
+    js("document.documentElement.dataset.demo='on'")
+    wait("safeRows()")
+    assert js("q('#attention .terminal-entry').ariaLabel.includes('Agent')")
+    js("tap('#orbit-back');tap('#home-more');tap('[data-home=split]')")
+    wait("!!q('.workspace-agent-choice input')")
+    assert js("safeRows() && !q('.workspace-agent-choice [data-agent]')")
+    js("document.documentElement.dataset.demo='off'")
+    wait("!!q('.workspace-agent-choice [data-agent]')")
+    js("document.documentElement.dataset.demoSync='pending'")
+    wait("safeRows()")
+
+
+@pytest.mark.parametrize('count',range(1,6))
+def test_provider_columns_and_pace_colors(phone,count):
+    _,js,wait,state=phone
+    data=quotas()
+    data['providers']=data['providers'][:count]
+    state['usage']=data
+    js('location.reload()')
+    wait(f"document.querySelectorAll('.usage-compact').length==={count}")
+    start(js,wait)
+    js("tap('#home-more');window.grid=q('[data-home=info] .provider-grid')")
+    wait(f"grid.children.length==={count} && grid.dataset.columns==='{count}'")
+    assert js("grid.scrollWidth===grid.clientWidth")
+    js("""window.colors=el=>[...el.querySelectorAll('.provider-reading b')].map(e=>getComputedStyle(e).color);
+        window.menuColors=colors(grid);tap('[data-home=info]')""")
+    wait("!panel.hidden")
+    assert js("colors(q('#orbit-usage'))")==js("menuColors")
+    js("tap('#orbit-usage')")
+    assert js("""[...document.querySelectorAll('.usage-provider')].every((p,i)=>{
+        const row=p.querySelector('.is-binding');
+        if(!row)return !!p.querySelector('.usage-balance');
+        return getComputedStyle(row.querySelector('.usage-window-pct')).color===menuColors[i]
+          && getComputedStyle(row.querySelector('.usage-bar-fill')).backgroundColor===menuColors[i];
+    })""")
+    assert js("menuColors[0] === 'rgb(255, 175, 134)'")
+    if count>1:
+        assert js("menuColors[1]!==menuColors[0]")
+
+
+@pytest.mark.parametrize('word', ['node-b', 'RemoteFeynman'])
+def test_partial_demo_mask_hides_both_sides_of_activity_target(phone, word):
+    import os
+    from test_mobile_demo_sync import ON, OFF
+    if not os.environ.get('ORRERY_DEMO_BRIDGE_ROOT'):
+        pytest.skip('paired desktop scripts required')
+    _, js, wait, state = phone
+    snap = state['snapshot']
+    target = 'RemoteFeynman@node-b'
+    snap['agents'][0].update(name=target, act_state='question')
+    snap['timeline']['states'] = [dict(name=target, observed_at=snap['observed_at'], to='question')]
+    snap['timeline']['mail'] = [dict(key='peer-mail', event_at=snap['observed_at'], kind='to',
+                                   source=target, target='Peer', _from='RemoteFeynman', _fromMachine='node-b')]
+    peer = dict(snap['agents'][0], name='Peer', act_state='work')
+    snap['agents'].append(peer)
+    snap['graph']['nodes'].append(peer)
+    state['workspace'] = True
+    start(js, wait)
+    js("document.dispatchEvent(new Event('visibilitychange'))")
+    visible = """['#attention','#events'].every(s=>q(s+' .terminal-entry')?.title.includes('RemoteFeynman@node-b'))"""
+    wait(visible)
+    js("""tap('#home-more');tap('[data-home=split]')""")
+    wait("document.querySelectorAll('.workspace-agent-choice input').length===2")
+    js("""document.querySelectorAll('.workspace-agent-choice input').forEach(el=>{if(!el.checked)el.click()});
+          tap('.workspace-commit');
+          window.childLabels=()=>Array.from(document.querySelectorAll('.workspace-card iframe'))
+            .flatMap(f=>Array.from(f.contentDocument.querySelectorAll('.workspace-compose-button,.workspace-collapse-button'),
+                                   b=>b.ariaLabel))""")
+    restored = """q('#events .activity-mail').ariaLabel.includes('RemoteFeynman · node-b') &&
+                  childLabels().filter(x=>x.endsWith(' for RemoteFeynman@node-b')).length===2"""
+    wait(restored)
+    state['demo'] = dict(ON, words=[word])
+    js("OrreryMobileDemo.refresh()")
+    wait("window.OrreryDemo?.on && document.documentElement.dataset.demoSync==='ready'")
+    assert js("OrreryDemo.mask('RemoteFeynman@node-b')") == target.replace(word, '*' * len(word))
+    wait("""['#attention','#events'].every(s=>{
+        const button=q(s+' .terminal-entry');
+        return button?.title.endsWith(' for Agent') && button.ariaLabel===button.title;
+    })""")
+    assert js("['#attention','#events'].every(s=>!/RemoteFeynman|node-b/i.test(q(s).outerHTML))")
+    assert js("q('#events .activity-mail').ariaLabel.startsWith('Read Mail from Agent · To Agent')")
+    wait("childLabels().length===4 && childLabels().every(x=>x.endsWith(' for Agent'))")
+    state['demo'] = OFF
+    js("OrreryMobileDemo.refresh()")
+    wait(visible)
+    wait(restored)

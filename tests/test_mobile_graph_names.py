@@ -17,7 +17,8 @@ def named_graph(js,wait,state,scope='all',selected_running=True):
     changed['agents'][0].update(running=selected_running,state='run' if selected_running else 'finished')
     changed['graph']['edges']=[dict(source='Agent0',target='Agent'+str(i),kind='to',count=2) for i in [1,2]]
     # Run the real adapter's rebuild/metadata path in either display mode.
-    js("testNetwork.selected='Agent0';testNetwork.mode="+json.dumps(scope)+";testNetwork.renderKey='';testNetwork.update("+json.dumps(changed)+");testNetwork.pause();testNetwork.view.k=1;testNetwork.applyView()")
+    # Showing exited agents resets auto-fit. Treat explicit zooms as a pinch.
+    js("testNetwork.selected='Agent0';testNetwork.mode="+json.dumps(scope)+";testNetwork.renderKey='';testNetwork.update("+json.dumps(changed)+");testNetwork.pause();testNetwork.userView=true;testNetwork.view.k=1;testNetwork.applyView()")
 
 
 @pytest.mark.parametrize('scope',['focus','all'])
@@ -95,10 +96,19 @@ def test_overview_retains_the_selected_peer_name(phone):
     _,js,wait,state=phone
     named_graph(js,wait,state,'focus')
     js("testNetwork.view.k=.45;testNetwork.applyView();testNetwork.highlightLinks('Agent1')")
+    # The selected label can move below or beside a face near the top edge.
     assert js("""[...document.querySelectorAll('.focus-name-badges foreignObject')].map(label=>[
-      label.dataset.name,Math.sign(Number(label.getAttribute('y'))),
-      getComputedStyle(label.querySelector('span')).backgroundColor!=='rgba(0, 0, 0, 0)',
-    ])""")==[['Agent0',-1,True],['Agent1',1,True]]
+      label.dataset.name,getComputedStyle(label.querySelector('span')).backgroundColor!=='rgba(0, 0, 0, 0)',
+    ])""")==[['Agent0',True],['Agent1',True]]
+    assert js("""(()=>{
+      const selected=document.querySelector('.focus-name-badges [data-name=Agent0] span');
+      const box=selected.getBoundingClientRect();
+      return getComputedStyle(selected).visibility==='visible'&&box.top>=60&&
+        [...document.querySelectorAll('#gsvg .node .ring')].every(e=>{
+          const face=e.getBoundingClientRect();
+          return face.bottom<box.top||face.top>box.bottom||face.right<box.left||face.left>box.right;
+        });
+    })()""")
 
 
 def test_mobile_name_rule_does_not_change_desktop_node_styles(phone):
