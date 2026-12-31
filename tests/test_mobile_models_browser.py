@@ -289,7 +289,22 @@ def test_draft_survives_model_sheet(phone):
     wait("document.querySelector('.workspace-reader-frame')?.contentDocument?.querySelector('[data-id=question]')&&document.querySelector('.workspace-reader-frame').contentDocument.querySelector('#terminal-text')?.disabled===false",12)
     js("""window.field=document.querySelector('.workspace-reader-frame').contentDocument.querySelector('#terminal-text');
        field.value='Unsent';field.dispatchEvent(new Event('input',{bubbles:true}))""")
-    tap(client,js,'#model-open')
+    client.call('Emulation.setTouchEmulationEnabled', enabled=True, maxTouchPoints=1)
+
+    def tap_reader(target):
+        point = js("""(() => {
+            const frame=document.querySelector('.workspace-reader-frame'), doc=frame.contentDocument;
+            const button=%s;
+            button.scrollIntoView({block:'nearest'});
+            const box=button.getBoundingClientRect(), origin=frame.getBoundingClientRect();
+            return {x:origin.left+box.left+box.width/2,y:origin.top+box.top+box.height/2};
+        })()""" % target)
+        client.call('Input.dispatchTouchEvent', type='touchStart', touchPoints=[point])
+        client.call('Input.dispatchTouchEvent', type='touchEnd', touchPoints=[])
+
+    tap_reader("doc.querySelector('.reader-more')")
+    wait("document.querySelector('.workspace-reader-frame').contentDocument.querySelector('.reader-tools:popover-open')?.offsetWidth>0")
+    tap_reader("[...doc.querySelectorAll('.reader-tools button')].find(b=>b.textContent==='Machine resources')")
     wait("document.querySelector('.model-row')!==null")
     js('history.back()')
     wait("!document.querySelector('#model-sheet').open")

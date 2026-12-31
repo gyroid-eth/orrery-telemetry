@@ -1518,15 +1518,18 @@ def test_bar_has_large_touch_targets_without_info_and_tabs_open_by_touch(phone):
     assert js("document.querySelector('.reader-info-toggle')===null")
     assert len(sizes) == 3
     assert js("!document.querySelector('.reader-tools').offsetWidth")
-    for tab in ('more','terminal','conversation'):
-        selector = '.reader-more' if tab == 'more' else '.reader-bar [data-tab='+tab+']'
-        point = js("(()=>{const r=document.querySelector('"+selector+"').getBoundingClientRect();return {x:r.x+4,y:r.y+4}})()")
+
+    def touch(selector):
+        point = js("(()=>{const r=document.querySelector('"+selector+"').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()")
         client.call('Input.dispatchTouchEvent', type='touchStart', touchPoints=[dict(**point, radiusX=10, radiusY=10, force=1)])
         client.call('Input.dispatchTouchEvent', type='touchEnd', touchPoints=[])
-        if tab == 'more':
-            wait("document.querySelector('.reader-tools:popover-open [data-tab=terminal]')?.offsetWidth>=44")
-        else:
-            wait("document.querySelector('.reader-bar [data-tab="+tab+"]').getAttribute('aria-pressed')==='true'")
+
+    for tab in ('terminal','conversation'):
+        touch('.reader-more')
+        selector = '.reader-tools:popover-open [data-tab='+tab+']'
+        wait("document.querySelector('"+selector+"')?.offsetWidth>=44")
+        touch(selector)
+        wait("document.querySelector('.reader-tools [data-tab="+tab+"]')?.getAttribute('aria-pressed')==='true'")
 
 
 @pytest.mark.parametrize('phone', [(390, 844), (360, 800)], indirect=True)
