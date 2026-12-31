@@ -241,6 +241,7 @@ BIND_HOST = _env_text("AGENTSTACK_BIND_HOST", "127.0.0.1")
 HERE = os.path.dirname(os.path.abspath(__file__))
 INDEX_HTML = os.path.join(HERE, "index.html")
 THEME_ASSETS = {
+    "/spawn_worktrees.js": (os.path.join(HERE, "spawn_worktrees.js"), "text/javascript; charset=utf-8"),
     "/worktrees.js": (os.path.join(HERE, "worktrees.js"), "text/javascript; charset=utf-8"),
     "/assets/dsh.svg": (os.path.join(HERE, "mobile/assets/dsh.svg"), "image/svg+xml"),
     "/assets/hermes.png": (os.path.join(HERE, "mobile/assets/hermes.png"), "image/png"),
@@ -14889,8 +14890,41 @@ def _spawn_root_error() -> str:
     return f"Choose a directory allowed by AGENTSTACK_SPAWN_ROOTS: {roots}"
 
 
+def _creation_allowed():
+    root = _worktree_root()
+    return (sys.platform in ("linux", "darwin") and os.path.realpath(root) == root
+            and (not os.path.lexists(root) or os.path.isdir(root))
+            and any(_is_within_root(root, allowed) for allowed in _spawn_roots()))
+
+
+def _spawn_worktrees(path):
+    resolved = _resolve_spawn_directory(path)
+    if not resolved:
+        return {}
+    roots = _spawn_roots()
+    try:
+        return dict(path=resolved[0], roots=roots, **worktrees.launch_choices(
+            resolved[0], roots, _worktree_root(), _worktree_agents, RUNTIME_DIR, _creation_allowed()))
+    except worktrees._errors:
+        return {}
+
+
+def _verify_checkout(path, choice):
+    try:
+        if not _spawn_root_matches(path) or choice["mode"] == "create" and not _creation_allowed():
+            raise ValueError
+        added = worktrees.verify_launch(path, _spawn_roots(), _worktree_root(), _worktree_agents, choice)
+    except worktrees._errors:
+        return dict(ok=False, error_code="checkout_changed", error="Worktree unavailable. Choose a folder again.")
+    if added:
+        return dict(ok=False, error_code="checkout_busy", owners=added,
+                    error="New agents. Reopen Folder and choose Join.")
+
+
 def spawn_directory_suggestions(raw_path: str, *, mode: str = '') -> dict:
     """List visible child directories without allowing traversal outside configured roots."""
+    if mode == "worktrees":
+        return _spawn_worktrees(raw_path)
     roots = _spawn_roots()
     resolved = _resolve_spawn_directory(raw_path, roots=roots)
     scope = {"roots": roots} if mode else {}
@@ -15753,6 +15787,7 @@ def spawn_names_payload(*, models_only=False) -> dict:
         os.environ.get("AGENTSTACK_MANAGED_SPAWN_CONFIG"), mode="legacy")
     return {
         **({} if models_only else _spawn_picker_fields(bool(local_catalog))),
+        "worktree_picker": True,
         **({"model_inventory": True} if _has_model_inventory() else {}),
         "api": API_GENERATION,
         "models": list(claude_models),
@@ -16499,7 +16534,7 @@ def _spawn_fields(payload: dict) -> set[str]:
     if isinstance(payload.get("switch"), _Switch):  # Only do_switch can make one; a request from outside cannot.
         allowed.add("switch")
     else:
-        allowed.add("speed")
+        allowed.update(("speed", "checkout"))
     if str(payload.get("provider") or "").strip().lower() == "gemini":
         allowed.add("resources")
     return allowed
@@ -16602,6 +16637,19 @@ def _spawn_request(payload: dict) -> tuple[dict | None, dict | None]:
         "requested_name": (payload.get("name") or "").strip(),
         "work_dir": os.path.expanduser(work_dir),
     }
+    if "checkout" in payload:
+        choice = payload["checkout"]
+        if (not standalone or payload.get("parent") is not None or "parent_registration_id" in payload
+                or not isinstance(choice, dict) or set(choice) != {"mode","repo","branch","sha","owners"}
+                or choice["mode"] not in ("use", "create")
+                or not all(isinstance(choice[k], str) for k in ("branch","repo","sha"))
+                or not re.fullmatch(r"[0-9a-f]{32}", choice["repo"])
+                or not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", choice["sha"])
+                or not isinstance(choice["owners"], list) or not all(isinstance(x, str) for x in choice["owners"])
+                or request["worktree"] or request["worktree_base"] or not payload.get("dir")):
+            return None, {"ok": False, "error": "Invalid worktree selection"}
+        request["worktree"] = choice["mode"] == "create"
+        request["worktree_base"] = choice["sha"] if request["worktree"] else ""
     if (not standalone and _NAME_RE.fullmatch(request["parent"]) is None
             and agent_card.peer_parent_address(request["parent"]) is None):
         return None, {"ok": False, "error": "parent name invalid"}
@@ -17143,7 +17191,9 @@ def do_spawn(payload: dict, *, model_only: bool = False) -> dict:
             hermes_permission = "danger-full-access"
     if is_native and connection.get('workspace_restricted'):
         directory = _request.get('work_dir') or _request['dir']
-        if not _spawn_workspace_allowed(provider, directory):
+        if (not _spawn_workspace_allowed(provider, directory)
+                or ("checkout" in payload and _request["worktree"]
+                    and not _spawn_workspace_allowed(provider, _worktree_root()))):
             return {'ok': False, 'error_code': 'connection_workspace_not_allowed',
                     'error': 'This connection is available only in its configured workspaces. Choose an allowed folder.'}
     claude_catalog = _claude_catalog() if provider == "claude" else None
@@ -17433,7 +17483,7 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
     worktree_base = request["worktree_base"]
     requested_name = request["requested_name"]
     work_dir = request["work_dir"]
-    require_spawn_root = payload.get("require_spawn_root") is True
+    require_spawn_root = payload.get("require_spawn_root") is True or "checkout" in payload
     provider = spec.provider
     program = spec.program
     model_str = spec.model
@@ -17475,6 +17525,10 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
 
     if require_spawn_root and not _spawn_root_matches(work_dir):
         return {"ok": False, "error": _spawn_root_error(), "error_code": "launch_directory"}
+    if "checkout" in payload:
+        issue = _verify_checkout(work_dir, payload["checkout"])
+        if issue:
+            return issue
     peer_parent = agent_card.peer_parent_address(parent)
     if peer_parent:
         resolved, error = _resolve_peer_spawn_parent(*peer_parent)
@@ -20897,8 +20951,8 @@ def _peer_spawn(raw, body):
                 payload = payload["launch"]
             return 200, spawn.launch(peer, payload, parent=parent, parent_id=parent_id)
         if parts.path in relay.SPAWN_FOLDER_ROUTES:
-            token, index, query = relay.Handler._spawn_folder_query(parts)
-            return 200, spawn.folders(peer, token, index, query=query, validate_only=method == "HEAD")
+            token, index, query, trees = relay.Handler._spawn_folder_query(parts)
+            return 200, spawn.folders(peer, token, index, query=query, trees=trees, validate_only=method == "HEAD")
         if parts.path == "/view/spawn/status":
             query = parse_qs(parts.query, keep_blank_values=True)
             if set(query) == {"receipt"} and len(query["receipt"]) == 1:
@@ -21593,6 +21647,13 @@ class Handler(BaseHTTPRequestHandler):
                 ok = bool(name)
                 payload = {"name": name} if ok else {"error": "no available name found"}
             self._send(200 if ok else 409, json.dumps(payload).encode(), "application/json; charset=utf-8")
+        elif path == "/api/spawn-worktrees":
+            fields = parse_qs(urlparse(self.path).query, keep_blank_values=True)
+            if (not self._local_git_request(worktrees.HEADER) or set(fields) != {"path"}
+                    or len(fields["path"]) != 1 or not fields["path"][0]):
+                self._send(403, b'{}', "application/json")
+                return
+            self._send(200, json.dumps(_spawn_worktrees(fields["path"][0])).encode(), "application/json")
         elif path == "/api/fs/dirs":
             try:
                 payload = _spawn_directory_suggestions_query(urlparse(self.path).query)

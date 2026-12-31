@@ -88,6 +88,8 @@ class Catalog:
     discovered: list = field(default_factory=list)
     ego_profiles: dict | None = None
     indices: dict = field(init=False)
+    checkouts: dict = field(default_factory=dict)
+    worktree_picker: bool = False
 
     def __post_init__(self):
         self.indices = {}
@@ -512,6 +514,11 @@ class Receipt:
     def failed(self, response):
         self.failure_reason = _failure_reason(response)
         self.failure_stage, self.failure_text = _failure_detail(response)
+        if response.get('error_code') in ('checkout_changed', 'checkout_busy'):
+            names = [s for s in response.get('owners', []) if _matches_name(s)]
+            self.failure_stage = 'workspace'
+            self.failure_text = ('New agents: ' + ', '.join(names) + '. Reopen Folder and choose Join.'
+                                 if names else 'Worktree unavailable. Choose a folder again.')
 
 
 class MobileSpawn:
@@ -633,7 +640,9 @@ class MobileSpawn:
             if len(self._catalogs) >= CATALOG_LIMIT:
                 self._catalogs.popitem(last=False)
             catalog = Catalog(self._clock() + CATALOG_TTL, epoch, configurable, models, presets, preset_paths, home,
-                              ego_profiles=ego_profiles)
+                              ego_profiles=ego_profiles, worktree_picker=(
+                                  configurable and source.get('worktree_picker') is True
+                                  and source.get('runtime_mode') != 'fresh'))
             self._catalogs[token] = catalog
             last = None
             if last_path is not None and last_path == self._last_directory:
@@ -642,6 +651,7 @@ class MobileSpawn:
             'catalog':token,
             'configurable':configurable,
             'full_access': configurable,
+            **({'worktree_picker': True} if catalog.worktree_picker else {}),
             **({'model_inventory': True} if source.get('model_inventory') is True else {}),
             'models':[{key:value for key, value in model.items()
                        if key in {'model','provider','provider_label','locality','default','harnesses',
@@ -659,7 +669,39 @@ class MobileSpawn:
             **({'naming': naming} if configurable and (naming := _naming(source)) else {}),
         }
 
-    def folders(self, epoch, token, index=None, *, query=None, validate_only=False):
+    def _worktrees(self, epoch, token, catalog, path, expected):
+        if not expected or not catalog.worktree_picker:
+            return {}
+        data = self._directories(path, 'worktrees')
+        if not data.get('choices'):
+            return {}
+        current, roots, _ = _directory_scope(data)
+        if current != expected:
+            raise SpawnError('folder_unavailable', 404)
+        self._revalidate(epoch)
+        with self._lock:
+            self._active_catalog(epoch, token)
+            rows = []
+            for row in data['choices'][:DISCOVERED_DIRECTORY_LIMIT]:
+                target = row['path']
+                if not _directory_path(target) or not any(_within(target, root) for root in roots):
+                    continue
+                item = catalog.register(target)
+                if item is None:
+                    continue
+                index = item['index']
+                owners = [a['name'] + ':' + a['revision'] for a in row['people']]
+                use = dict(repo=data['repo'], branch=row['branch'], sha=row['sha'], owners=owners, mode='use')
+                offered = [use]
+                if data.get('create') is True:
+                    offered.append(dict(use, mode='create', owners=[]))
+                    if target == data['source'] and data.get('tip'):
+                        offered.append(dict(use, mode='create', owners=[], sha=data['tip'], branch=data['base']))
+                catalog.checkouts[index] = offered
+                rows.append(dict(row, index=index))
+            return {k:data[k] for k in ('repo','source','base','tip','create','now')} | {'choices':rows}
+
+    def folders(self, epoch, token, index=None, *, query=None, validate_only=False, trees=False):
         with self._lock:
             self._prune()
             catalog = self._active_catalog(epoch, token)
@@ -671,6 +713,8 @@ class MobileSpawn:
 
         expected = catalog.canonical_path(index) if index is not None else None
 
+        if trees:
+            return self._worktrees(epoch, token, catalog, path, expected)
         if query is not None:
             scope = self._scope(path)
             if scope is None or scope != expected:
@@ -755,7 +799,7 @@ class MobileSpawn:
                 or 'dsh_approval_mode' in child_fields and (
                     value.get('harness') != 'dsh' or not isinstance(value['dsh_approval_mode'], str))):
             raise SpawnError('invalid_launch', 400)
-        if (set(value) - child_fields - {'speed', 'access_mode', 'browser', 'browser_mode', 'browser_auth', 'remember_directory', 'name'} != {'catalog','receipt','model','harness','directory','task','computer','effort','role'}
+        if (set(value) - child_fields - {'checkout', 'speed', 'access_mode', 'browser', 'browser_mode', 'browser_auth', 'remember_directory', 'name'} != {'catalog','receipt','model','harness','directory','task','computer','effort','role'}
                 or 'browser' in value and 'browser_mode' in value):
             raise SpawnError('invalid_launch', 400)
         browser = value.get('browser', False)
@@ -800,6 +844,8 @@ class MobileSpawn:
                 directory = catalog.directory(dir_index)
             except SpawnError:
                 raise SpawnError('invalid_launch', 400) from None
+            if 'checkout' in value and (identity or value['checkout'] not in catalog.checkouts.get(dir_index, ())):
+                raise SpawnError('invalid_launch', 400, 'Choose a worktree again on the destination.')
             model = catalog.models[model_index]
             route = next((item for item in model['harnesses'] if item['id'] == value['harness']), None)
             if route is None:
@@ -852,6 +898,8 @@ class MobileSpawn:
                                browser_mode=mode, browser_auth=auth, name=name)
             if 'speed' in value:
                 options['speed'] = value['speed']
+            if 'checkout' in value:
+                options['checkout'] = value['checkout']
             if full_access:
                 options['access_mode'] = 'full'
             if parent is not None:

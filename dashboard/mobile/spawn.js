@@ -287,6 +287,8 @@
     catalog = undefined;
     modelIndex = -1;
     selection = null;
+    resetTrees();
+    launchTree = null;
     folderChoices.clear();
     folderBrowse = folderMatches = null;
     closeFolderPicker();
@@ -848,7 +850,7 @@
           + ' See dashboard/logs/spawn.log on the computer.';
       const why = document.createElement('span');
       why.className = 'spawn-failure-cause';
-      why.textContent = cause;
+      why.textContent = treeDemo() && launchTree ? 'Review the worktree selection.' : cause;
       notice.append(document.createElement('br'), why, document.createElement('br'),
         failureReasons.get(data.failure_reason) || 'Check the launch settings and try again.');
       resultButton('Edit', () => catalog ? show('editor') : loadCatalog());
@@ -873,6 +875,44 @@
       if (receipt === id && sheet.open) paintResult({state:'unknown'});
     }
   }
+
+  let treeView, treeRequest, pendingTree, launchTree;
+  const treeDemo = () => window.OrreryDemo?.on || document.documentElement.dataset.demo === 'on';
+  const treeLabel = () => treeDemo() ? 'Workspace' : launchTree.label;
+  function resetTrees() {
+    treeRequest?.abort();
+    treeView?.remove();
+    treeView = treeRequest = pendingTree = null;
+    if (folderUse.lastChild?.nodeType === 3) folderUse.lastChild.nodeValue = 'Use this folder';
+  }
+  async function loadTrees(folder) {
+    if (!folder || !catalog.worktree_picker) return;
+    const controller = treeRequest = new AbortController();
+    const params = new URLSearchParams({catalog:catalog.catalog,directory:folder.index,worktrees:1});
+    try {
+      const data = await request(machinePrefix(machineSlug)+'/dirs?'+params,{signal:controller.signal});
+      if (!data.choices?.length || controller.signal.aborted) return;
+      await import('/spawn_worktrees.js');
+      if (controller.signal.aborted || !folderOpen()) return;
+      treeView = window.OrrerySpawnWorktrees.mount(folderTrail,data,{
+        machine:machineName(machineSlug)||machineSlug||'This PC', demo:treeDemo,
+        portrait:name=>machinePrefix(machineSlug).replace(/spawn$/, 'portrait?window=24&name=')+encodeURIComponent(name),
+        select:choice=>{
+          pendingTree = choice;
+          folderUse.lastChild.nodeValue = !choice ? 'Use this folder' :
+            choice.checkout.mode==='create' ? 'Create worktree' : choice.checkout.owners.length ? 'Join' : 'Use worktree';
+        },
+      });
+    } catch (_) { /* Older machines still offer the normal folder picker. */ }
+  }
+  if (window.MutationObserver) new MutationObserver(()=>{
+    treeView?.refresh();
+    if (launchTree) {
+      paintFolderSelection();
+      const summary = review.querySelector('.spawn-summary-folder');
+      if (summary) summary.replaceWith(directorySummary(chosenFolder()));
+    }
+  }).observe(document.documentElement,{attributes:true,attributeFilter:['data-demo','data-demo-sync']});
 
   function chosenFolder() {
     return folderChoices.get(directory.selectedIndex === -1 ? -1 : Number(directory.value));
@@ -922,8 +962,10 @@
   function paintFolderSelection() {
     const current = chosenFolder();
     if (!current) return;
-    folderName.textContent = folderLabel(current, true);
-    folderChip.title = folderPath(current);
+    folderName.style.whiteSpace = launchTree ? 'normal' : '';
+    folderName.style.overflowWrap = launchTree ? 'anywhere' : '';
+    folderName.textContent = launchTree ? treeLabel() : folderLabel(current, true);
+    folderChip.title = launchTree ? treeLabel() : folderPath(current);
     folderChip.setAttribute('aria-label', 'Launch folder: ' + folderChip.title);
     for (const option of directory.options) option.textContent = folderLabel(folderChoices.get(Number(option.value)));
 
@@ -943,7 +985,8 @@
     folderQuick.hidden = folderRootsOpen || !quick.length;
   }
 
-  function chooseFolder(item) {
+  function chooseFolder(item, choice = null) {
+    launchTree = choice;
     const wasBrowsing = folderOpen();
     closeFolderPicker();
     if (!folderChoices.has(item.index)) directory.add(new Option('', item.index));
@@ -1027,6 +1070,7 @@
   }
 
   function closeFolderPicker() {
+    resetTrees();
     stopFolderRequest();
     setFolderOpen(false);
   }
@@ -1045,7 +1089,10 @@
       if (folderRequest !== controller) return;
       folderRequest = null;
       if (searching) folderMatches = data;
-      else folderBrowse = data;
+      else {
+        folderBrowse = data;
+        loadTrees(data.breadcrumbs.at(-1));
+      }
       paintFolderBrowser();
       const empty = searching ? 'No matching folders.' : data.breadcrumbs.length
         ? 'No subfolders.' : data.roots.length ? 'Choose a root folder.' : 'No launch roots available.';
@@ -1072,6 +1119,7 @@
   }
 
   function browseFolders(index) {
+    resetTrees();
     const focusTrail = folderPicker.contains(document.activeElement);
     stopFolderRequest();
     folderSearch.value = '';
@@ -1114,6 +1162,8 @@
   }
 
   async function loadCatalog() {
+    resetTrees();
+    launchTree = null;
     setAccess(false);
     catalogRequest?.abort();
     const controller = new AbortController();
@@ -1202,6 +1252,11 @@
   }
 
   function directorySummary(item) {
+    if (launchTree) {
+      const chip = summaryValue('Launch directory','launch-folder',treeLabel());
+      chip.classList.add('spawn-summary-folder');
+      return chip;
+    }
     const chip = summaryValue('Launch directory', 'launch-folder', folderPath(item));
     chip.classList.add('spawn-summary-folder');
     const name = folderText('span', folderLabel(item, true));
@@ -1228,6 +1283,7 @@
       ...(!speed.disabled && (tier === 'fast' || selectedModel().fast_default === 'fast')
         && tier !== selectedModel().fast_default ? {speed:tier} : {}),
       catalog:catalog.catalog, model:modelIndex, harness:harness.value, directory:selectedDirectory.index,
+      ...(launchTree ? {checkout:launchTree.checkout} : {}),
       task:task.value.trim(), role:catalog.configurable ? role.value.trim() : '',
       effort:effort.value || null,
       computer:!tools.hidden && (screens?.includes(computerMode) ? computerMode : !screens && checked(computer)),
@@ -1509,6 +1565,8 @@
   folderChip.onclick = () => folderOpen() ? closeFolderPicker() : openFolderPicker();
   folderLocations.onclick = () => {
     folderRootsOpen = !folderRootsOpen;
+    if (folderRootsOpen) resetTrees();
+    else loadTrees(folderBrowse?.breadcrumbs.at(-1));
     if (folderRootsOpen) {
       stopFolderRequest();
       folderSearch.value = '';
@@ -1525,7 +1583,9 @@
     if (event.key === 'Enter') first?.click();
     else first?.focus();
   };
-  folderUse.onclick = () => chooseFolder(folderBrowse.breadcrumbs.at(-1));
+  folderUse.onclick = () => pendingTree
+    ? chooseFolder({path:pendingTree.path,index:pendingTree.index,label:pendingTree.path},pendingTree)
+    : chooseFolder(folderBrowse.breadcrumbs.at(-1));
   folderRetry.onclick = () => folderRetryAction?.();
   effort.onchange = () => {syncEffort();canReview();};
   task.oninput = canReview;
