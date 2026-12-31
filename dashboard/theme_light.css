@@ -39,11 +39,9 @@ html[data-color-theme="light"] #gtip .gt-port{background:var(--elev)}
 html[data-color-theme="light"] .port::after{opacity:.035}
 html[data-color-theme="light"] #net{
   background:
-    linear-gradient(var(--hair-2) 1px,transparent 1px),
-    linear-gradient(90deg,var(--hair-2) 1px,transparent 1px),
     radial-gradient(ellipse 68% 62% at 50% 42%,rgb(var(--theme-ink-rgb)/.045),transparent 72%),
     var(--bg);
-  background-size:48px 48px,48px 48px,auto;background-position:center;
+  background-position:center;
 }
 html[data-color-theme="light"] .node .portrait-shade{fill:var(--ink);opacity:.025}
 html[data-color-theme="light"] .node.finished .portrait-shade,

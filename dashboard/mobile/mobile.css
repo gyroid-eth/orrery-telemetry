@@ -227,12 +227,10 @@ html[data-reader-pane] .mobile #usage-strip,html.graph-fullscreen .mobile #usage
 .mobile #net {
   position:relative;display:block;flex:1;min-width:0;min-height:0;height:auto;overflow:hidden;
   border:1px solid var(--hair);border-radius:16px;
-  background-size:32px 32px,32px 32px,auto;background-position:center;
+  background-position:center;
 }
 html[data-color-theme=light] .mobile #net {
-  background-image:linear-gradient(var(--hair-2) 1px,transparent 1px),
-    linear-gradient(90deg,var(--hair-2) 1px,transparent 1px),
-    radial-gradient(ellipse 68% 62% at 50% 42%,rgb(var(--theme-ink-rgb) / .045),transparent 72%);
+  background-image:radial-gradient(ellipse 68% 62% at 50% 42%,rgb(var(--theme-ink-rgb) / .045),transparent 72%);
 }
 #net svg.mobile-icon{position:static;inset:auto;width:19px;height:19px;cursor:inherit}
 #net .machine-badge svg,#net .graph-status-machine svg{position:static;inset:auto;width:10px;height:10px;flex:0 0 auto;cursor:inherit;display:inline-block}
