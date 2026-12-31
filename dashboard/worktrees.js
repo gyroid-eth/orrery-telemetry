@@ -916,7 +916,36 @@ window.OrreryWorktrees = (() => {
       }
       // Colour the first-parent spine separately from reachability. A
       // second-parent commit already reachable from base isn't an open tip.
-      for(let n=points.get(g.root);n&&!n.spine;n=points.get(n.parents[0]))n.spine=true;
+      const spine=[];
+      for(let n=points.get(g.root);n&&!n.spine;n=points.get(n.parents[0])){
+        n.spine=true;spine.push(n);
+      }
+      function include(target,source){
+        for(const [key,a] of source.people){
+          // Only propagate original evidence, never another row's summary.
+          if(a.included||(a.observed&&a.observed>target.at))continue;
+          const prior=target.people.get(key);
+          if(!prior||(prior.included&&prior.kind==='visited'&&a.kind==='reserved'))
+            target.people.set(key,{...a,included:true,folded:target.parents.length===1});
+        }
+      }
+      function walk(stack,seen,target){
+        while(stack.length){
+          const p=points.get(stack.pop());
+          if(!p||seen.has(p))continue;
+          seen.add(p);
+          if(target&&p.spine)continue;
+          if(target)include(target,p);
+          for(const oid of p.parents)stack.push(oid);
+        }
+      }
+      // Oldest first: reuse the entire first-parent ancestry across the
+      // mainline. Each visible point enters this set at most once.
+      const reachedMain=new Set();
+      for(const n of spine.reverse()){
+        reachedMain.add(n);
+        walk(n.parents.slice(1).reverse(),reachedMain,n);
+      }
       const jobs=[];
       for(const n of points.values()){
         const merge=n.parents.length>1, unborn=/^0+$/.test(n.oid);
@@ -926,12 +955,20 @@ window.OrreryWorktrees = (() => {
         const stage=n.refs.size||n.boxes.length||n.children.length!==1||n.spine||merge||tip;
         if(!stage&&!query)continue;
         n.tip=tip;n.merge=merge;
+        if(merge&&!n.spine){
+          // A side merge has its own first parent, independent of main.
+          const seen=new Set([n]);
+          walk([n.parents[0]],seen);
+          walk(n.parents.slice(1).reverse(),seen,n);
+        }
         const segment=merge?points.get(n.parents[1]):n;
-        let first=segment;
+        let first=segment,folding=!merge&&stage;
         n.count=first?1:0;
         while(first?.parents.length===1&&n.count<points.size){
           const p=points.get(first.parents[0]);
           if(!p||p.spine||p.children.length>1||p.parents.length>1||p.refs.size)break;
+          if(p.boxes.length)folding=false;
+          if(folding)include(n,p);
           first=p;n.count++;
         }
         n.fork=points.get(first?.parents[0]);
@@ -1037,7 +1074,7 @@ window.OrreryWorktrees = (() => {
         card.append(node('div','wd-fact',[label,record.branch,new Date(record.at*1000).toLocaleString()].filter(Boolean).join(' · ')));
       }
       card.append(note);
-      if(a.included)card.append(node('div','wd-fact','Observed on merged branch'));
+      if(a.included)card.append(node('div','wd-fact',a.folded?'Observed on folded branch':'Observed on merged branch'));
       return card;
     }
     function showPeople(n,el,git){

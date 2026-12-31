@@ -597,3 +597,83 @@ def test_mobile_peer_reader_uses_qualified_target(phone):
     wait("q('#terminal-sheet').open")
     wait("performance.getEntriesByType('resource').some(e=>e.name.includes('/peer-relay/node-b/view/'))")
     assert any('/peer-relay/node-b/view/' in url for url in state['get_calls'])
+
+
+MERGED_BRANCH = """
+  const actor=(name,kind='reserved',observed=now)=>({name,id:name,kind,observed,program:'codex'});
+  graph.dag=[
+    point('base',['trunk','tip','extra'],{actors:[],pr:42,title:'Improve navigation'}),
+    point('trunk',['root','shared'],{actors:[actor('Trunk')],pr:41,title:'Previous change'}),
+    point('shared',['root'],{actors:[actor('AlreadyMerged')]}),
+    point('root',[]),
+    point('tip',['middle'],{actors:[actor('BlueNewton'),actor('Late','reserved',now+1)]}),
+    point('extra',['middle'],{actors:[actor('Visitor','visited')]}),
+    point('topic',['hidden'],{refs:['topic'],title:'Update examples'}),
+    point('hidden',['root'],{actors:[actor('Writer')]})
+  ];
+  remote.repos=[{id:'other',repoKey:key,name:'Sample',machines:['other'],graphs:{other:id}}];
+  peer={page:id,base:'main',root:'trunk',dag:[
+    point('middle',['shared'],{actors:[actor('GreenEuler')]}),
+    point('trunk',['root','shared'])
+  ]};
+  const mergeRow=()=>row('Improve navigation');
+"""
+
+
+@pytest.mark.parametrize("phone", [(390,844),(1440,900)], indirect=True)
+def test_merge_list_actors_across_machines(phone):
+    js, wait = setup_graph(phone, MERGED_BRANCH)
+    wait("mergeRow()?.innerText.includes('BlueNewton +1')")
+    assert js("!mergeRow().querySelector('.wd-unknown') && !q('.wd-drawer')")
+    wide = js("innerWidth>1000")
+    if wide:
+        # The tablet rail stays narrow even on a large viewport. Exercise
+        # the shared desktop presentation at its actual list breakpoint.
+        js("q('.wt-view').style.cssText='width:1000px!important;max-width:none!important'")
+        wait("!q('.wt-view').classList.contains('wt-small')")
+    assert js("mergeRow().querySelectorAll('.wt-face').length") == (2 if wide else 1)
+    assert js("row('Update examples').innerText.includes('Writer')")
+    assert js("calls.filter(u=>u.includes('page=')).length") == 2
+    js("mergeRow().click()")
+    assert js("all('.wd-record strong').map(e=>e.textContent).sort()") == ['BlueNewton','GreenEuler','Visitor']
+    assert js("all('.wd-record').every(e=>e.innerText.includes('Observed on merged branch'))")
+    js("q('.wd-close').click();q('.wt-search').value='GreenEuler';q('.wt-search').dispatchEvent(new Event('input'))")
+    assert js("!!mergeRow()")
+    js("""window.OrreryDemo={on:true,mask:()=>'(hidden)'};
+      document.documentElement.dataset.demo='on'""")
+    wait("!!q('.wd-row') && !q('.wd-row .wt-face') && !/BlueNewton|GreenEuler/.test(q('.wt-view').outerHTML)")
+
+
+def test_merge_list_missing_parent_inspects_only_on_open(phone):
+    js, wait = setup_graph(phone, """
+      const direct={name:'Direct',id:'one',kind:'reserved'};
+      graph.dag=[point('base',['first','missing'],{inspect:'check',actors:[direct]}),point('first',[])];
+    """)
+    # Let the initial ResizeObserver redraw settle before opening the drawer.
+    js("new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done(true))))")
+    js("""const originalFetch=fetch;let inspected=0;
+      window.fetch=(url,opts)=>{
+        if(!url.endsWith('page=check'))return originalFetch(url,opts);
+        inspected++;
+        return Promise.resolve(Response.json({page:'check',dag:[{...graph.dag[0],
+          actors:[direct,{name:'Beyond',id:'two',kind:'reserved'}]}]}));
+      }""")
+    assert js("calls.every(u=>!u.includes('page=check')) && !q('.wt-view').innerText.includes('Beyond')")
+    js("row('Private base').click()")
+    wait("q('.wd-records')?.innerText.includes('Beyond')")
+    assert js("inspected===1 && all('.wd-record').length===2 && !q('.wd-record').innerText.includes('Observed on merged')")
+
+
+def test_merge_list_side_merge_preserves_direct_evidence(phone):
+    js, _ = setup_graph(phone, """
+      const actor=(name,kind='reserved')=>({name,id:name,kind,observed:now});
+      graph.dag.push(
+        point('side',['left','right'],{actors:[actor('Direct')],title:'Side merge'}),
+        point('left',['fork']),
+        point('right',['fork'],{actors:[actor('Direct'),actor('Guest','visited'),actor('Author')]}),
+        point('fork',['base'],{actors:[actor('Shared')]}));
+    """)
+    assert js("row('Side merge').innerText.includes('Direct +1')")
+    js("row('Side merge').click()")
+    assert js("all('.wd-record strong').map(e=>e.textContent).sort()") == ['Author','Direct','Guest']
+    assert js("!q('.wd-record').innerText.includes('Observed on merged branch')")
