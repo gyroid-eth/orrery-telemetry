@@ -713,6 +713,11 @@ def test_phone_conflict_and_mask(phone, lose_reply):
     wait("!!host.querySelector('.wt-pick')")
     js("host.querySelector('.wt-pick').click()")
     wait("!!host.querySelector('.wt-agent')")
+    assert js("!host.querySelector('button.wt-agent,.wt-reader') && !sent.length")
+    js("window.OrreryDemo.on=false;document.documentElement.dataset.demo='off'")
+    wait("!!host.querySelector('.wt-pick')")
+    js("if(!host.querySelector('button.wt-agent'))host.querySelector('.wt-pick').click()")
+    wait("!!host.querySelector('button.wt-agent')")
     # Let the newly mounted panel's ResizeObserver finish its initial redraw.
     js("new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))))")
     js("host.querySelector('.wt-agent').click()")

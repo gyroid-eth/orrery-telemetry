@@ -289,7 +289,24 @@ const treesView=window.OrreryWorktrees?.mount({
   const key=window.OrreryNetworkNode.scientistOf(a.name);
   return key?face(a,2,()=>'/portraits/'+key+'.png'):node('span','face');
  },
- jump:openGraphAgent,visible:()=>!network.covered&&!document.body.matches('.tablet-layout.tablet-folded'),
+ jump:(name,control,machine)=>{
+  if(machine){
+   // Worktrees uses the peer ID. The Reader routes by the public slug.
+   const rows=(network.peerSnap?.agents||[]).filter(a=>a.isLocal===false&&
+    a.name===name&&(a.peer_id||a.machine_slug)===machine);
+   const a=rows[0];
+   if(rows.length!==1||a.shareable===false||a.synthetic||!a.running||!a.presence_observed||
+      a.directory_stale||a.stale||!a.machine_slug)return false;
+   const qualified=name+'@'+a.machine_slug,peer=findRemotePeerAgent(qualified);
+   const c=peer?.machine.connection;
+   if(peer?.machineSlug!==a.machine_slug||peer.baseName!==name||
+      peer.agent.machine_id!==a.machine_id||peer.agent.agent_id!==a.agent_id||
+      peer.agent.created!==a.created||(c?.state||peer.machine.state)!=='connected'||c?.directory_stale)return false;
+   name=qualified;
+  }
+  openGraphAgent(name,control);
+ },
+ visible:()=>!network.covered&&!document.body.matches('.tablet-layout.tablet-folded'),
  change:on=>{
   setGraphSearch(false);
   syncHome();
