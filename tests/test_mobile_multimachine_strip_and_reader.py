@@ -781,11 +781,8 @@ const header = makeId('header', '');
 header.append(makeId('span', ''));
 makeId('main', 'mobile-main');
 const home = makeId('div', 'phone-home');
-for (const id of ['home-notice','orbit-entry','orbit-sentence','entry-time','entry-work','entry-wait',
- 'entry-open','orbit-inline','entry-range','entry-done','home-tabs','home-orbit','home-trees',
- 'home-activity','home-more','home-shade','home-menu','orbit-controls','orbit-detail','orbit-back',
- 'orbit-done','orbit-main','orbit-history','orbit-range','orbit-value','orbit-usage','orbit-focus',
- 'orbit-all','orbit-work','orbit-wait','orbit-adjust']) {
+const dock = fs.readFileSync('dashboard/mobile/index.html', 'utf8').split('id="phone-home"')[1].split('<main')[0];
+for (const [, id] of dock.matchAll(/ id="([^"]+)"/g)) {
   const el = new El('div'); el.id = id; home.append(el);
   if (id === 'orbit-inline') el.append(new El('label'),new El('output'));
   if (id.endsWith('-work') || id.endsWith('-wait')) el.append(new El('b'));
@@ -923,6 +920,7 @@ const sandbox = {
   scrollY: 0,
   scrollTo: () => {},
   matchMedia: () => ({matches: false, addEventListener: () => {}}),
+  CSS: {supports: () => false},
   ResizeObserver: class { observe() {} disconnect() {} },
   MutationObserver: class { observe() {} disconnect() {} },
   AbortController: AbortController,

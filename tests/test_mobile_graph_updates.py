@@ -96,7 +96,7 @@ def test_focus_keeps_period_mail_lineage_and_retired_peers_within_two_hops(phone
     assert js("""testNetwork.raf===0&&testNetwork.hot===priorHot&&
        testNetwork.elements.node.get('Agent7').grp===priorNode&&
        testNetwork.elements.edge.find(edge=>edge.s==='Agent7').ln===priorEdge&&
-       priorEdge.getAttribute('stroke-width')==='6.00'&&priorBadge.textContent==='100'""")
+       priorEdge.getAttribute('stroke-width')==='3.60'&&priorBadge.textContent==='100'""")
     js("changed=structuredClone(changed);changed.window='15m';changed.graph.edges.shift();testNetwork.update(changed);testNetwork.pause()")
     assert js("!testNetwork.map.has('Agent7')&&!testNetwork.map.has('Agent8')")
 

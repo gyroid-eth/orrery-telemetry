@@ -659,7 +659,8 @@ class NetworkView{
     node.setAttribute('aria-label',(this.mode==='focus'&&name!==this.selected?'Focus on ':'Open Reader for ')+label+(g.roleLabel?' · '+g.roleLabel:''));
     node.addEventListener('keydown',event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();this.activateNode(name,{keyboard:true});}});
     node.dataset.name=name;node.dataset.ringAgentKey=g.ringAgentKey;
-    if(node.classList.contains('act-work')){
+    // Keep the SVG transform on iOS, where composited foreignObjects can paint at the origin.
+    if(node.classList.contains('act-work')&&!CSS.supports('-webkit-touch-callout','none')){
      // Rotate an HTML box so each frame can reuse the painted SVG arc.
      const arc=node.querySelector('.motion-ring');
      const slot=core.svgEl('foreignObject',{class:'spin-slot',x:-40,y:-40,width:80,height:80,'pointer-events':'none'});

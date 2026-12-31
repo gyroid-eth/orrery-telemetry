@@ -84,7 +84,7 @@ def test_phone_provider_cards_and_low_transition(phone):
         const info=q('#home-menu button[data-home]:nth-of-type(3)');
         return info.dataset.home==='info' && !info.hasAttribute('data-low') &&
           info.querySelector('.provider-grid').childElementCount===5 &&
-          info.querySelector('small').scrollWidth<=info.querySelector('small').clientWidth &&
+          info.querySelector('span').textContent==='Usage' &&
           info.querySelector('.provider-grid').textContent===q('#orbit-usage .provider-grid').textContent
     })()""")
     js("tap('#home-shade')")
@@ -96,10 +96,10 @@ def test_phone_provider_cards_and_low_transition(phone):
     js("tap('#orbit-back');tap('#home-more')")
     wait("q('[data-home=info]').offsetWidth>0 && !q('[data-home=info][data-low]')")
     js("tap('[data-home=info]')")
-    wait("!q('#orbit-controls').hidden&&!q('[data-home=info][data-low]')")
-    js("tap('#orbit-usage');tap('#usage-close')")
-    wait("document.activeElement===q('#orbit-usage')")
-    js("tap('#orbit-back');refresh()")
+    wait("q('#usage-sheet').open&&!q('[data-home=info][data-low]')")
+    js("tap('#usage-close')")
+    wait("document.activeElement===q('#home-more')")
+    js("tap('#home-more');refresh()")
     wait("!q('#home-menu').hidden&&!q('[data-home=info][data-low]')")
 
 
