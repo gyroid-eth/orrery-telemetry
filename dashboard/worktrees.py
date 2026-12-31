@@ -207,6 +207,17 @@ def allowed_checkouts(listing, common, roots, deadline):
             yield item, branch, fields["HEAD"]
 
 
+def _inventory(place, common, deadline, scope):
+    # Caller owns _lock. Folder and Worktrees share one bounded snapshot.
+    key = scope, common
+    now = time.monotonic()
+    if key not in _cache or _cache[key][0] <= now:
+        roots, managed = scope
+        checkouts = roots + (managed,) if managed else roots
+        _cache[key] = now + _TTL, _scan(place, common, checkouts, deadline, scope)
+    return _cache[key][1]
+
+
 def _scan(place, common, roots, deadline, scope):
     git = work._git_reader(place, deadline)
     listing = git("worktree", "list", "--porcelain", "-z")
@@ -444,7 +455,7 @@ def _person(agent):
                 state=agent.get("act_disp") or agent.get("act_state"))
 
 
-def _occupied(roots, agents, deadline, managed=None):
+def _occupied(roots, agents, deadline, managed=None, *, include_cwd=False):
     sources, active = {}, {}
     for agent in agents:
         seen = set()
@@ -457,7 +468,7 @@ def _occupied(roots, agents, deadline, managed=None):
                 sources[common] = place
             elif not place and managed:
                 place, common = _locate(path, roots + (managed,))
-            if not place or place in seen or (seen and not reserved):
+            if not place or place in seen or (seen and not reserved and not include_cwd):
                 continue
             person = _person(agent)
             if reserved:
@@ -529,8 +540,7 @@ def _list(scope, sources, active, deadline, entries, roster, export, inventory, 
             continue
         if key not in _cache:
             try:
-                checkouts = roots + (managed,) if managed else roots
-                _cache[key] = now + _TTL, _scan(place, common, checkouts, deadline, scope)
+                _inventory(place, common, deadline, scope)
             except _errors:
                 partial = True
                 continue
@@ -783,3 +793,71 @@ def read(path, allowed_roots, agents, *, managed=None, history=None, runtime=Non
         return _worker.submit(observe).result(timeout=max(0, deadline - time.monotonic()))
     except _errors:
         return 503, {}
+
+def _launch_repo_id(common):
+    info = common.stat()
+    return _id(common, info.st_dev, info.st_ino)
+
+
+def _launch_owners(roots, agents, deadline, managed):
+    # A valid reservation elsewhere does not make the current checkout vacant.
+    _, active = _occupied(roots, agents(), deadline, managed, include_cwd=True)
+    if time.monotonic() >= deadline:
+        raise TimeoutError
+    return active
+
+
+def launch_choices(path, allowed, managed, agents, runtime, create):
+    """No discovery or PR refresh. Never grant launch rights via the managed root."""
+    scope = _scope(allowed, managed)
+    roots, extra = scope
+    place, common = _locate(path, roots)
+    if not place or not common:
+        return {}
+    deadline = time.monotonic() + work.REQUEST_BUDGET
+    if not _lock.acquire(timeout=work.GIT_TIMEOUT):
+        return {}
+    try:
+        if (scope, common) not in _cache and len(_cache) >= 2 * _MAX_REPOS:
+            del _cache[min(_cache, key=lambda k: _cache[k][0])]
+        repo, (_, tip), rows, key = _inventory(place, common, deadline, scope)
+    finally:
+        _lock.release()
+    snapshot = prs.lookup(key) if key else None
+    entries = _entries(Path(runtime) / "worktree-titles.json")
+    active = _launch_owners(roots, agents, deadline, extra)
+    choices = []
+    for row, item, sha, meta in rows.values():
+        if not work._boundary(item.folder, roots) or not sha.strip("0"):
+            continue
+        people = active.get((common, item), [])
+        fields = _fields(row, meta, entries, snapshot)
+        merged = fields["merge"] == "Merged" or row["not_on_base"] is False
+        choices.append(dict(path=str(item.folder), branch=row["branch"] or "", sha=sha,
+                            title=fields["title"], updated=row["updated"], merged=merged,
+                            people=[{k: a[k] for k in ("name","revision","provider","program","harness_kind","locality")}
+                                    for a in people]))
+    if not choices:
+        return {}
+    return dict(repo=_launch_repo_id(common), choices=choices, create=create, now=int(time.time()),
+                source=str(place.folder), base=repo["base"], tip=tip)
+
+
+def verify_launch(path, allowed, managed, agents, choice):
+    """Check just this physical checkout. A named branch may advance in place."""
+    roots, extra = _scope(allowed, managed)
+    item, common = _locate(path, roots)
+    if not common or not item or str(item.folder) != path or _launch_repo_id(common) != choice["repo"]:
+        raise ValueError
+    deadline = time.monotonic() + work.REQUEST_BUDGET
+    git = work._git_reader(item, deadline)
+    if choice["mode"] == "create":
+        if git("cat-file", "-t", choice["sha"]).strip() != b"commit":
+            raise ValueError
+        return []
+    branch = choice["branch"]
+    if _checkout(item) != ("ref: refs/heads/" + branch if branch else choice["sha"]):
+        raise ValueError
+    git("rev-parse", "--verify", "HEAD^{commit}")
+    people = _launch_owners(roots, agents, deadline, extra).get((common, item), [])
+    return [a["name"] for a in people if a["name"] + ":" + a["revision"] not in choice["owners"]]

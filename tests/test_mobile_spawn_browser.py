@@ -844,3 +844,66 @@ def test_machine_choice_moves_the_spawn_family_to_that_machine(phone):
     assert js("OrreryMobileProfile.target('FixtureCurie@beta')?.relayPrefix") == '/view/peer-relay/beta'
     # Remote agents carry no local Mail identity; the qualified name is the target.
     assert js("window.__opened[0][1]") is None
+
+
+@pytest.mark.parametrize("create", [False, True])
+def test_worktree_folder(phone, create):
+    client, js, wait, state = phone
+    client.call('Emulation.setDeviceMetricsOverride', width=390, height=844, deviceScaleFactor=1, mobile=True)
+    root = dict(index=0, path='/workspace', label='Workspace')
+    actor = dict(name='FixtureAgent', revision='r1', provider='codex')
+    active = dict(path='/workspace/feature', index=2, people=[actor], branch='feature', sha='a'*40,
+                  title='Active work', merged=False, updated=0)
+    old = dict(active, path='/workspace', index=0, people=[], branch='main', title='Earlier work', merged=True)
+    listing = dict(roots=[root], breadcrumbs=[root], directories=[], truncated=False,
+                   choices=[old, active], source=root['path'], repo='a'*32, create=True,
+                   tip='b'*40, base='main', now=500000)
+    state['spawn_dirs'] = {0:listing, 2:dict(listing, breadcrumbs=[root, active])}
+    state['visual_assets'] = {'/spawn_worktrees.js': (
+        Path(__file__).parents[1]/'dashboard/spawn_worktrees.js').read_bytes()}
+    state['spawn_receipt'] = dict(state='ready', name='FixtureAgent')
+    source = dict(local_catalog(), worktree_picker=True)
+    state['spawn_catalog'] = dict(MobileSpawn(lambda:source,None,None).catalog('fixture', configurable=True),
+                                  folder_picker=True)
+    js("OrreryMobileTerminal.close();document.querySelector('#mobile-new-agent').click()")
+    wait("!document.querySelector('#spawn-editor').hidden")
+    js("""const el=id=>document.getElementById(id), tree=()=>document.querySelector('.launch-trees');
+      el('spawn-task').value='Review this';el('spawn-task').dispatchEvent(new Event('input'));
+      el('spawn-folder-chip').click()""")
+    wait("!!tree()")
+    assert js("tree().firstChild.textContent") == 'Worktrees · 1 ›'
+    js("tree().firstChild.click();tree().firstChild.click()")
+    assert js("tree().lastChild.hidden")
+    js("tree().firstChild.click()")
+    assert js("tree().querySelectorAll('.tree-row').length") == 1
+    assert js("tree().scrollWidth<=tree().clientWidth && tree().firstChild.offsetHeight===44")
+    js("""const lookup=tree().querySelector('input'); lookup.value='feature';
+        lookup.dispatchEvent(new Event('input')); document.documentElement.dataset.demo='on'""")
+    assert js("lookup.value === ''")
+    js("lookup.value='Workspace 1';lookup.dispatchEvent(new Event('input'))")
+    assert js("tree().querySelector('.tree-row').innerText.includes('Workspace 1')")
+    assert js("!['spawn-directory','spawn-folder-quick'].some(id=>el(id).outerHTML.includes('/workspace'))")
+    wait("!tree().innerText.includes('FixtureAgent') && !tree().innerText.includes('Active work')")
+    js("document.documentElement.dataset.demo='off'")
+    wait("tree().innerText.includes('FixtureAgent')")
+    js("""const search=tree().querySelector('input');search.value='earlier';search.dispatchEvent(new Event('input'))""")
+    assert js("tree().querySelector('.tree-row').innerText.includes('Merged')")
+    js("search.value='';search.dispatchEvent(new Event('input'))")
+    if create:
+        js("[...tree().querySelectorAll('button')].find(b=>b.textContent.startsWith('New from main')).click()")
+    else:
+        js("tree().querySelector('.tree-row').click()")
+        assert 'Join' in js("el('spawn-folder-use').textContent")
+    js("el('spawn-folder-use').click();el('spawn-folder-chip').click()")
+    wait("!!tree()")
+    assert js("el('spawn-folder-quick').innerText.trim()") == 'Workspace'
+    assert js("el('spawn-directory').options[0].textContent") == 'Workspace'
+    js("document.documentElement.dataset.demo='on'")
+    wait("el('spawn-folder-name').textContent==='Workspace'")
+    assert js("!['spawn-directory','spawn-folder-quick'].some(id=>el(id).outerHTML.includes('/workspace'))")
+    js("document.documentElement.dataset.demo='off';el('spawn-folder-chip').click();el('spawn-review-button').click()")
+    wait("el('spawn-notice').textContent.includes('is ready')")
+    posted, = [body for op,body in state['calls'] if op=='spawn']
+    assert posted['directory'] == (0 if create else 2)
+    assert posted['checkout']['sha'] == ('b' if create else 'a')*40
+    assert posted['checkout']['owners'] == ([] if create else ['FixtureAgent:r1'])

@@ -542,6 +542,8 @@ class Upstream:
         query = {'mode': mode}
         if path is not None:
             query['path'] = path
+        if mode == 'worktrees':
+            return self._spawn_folder_read('/api/spawn-worktrees', {'path': path})
         return self._spawn_folder_read('/api/fs/dirs', query)
 
     def spawn_directory_search(self,query,scope):
@@ -571,7 +573,7 @@ class Upstream:
             timer.start()
             types=(mime,) if isinstance(mime,str) else mime
             headers={'Host':f'127.0.0.1:{self.port}','Accept':', '.join(types),'Connection':'close'}
-            if path.partition('?')[0] in ('/api/worktrees','/api/worktrees/detail','/api/worktrees/title','/api/worktrees/history','/api/worktrees/peers','/api/worktrees/peers/revision','/api/worktrees/revision','/api/worktrees/inventory'):
+            if path.partition('?')[0] in ('/api/spawn-worktrees','/api/worktrees','/api/worktrees/detail','/api/worktrees/title','/api/worktrees/history','/api/worktrees/peers','/api/worktrees/peers/revision','/api/worktrees/revision','/api/worktrees/inventory'):
                 headers['X-Orrery-Worktrees']='1'
             # Keep the signed path and response schema. Older dashboards
             # ignore this hint and return the ordinary roster.
@@ -693,6 +695,7 @@ def static_assets(root=HERE):
         '/mobile-workspace.css': (root/'mobile/workspace.css', 'text/css; charset=utf-8'),
         '/machine-resources.js': (root/'mobile/machine_resources.js', 'text/javascript; charset=utf-8'),
         '/model-load.js': (root/'mobile/model_load.js', 'text/javascript; charset=utf-8'),
+        '/spawn_worktrees.js': (root/'spawn_worktrees.js', 'text/javascript; charset=utf-8'),
         '/mobile-spawn.js': (root/'mobile/spawn.js', 'text/javascript; charset=utf-8'),
         '/mobile-spawn-controls.js': (root/'mobile/spawn_controls.js', 'text/javascript; charset=utf-8'),
         '/mobile-spawn-controls.css': (root/'mobile/spawn_controls.css', 'text/css; charset=utf-8'),
@@ -1983,6 +1986,11 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             raise invalid from None
         searching = parts.path == '/view/spawn/dir-search'
+        trees = not searching and fields.get('worktrees') == ['1']
+        if trees:
+            if 'directory' not in fields:
+                raise invalid
+            del fields['worktrees']
         expected = {'catalog', 'directory', 'q'} if searching else {'catalog', 'directory'}
         if (set(fields) - expected or 'catalog' not in fields or searching and set(fields) != expected
                 or any(len(values) != 1 for values in fields.values())):
@@ -1995,7 +2003,7 @@ class Handler(BaseHTTPRequestHandler):
                 or query is not None and (not 0 < len(query) <= 255 or not query.strip()
                     or query.strip() in {'.', '..'} or re.search(r'[/\\\x00-\x1f\x7f]', query))):
             raise invalid
-        return token, int(index) if index is not None else None, query
+        return token, int(index) if index is not None else None, query, trees
 
     def _spawn_get(self, parts):
         try:
@@ -2005,8 +2013,8 @@ class Handler(BaseHTTPRequestHandler):
                 if self.command=='HEAD':self._send(200,b'');return
                 result=self.server.mobile_spawn.catalog(capability['epoch'],configurable=capability['api']==31)
             elif parts.path in SPAWN_FOLDER_ROUTES:
-                token, index, query = self._spawn_folder_query(parts)
-                result = self.server.mobile_spawn.folders(capability['epoch'], token, index, query=query,
+                token, index, query, trees = self._spawn_folder_query(parts)
+                result = self.server.mobile_spawn.folders(capability['epoch'], token, index, query=query, trees=trees,
                                                           validate_only=self.command == 'HEAD')
             else:
                 query=parse_qs(parts.query,keep_blank_values=True)
