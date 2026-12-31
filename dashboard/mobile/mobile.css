@@ -1785,7 +1785,8 @@ html[data-color-theme=light] .mobile .conversation-preview{border-color:var(--th
  background:var(--glass,rgb(21 19 16/.88));-webkit-backdrop-filter:blur(18px) saturate(112%);backdrop-filter:blur(18px) saturate(112%);
  border:1px solid var(--rim,rgb(244 200 117/.31));
  box-shadow:inset 0 1px 0 var(--hi,rgb(255 245 215/.17)),0 6px 20px var(--shade,rgb(0 0 0/.24))}
-html[data-color-theme=light] .mobile .sticker-pill{--paper:#FFF9EB;--number:#794909}
+html[data-color-theme=light] .mobile .sticker-pill{--paper:#FFF9EB;--number:#794909;
+ --glass:rgb(255 249 235/.92);--rim:rgb(121 73 9/.24);--hi:rgb(255 255 255/.75);--shade:rgb(67 43 13/.12)}
 .mobile .sticker-pill{position:fixed;inset:auto var(--gap) max(calc(94px + env(safe-area-inset-bottom)),var(--clear,0px)) auto;
  width:max-content;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;
  scroll-margin:calc(env(safe-area-inset-top) + 6px) calc(env(safe-area-inset-right) + 6px) calc(env(safe-area-inset-bottom) + 6px) calc(env(safe-area-inset-left) + 6px);
@@ -1837,7 +1838,7 @@ html[data-color-theme=light] .mobile .sticker-pill{--paper:#FFF9EB;--number:#794
  background:var(--number);color:var(--bg);font:600 11px/18px var(--mono);text-align:center}
 .mobile .sticker-pill.floating:not(.expanded) .sticker-count{position:absolute;top:-5px;right:-5px;padding:0 4px;font-size:10px;
  box-shadow:0 0 0 2px var(--glass,rgb(21 19 16/.88))}
-.mobile .sticker-pill.floating.expanded{width:auto;max-width:calc(100vw - 24px);padding:0 2px 0 14px;gap:4px;overflow:hidden}
+.mobile .sticker-pill.floating.expanded{width:auto;max-width:calc(100vw - 24px);padding:0 2px 0 14px;gap:4px;overflow:hidden;border-radius:28px}
 .mobile .sticker-pill.floating.expanded .sticker-action[title="Open stickers"]{justify-content:flex-start;overflow:hidden}
 .mobile .sticker-pill.floating .sticker-summary{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .mobile .sticker-pill.floating [title="Collapse"]{flex:none;color:var(--ink-dim);opacity:.82}

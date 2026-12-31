@@ -1,6 +1,7 @@
 """The mobile floating sticker redesign keeps its glass pill and rounded-square badge inside every viewport."""
 from contextlib import contextmanager
 import os
+import re
 
 import pytest
 
@@ -144,6 +145,7 @@ def test_long_japanese_question_fits_the_expanded_glass_pill(size, theme):
         assert summary['right'] <= collapse['left'] + .5
         assert summary['top'] >= pill['top'] and summary['bottom'] <= pill['bottom']
         assert shown['summaryStyle'] == dict(overflow='hidden', textOverflow='ellipsis', whiteSpace='nowrap')
+        assert shown['borderRadius'] >= 22
         assert shown['iconHidden'] == 'true'
         assert shown['countText'] == '1' and shown['countText'].isdigit()
         assert float(shown['maxWidth'].removesuffix('px')) == size[0] - 24
@@ -239,3 +241,25 @@ def test_tablet_dark_long_japanese_question_stays_inside():
         assert summary['right'] <= collapse['left'] + .5
         assert shown['scrollWidth'] <= shown['clientWidth'] + 1
         assert 'blur' in shown['backdrop']
+        assert shown['borderRadius'] >= 22
+
+
+@pytest.mark.parametrize('size', [PHONE, TABLET], ids=['phone', 'tablet'])
+def test_light_theme_glass_survives_without_phone_or_tablet_layout(size):
+    with open_page(size, 'light') as view:
+        view.drag(-70, 120)
+        view.expand(LONG_JA)
+        view.js("document.documentElement.classList.add('graph-fullscreen')")
+        wait_until(view.page, "!document.body.classList.contains('phone-layout')&&"
+                              "!document.body.classList.contains('tablet-layout')")
+        view.settle()
+        glass = view.js("""()=>{const p=document.querySelector('.sticker-pill'),s=getComputedStyle(p);
+          return {background:s.backgroundColor,color:s.color,shadow:s.boxShadow,
+            hasLayout:document.body.classList.contains('phone-layout')||document.body.classList.contains('tablet-layout'),
+            expanded:p.classList.contains('expanded'),visible:s.visibility,
+            radius:parseFloat(s.borderTopLeftRadius)}}""")
+        assert not glass['hasLayout'] and glass['expanded'] and glass['visible'] == 'visible'
+        assert glass['radius'] >= 22
+        rgb = [float(n) for n in re.findall(r'[\d.]+', glass['background'])]
+        assert len(rgb) >= 3 and rgb[0] >= 240 and rgb[1] >= 230 and rgb[2] >= 210, glass
+        assert glass['shadow'] != 'none'
