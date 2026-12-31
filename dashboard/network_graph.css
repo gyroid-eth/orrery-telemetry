@@ -327,12 +327,17 @@
   font-size: 10px;
   letter-spacing: .055em;
   fill: var(--ink, #ece5d6);
+  stroke: none;
+  pointer-events: none;
+  transition: opacity .15s;
+}
+
+/* The first lifted text is the name. Keep the halo on status notes only. */
+:is(#net, .miniorrery.telemetry-physics) .node[data-label-for] > text ~ text {
   paint-order: stroke;
   stroke: var(--bg, #0d0f12);
   stroke-width: 2.2px;
   stroke-linejoin: round;
-  pointer-events: none;
-  transition: opacity .15s;
 }
 
 :is(#net, .miniorrery.telemetry-physics) .node text:is(:not([class]), .name, .nlab, .nlab-subst) {
