@@ -488,7 +488,17 @@ def test_contributor_drawer(phone):
     """)
     assert js("row('Private base').innerText.includes('One +1')")
     assert js("row('Private visit').innerText.includes('Visited only')")
-    assert js("row('Private none').innerText.includes('No record')")
+    assert js("""(()=>{
+      const empty=row('Private none'), mark=empty.querySelector('.wd-unknown');
+      const box=e=>e.getBoundingClientRect(), rect=box(mark), slot=box(empty.querySelector('.wd-faces'));
+      return !mark.textContent && !empty.querySelector('.wd-who,.wt-reader') &&
+        !empty.innerText.includes('No record') && empty.querySelector('.wd-when') &&
+        rect.width===10 && Math.abs(rect.x+rect.width/2-slot.x-slot.width/2)<1 &&
+        Math.abs(rect.y+rect.height/2-box(empty).y-box(empty).height/2)<1;
+    })()""")
+    js("row('Private none').click()")
+    assert js("q('.wd-records').textContent==='No agent record'")
+    js("q('.wd-close').click()")
     assert js("all('.wt-more').filter(b=>b.textContent==='Load earlier').length===1")
     assert js("!q('.wd-row .wt-reader')")
     js("row('Private base').click()")
@@ -690,7 +700,7 @@ def test_merge_list_missing_first_parent_cannot_claim_peer_ancestor(phone):
         {id:'shared',name:'Earlier',kind:'reserved',observed:now-1}]})]};
     """)
     wait("q('.wt-history').innerText.includes('Earlier')")
-    assert js("row('Private base').innerText.includes('No record') && !calls.some(u=>u.endsWith('page=verify'))")
+    assert js("!!row('Private base').querySelector('.wd-unknown') && !calls.some(u=>u.endsWith('page=verify'))")
     js("row('Private base').click()")
     wait("calls.some(u=>u.endsWith('page=verify'))")
     assert js("!q('.wd-records').innerText.includes('Earlier')")
@@ -759,7 +769,7 @@ def test_merge_list_disputed_parent_is_not_a_root(phone, reverse):
         point('S',[],{refs:['earlier'],actors:[{id:'shared',name:'Earlier',kind:'reserved',observed:now-1}]})]};
     """)
     wait("q('.wt-history').innerText.includes('Earlier')")
-    assert js("row('Private base').innerText.includes('No record') && !calls.some(u=>u.endsWith('page=verify'))")
+    assert js("!!row('Private base').querySelector('.wd-unknown') && !calls.some(u=>u.endsWith('page=verify'))")
     js("row('Private base').click()")
     wait("calls.some(u=>u.endsWith('page=verify'))")
     assert js("!q('.wd-records').innerText.includes('Earlier')")
@@ -774,7 +784,7 @@ def test_merge_list_shallow_and_later_observations(phone, shallow):
           {at:now,kind:'reserved',branch:'Original'},{at:now+1,kind:'visited',branch:'Later'}]}]}),
         point('F',[])];
     """)
-    assert js("row('Private base').innerText.includes('No record')") == shallow
+    assert js("!!row('Private base').querySelector('.wd-unknown')") == shallow
     js("row('Private base').click()")
     assert js("q('.wd-records').innerText.includes('Original')") != shallow
     assert js("!q('.wd-records').innerText.includes('Later')")

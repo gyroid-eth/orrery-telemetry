@@ -251,7 +251,8 @@ html[data-color-theme=light] .wt-view .wt-work{color:#196096}
 }
 
 .wt-small .wd-copy{padding-left:4px}
-.wd-unknown{display:grid;place-items:center;width:24px;height:24px;border:1px dashed var(--ink-dim);border-radius:50%;color:var(--ink-dim)}
+.wd-unknown{align-self:center;width:10px;height:10px;box-sizing:border-box;border:1px solid var(--ink-dim);border-radius:50%;opacity:.45}
+.wd-copy .wd-meta:empty{min-height:18px}
 .wd-drawer.wd-card{box-sizing:border-box;position:sticky;top:0;align-self:start;z-index:4;margin:0;padding:18px;
   max-height:72vh;overflow:auto;overscroll-behavior:contain;--dx:30px;--dy:0px;animation:wd-in 270ms cubic-bezier(.18,.82,.24,1)}
 .wt-view:not(.wt-small) .wt-history:has(.wd-drawer){display:grid;grid-template-columns:minmax(0,1fr) clamp(278px,28vw,368px);column-gap:18px}

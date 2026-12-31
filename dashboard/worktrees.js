@@ -1148,7 +1148,7 @@ window.OrreryWorktrees = (() => {
       function paint(){
         records.replaceChildren();
         for(const a of people.values())records.append(personCard(a,signal));
-        if(!people.size)records.append(node('p','wd-meta','No record'));
+        if(!people.size)records.append(node('p','wd-meta','No agent record'));
       }
       paint();
       if(!n.merge||masked!==plain||fictional)return;
@@ -1384,8 +1384,8 @@ window.OrreryWorktrees = (() => {
         if(!small)row.append(node('span','wd-when',when));
         const faces=node('span','wd-faces'),copy=node('span','wd-copy'),meta=node('span','wd-meta');
         const all=[...n.people.values()],people=all.filter(a=>a.kind!=='visited'||a.reservation);
-        if(!all.length)faces.append(node('span','wd-unknown','?'));
-        if(!people.length)meta.append(node('span','wd-who',all.length?'Visited only':'No record'));
+        if(!all.length)faces.append(node('span','wd-unknown'));
+        else if(!people.length)meta.append(node('span','wd-who','Visited only'));
         if(masked===plain)for(const a of (people.length?people:all).slice(0,small?1:2))faces.append(readerFace(a,true));
         const label=node('span','wd-label',masked(n.label));
         if(small)meta.append(node('span','wd-when',when));
