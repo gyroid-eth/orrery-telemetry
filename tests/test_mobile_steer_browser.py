@@ -93,6 +93,49 @@ def test_mobile_queue_unknown_leaves_no_commit_to_retry(phone):
     assert not any(op in ('commit', 'status') for op, _ in state['calls'])
 
 
+@pytest.mark.parametrize('phone', [dict(steer=True, images=True, commit_state='unknown',
+                                      receipt_state='unknown')], indirect=True)
+@pytest.mark.parametrize('outcome', ['accepted', 'refused'])
+def test_expanded_steer_checks_before_restoring(phone, outcome):
+    _, js, wait, state = setup(phone)
+    state['snapshot']['agents'][0]['harness'] = 'codex'
+    js('OrreryMobileAgents.refresh()')
+    wait("document.querySelector('#terminal-image-file:enabled') !== null")
+    select_images(js, 1)
+    wait("!!document.querySelector('.reader-image-remove')")
+    fill(js, 'Check this')
+    wait(READY)
+    js("window.urls=0;const orig=URL.createObjectURL;URL.createObjectURL=(...a)=>{urls++;return orig(...a)}")
+    js(f"{TOGGLE}.click();{CURRENT}.click()")
+    wait("!!document.querySelector('.reader-receipt.unknown')")
+    check = "document.querySelector('.reader-receipt button').click()"
+    initial = js('urls')
+    js("window.firstCheck=document.querySelector('.reader-receipt');"+check)
+    wait("!firstCheck.isConnected && !!document.querySelector('#terminal-text:read-only') && !document.querySelector('.reader-image-remove')")
+    assert js('urls') == initial
+    wait("!!document.querySelector('.reader-receipt.unknown button:enabled')")
+    state['receipt_state'] = outcome
+    js(check)
+    wait(f"!!document.querySelector('.reader-receipt.{outcome}')")
+    assert js("document.querySelector('#terminal-text').value") == ('Check this' if outcome=='refused' else '')
+    assert js("!!document.querySelector('.reader-image-remove')") == (outcome=='refused')
+    assert sum(op=='commit' for op,_ in state['calls']) == 1
+
+
+@pytest.mark.parametrize('phone', [dict(steer=True, commit_state='refused',
+                                      commit_error='steer-unavailable')], indirect=True)
+def test_old_peer_queue_not_dispatched(phone):
+    _, js, wait, state = phone
+    state['snapshot']['agents'][0]['harness'] = 'codex'
+    js('OrreryMobileAgents.refresh()')
+    fill(js, 'Keep me')
+    wait(READY)
+    js(f"{TOGGLE}.click();{CURRENT}.click()")
+    wait("!!document.querySelector('.reader-receipt.refused')")
+    assert [b['action'] for op,b in state['calls'] if op=='queue'] == ['capability']
+    assert js("document.querySelector('#terminal-text').value") == 'Keep me'
+
+
 def assert_steer_disabled(js, reason, *, queue_enabled):
     assert js(f"!{TOGGLE}.hidden && !{MENU}.hidden")
     assert js(f"!{QUEUE}.disabled") is queue_enabled
@@ -107,17 +150,21 @@ def assert_steer_disabled(js, reason, *, queue_enabled):
 
 @pytest.mark.parametrize('phone', [dict(steer=True, native_queue=True, commit_state='refused',
                                       commit_error='steer-unavailable')], indirect=True)
-def test_mobile_steer_queues_once_and_promotes(phone):
+@pytest.mark.parametrize('outcome', ['accepted','unknown','drafted'])
+def test_mobile_steer_queues_once_and_promotes(phone, outcome):
     _, js, wait, state = phone
     state['snapshot']['agents'][0]['harness'] = 'codex'
     js('OrreryMobileAgents.refresh()')
+    if outcome != 'accepted':
+        state['promote_outcome'] = outcome
     fill(js, 'Check the second example too.')
     wait(READY)
     js(f"{TOGGLE}.click(); {CURRENT}.click()")
     wait("document.querySelector('.conversation-queue-promote:not([hidden])') !== null")
     assert js("document.querySelector('.reader-receipt').textContent.includes('Queued for after this turn')")
     js("document.querySelector('.conversation-queue-promote').click()")
-    wait("document.querySelector('.conversation-pending').textContent.includes('Sent to the current turn')")
+    expected = 'Sent to the current turn' if outcome=='accepted' else 'Could not confirm. Check the terminal.'
+    wait(f"document.querySelector('.conversation-pending').textContent.includes('{expected}')")
     assert [body['action'] for op, body in state['calls'] if op == 'queue' and
             body['action'] in ('queue','promote')] == ['queue','promote']
 

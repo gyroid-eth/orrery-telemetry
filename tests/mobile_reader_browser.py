@@ -384,6 +384,8 @@ def serve_reader(session=None, root=None):
                            (action == 'queue' or state.get('queue_id') == payload.get('queueId')))
                 if action == 'promote' and matches:
                     state['queue_tail'] = None
+                    if state.get('promote_outcome'):
+                        return self.send(dict(contract, state=state['promote_outcome']))
                 return self.send(dict(contract, state='accepted' if matches else 'refused',
                                       **({'queueId':state['queue_id']} if matches else {})))
             if operation == 'preview':

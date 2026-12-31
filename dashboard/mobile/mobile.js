@@ -3922,7 +3922,7 @@ async function nativeQueueRequest(action,p,choice,controller){
  try{
   const result=await request('queue',{epoch:p.epoch,action,choice,revision:p.target.revision,text:p.text,queueId:p.queueId,inkTicket:action==='queue'?p.inkTicket:undefined},controller,6000,2);
   if(action==='queue')p.queueId=result.queueId;
-  else if(!p.queueId||result.queueId!==p.queueId)return 'refused';
+  else if(result.state==='accepted'&&result.queueId!==p.queueId)return 'unknown';
   if(action==='queue'&&result.state==='refused')p.error=result.error;
   if(action==='queue'&&(p.voiceSend||p.converse)&&p.pending)p.pending.commitMs=result.commit_received_ms;
   return ['accepted','refused'].includes(result.state)?result.state:'unknown';
@@ -4094,6 +4094,13 @@ async function send(voiceSend=false){
      result.error==='steer-unavailable'&&steerHarnesses.has(harness)&&harness!=='hermes')&&
      result.target.choice===p.target.choice&&p.epoch===target?.epoch&&p.target.choice===target.choice&&
      p.target.revision===target.revision&&identityVerified()&&previewOK&&!preview?.question&&!preview?.approval){
+   const support=await request('queue',{epoch:p.epoch,action:'capability'},controller,2500,2).catch(()=>null);
+   if(g!==generation||!sheet.open||document.hidden)return;
+   if(!support?.native_queue||support.epoch!==p.epoch||!identityVerified()||!previewOK||
+      target?.epoch!==p.epoch||target.choice!==p.target.choice||target.revision!==p.target.revision||
+      preview?.question||preview?.approval){
+    p.error=result.error;phase='refused';showSendReceipt(p);return;
+   }
    p.fallback=result.error!=='steer-turn-ended';
    if(p.fallback)p.queueNotice=harness==='claude'?"Couldn't interrupt · Queued":"Couldn't interrupt. Queued for after this turn.";
    p.nativeQueue=true;
@@ -4164,7 +4171,7 @@ function showSendReceipt(p){
  }
  if(accepted&&p.approvalTell){tab='terminal';composer=true;document.activeElement?.blur?.();}
  else if(accepted&&history){tab='conversation';composer=false;}
- if((phase==='refused'||phase==='unknown'&&p.expanded)&&p.draft){
+ if(phase==='refused'&&p.draft){
   text=p.draft.text;replyReference=p.draft.reference;
   attachments=p.draft.attachments.map(attachment=>({...attachment,url:attachment.file&&attachment.kind==='image'?URL.createObjectURL(attachment.file):null}));
  }
