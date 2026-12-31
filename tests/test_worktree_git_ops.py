@@ -1,5 +1,7 @@
 """Real Git with a synthetic pane and no live services."""
 import os
+import signal
+import time
 from pathlib import Path
 import shutil
 import subprocess
@@ -44,6 +46,7 @@ def harness(tmp_path, monkeypatch):
         assert (proc.returncode == 0) == ok, proc.stderr
         return proc.stdout.decode().strip()
 
+    run.env = env
     run("init", "-b", "main", str(repo), cwd=base)
     monkeypatch.setattr(ops, "_snapshot", None)
     ops.publish(runtime, {"Example": ("test", 1, (123, "$1", "456", os.getpid()),
@@ -145,3 +148,91 @@ def test_uncertain_git_update_is_not_attributed(harness):
     old = row["head_sha"]
     ops.record(runtime, row, row, dict(row, head_sha="a"*40), "commit", [(old, "b"*40, "commit")])
     assert ops.read(runtime, repo / ".git") == [row]
+
+
+def test_binding_scope_refresh_expiry_and_no_role(harness, monkeypatch):
+    git, repo, runtime = harness
+    roster = {"Example": ("test", 1, (123, "$1", "456", os.getpid()),
+                          "", "codex", "model", "", "", None)}
+    path = runtime / ops.BINDINGS
+    original, = ops.actors._load(path)
+    ops.publish(runtime, roster, lambda: [runtime], lambda: runtime)
+    changed, = ops.actors._load(path)
+    assert changed["scope"] != original["scope"]
+    git("commit", "--allow-empty", "-m", "scope")
+    assert not (runtime / ops.OPS).exists()
+    ops.publish(runtime, roster, lambda: [repo.parent], lambda: repo.parent)
+    original["published_at"] -= ops.TTL
+    ops.actors._save(path, [original])
+    git("commit", "--allow-empty", "-m", "expired")
+    assert not (runtime / ops.OPS).exists()
+    with monkeypatch.context() as clock:
+        clock.setattr(ops.time, "time", lambda: original["published_at"] + ops.TTL / 4)
+        # Clock rollback must not pin a future publication.
+        ops.publish(runtime, roster, lambda: [repo.parent], lambda: repo.parent)
+    ops.publish(runtime, roster, lambda: [repo.parent], lambda: repo.parent)
+    git("commit", "--allow-empty", "-m", "fresh")
+    record, = ops.actors._load(runtime / ops.OPS)
+    assert "role" not in record and "role" not in ops.actors._load(path)[0]
+    ops.actors._save(runtime / ops.OPS, [dict(record, role="private text")])
+    ops.save(runtime, [record])
+    assert "private text" not in (runtime / ops.OPS).read_text()
+
+
+def test_external_worktree_needs_both_pointers(harness):
+    git, repo, runtime = harness
+    git("commit", "--allow-empty", "-m", "base")
+    outside = runtime.parent / "external"
+    git("worktree", "add", "-b", "external", str(outside))
+    git("-C", str(outside), "commit", "--allow-empty", "-m", "allowed")
+    records = ops.read(runtime, repo / ".git")
+    assert git("-C", str(outside), "rev-parse", "HEAD") in {r["head_sha"] for r in records}
+    fake = outside.with_name("fake")
+    fake.mkdir()
+    shutil.copy(outside / ".git", fake)
+    git("-C", str(fake), "commit", "--allow-empty", "-m", "one-way")
+    alias = outside.with_name("alias")
+    alias.symlink_to(outside)
+    git("-C", str(alias), "commit", "--allow-empty", "-m", "alias")
+    git("init", str(fake.parent / "independent"))
+    git("-C", str(fake.parent / "independent"), "commit", "--allow-empty", "-m", "unregistered")
+    assert ops.read(runtime, repo / ".git") == records
+
+
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGHUP])
+def test_forward_and_reap_without_retry(harness, sig):
+    git, repo, runtime = harness
+    binary = runtime.parent / "bin/git"
+    binary.write_text(f"""#!/bin/bash
+if [[ $1 != commit ]]; then exec "{shutil.which('git')}" "$@"; fi
+trap 'exit 42' TERM HUP
+echo $$ >> "$HOME/attempts"
+for ((i=0;i<120;i++)); do sleep .05; done
+exit 1
+""")
+    binary.chmod(0o700)
+    attempts = runtime.parent / "attempts"
+    with subprocess.Popen(["git", "commit"], cwd=repo, env=git.env) as proc:
+        try:
+            deadline = time.monotonic() + 5
+            while not attempts.exists() and time.monotonic() < deadline:
+                time.sleep(.02)
+            proc.send_signal(sig)
+            assert proc.wait(timeout=5) == 42
+            pid, = attempts.read_text().splitlines()
+            with pytest.raises(ProcessLookupError):
+                os.kill(int(pid), 0)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+
+
+def test_broken_python_before_launch_runs_git_once(harness):
+    git, repo, runtime = harness
+    python = runtime.parent / "bin/git-shim/.python"
+    python.unlink()
+    python.write_text("#!/bin/sh\nexit 77\n")
+    python.chmod(0o700)
+    git("commit", "--allow-empty", "-m", "once")
+    assert git("rev-list", "--count", "HEAD") == "1"
+    assert not (runtime / ops.OPS).exists()

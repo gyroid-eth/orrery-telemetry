@@ -13,6 +13,10 @@ case " $* " in
 esac
 helper="$here/../../dashboard/worktree_git_ops.py"
 if [[ -n "$AGENT_NAME" && -n "$TMUX_PANE" && -r "$helper" && -x "$here/.python" ]]; then
-  exec "$here/.python" -IB "$helper" "$real" "$@"
+  # Verify startup without handing the probe any Git arguments. After exec
+  # there is deliberately no fallback, regardless of Git's exit status.
+  if probe=$("$here/.python" -IB "$helper" --probe </dev/null 2>/dev/null) && [[ "$probe" == ready ]]; then
+    exec "$here/.python" -IB "$helper" "$real" "$@"
+  fi
 fi
 exec "$real" "$@"

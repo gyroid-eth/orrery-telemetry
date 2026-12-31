@@ -3,6 +3,7 @@ import fcntl
 import os
 from pathlib import Path
 import re
+import signal
 import subprocess
 import sys
 import threading
@@ -14,6 +15,8 @@ try:
     import worktree_actors as actors
 except ImportError:
     if __name__ == "__main__":
+        if sys.argv[1:] == ["--probe"]:
+            sys.exit(1)
         os.execv(sys.argv[1], sys.argv[1:])
     from agentstack_mail import worktree_actors as actors
 
@@ -21,6 +24,7 @@ OPS = "worktree-git-ops.json"
 BINDINGS = "worktree-git-bindings.json"
 KINDS = {"commit": "committed", "merge": "merged", "am": "applied",
          "cherry-pick": "picked", "rebase": "rebased", "revert": "reverted"}
+TTL = 120
 _snapshot = None
 
 
@@ -30,7 +34,7 @@ def _path(runtime, name):
     return root / name
 
 
-def publish(runtime, current, roots, managed, roles=None):
+def publish(runtime, current, roots, managed):
     """Reuse the dashboard's verified registration snapshot. No new polling."""
     global _snapshot
     rows = []
@@ -39,15 +43,14 @@ def publish(runtime, current, roots, managed, roles=None):
             continue
         row = actors._row({}, project, aid, name, "binding", 0, program, model, provider, locality)
         row["session"] = actors._digest(name, project, *map(str, pane))
-        role = (roles or {}).get(name)
-        row["role"] = (role[:160] if isinstance(role, str) and role.isprintable()
-                       and not re.search(r"[/\\]|://|(?:token|password|secret)\s*[:=]", role, re.I) else "")
         rows.append(row)
-    if _snapshot == (runtime, rows):
+    scope = sorted({actors._digest(os.path.realpath(p)) for p in [*roots(), managed()] if p})
+    now = int(time.time())
+    snapshot = runtime, rows, scope
+    if _snapshot and _snapshot[0] == snapshot and 0 <= now - _snapshot[1] < TTL // 2:
         return
-    scope = [actors._digest(os.path.realpath(p)) for p in [*roots(), managed()] if p]
-    actors._save(_path(runtime, BINDINGS), [dict(r, scope=scope) for r in rows])
-    _snapshot = runtime, rows
+    actors._save(_path(runtime, BINDINGS), [dict(r, scope=scope, published_at=now) for r in rows])
+    _snapshot = snapshot, now
 
 
 def _output(*args):
@@ -68,6 +71,9 @@ def identity(runtime):
         raise ValueError
     key = actors._digest(name, project, created, sid, server, pid)
     binding, = [r for r in actors._load(_path(runtime, BINDINGS)) if r["session"] == key]
+    published = binding.pop("published_at")
+    if type(published) is not int or not 0 <= time.time() - published < TTL:
+        raise ValueError
     child = os.getppid()
     for _ in range(48):
         if child <= 1:
@@ -109,7 +115,16 @@ def location(git, prefix, scope):
     root = Path(top)
     roots = [p for path in (root, Path(common)) for p in (path, *path.parents)
              if actors._digest(str(p)) in scope]
-    row = actors._checkout(root, roots, None)
+    external = not actors._inside(root, roots)
+    if external:
+        # Grant only this checkout, never its parent. _checkout also checks
+        # commondir, physical components and the forward .git pointer.
+        admin = actors._physical(Path(gitdir))
+        if (not actors._inside(Path(common), roots) or admin.parent != Path(common) / "worktrees"
+                or not admin.is_dir() or actors._read(admin / "gitdir") != str(root / ".git")
+                or actors._read(root / ".git") != "gitdir: " + str(admin)):
+            raise ValueError
+    row = actors._checkout(root, roots, root if external else None)
     if not row or row["repo"] != actors.repo_key(common):
         raise ValueError
     marker = root / ".git"
@@ -136,9 +151,9 @@ def _rows(path):
     cutoff = time.time() - 90 * actors.DAY
     rows = []
     for row in actors._load(path):
+        row.pop("role", None)  # Strip pre-release free text before any rewrite.
         check = dict(row, kind="reserved")
-        role = check.pop("role", "")
-        if (row["kind"] in KINDS.values() and isinstance(role, str) and len(role) <= 160
+        if (row["kind"] in KINDS.values()
                 and actors._valid(check) and row["head_sha"] and row["last_ts"] > cutoff):
             rows.append(row)
     return rows
@@ -184,7 +199,7 @@ def record(runtime, binding, before, after, op, updates):
         kind = "merged" if action.startswith("commit (merge)") else KINDS[op]
         rows.append(dict(before, branch=None, actor=binding["actor"], agent=binding["agent"],
                          kind=kind, first_ts=now, last_ts=now, head_sha=oid,
-                         role=binding["role"], program=binding["program"], model=binding["model"],
+                         program=binding["program"], model=binding["model"],
                          provider=binding["provider"], locality=binding["locality"]))
     if old == after["head_sha"] and rows:
         save(runtime, rows)
@@ -206,16 +221,30 @@ def main(argv):
         worker = threading.Thread(target=_trace, args=(os.fdopen(reader, "rb"), updates), daemon=True)
         worker.start()
         os.set_inheritable(writer, True)
-        proc = subprocess.Popen(argv, close_fds=False, env=dict(os.environ, GIT_TRACE_REFS=str(writer)))
     except Exception:
         os.execv(git, argv)
+    # Install handlers before Popen so a signal during launch is not lost.
+    # No exception after this point can reach the exec fallback above.
+    proc = None
+    interrupted = False
+    pending = None
+
+    def forward(signum, frame):
+        nonlocal interrupted, pending
+        interrupted = True
+        if proc is None:
+            pending = signum
+        else:
+            proc.send_signal(signum)
+
+    for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        signal.signal(sig, forward)
+    proc = subprocess.Popen(argv, close_fds=False, env=dict(os.environ, GIT_TRACE_REFS=str(writer)))
     os.close(writer)
-    try:
-        code = proc.wait()
-    except KeyboardInterrupt:
-        # Git received the same foreground interrupt. Never launch a second copy.
-        return 130
-    if not code:
+    if pending is not None:
+        proc.send_signal(pending)
+    code = proc.wait()
+    if not code and not interrupted:
         try:
             worker.join(.5)
             if not worker.is_alive() and identity(runtime) == (binding, started):
@@ -226,4 +255,7 @@ def main(argv):
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    if sys.argv[1:] == ["--probe"]:
+        print("ready")
+    else:
+        sys.exit(main(sys.argv[1:]))
