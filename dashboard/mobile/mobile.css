@@ -429,6 +429,9 @@ html[data-color-theme=light] .machine-badge-shape{color:color-mix(in srgb,var(--
 .quiet,.empty{color:var(--ink-dim);font-size:12px;line-height:1.7;padding:10px 0}
 .mobile .quiet:empty{display:none}
 @media(min-width:740px) and (min-height:540px){
+  .mobile:has(.sticker-pill:not([hidden])) #mobile-main:not(.workspace-active,.workspace-picking,.workspace-graph-only){
+    grid-template-columns:minmax(0,1fr) 312px
+  }
   .sidebar-head{gap:4px;padding-inline:8px}
   .sidebar-head .view-tabs{display:none}
   .sidebar-head .activity-head{position:relative;flex:1;min-width:0;min-height:44px;border:0}
@@ -1812,24 +1815,36 @@ html[data-color-theme=light] .mobile .conversation-preview{border-color:var(--th
 .mobile .conversation-preview-head>.sticker-pill:not([hidden],.floating){position:static;margin-block:-4px;flex-direction:row;width:max-content;max-width:100%;animation:none}
 .mobile .sticker-pill[hidden],.mobile .sticker-action[hidden]{display:none}
 /* Reserve a slot outside the graph and scrolling text, until the first drag. */
-.mobile.phone-layout>.sticker-pill.auto-slot{
-  inset:calc(var(--top) + 6px) var(--side) auto auto
+.mobile .sticker-pill{--paper:#211E19;--rim:#997648;--number:#F4C875}
+html[data-color-theme=light] .mobile .sticker-pill{--paper:#FFF9EB;--rim:#A97738;--number:#794909}
+.mobile .sticker-pill:is(.auto-slot,.floating):not(.beside-pins){
+ flex:none;width:52px;height:44px;max-width:none;padding:0;border:0;background:none;box-shadow:none}
+.mobile>.sticker-pill.auto-slot{inset:calc(env(safe-area-inset-top) + 8px) max(18px,env(safe-area-inset-right)) auto auto}
+.mobile :is(.reader-bar,.workspace-toolbar,.activity-head)>.sticker-pill.auto-slot{position:relative;inset:auto;margin-inline:7px}
+.mobile .activity-head>.sticker-pill.auto-slot{margin-inline:4px 0}
+.mobile.phone-layout .activity-head>.sticker-pill.auto-slot{margin-inline:0 4px}
+.mobile .sticker-pill:is(.auto-slot,.floating) .sticker-action[title="Open stickers"]{gap:5px;color:var(--number)}
+.mobile .sticker-pill.auto-slot .sticker-action svg{width:16px;height:16px}
+.mobile .sticker-pill:is(.auto-slot,.floating) .sticker-count{padding:0;background:none;color:inherit;font:600 14px/18px var(--mono)}
+.mobile .sticker-pill.floating:not(.beside-pins){width:44px}
+.mobile .sticker-pill.floating [title="Open stickers"] svg{display:none}
+.mobile .sticker-pill.floating [title="Open stickers"]:after{content:"";position:absolute;right:6px;top:6px;width:6px;height:6px;border:solid currentColor;border-width:0 0 1px 1px}
+.mobile .sticker-pill:is(.auto-slot,.floating):before{content:"";position:absolute;inset:0;border-radius:8px;pointer-events:none;z-index:-1}
+.mobile .sticker-pill.floating:before{background:var(--paper);box-shadow:inset 0 0 0 1px var(--rim);border-radius:22px}
+@media(prefers-reduced-motion:no-preference){
+ .mobile .sticker-pill:is(.auto-slot,.floating):before{transition:border-radius 120ms,width 120ms;width:52px}
+ .mobile .sticker-pill.floating:before{width:100%}
 }
-.mobile.phone-layout:has(>.auto-slot:not([hidden])) #usage-strip{
-  left:calc(var(--side) + 88px);margin-inline:0
-}
-.mobile.phone-layout:has(>.auto-slot:not([hidden])) #usage-readings{column-gap:2px}
-.mobile.phone-layout:has(>.auto-slot:not([hidden])) .usage-compact{gap:2px}
-.mobile.phone-layout:has(>.auto-slot:not([hidden])) .usage-compact b{font-size:clamp(10px,3vw,13px)}
-.mobile :is(.reader-bar,.workspace-toolbar)>.sticker-pill.auto-slot{position:relative;inset:auto;order:0}
-.mobile :is(.reader-bar,.workspace-toolbar)>.sticker-pill.auto-slot,
-.mobile.phone-layout>.sticker-pill.auto-slot{width:44px;height:44px;flex:none;padding:0;border:none;background:none;box-shadow:none}
-.mobile .auto-slot .sticker-action[title="Open stickers"]{position:relative;width:44px;flex:none}
-.mobile .auto-slot .sticker-action[title="Open stickers"] svg{margin-right:8px}
-.mobile .auto-slot .sticker-count{position:absolute;right:0;top:2px;min-width:16px;max-width:32px;padding:0 3px;font:0/16px system-ui}
-.mobile .auto-slot .sticker-count:after{content:attr(data-count);font:600 10px/16px system-ui}
-.mobile .auto-slot :is(.sticker-summary,[title="Collapse"]){display:none}
-.mobile .auto-slot:has([title="Previous Reader"]){width:auto!important}
+.mobile .sticker-pill.auto-slot:active{background:var(--control-active)}
+.mobile .sticker-pill.floating:has([title="Previous Reader"],.sticker-summary){width:auto;max-width:min(90vw,380px)}
+.mobile .sticker-pill.auto-slot:has([title="Previous Reader"]):has([title="Open stickers"]){width:96px}
+.mobile .auto-slot :is(.sticker-summary,[title="Collapse"]){
+ position:absolute;top:100%;height:44px;background:var(--paper);line-height:44px;right:0}
+.mobile .auto-slot .sticker-summary{right:44px;width:min(48vw,210px);padding-inline:10px}
+.mobile.phone-layout .activity-head .auto-slot .sticker-summary{left:0;right:auto}
+.mobile.phone-layout .activity-head .auto-slot [title="Collapse"]{left:min(48vw,210px);right:auto}
+.mobile .sticker-pill .sticker-stale{position:absolute;top:calc(100% - 4px);font:10px var(--mono);color:var(--number);background:var(--paper)}
+.mobile:has(.conversation-preview.inking,.conversation-ink-layer.drawing,.workspace-reader-frame[data-inking]) .sticker-pill{visibility:hidden}
 .mobile:has(.workspace-reader-frame[data-composer-overlay],.workspace-picking) .sticker-pill{visibility:hidden}
 @media(max-width:450px){
   .mobile:has(.workspace-toolbar>.auto-slot:not([hidden]))>header .mobile-brand{display:none}
@@ -1925,7 +1940,7 @@ html[data-color-theme=light] .mobile .conversation-preview{border-color:var(--th
 .mobile .sticker-field output{flex:1;min-width:0;padding:8px 0;font:16px/1.5 var(--sticker-font);color:var(--ink);white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;-webkit-user-select:text}
 .mobile .sticker-field button{color:var(--bg);background:var(--note)}
 @media(prefers-reduced-motion:no-preference){
- .mobile .sticker-deck[open],.mobile .sticker-pill:not([hidden],.auto-slot){animation:sticker-rise 245ms cubic-bezier(.2,.8,.25,1)}
+ .mobile .sticker-deck[open]{animation:sticker-rise 245ms cubic-bezier(.2,.8,.25,1)}
  @keyframes sticker-rise{from{transform:translateY(38px);opacity:.45}to{transform:none;opacity:1}}
 }
 
@@ -2168,7 +2183,7 @@ html .mobile :is(.provider-reading,.usage-window)[data-state=stale][data-usage-t
 .mobile[data-phone-shell]:has(.workspace-active[data-single]:not(.workspace-picking))>header{
  position:absolute;inset:env(safe-area-inset-top) 0 auto;z-index:6;background:none;border:0;pointer-events:none;height:0;min-height:0;padding:0}
 .mobile[data-phone-shell]:has(.workspace-active[data-single]:not(.workspace-picking)) .workspace-toolbar>:not(.sticker-pill){display:none}
-.mobile[data-phone-shell]:has(.workspace-active[data-single]) .workspace-toolbar .auto-slot{position:fixed;top:calc(env(safe-area-inset-top) + 2px);right:98px;pointer-events:auto}
+.mobile[data-phone-shell]:has(.workspace-active[data-single]) .workspace-toolbar .auto-slot{position:fixed;top:calc(env(safe-area-inset-top) + 2px);right:104px;margin:0;pointer-events:auto}
 .mobile[data-phone-shell] #mobile-main.workspace-active[data-single]{margin:0;padding:0;width:100%}
 .mobile[data-phone-shell] .workspace-active[data-single] .workspace-card{border:none;border-radius:0}
 html:not([data-workspace-compose-overlay]) .reader-fullscreen:has(>.reader-bar[data-compact]){
@@ -2182,7 +2197,7 @@ html:not([data-workspace-compose-overlay]) .reader-bar[data-compact]>.reader-sum
 .reader-bar[data-compact] .reader-tools{width:min(350px,94vw)}
 .reader-bar[data-compact] .reader-add{font-size:22px}
 .reader-bar[data-compact] .reader-tools .provider-grid{width:100%}
-html[data-single-sticker] .reader-bar[data-compact] .reader-add{margin-left:44px}
+html[data-single-sticker] .reader-bar[data-compact] .reader-add{margin-left:68px}
 html[data-split-reader] .reader-bar[data-compact] .reader-add{display:none}
 html[data-reader-pane] .reader-bar[data-compact] .terminal-close svg{width:18px}
 #phone-home #orbit-entry button{font-variant-numeric:tabular-nums}

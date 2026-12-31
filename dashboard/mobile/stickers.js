@@ -43,8 +43,10 @@ let face=null,under=null,swipe=null,swiped=false,press=null,swept=-1e4,edge=null
 const sending=new Set();
 let fresh=null,selected=null,listing=false,previous='',loading=false,notice='';
 const total=()=>Array.from(sources.values()).reduce((n,s)=>n+s.count+s.rows.filter(r=>r.closed).length,0);
+// Closed drafts stay reachable for copying, but aren't unanswered stickers.
+const pendingCount=()=>Array.from(sources.values()).reduce((n,s)=>n+s.count,0);
 const stale=()=>Array.from(sources.values()).some(s=>s.stale&&s.count);
-const title=()=>String(total())+(stale()?' · Stale':'');
+const title=()=>String(pendingCount())+(stale()?' · Stale':'');
 function mount(){
  const head=reader.open&&!pill.hidden?reader.querySelector('.conversation-preview-head'):null;
  if(head!==preview){
@@ -53,13 +55,15 @@ function mount(){
   spot=preview?previewSpot:readerSpot;
   if(preview)resized?.observe(preview);
  }
- const toolbar=!spot&&!head&&!pill.hidden&&!draftCard&&(reader.open
-  ? reader.querySelector('.reader-bar')
-  : document.querySelector('body:has(.workspace-active:not(.workspace-picking)) .workspace-toolbar:not([hidden])'));
- const host=head||toolbar||(reader.open?reader:document.body);
+ const bar=reader.open?reader.querySelector('.reader-bar'):
+  document.querySelector('.workspace-active:not(.workspace-picking)')&&document.querySelector('.workspace-toolbar:not([hidden])');
+ const activity=!reader.open&&!bar&&document.querySelector('.activity-head');
+ const dock=head||bar||(activity?.offsetWidth?activity:null);
+ const host=head||(!spot&&!draftCard&&dock)||(reader.open?reader:document.body);
  if(pill.parentNode!==host){
   if(head)head.insertBefore(pill,head.querySelector('.conversation-preview-close'));
-  else if(toolbar)toolbar.insertBefore(pill,toolbar.querySelector('.reader-more')||toolbar.lastElementChild);
+  else if(host===bar)bar.insertBefore(pill,bar.querySelector('.workspace-add-agent,.reader-add,.reader-more')||bar.lastElementChild);
+  else if(host===activity&&document.body.matches('.phone-layout'))host.prepend(pill);
   else host.append(pill);
   place();
  }
@@ -67,7 +71,9 @@ function mount(){
  watch();
 }
 new MutationObserver(mount).observe(reader,{attributes:true,attributeFilter:['open'],childList:true});
-new MutationObserver(mount).observe(document.getElementById('mobile-main'),{attributes:true,attributeFilter:['class']});
+new MutationObserver(mount).observe(document.getElementById('mobile-main'),{attributes:true,attributeFilter:['class','data-mobile-view']});
+if(document.documentElement)new MutationObserver(mount).observe(document.documentElement,{attributes:true,attributeFilter:['class']});
+window.addEventListener('resize',mount);
 /* A dock can borrow space from the saved position without changing it. */
 const SPOT='orrery.mobile.sticker-spot';
 function savedSpot(key){
@@ -115,10 +121,11 @@ function place(){
  pill.classList.toggle('auto-slot',!spot&&!preview&&!draftCard);
  if(pill.classList.contains('auto-slot')){
   pill.style.left=pill.style.right=pill.style.top=pill.style.bottom=pill.style.visibility='';
-  if(pill.closest('.reader-bar,.workspace-toolbar')||document.body.matches('.phone-layout'))return;
+  pill.classList.remove('floating');
+  return;
  }
  // Stay in the toolbar until the first drag. Keep the touch target mounted.
- pill.classList.toggle('floating',!!(preview&&spot));
+ pill.classList.toggle('floating',!!spot);
  if(preview&&!spot){
   overlap?.disconnect();overlap=null;pill.classList.remove('clear-pins');
   pill.style.left=pill.style.right=pill.style.top=pill.style.bottom=pill.style.visibility='';return;
@@ -181,31 +188,39 @@ pill.addEventListener('pointerdown',event=>{
  drag={id:event.pointerId,x:event.clientX-box.left,y:event.clientY-box.top,fromX:event.clientX,fromY:event.clientY,before:spot};
 });
 // A Reader redraw may move the pill in the page, so follow the finger from the window.
-function drop(cancelled){
- if(dragged&&cancelled){spot=drag.before;place();}
+function drop(cancelled,event){
+ if(dragged&&cancelled)spot=drag.before;
  else if(dragged){
+  // Measure the current slot, including a Reader rebuilt during the gesture.
+  const saved=spot;
+  spot=null;mount();place();
+  const box=pill.getBoundingClientRect();
+  if(!event||event.clientX<box.left||event.clientX>=box.right||
+     event.clientY<box.top||event.clientY>=box.bottom)spot=saved;
   if(preview)previewSpot=spot;else readerSpot=spot;
-  try{localStorage.setItem(preview?SPOT+'.preview':SPOT,JSON.stringify(spot));}catch{}
+  const key=preview?SPOT+'.preview':SPOT;
+  try{if(spot)localStorage.setItem(key,JSON.stringify(spot));else localStorage.removeItem(key);}catch{}
  }
  drag=null;
  if(dragged){mount();place();}
 }
 window.addEventListener('pointermove',event=>{
  if(event.pointerId!==drag?.id)return;
- if(!event.buttons)return drop(false);
+ if(!event.buttons)return drop(false,event);
  if(!dragged&&Math.hypot(event.clientX-drag.fromX,event.clientY-drag.fromY)<10)return;
  if(!dragged&&pill.classList.contains('auto-slot')){
   pill.classList.remove('auto-slot');
   (reader.open?reader:document.body).append(pill);
  }
  dragged=true;
+ pill.classList.add('floating');
  const area=room(),left=clamp(event.clientX-drag.x,area.left,area.right),top=clamp(event.clientY-drag.y,area.top,area.bottom);
  const right=document.documentElement.clientWidth-pill.offsetWidth-left;
  // Hold the nearer side as the text grows and shrinks. A pill as wide as the screen keeps the right, as at first.
  spot=left+40<right?{side:'left',gap:left,top}:{side:'right',gap:right,top};
  place();
 });
-window.addEventListener('pointerup',event=>{if(event.pointerId===drag?.id)drop(false);});
+window.addEventListener('pointerup',event=>{if(event.pointerId===drag?.id)drop(false,event);});
 window.addEventListener('pointercancel',event=>{if(event.pointerId===drag?.id)drop(true);});
 // Otherwise Chrome takes the drag for a scroll and swallows a tap made just after it.
 pill.addEventListener('touchmove',event=>{if(dragged&&event.cancelable)event.preventDefault();},{passive:false});
@@ -296,8 +311,10 @@ function badge(){
  const back=button('back','Previous Reader',()=>{const name=previous;previous='';visit(name);});
  const launch=button('note','Open stickers',()=>open());
  if(fresh)launch.append(make('span','sticker-summary',fresh.question));
- const countLabel=make('b','sticker-count',title());
- countLabel.dataset.count=String(total());
+ const pending=pendingCount();
+ const countLabel=make('b','sticker-count',pending>99?'99+':pending?String(pending):'↩');
+ launch.setAttribute('aria-label',(pending?'Open stickers, '+pending:'Open unsent replies')+(stale()?' · Stale':''));
+ if(stale())launch.append(make('span','sticker-stale','· Stale'));
  launch.append(countLabel);
  pill.replaceChildren();
  if(previous)pill.append(back);
@@ -979,7 +996,7 @@ function fit(){
  deck.style.height=covered||reading&&v.offsetTop?v.height*.94+'px':'';
 }
 for(const type of ['resize','scroll'])window.visualViewport?.addEventListener(type,()=>{fit();requestAnimationFrame(place);});
-deck.addEventListener('close',()=>{if(deck.open)return;stopReplyVoice();swipe=face=under=null;shown={uid:null,at:0};rest();deck.replaceChildren();badge();});
+deck.addEventListener('close',()=>{if(deck.open)return;stopReplyVoice();swipe=face=under=null;shown={uid:null,at:0};rest();deck.replaceChildren();badge();pill.querySelector('button')?.focus({preventScroll:true});});
 function fromPush(){
  if(location.hash==='#stickers'){history.replaceState(history.state,'',location.pathname);open();}
 }

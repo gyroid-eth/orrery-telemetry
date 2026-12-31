@@ -510,7 +510,7 @@ def test_deck_origin_isolation():
     script=Path(__file__).parents[1]/'dashboard/mobile/stickers.js'
     subprocess.run(['node','-e',"""
 const assert=require('assert'),fs=require('fs');
-const element=()=>({dataset:{},classList:{toggle(){},contains:()=>false},setAttribute(){},append(){},replaceChildren(){},querySelector(){},addEventListener(){}});
+const element=()=>({dataset:{},style:{},classList:{toggle(){},contains:()=>false,remove(){}},setAttribute(){},append(){},replaceChildren(){},querySelector(){},addEventListener(){}});
 global.document={body:element(),querySelector:()=>null,createElement:element,createElementNS:element,getElementById:element,addEventListener(){}};
 global.location={pathname:'/'};
 global.window={addEventListener(){}};
