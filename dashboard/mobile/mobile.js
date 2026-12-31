@@ -2532,7 +2532,7 @@ function syncPastedImages(){
  if(!window.OrreryPastedImageSync){
   if(!pasteLoader&&typeof document.createElement==='function'){
    pasteLoader=import('/pasted_image_sync.js').then(()=>{
-    if(sheet.open){syncPastedImages();if(attachments.some(a=>a.paste))render();}
+    if(sheet.open){syncPastedImages();if(attachments.some(a=>a.paste))refreshAttachments();}
    }).catch(()=>{});
   }
   return;
@@ -2545,7 +2545,7 @@ function syncPastedImages(){
       window.OrreryMobileAgent?.forName(name)?.running===false)return;
    return {name,target:{pasted:1,...ref(id)},binding:JSON.stringify([name,id,capability.epoch,target.choice])};
   },
-  refresh(){if(sheet.open)render();},warn(reason){message=reason;render();},
+  refresh:refreshAttachments,warn(reason){message=reason;refreshAttachments();},
   close:()=>conversation()?.closePreview(),preview:(p,data)=>conversation()?.pastedPreview(p,data),
   remove(a){attachments=attachments.filter(x=>x!==a);if(a.url)URL.revokeObjectURL(a.url);}
  });
@@ -3836,12 +3836,29 @@ async function probeAttachments(){
   probe.next=Date.now()+1000*probe.attempt;
  }
 }
-function renderAttachments(panel){
+function refreshAttachments(){
+ if(!sheet.open)return;
+ const panel=q('.reader-input-bar'),field=panel?.querySelector?.('#terminal-text');
+ if(!field||field.disabled||field.readOnly||!panel.refreshAttachments||
+    !['editing','accepted','refused'].includes(phase)){render();return;}
+ panel.refreshAttachments();
+ panel.refreshAttachmentPicker?.();
+ panel.refreshInput();
+ const status=q('.terminal-message');if(status)status.textContent=message;
+}
+function mountAttachments(panel){
  // The first verified preview and later reconnects refresh the same bar in place.
  const refresh=panel.refreshPrimary;
  if(refresh)panel.refreshPrimary=()=>{syncPastedImages();refresh();};
  syncPastedImages();
- pasteSync?.renderRecovery(panel,make,action);
+ const slot=make('div','reader-attachment-slot');
+ if(slot.style)slot.style.display='contents';
+ panel.append(slot);
+ panel.refreshAttachments=()=>{
+  slot.replaceChildren?.();
+  renderAttachments(slot);
+ };
+ panel.refreshAttachments();
  panel.onpaste=event=>{
   const field=event.target,data=event.clipboardData;
   if(field.id!=='terminal-text'||event.defaultPrevented||!data)return;
@@ -3865,6 +3882,9 @@ function renderAttachments(panel){
   }
   if(canAttach)uploadAttachments(images,'photo');
  };
+}
+function renderAttachments(slot){
+ pasteSync?.renderRecovery(slot,make,action);
  const batch=!pendingAttachmentSelection?.comment&&pendingAttachmentSelection?.batch;
  if(!attachments.length&&!batch)return;
  const list=make('div','reader-images');list.setAttribute('aria-label','Attachments');
@@ -3886,14 +3906,14 @@ function renderAttachments(panel){
   }
   const remove=action('×','reader-image-remove',()=>{
    if(attachment.paste&&pasteSync)return void pasteSync.remove(attachment);
-   attachments=attachments.filter(value=>value!==attachment);if(attachment.url)URL.revokeObjectURL(attachment.url);render();
+   attachments=attachments.filter(value=>value!==attachment);if(attachment.url)URL.revokeObjectURL(attachment.url);refreshAttachments();
   });
   remove.setAttribute('aria-label',attachment.kind==='image'?'Remove attached image '+imageIndex:'Remove '+caption);
   remove.disabled=!!attachmentController||!!attachment.paste?.removing||busy();box.append(remove);
   list.append(box);
  }
  if(batch)batch.rows(list);
- panel.append(list);
+ slot.append(list);
 }
 function attachmentType(file,source,access=attachmentAccess){
  const dot=file.name.lastIndexOf('.');
@@ -3910,7 +3930,7 @@ function flushAttachmentSelection(){
  function reject(reason){
   batch.cancel();pendingAttachmentSelection=null;
   if(comment){comment.progress(null);comment.onError(reason);}
-  else{message=reason;render();}
+  else{message=reason;refreshAttachments();}
  }
  if(!identityVerified()||!sameAttachmentRecipient(held))return reject('Recipient changed. Choose the file again.');
  for(const file of files){
@@ -4110,9 +4130,9 @@ function uploadAttachments(files,source,comment=null,held=attachmentRecipient())
   attachmentLost=true;
   if(attachments.length+files.length>MAX_ATTACHMENTS){
    const anyFile=files.some(f=>attachmentType(f,source)?.kind==='file')||attachments.some(a=>a.kind==='file');
-   message='Attach up to '+MAX_ATTACHMENTS+(anyFile?' items':' images')+' per input.';render();return;
+   message='Attach up to '+MAX_ATTACHMENTS+(anyFile?' items':' images')+' per input.';refreshAttachments();return;
   }
-  if(phase!=='editing'){cancelIntent();phase='editing';}
+  if(phase!=='editing'){cancelIntent();sendFeedback?.reset();phase='editing';q('.reader-receipt')?.remove?.();}
   message='';
  }
  const selection={files,source,held,comment};
@@ -4142,13 +4162,13 @@ function uploadAttachments(files,source,comment=null,held=attachmentRecipient())
   if(!current())return;
   if(!batch.jobs.length){pendingAttachmentSelection=null;if(!comment)attachmentLost=false;}
   if(comment)comment.progress(current()?batch:null);
-  else render();
+  else refreshAttachments();
  });
  pendingAttachmentSelection=selection;
  if(comment){
   batch.dismiss=()=>{if(current()){batch.cancel();pendingAttachmentSelection=null;}};
   comment.progress(batch);
- }else render();
+ }else refreshAttachments();
  return flushAttachmentSelection();
 }
 function currentSteerTarget(value=text){
@@ -5277,7 +5297,7 @@ function attachmentPicker(panel,row,available){
    const files=Array.from(input.files);
    input.value='';
    if(!input.isConnected&&!held)return;
-   if(input.isConnected)show(false,true);
+   if(input.isConnected)show(false,document.activeElement!==q('#terminal-text'));
    if(!files.length||!target||!held&&conversation()?.reading?.())return;
    // A native picker can deliver its selection while the pane is being reverified.
    uploadAttachments(files,kind,null,held||attachmentRecipient());
@@ -5497,7 +5517,7 @@ function readerInputBar(){
    panel.refreshInput();fitInput(field,!!inputObserver);
   };
   field.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing&&singleLineInput())e.preventDefault();};
-  renderAttachments(panel);attachmentPicker(panel,row,available);row.append(field);
+  mountAttachments(panel);attachmentPicker(panel,row,available);row.append(field);
   if(tab==='conversation'&&choice)voice?.mount(panel,row);
   row.append(makeSendOptions(review),stop);panel.append(label,row,count,error);
   panel.refreshPrimary();
