@@ -553,11 +553,12 @@ def test_live_reader_face(phone):
 def test_embedded_reader_generation_and_peer(phone):
     client = phone[0]
     js, wait = setup_graph(phone, """
-      const person={name:'SampleAgent',state:'wait',program:'codex',role:'Review'};
+      const person={name:'SampleAgent',state:'wait',program:'codex',role:'Review',reservation:1};
       const second={...person,name:'Second',state:'work'};
       remote.activities=[{id,repo:id,title:'Review changes',machine:'peer',agents:[person,second]}];
       remote.repos=[{...repo,graphs:{peer:id}}];
       peer={...graph,dag:[point('peer',[],{checkouts:[{id,agents:[person]}]})]};
+      peer.dag[0].actors=[{name:person.name,id:'history',kind:'reserved',observed:now}];
     """)
     js("""q('.wt-switch button').click();
       const host=document.createElement('div'),toolbar=document.createElement('div'),out=[];
@@ -571,6 +572,7 @@ def test_embedded_reader_generation_and_peer(phone):
     wait("out.length===1")
     js("row('Private peer').click()")
     wait("!!q('.wd-drawer .wt-reader')")
+    assert js("all('.wd-record').length===1 && ['Reserved now','Reservation recorded'].every(t=>q('.wd-record').innerText.includes(t))")
     wait("q('.wd-drawer')?.getAnimations().length===0 && !q('.wh-header').innerText.includes('Syncing')")
     click_face(client, js, ".wd-drawer .wt-reader")
     wait("out.length===2")
@@ -579,13 +581,36 @@ def test_embedded_reader_generation_and_peer(phone):
     wait("out.length===3")
     assert js("out[2]") == ["SampleAgent", "peer", 42]
     js("remote.revision='2';q('.wd-talk').click()")
+    wait("out.length===4")
+    js("view.roster([{...person,machine:'peer'}],43);q('.wd-talk').click()")
     wait("q('.wd-record').innerText.includes('Agent unavailable')")
     js("remote.revision='1';remote.activities=[];q('.wd-record .wt-reader').click()")
     wait("!q('.wd-record .wt-reader').disabled")
     js("document.documentElement.dataset.demoSync='pending'")
     wait("!q('.wt-reader')")
-    assert js("out.length===3")
+    assert js("out.length===4")
     js("view.dispose()")
+
+
+@pytest.mark.parametrize("phone", [(390,844),(1440,900)], indirect=True)
+def test_drawer_close_without_reduced_motion(phone):
+    client = phone[0]
+    client.call('Emulation.setEmulatedMedia', features=[dict(name='prefers-reduced-motion', value='no-preference')])
+    js, wait = setup_graph(phone, "")
+    if js("innerWidth>1000"):
+        js("q('.wt-view').style.cssText='position:fixed!important;inset:0!important;width:1000px!important;max-width:none!important'")
+        wait("!q('.wt-view').classList.contains('wt-small')")
+    assert js("matchMedia('(prefers-reduced-motion:no-preference)').matches")
+    for suppress in (False, True):
+        js("row('Private base').click()")
+        wait("q('.wd-drawer')?.getAnimations().length===0")
+        if js("innerWidth===390"):
+            assert js("q('.wd-drawer').getBoundingClientRect().bottom<=innerHeight-86")
+        if suppress:
+            js("q('.wd-drawer').addEventListener('animationend',e=>e.stopImmediatePropagation(),true)")
+        click_face(client, js, ".wd-close")
+        wait("!q('.wd-drawer')")
+        assert js("new Promise(resolve=>setTimeout(()=>resolve(!q('.wd-hover')),400))")
 
 
 def test_mobile_peer_reader_uses_qualified_target(phone):
@@ -600,11 +625,18 @@ def test_mobile_peer_reader_uses_qualified_target(phone):
     wait("window.OrreryMobileGraph?.agents().some(a=>a.isRemote)")
     setup_graph(phone, """
       const person={name:""" + json.dumps(agent['name']) + """,state:'wait',program:'codex'};
-      remote.activities=[{id,repo:id,title:'Review',machine:'peer',agents:[person]}];
-      remote.repos=[{...repo,graphs:{peer:id}}];
+      remote.activities=[{id,repo:id,title:'Review',machine:'PEER',agents:[person]}];
+      remote.repos=[{...repo,graphs:{PEER:id}}];
       peer={...graph,dag:[point('peer',[],{checkouts:[{id,agents:[person]}]})]};
     """)
     wait("!!q('.wd-row .wt-reader')")
+    js("remote.revision='2'")
+    for bad in [dict(agent_id='8'), dict(created=456), dict(stale=True), dict(running=False)]:
+        state['peer_snapshot'] = {**snap, 'agents': [{**agent, **bad}]}
+        js("q('.wd-row .wt-reader').click()")
+        wait("!q('.wd-row .wt-reader').disabled")
+        assert js("!q('#terminal-sheet').open")
+    state['peer_snapshot'] = snap
     state['get_calls'].clear()
     click_face(client, js, ".wd-row .wt-reader")
     wait("q('#terminal-sheet').open")

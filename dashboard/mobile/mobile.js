@@ -281,6 +281,23 @@ network=new window.OrreryMobileNetwork(null,(a,b)=>openPair(a,b),openGraphAgent,
  for(const box of document.querySelectorAll('.reader-permissions[data-agent]'))paintPermissions(box);
  for(const box of document.querySelectorAll('.reader-summary[data-agent]'))paintRuntime(box);
 });
+function treePeer(name,machine,snap=network?.peerSnap){
+ const rows=snap?.agents?.filter(a=>a.isLocal===false&&a.name===name&&
+  (a.peer_id||a.machine_slug||'').toLowerCase()===machine.toLowerCase());
+ if(rows?.length!==1)return;
+ const a=rows[0],host=snap.machines?.find(m=>m.id===a.machine_id);
+ if(!host||host.isLocal||host.shareable===false||host.slug!==a.machine_slug||host.connection?.stale||
+    snap.machines.filter(m=>m.slug===a.machine_slug).length!==1||
+    (host.connection?.state||host.state)!=='connected'||host.connection?.directory_stale||
+    a.shareable===false||a.synthetic||!a.running||!a.presence_observed||
+    a.directory_stale||a.stale||!a.machine_slug)return;
+ return a;
+}
+function treeIdentity(name,machine,snap){
+ const a=treePeer(name,machine,snap);
+ if(!a)return;
+ return JSON.stringify([a.machine_id,a.machine_slug,a.mail_instance_id,a.agent_id,a.created]);
+}
 const treesView=window.OrreryWorktrees?.mount({
  host:$('#graph-panel'),toolbar:$('#graph-panel .graph-toolbar'),phone:true,
  portrait:(a,historical)=>{
@@ -289,14 +306,22 @@ const treesView=window.OrreryWorktrees?.mount({
   const key=window.OrreryNetworkNode.scientistOf(a.name);
   return key?face(a,2,()=>'/portraits/'+key+'.png'):node('span','face');
  },
+ peerIdentity:treeIdentity,
+ async verifyPeer(name,machine,launch,signal,unchanged){
+  const a=treePeer(name,machine);
+  if(!a||!launch||treeIdentity(name,machine)!==launch)return false;
+  // Some legacy directories substitute the name for a missing agent ID.
+  if(!unchanged&&(!a.agent_id||a.agent_id===name)&&!a.created)return false;
+  const response=await fetch('/view/peer-snapshot',{cache:'no-store',credentials:'same-origin',
+   referrerPolicy:'no-referrer',signal});
+  return response.ok&&treeIdentity(name,machine,await response.json())===launch&&
+   treeIdentity(name,machine)===launch;
+ },
  jump:(name,control,machine)=>{
   if(machine){
    // Worktrees uses the peer ID. The Reader routes by the public slug.
-   const rows=(network.peerSnap?.agents||[]).filter(a=>a.isLocal===false&&
-    a.name===name&&(a.peer_id||a.machine_slug)===machine);
-   const a=rows[0];
-   if(rows.length!==1||a.shareable===false||a.synthetic||!a.running||!a.presence_observed||
-      a.directory_stale||a.stale||!a.machine_slug)return false;
+   const a=treePeer(name,machine);
+   if(!a)return false;
    const qualified=name+'@'+a.machine_slug,peer=findRemotePeerAgent(qualified);
    const c=peer?.machine.connection;
    if(peer?.machineSlug!==a.machine_slug||peer.baseName!==name||
