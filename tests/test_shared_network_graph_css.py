@@ -128,7 +128,11 @@ def test_network_graph_css_scopes_selectors_and_contains_shared_visual_rules():
     assert "var(--bg, #0d0f12)" in css
     assert "var(--ink, #ece5d6)" in css
     assert "var(--amber, #f2b65a)" in css
-    assert "paint-order: stroke" in css
+    label = css.split(scope + " .node text {", 1)[1].split("}", 1)[0]
+    assert "stroke: none;" in label and "paint-order" not in label
+    for selector in (".edge-count", ".node :is(.askbub .bx, .qbub .bq)", ".node[data-label-for] > text ~ text"):
+        rule = css.split(scope + " " + selector + " {", 1)[1].split("}", 1)[0]
+        assert "paint-order: stroke;" in rule and "stroke-width:" in rule
     for token in (".name", ".nlab", ".nlab-subst", ".annot-pill", ".annot-lab"):
         assert token in css
 
