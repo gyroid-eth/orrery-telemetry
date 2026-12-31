@@ -264,7 +264,7 @@ def test_repo_filter_scopes_activity_and_inventory(phone):
     js("chooseRepo('0')")
     assert js("['LocalA','PeerA'].every(x=>displayed().includes(x))")
     assert not js("/LocalB|PeerB|Unknown/.test(displayed())")
-    js("q('.wt-search').value='Task';q('.wt-search').dispatchEvent(new Event('input'))")
+    js("q('.wt-search-toggle').click();q('.wt-search').value='Task';q('.wt-search').dispatchEvent(new Event('input'))")
     wait("displayed().includes('StockA')")
     assert not js("/LocalB|PeerB|Unknown|StockB/.test(displayed())")
     js("chooseRepo('')")
@@ -331,7 +331,7 @@ def test_activity_search_and_day_fold(phone):
     assert js("!q('.wd-row')")
     js("q('.wd-date button').click()")
     assert js("!!q('.wd-row')")
-    js("q('.wt-search').value='Unloaded';q('.wt-search').dispatchEvent(new Event('input'))")
+    js("q('.wt-search-toggle').click();q('.wt-search').value='Unloaded';q('.wt-search').dispatchEvent(new Event('input'))")
     wait("q('.wt-history').innerText.includes('Unloaded branch')")
     assert js("calls.some(u=>u.endsWith('/inventory'))")
 
@@ -682,7 +682,7 @@ def test_merge_list_actors_across_machines(phone):
     js("mergeRow().click()")
     assert js("all('.wd-record strong').map(e=>e.textContent).sort()") == ['BlueNewton','GreenEuler','Visitor']
     assert js("all('.wd-record').every(e=>e.innerText.includes('Observed on merged branch'))")
-    js("q('.wd-close').click();q('.wt-search').value='GreenEuler';q('.wt-search').dispatchEvent(new Event('input'))")
+    js("q('.wd-close').click();q('.wt-search-toggle').click();q('.wt-search').value='GreenEuler';q('.wt-search').dispatchEvent(new Event('input'))")
     assert js("!!mergeRow()")
     js("""window.OrreryDemo={on:true,mask:()=>'(hidden)'};
       document.documentElement.dataset.demo='on'""")

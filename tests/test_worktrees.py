@@ -500,7 +500,9 @@ def test_large_graph(phone):
           agents:i>=4?[]:[{name:'PrivateAgent'+i,state:['ask','work','wait'][i%3],harness_kind:'codex'}]}));
         return Response.json({v:2,revision,repos:[{name:'PrivateRepo',id:'abc',trees}]});
       };
-      const type=text=>{q('.wt-search').value=text;q('.wt-search').dispatchEvent(new Event('input'))};
+      const type=text=>{const toggle=q('.wt-search-toggle');
+        if(toggle.getAttribute('aria-expanded')!=='true')toggle.click();
+        q('.wt-search').value=text;q('.wt-search').dispatchEvent(new Event('input'))};
       q('.wt-switch button:last-child').click()""")
     wait("!!q('.wt-pick') && !!timers.length")
     assert js("q('.wt-view').textContent.includes('Desk needs update')")
