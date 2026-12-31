@@ -393,7 +393,8 @@ def test_agy_question_card_detects_wrapped_real_screens():
                               human_wait.Screen), width
 
 
-def test_agy_question_hints_of_a_dialog_with_several_questions():
+@pytest.mark.parametrize("lower", [False, True])
+def test_agy_question_hints_of_a_dialog_with_several_questions(lower):
     """The hint depends on the question and on the focused row."""
     single, multiple, editor = (
         "↑/↓ Navigate · enter Select · esc Skip",
@@ -415,7 +416,7 @@ def test_agy_question_hints_of_a_dialog_with_several_questions():
         ("1/2", boxes, "↑/↓ Navigate · → Ne", multiple),
         ("2/2", typed, "enter Submit All · esc Back", editor),
     ):
-        screen = screen.replace("Question 1/1", f"Question {place}").replace(single, hint)
+        screen = screen.replace("Question 1/1", f"Question {place}").replace(single, hint.lower() if lower else hint)
         assert server._parse_runtime(screen)["act_state"] == "question", hint
         evidence = observed(screen, "agy")
         assert evidence == human_wait.Screen("question", (kind,)), hint
@@ -433,7 +434,7 @@ def test_agy_question_hints_of_a_dialog_with_several_questions():
         ("1/1", text, "↑/↓ Navigate · enter Select · esc Skip · x Erase"),
         ("1/2", typed, "enter Submit All · esc Back"),
     ):
-        screen = screen.replace("Question 1/1", f"Question {place}").replace(single, hint)
+        screen = screen.replace("Question 1/1", f"Question {place}").replace(single, hint.lower() if lower else hint)
         assert server._parse_runtime(screen)["act_state"] != "question", (place, hint)
         # It can still be reported as a menu that is not known.
         assert getattr(observed(screen, "agy"), "kind", None) != "question", (place, hint)
@@ -1775,3 +1776,24 @@ def test_parentless_sticker_send_rejects_child_or_unverified_session(tmp_path, m
     monkeypatch.setattr(server, "_tmux_observed", lambda argv: "PARENT_AGENT=ParentNewton\n")
     assert server._human_wait_sticker_send(row, screen, "hw-0001") == "parent_unverified"
     assert not calls
+
+
+def test_agy_lowercase_controls_keep_native_menu_structure():
+    from dashboard import question_screen, screen_activity
+
+    for original, _ in _agy_menus_with("auto · Fixture · low"):
+        body, marker, tail = original.partition("↑/↓")
+        assert marker
+        hint, newline, rest = tail.partition("\n")
+        current = body + marker + hint.lower() + newline + rest
+        expected = observed(original, "agy")
+        assert expected.kind in {"question", "approval"}
+        assert observed(current, "agy") == expected
+        broken = observed(current.replace(marker, "↑↓"), "agy")
+        assert getattr(broken, "kind", None) not in {"question", "approval"}
+    for hint in (question_screen.AGY_SINGLE, question_screen.AGY_MULTIPLE,
+                 "↑/↓ Navigate · enter Select · tab Complete", "↑/↓ Navigate · tab Amend"):
+        for control in (hint, hint.lower()):
+            assert screen_activity._AGY_MENU_CONTINUATION_RE.fullmatch(control)
+            assert not screen_activity._AGY_MENU_CONTINUATION_RE.fullmatch(control.replace("·", "-"))
+    assert question_screen.question_candidate(question_screen.AGY_SINGLE.lower())

@@ -366,10 +366,10 @@ def _agy_controls_index(rows, controls, *, clipped=False, command=False):
     not treated as the current screen. ``clipped`` accepts a pane that cuts the
     controls line instead of wrapping it.
     """
-    control_key = _agy_choice_key(controls)
+    control_key = _agy_choice_key(controls).casefold()
     for start in range(max(0, len(rows) - 8), len(rows)):
         for end in range(start + 1, min(len(rows), start + 3) + 1):
-            joined = _agy_choice_key("".join(rows[start:end]))
+            joined = _agy_choice_key("".join(rows[start:end])).casefold()
             if (joined != control_key
                     and not (clipped and len(joined) >= 20 and control_key.startswith(joined))):
                 continue

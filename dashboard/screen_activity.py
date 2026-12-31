@@ -240,11 +240,11 @@ def _agy_runtime_activity(lines, fenced_rows):
     footer = footer.strip()
     # Messages wait only while a turn runs: stopping it puts them back into the draft.
     # A narrow pane shows the hint without the mode.
-    queued = footer.startswith(_AGY_QUEUE_HINT)
+    queued = footer.casefold().startswith(_AGY_QUEUE_HINT.casefold())
     status = _AGY_MODEL_FOOTER.fullmatch(footer)
-    if (not status or not status["mode"]) and footer != _AGY_QUEUE_HINT:
+    if (not status or not status["mode"]) and footer.casefold() != _AGY_QUEUE_HINT.casefold():
         return None
-    if rows and rows[-1][1].strip() in _AGY_CONTROL_HINTS:
+    if rows and rows[-1][1].strip().casefold() in _AGY_CONTROL_HINTS:
         rows.pop()
     if not rows or not _AGY_RULE.fullmatch(rows[-1][1].strip()):
         return None
