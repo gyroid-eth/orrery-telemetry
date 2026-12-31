@@ -219,7 +219,7 @@ def setup_graph(phone, script):
       const q=s=>document.querySelector(s), all=s=>[...document.querySelectorAll(s)];
       const original=window.fetch, now=Math.floor(Date.now()/1000), id='a'.repeat(32), key='f'.repeat(64);
       const point=(k,parents,extra={})=>({oid:k,parents,title:'Private '+k,at:now,...extra});
-      const graph={page:id,base:'main',root:'base',dag:[point('base',[])]};
+      const graph={shallow:false,page:id,base:'main',root:'base',dag:[point('base',[])]};
       const repo={id,repoKey:key,name:'Private repo',dag:id,trees:[]};
       const local={v:2,can_edit:true,revision:'1',repos:[repo]};
       const remote={v:2,revision:'1',repos:[],activities:[]}, calls=[];
@@ -729,18 +729,23 @@ def test_merge_list_only_propagates_dated_actor_evidence(phone):
     assert js("row('Private topic').querySelector('.wd-who').textContent") == 'Original'
 
 
-def test_shallow_boundary_invalidates_cached_walk_and_survives_projection(repos, request_card):
+def test_shallow_boundary_invalidates_cached_walk_without_changing_peer_wire(repos, request_card):
     repo, page = sample(repos, request_card)
-    assert not page.get("shallow")
+    assert page["shallow"] is False
     path = "/history?repo="+repo["id"]+"&page="+repo["dag"]
     boundary = repos[1] / ".git" / "shallow"
     boundary.write_bytes(git(repos[1], "rev-parse", "HEAD^"))
     shallow = catalog(request_card, path)
     assert shallow["shallow"] is True
-    wire = peers.project(shallow)
-    assert wire["shallow"] is True and peers.project(wire) == wire
+    src = dag.resolve(wt._scope([repos[0]], None), False, repo["id"], repo["dag"])
+    code, exported = dag.read(dag.replace(src, export=True), repo["dag"], {}, None,
+                              dag.time.monotonic() + 5)
+    assert code == 200 and "shallow" not in exported
+    wire = peers.project(exported)
+    assert "shallow" not in wire and peers.project(wire) == wire
+    assert "shallow" not in peers.project(shallow)
     boundary.unlink()
-    assert not catalog(request_card, path).get("shallow")
+    assert catalog(request_card, path)["shallow"] is False
 
 
 @pytest.mark.parametrize("reverse", [False, True])
@@ -773,3 +778,19 @@ def test_merge_list_shallow_and_later_observations(phone, shallow):
     js("row('Private base').click()")
     assert js("q('.wd-records').innerText.includes('Original')") != shallow
     assert js("!q('.wd-records').innerText.includes('Later')")
+
+
+@pytest.mark.parametrize("boundary", ["first", "side", "closed"])
+def test_peer_merge_without_shallow_flag(phone, boundary):
+    js, _ = setup_graph(phone, """
+      delete repo.dag;
+      remote.repos=[{id:'other',repoKey:key,name:'Sample',machines:['other'],graphs:{other:id}}];
+      const end=""" + json.dumps(boundary) + """;
+      peer={page:id,base:'main',root:'M',dag:[
+        point('M',['F','T'],{pr:42,inspect:'verify'}),point('T',['S']),
+        point('S',end==='side'?[]:['F'],{actors:[
+          {id:'one',name:'BranchActor',kind:'reserved',observed:now-1}]}),
+        point('F',end==='first'?[]:['missing'])]};
+    """)
+    assert js("row('Private M').innerText.includes('BranchActor')") == (boundary == "closed")
+    assert js("!calls.some(u=>u.endsWith('page=verify'))")

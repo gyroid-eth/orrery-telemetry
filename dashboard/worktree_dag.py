@@ -339,7 +339,7 @@ def read(src, token, entries, runtime, deadline):
     tips = [s for s in selected if s.strip("0")]
     titles = None
     if src.pending or src.frontier:
-        shallow = _shallow(src, deadline)
+        shallow = not src.export and _shallow(src, deadline)
         nodes = _log(src.place, deadline, tips)
     else:
         # Never cache projection, dirty state, actors or grants. They are
@@ -352,7 +352,7 @@ def read(src, token, entries, runtime, deadline):
             nodes = [dict(n, parents=list(n["parents"])) for n in cached[1]]
         else:
             # The inventory stamp covers the Git shallow boundary file.
-            shallow = _shallow(src, deadline)
+            shallow = not src.export and _shallow(src, deadline)
             nodes = _log(src.place, deadline, tips, min(POINTS, FIRST_POINTS))
             if stamp:
                 # PR subjects come from the same immutable commits. Do not store bodies.
@@ -421,6 +421,6 @@ def read(src, token, entries, runtime, deadline):
     found = {n["oid"] for n in visible}
     frontier = sorted((parent_ids | set(selected) | set(src.frontier[TIPS:])) - found)
     return 200, dict(v=2, page=token, dag=visible, root=root, base=base_name or "HEAD",
-                     **({"shallow": True} if shallow else {}),
+                     **({} if src.export else {"shallow": shallow}),
                      older=_grant(replace(src, frontier=tuple(frontier), pending=())) if frontier and found else None,
                      more=_grant(replace(src, pending=tuple(remaining))) if remaining else None)

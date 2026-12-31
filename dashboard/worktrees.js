@@ -820,7 +820,7 @@ window.OrreryWorktrees = (() => {
         else if(token!==source.token)entry.consumed.add(token);
         // Keep each date-ordered response distinct, including Load earlier.
         const batch=new Map(page.dag.map((n,i)=>[n.oid,i]));
-        batch.shallow=page.shallow===true;
+        batch.shallow=page.shallow;
         for(const n of page.dag){
           if(masked===plain)points.set(n.oid,{...n,batch,peerRevision});
           else points.set(n.oid,{oid:n.oid,parents:n.parents,at:n.at,title:'…',refs:n.refs?.map(withheld)});
@@ -930,7 +930,10 @@ window.OrreryWorktrees = (() => {
       const conflicts=new Set();
       for(const n of points.values())if(n.conflictingParents)
         for(const batch of n.batches)conflicts.add(batch);
-      const uncertain=[...points.values()].filter(n=>n.batches.some(b=>b.shallow||conflicts.has(b)));
+      // Peer pages omit shallow. Only a declared full history proves a
+      // parentless node is a real root rather than a truncated boundary.
+      const uncertain=[...points.values()].filter(n=>n.batches.some(b=>
+        b.shallow===true||conflicts.has(b)||(b.shallow!==false&&!n.parents.length)));
       while(uncertain.length){
         const n=uncertain.pop();
         if(n.uncertain)continue;

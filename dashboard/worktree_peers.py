@@ -154,8 +154,6 @@ def _graph(data):
 
     result = dict(page=_id(data["page"]), base=_branch(data.get("base")) or "HEAD",
                   root=oid(data["root"]) if data.get("root") else None, dag=[])
-    if data.get("shallow") is True:
-        result["shallow"] = True
     for key in ("older", "more"):
         result[key] = _id(data[key]) if data.get(key) else None
     for n in _rows(data["dag"], 2000):
