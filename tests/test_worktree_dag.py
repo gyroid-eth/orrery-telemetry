@@ -727,3 +727,49 @@ def test_merge_list_only_propagates_dated_actor_evidence(phone):
     assert js("""(()=>{q('.wd-talk').click();
       return q('.wd-record').innerText.includes('No unique history') && !q('#terminal-sheet').open})()""")
     assert js("row('Private topic').querySelector('.wd-who').textContent") == 'Original'
+
+
+def test_shallow_boundary_invalidates_cached_walk_and_survives_projection(repos, request_card):
+    repo, page = sample(repos, request_card)
+    assert not page.get("shallow")
+    path = "/history?repo="+repo["id"]+"&page="+repo["dag"]
+    boundary = repos[1] / ".git" / "shallow"
+    boundary.write_bytes(git(repos[1], "rev-parse", "HEAD^"))
+    shallow = catalog(request_card, path)
+    assert shallow["shallow"] is True
+    wire = peers.project(shallow)
+    assert wire["shallow"] is True and peers.project(wire) == wire
+    boundary.unlink()
+    assert not catalog(request_card, path).get("shallow")
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_merge_list_disputed_parent_is_not_a_root(phone, reverse):
+    js, wait = setup_graph(phone, """
+      const short=point('F',[]),long=point('F',['X']);
+      const parents=""" + ("[long,short]" if reverse else "[short,long]") + """;
+      graph.dag=[point('base',['F','T'],{pr:42,inspect:'verify'}),parents[0]];
+      remote.repos=[{id:'other',repoKey:key,name:'Sample',machines:['other'],graphs:{other:id}}];
+      peer={page:id,base:'main',root:'F',dag:[parents[1],point('T',['S']),
+        point('S',[],{refs:['earlier'],actors:[{id:'shared',name:'Earlier',kind:'reserved',observed:now-1}]})]};
+    """)
+    wait("q('.wt-history').innerText.includes('Earlier')")
+    assert js("row('Private base').innerText.includes('No record') && !calls.some(u=>u.endsWith('page=verify'))")
+    js("row('Private base').click()")
+    wait("calls.some(u=>u.endsWith('page=verify'))")
+    assert js("!q('.wd-records').innerText.includes('Earlier')")
+
+
+@pytest.mark.parametrize("shallow", [True, False])
+def test_merge_list_shallow_and_later_observations(phone, shallow):
+    js, _ = setup_graph(phone, """
+      graph.shallow=""" + json.dumps(shallow) + """;
+      graph.dag=[point('base',['F','T'],{pr:42}),point('T',['F'],{actors:[
+        {id:'one',name:'Author',kind:'reserved',observed:now,observations:[
+          {at:now,kind:'reserved',branch:'Original'},{at:now+1,kind:'visited',branch:'Later'}]}]}),
+        point('F',[])];
+    """)
+    assert js("row('Private base').innerText.includes('No record')") == shallow
+    js("row('Private base').click()")
+    assert js("q('.wd-records').innerText.includes('Original')") != shallow
+    assert js("!q('.wd-records').innerText.includes('Later')")

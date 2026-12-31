@@ -820,6 +820,7 @@ window.OrreryWorktrees = (() => {
         else if(token!==source.token)entry.consumed.add(token);
         // Keep each date-ordered response distinct, including Load earlier.
         const batch=new Map(page.dag.map((n,i)=>[n.oid,i]));
+        batch.shallow=page.shallow===true;
         for(const n of page.dag){
           if(masked===plain)points.set(n.oid,{...n,batch,peerRevision});
           else points.set(n.oid,{oid:n.oid,parents:n.parents,at:n.at,title:'…',refs:n.refs?.map(withheld)});
@@ -889,7 +890,10 @@ window.OrreryWorktrees = (() => {
               bases:[],moreCheckouts:0};
             g.points.set(n.oid,n);
           }
-          if(raw.batch&&String(raw.parents)===String(n.parents))n.batches.push(raw.batch);
+          if(raw.batch){
+            n.batches.push(raw.batch);
+            if(JSON.stringify(raw.parents)!==JSON.stringify(n.parents))n.conflictingParents=true;
+          }
           n.title ||= raw.title;
           n.bases.push(base);
           n.moreCheckouts+=raw.moreCheckouts||0;
@@ -921,6 +925,18 @@ window.OrreryWorktrees = (() => {
         for(const oid of n.parents)points.get(oid)?.children.push(n);
         n.key=g.key+':'+n.oid;
       }
+      // Parent disagreement invalidates both source pages, regardless of
+      // arrival order. A shallow root is not proof of complete ancestry.
+      const conflicts=new Set();
+      for(const n of points.values())if(n.conflictingParents)
+        for(const batch of n.batches)conflicts.add(batch);
+      const uncertain=[...points.values()].filter(n=>n.batches.some(b=>b.shallow||conflicts.has(b)));
+      while(uncertain.length){
+        const n=uncertain.pop();
+        if(n.uncertain)continue;
+        n.uncertain=true;
+        for(const child of n.children)uncertain.push(child);
+      }
       // Colour the first-parent spine separately from reachability. A
       // second-parent commit already reachable from base isn't an open tip.
       const spine=[];
@@ -932,7 +948,8 @@ window.OrreryWorktrees = (() => {
           if(!Number.isFinite(target.at)||a.observed>target.at)continue;
           const prior=target.people.get(key);
           if(!prior||(prior.included&&prior.kind==='visited'&&a.kind==='reserved'))
-            target.people.set(key,{...a,included:true,folded:target.parents.length===1});
+            target.people.set(key,{...a,included:true,folded:target.parents.length===1,
+              observations:a.observations?.filter(r=>Number.isFinite(r.at)&&r.at<=target.at)});
         }
       }
       // Collect before publishing: a missing first-parent ancestor may
@@ -974,6 +991,7 @@ window.OrreryWorktrees = (() => {
         return !joins.size;
       }
       function mergePeople(n,seen,firstComplete){
+        if(n.uncertain)return false;
         const branch=walk(n.parents.slice(1).reverse(),seen);
         const safe=firstComplete||(branch.complete&&n.batches.some(batch=>closesInPage(n,branch.added,batch)));
         if(safe)for(const p of branch.added)if(!p.spine)include(n,p);
@@ -1004,7 +1022,7 @@ window.OrreryWorktrees = (() => {
           mergePeople(n,seen,first.complete);
         }
         const segment=merge?points.get(n.parents[1]):n;
-        let first=segment,folding=!merge&&stage;
+        let first=segment,folding=!merge&&stage&&!n.uncertain;
         n.count=first?1:0;
         while(first?.parents.length===1&&n.count<points.size){
           const p=points.get(first.parents[0]);
