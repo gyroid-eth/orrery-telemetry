@@ -2132,6 +2132,14 @@ const standaloneViewport=!pane&&window.navigator?.standalone===true&&window.visu
 const READER_VIEWPORT_MAX_FRAMES=30;
 const q=s=>document.querySelector(s),make=(t,c,txt)=>{const e=document.createElement(t);if(c)e.className=c;if(txt!==undefined)e.textContent=txt;return e;};
 const sheet=q('#terminal-sheet'),contract='orrery-mobile-pane-v1';
+// A split Reader draws in its own document, while the sticker belongs to the parent.
+if(pane&&window.frameElement){
+ const frame=window.frameElement;
+ new MutationObserver(changes=>{
+  if(changes.some(({target})=>target.matches?.('.conversation-preview,.conversation,#terminal-sheet')))
+   frame.toggleAttribute('data-inking',!!sheet.querySelector('.conversation-preview.inking'));
+ }).observe(sheet,{childList:true,subtree:true,attributes:true,attributeFilter:['class']});
+}
 const MAX_TERMINAL_LINES=200,MAX_TERMINAL_BYTES=16384,TERMINAL_ROW_BUFFER=24,MAX_TERMINAL_RESPONSE=65536;
 const steerHeader='X-ORRERY-Mobile-Steer',steerHarnesses=new Set(['claude','codex','dsh','hermes','antigravity','agy']);
 const nativeQueueHarnesses=new Set(['codex','dsh','antigravity','agy']);
@@ -4892,6 +4900,10 @@ function readerBar(){
  const phone=owner.document.body.hasAttribute('data-phone-shell')&&!pane?.sticker&&!!tools.showPopover;
  bar.toggleAttribute('data-compact',phone);
  if(phone){
+  if(!pane&&!window.OrreryPeople.masked()){
+   title.setAttribute('aria-label',shortName);
+   window.OrreryPeople.fitNames.observe(title);
+  }
   title.tabIndex=0;title.title=runtime.title;title.setAttribute('role','button');
   title.onclick=e=>{e.stopPropagation();runtime.click();};
   title.onkeydown=e=>{if(['Enter',' '].includes(e.key)){e.preventDefault();title.click();}};

@@ -257,7 +257,7 @@ def test_home_picker_and_selected_tab_clearance(phone):
     js("""window.rect=e=>e.getBoundingClientRect();
         window.pill=()=>q('.sticker-pill');
         OrreryStickers.observe({revision:41,count:12,origin_instance:'f'.repeat(32)})""")
-    wait("pill()?.offsetWidth===44")
+    wait("pill()?.offsetWidth===52")
     for tab in ('trees', 'activity', 'orbit'):
         js(f"tap('#home-{tab}')")
         wait(f"q('#home-{tab}').getAttribute('aria-pressed')==='true'")
@@ -268,8 +268,9 @@ def test_home_picker_and_selected_tab_clearance(phone):
           return [Math.min(icon.width?icon.left:text.left,text.left)-box.left-2,box.right-text.right-2]
         })()""")
         assert min(gaps) >= 4 and abs(gaps[0]-gaps[1]) < 2, gaps
-        assert js("""rect(pill()).left>=rect(q('.phone-saturn')).right && !q('#usage-strip').offsetWidth &&
-            rect(pill()).bottom<=rect(q('#net')).top+56 &&
+        assert js("""!q('#usage-strip').offsetWidth && (pill().closest('.activity-head')
+            ? rect(pill()).right+8<=rect(q('.activity-head nav')).left
+            : rect(pill()).right===innerWidth-18 && rect(pill()).top===8) &&
             !localStorage.getItem('orrery.mobile.sticker-spot')""")
     js("tap('#home-more');tap('[data-home=split]')")
     wait("q('.workspace-picker').open")
@@ -278,7 +279,7 @@ def test_home_picker_and_selected_tab_clearance(phone):
     wait("document.activeElement===q('#home-more') && q('#home-tabs').offsetHeight===56")
 
     x, y = js("[rect(pill()).left+22,rect(pill()).top+22]")
-    for kind, dx, dy in [('mousePressed', 0, 0), ('mouseMoved', 100, 200), ('mouseReleased', 100, 200)]:
+    for kind, dx, dy in [('mousePressed', 0, 0), ('mouseMoved', -100, 200), ('mouseReleased', -100, 200)]:
         client.call('Input.dispatchMouseEvent', type=kind, x=x+dx, y=y+dy,
                     button='left', buttons=int(kind!='mouseReleased'), clickCount=1)
     wait("localStorage.getItem('orrery.mobile.sticker-spot') && !pill().classList.contains('auto-slot')")
@@ -289,7 +290,7 @@ def test_single_pane_first_frame_and_unavailable(phone):
     _, js, wait, _ = phone
     js("""window.q=s=>document.querySelector(s);
       OrreryStickers.observe({revision:1,count:1,origin_instance:'f'.repeat(32)})""")
-    wait("q('.reader-bar .sticker-pill')?.offsetWidth===44")
+    wait("q('.reader-bar .sticker-pill')?.offsetWidth===52")
     assert js("""q('.sticker-pill').getBoundingClientRect().bottom<=
         q('.reader-bar').getBoundingClientRect().bottom""")
     js("""q('#terminal-sheet [aria-label="Add SampleAgent to the workspace"]').click()""")
@@ -310,6 +311,12 @@ def test_single_pane_first_frame_and_unavailable(phone):
     assert js("q('.workspace-card iframe')!==first && !!q('.workspace-loading')")
     wait("!q('.workspace-loading') && !!q('.workspace-card iframe').contentDocument.querySelector('.reader-bar')")
     assert js("q('#mobile-main').hasAttribute('data-single') && !q('.workspace-options').offsetWidth")
+    js("""window.child=q('.workspace-card iframe').contentDocument;
+       window.paper=child.createElement('div');paper.className='conversation-preview';
+       child.querySelector('.conversation').append(paper);paper.classList.add('inking')""")
+    wait("getComputedStyle(q('.sticker-pill')).visibility==='hidden'")
+    js("paper.remove()")
+    wait("getComputedStyle(q('.sticker-pill')).visibility==='visible'")
 
 
 @pytest.mark.parametrize('terminal_only', [True, False])
@@ -766,13 +773,14 @@ def test_phone_brand_and_graph_details(phone):
     _, js, wait, state = phone
     start(js, wait)
     js("document.documentElement.dataset.demo='on';OrreryStickers.observe({revision:41,count:12,origin_instance:'f'.repeat(32)})")
-    wait("q('.sticker-pill').offsetWidth===44")
+    wait("q('.sticker-pill').offsetWidth===52")
     for tab in ('trees', 'activity', 'orbit'):
         js(f"tap('#home-{tab}')")
         assert js("""(()=>{
           const box=s=>q(s).getBoundingClientRect(), label=box('.mobile-brand strong'), logo=box('.phone-saturn');
           return logo.top===14 && logo.height===28 && label.top>=logo.top && label.bottom<=logo.bottom &&
-            label.left>logo.right && box('.mobile-brand').right<box('.sticker-pill').left;
+            label.left>logo.right && (box('.mobile-brand').right<box('.sticker-pill').left ||
+              box('.mobile-brand').bottom<=box('.sticker-pill').top);
         })()""")
     js("""tap('#entry-open');tap('#orbit-adjust');
         const legend=q('#peer-machines-legend');legend.hidden=false;

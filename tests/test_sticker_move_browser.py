@@ -162,10 +162,10 @@ def test_preview_pill(size):
 def test_drag_leaves_it_where_released_and_remembers():
     with open_page() as view:
         before = view.box()
-        view.drag(-137, -311)
+        view.drag(-137, 311)
         after = view.box()
         # Not an edge, not a corner: exactly the finger's distance.
-        assert abs(after['left'] - before['left'] + 137) <= 1 and abs(after['top'] - before['top'] + 311) <= 1
+        assert abs(after['left'] - before['left'] + 137) <= 1 and abs(after['top'] - before['top'] - 311) <= 1
         assert not view.opened()
         view.load()
         again = view.box()
@@ -175,6 +175,30 @@ def test_drag_leaves_it_where_released_and_remembers():
         chosen = view.box()
         view.start_voice()
         assert view.box() == chosen
+
+
+def test_previous_reader_and_pending_sticker_keep_separate_tap_targets():
+    with open_page((360, 800)) as view:
+        page = view.page
+        view.js("OrreryMobileTerminal.open('OtherAgent')")
+        wait_until(page, "OrreryMobileTerminal.current()==='OtherAgent'")
+        launch = page.get_by_title('Open stickers', exact=True)
+        back = page.get_by_title('Previous Reader', exact=True)
+        launch.tap()
+        page.get_by_title('Open sender Reader', exact=True).tap()
+        wait_until(page, "OrreryMobileTerminal.current()==='SampleAgent'")
+        back.wait_for()
+        view.settle()
+        slot = page.locator('.sticker-pill.auto-slot').bounding_box()
+        left, right = back.bounding_box(), launch.bounding_box()
+        assert slot['width'] >= 96 and min(left['width'], right['width']) >= 44
+        assert left['x'] + left['width'] <= right['x']
+        launch.tap()
+        assert view.opened()
+        view.js("document.querySelector('.sticker-deck').close()")
+        back.tap()
+        wait_until(page, "OrreryMobileTerminal.current()==='OtherAgent'")
+        assert not view.opened()
 
 
 def test_tap_opens_and_a_small_slip_is_still_a_tap():
@@ -212,11 +236,11 @@ def test_mouse_drag_does_not_open():
         x, y = (box['left'] + box['right']) / 2, (box['top'] + box['bottom']) / 2
         view.page.mouse.move(x, y)
         view.page.mouse.down()
-        view.page.mouse.move(x - 90, y - 150, steps=5)
+        view.page.mouse.move(x - 90, y + 150, steps=5)
         view.page.mouse.up()
         view.settle()
         assert not view.opened()
-        assert abs(view.box('.sticker-pill [title="Open stickers"]')['top'] - box['top'] + 150) <= 1
+        assert abs(view.box('.sticker-pill [title="Open stickers"]')['top'] - box['top'] - 150) <= 1
 
 
 def test_a_gesture_taken_by_the_system_puts_it_back():
@@ -232,27 +256,27 @@ def test_a_reader_redraw_does_not_drop_it():
         before = view.box()
         x, y = before['left'] + 20, before['top'] + 20
         view.touch('touchStart', x, y)
-        view.touch('touchMove', x - 60, y - 60)
+        view.touch('touchMove', x - 60, y + 60)
         view.js("(()=>{const p=document.querySelector('.sticker-pill'),r=p.parentNode;p.remove();r.append(p)})()")
-        view.touch('touchMove', x - 100, y - 150)
+        view.touch('touchMove', x - 100, y + 150)
         view.touch('touchEnd')
         view.settle()
-        assert abs(view.box()['left'] - before['left'] + 100) <= 1 and abs(view.box()['top'] - before['top'] + 150) <= 1
+        assert abs(view.box()['left'] - before['left'] + 100) <= 1 and abs(view.box()['top'] - before['top'] - 150) <= 1
 
 
 def test_a_second_finger_does_not_end_the_drag():
     with open_page() as view:
         before = view.box()
         x, y = before['left'] + 20, before['top'] + 20
-        first, second = dict(x=x - 60, y=y - 90, id=1), dict(x=x - 40, y=y - 85, id=2)
+        first, second = dict(x=x - 60, y=y + 90, id=1), dict(x=x - 40, y=y + 85, id=2)
         send = lambda kind, *points: view.client.send('Input.dispatchTouchEvent', dict(type=kind, touchPoints=list(points)))
         send('touchStart', dict(x=x, y=y, id=1))
         send('touchMove', first)
         send('touchStart', first, second)
-        send('touchMove', dict(first, x=x - 100, y=y - 150), second)
+        send('touchMove', dict(first, x=x - 100, y=y + 150), second)
         send('touchEnd')
         view.settle()
-        assert abs(view.box()['left'] - before['left'] + 100) <= 1 and abs(view.box()['top'] - before['top'] + 150) <= 1
+        assert abs(view.box()['left'] - before['left'] + 100) <= 1 and abs(view.box()['top'] - before['top'] - 150) <= 1
         assert view.js("localStorage.getItem('orrery.mobile.sticker-spot')") and not view.opened()
 
 
@@ -273,7 +297,7 @@ def test_off_screen_and_rotation_come_back_in_view():
 
 def test_keyboard_only_lends_it_a_place():
     with open_page() as view:
-        view.drag(-150, -40)
+        view.drag(-150, 430)
         chosen = view.box()
         shrink = """(height)=>{const real=window.realViewport||=window.visualViewport;
           Object.defineProperty(window,'visualViewport',{configurable:true,value:height?{height,offsetTop:0,scale:1,addEventListener(){}}:real});
@@ -354,7 +378,7 @@ def test_home_sticker_voice_stops_when_hidden():
 
 def test_new_question_grows_inward_and_folds_back():
     with open_page() as view:
-        view.drag(-250, -300)
+        view.drag(-165, 300)
         left = view.box()
         view.observe(2)
         view.page.locator('.sticker-pill .sticker-summary').wait_for()
