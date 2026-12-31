@@ -7,6 +7,13 @@ phone payloads cannot replace them. A failed commit is never retried here.
 from __future__ import annotations
 
 import http.client
+import os
+from pathlib import Path
+
+try:
+    from . import http_operator
+except ImportError:
+    import http_operator
 import json
 import re
 import secrets
@@ -65,7 +72,7 @@ KEY_ERRORS=frozenset({'input_key_invalid','input_key_rate_limited','input_busy',
     'input_choice_unavailable','input_target_changed','input_epoch_changed'})
 RECEIPT_ERROR=re.compile(r'[a-z][a-z0-9_-]{0,63}\Z')
 STOP_NOW=('working','waiting')  # What the person's screen said when they pressed Exit again.
-SESSION_ACTIONS={'view':{'name'},'exit':{'ticket'},'resume':{'ticket'},
+SESSION_ACTIONS={'view':{'name'},'exit':{'ticket'},'resume':{'ticket'},'reconfigure':{'ticket','value'},
                  'computer_use':{'ticket','value'},'browser_mode':{'ticket','value'},
                  'permissions':{'ticket','value'},'effort':{'ticket','value'},'switch':{'ticket','value'},
                  'speed':{'ticket','value'}}
@@ -139,7 +146,7 @@ def request_fields(operation,payload,*,steer=False,instance_identity=False):
         if action=='exit' and 'after_turn' in payload:
             if payload['after_turn'] is not True or payload.get('stop_now','working') not in STOP_NOW:return False
             fields|={'after_turn','stop_now'}&set(payload)
-        if action=='switch' and not isinstance(payload.get('value'),dict):return False  # The Cockpit checks what is in it.
+        if action in ('switch','reconfigure') and not isinstance(payload.get('value'),dict):return False
         if action=='computer_use' and payload.get('value') not in ('off','view','control'):return False
         if action=='browser_mode':
             if not _valid_browser_choice(payload.get('value'), payload):return False
@@ -288,12 +295,27 @@ def _public_target(value,*,proof=True,instance_identity=False):
 def _session_response(value, action):
     base = {'contract', 'epoch', 'ok'}
     if value.get('ok') is False:
+        if action == 'reconfigure' and 'resume_confirmation_pending' in value:
+            if value['resume_confirmation_pending'] is not True:
+                raise InputUnavailable('input_response_invalid')
+            base = base | {'resume_confirmation_pending'}
         if (base | {'error'} <= set(value) <= base | {'error', 'stopped', 'count_only', 'seen', 'stop_now', 'interrupted'}
                 and all(value[key] in STOP_NOW for key in ('stop_now', 'interrupted') if key in value) and value.get('count_only', True) is True
                 and all(isinstance(value.get(key, ''), str) for key in ('error', 'seen')) and type(value.get('stopped', False)) is bool):
             return value
     elif value.get('ok') is True:
+        if action == 'reconfigure':
+            if set(value) == base | {'action'} and value['action'] == 'resumed':
+                return value
+            if (set(value) == base | {'before','after','action','review','expires_in','expands'}
+                    and value['action'] in ('restart','resume') and value['expires_in'] == 90
+                    and isinstance(value['expands'],list) and isinstance(value['review'],str)
+                    and re.fullmatch('[A-Za-z0-9_-]{16,256}',value['review'])
+                    and all(isinstance(value[k],dict) for k in ('before','after'))):
+                return value
         view_fields = base | {'ticket', 'controls', 'can_exit', 'managed_launch'}
+        if action == 'view' and isinstance(value.get('reconfigure_v1'),dict):
+            view_fields.add('reconfigure_v1')
         resume_fields = {'can_resume', 'resume_reason'}
         if (action == 'view' and view_fields <= set(value) <= view_fields | resume_fields | {'permission_batch', 'exit_after_turn'}
                 and value.get('exit_after_turn', 'booked') in ('available', 'booked', *STOP_NOW)
@@ -709,7 +731,20 @@ class InputClient:
                                 'X-ORRERY-Mobile-Session-Speed':'1',
                                 'X-ORRERY-Mobile-Viewport':'1',INSTANCE_IDENTITY_HEADER:'1'})
             if operation=='session':headers.update({'X-ORRERY-Mobile-Permission-Batch':'1','X-ORRERY-Mobile-Exit-After-Turn':'1'})
-            if operation=='session' and self.managed_send:headers['X-ORRERY-Mobile-Managed-Send']='1'
+            if operation=='session':
+                action = json.loads(data).get('action')
+                if self.managed_send:
+                    headers['X-ORRERY-Mobile-Managed-Send']='1'
+                    if action in ('view','reconfigure'):
+                        headers['X-ORRERY-Mobile-Reconfigure']='1'
+                if action=='reconfigure':
+                    if not self.managed_send:
+                        raise InputUnavailable('input_request_denied')
+                    home = Path(os.environ.get('AGENTSTACK_HOME') or Path.home()/'.agentstack')
+                    try:
+                        headers['Authorization']='Bearer '+http_operator.read_capability(home)
+                    except http_operator.AdmissionError:
+                        raise InputUnavailable('input_request_denied') from None
             if attachment_label:headers['X-ORRERY-Attachment-Label']=attachment_label
             connection.request('POST','/_mobile/terminal/'+operation,body=data,headers={
                 'Host':f'127.0.0.1:{self.port}','Origin':f'http://127.0.0.1:{self.port}',

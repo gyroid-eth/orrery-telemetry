@@ -60,7 +60,7 @@ from concurrent.futures import Future, ThreadPoolExecutor, wait
 from urllib.parse import urlparse, parse_qs, urlencode
 
 # Public dashboard compatibility generation (docs/tests read this source).
-API_GENERATION = 85
+API_GENERATION = 86
 import runpy as _runtime_runpy
 _PROCESS_API = _runtime_runpy.run_path(
     str(Path(__file__).resolve().parents[1] / "bin/lib/process_observation.py")
@@ -190,10 +190,12 @@ except ModuleNotFoundError:  # direct script execution
 
 try:
     from dashboard import agent_card, agent_process, legacy_http_admission, claude_history, agy_history, machine_resources, running_commits
+    from dashboard import http_operator, reconfigure
     from dashboard.graph_data import _listener_mail_db
 except ModuleNotFoundError:  # direct script execution
     import agent_card
     import agent_process
+    import http_operator, reconfigure
     import legacy_http_admission
     import claude_history
     import agy_history
@@ -4723,6 +4725,7 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
     within `history_days` (None = every agent ever registered).
 
     `only` builds the row of that one name, the same as in the whole roster."""
+    operator_ready = _operator_ready()
     checkpoint = _bulk_checkpoint() if not defer_history and only is None else lambda: None
     checkpoint()
     started = phase_start = time.perf_counter()
@@ -5413,6 +5416,7 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
             controls = read_controls()
         if controls:
             row["permission_controls"] = controls
+            row["reconfigure_v1"] = reconfigure.controls(row, controls, operator_ready)
             if all(control["can_change"] for control in controls.values()):
                 row["permission_batch"] = True
             if not any(control["can_change"] for control in controls.values()):
@@ -8381,7 +8385,7 @@ def _child_sandbox_mode() -> str:
 
 def _verified_full_access(state, sid, *, transcript=None, native=None):
     """Only validated retained state and the original conversation can restore the override."""
-    if not state or not state.get("full_access") or state.get("permission_adoption"):
+    if not state or not (state.get("full_access") or state.get("restart_access")) or state.get("permission_adoption"):
         return False
     try:
         verify = getattr(_child_resume_module(), "full_access_bound", None)
@@ -13981,6 +13985,157 @@ def _jump_with_model(session, module, model, *, open_terminal, say=None, **choic
 
 
 @_log_resume_refusal
+def _operator_ready():
+    try:
+        http_operator.read_capability(Path(RUNTIME_DIR).parent)
+        return "restart" in inspect.signature(_child_resume_module().begin_tools_change).parameters
+    except (http_operator.AdmissionError, AttributeError, OSError, ValueError, TypeError):
+        return False
+
+
+def _restart_snapshot(name, sid, start):
+    sessions = tmux_state()
+    live = sessions.get(name)
+    program, provider, state, _, saved, cwd = _permission_resume_material(name, sid, live=live)
+    if (provider == "claude" and (saved.get("standalone") is not True
+                                   or saved.get("launch_id") == _CLAUDE_DEFAULT_LAUNCH)
+            or provider == "codex" and state.get("codex_standalone") is not True
+            or provider == "antigravity" and state.get("gemini_launch", {}).get("standalone") is not True
+            or not _expected_action_launch(name, start, program, allow_stopped=True, sessions=sessions)
+            or state.get("standalone") is not True or state.get("parent_agent")
+            or state.get("launch_origin") != "child" or state.get("permission_adoption")
+            or state.get("tools_change_generation") or state.get("resume_in_progress_at")
+            or state.get("resume_mode") == "conversation_only" or state.get("agent_name") != name
+            or not state.get("agent_id") or not state.get("project_key")
+            or (live and _card_session_env(name, live, "PARENT_AGENT", live.get("parent_agent")))):
+        raise ValueError(reconfigure.STALE)
+    module = _child_resume_module()
+    document = module.native_resume_input(Path(RUNTIME_DIR), state) if provider in harness_runtime.HARNESSES else {}
+    identity = {k: state.get(k) for k in ("agent_id", "program", "project_key", "registration_token",
+                "worktree", "full_access", "restart_access", "harness_state_dir", "gemini_launch", "pane_launch")}
+    info = os.stat(cwd)
+    pane = identity.pop("pane_launch")
+    binding = (reconfigure.digest([_roster_scope(), name, sid, identity, cwd, info.st_dev, info.st_ino,
+                                   saved, document]), reconfigure.digest([pane, start, state.get("retired_at")]))
+    return binding, state, document
+
+
+def _restart_plan(name, sid, start, changes, state, document):
+    rows = build_agents(None, only=name)
+    row = next((r for r in rows if r["name"] == name), {})
+    cap = row.get("reconfigure_v1") or {}
+    if not cap.get("enabled") or row.get("history_session_id") != sid:
+        raise ValueError(cap.get("reason") or reconfigure.STALE)
+    controls = cap["controls"]
+    before = {k: v["value"] for k,v in controls.items()}
+    before.update(model=document.get("model") or state.get("gemini_launch", {}).get("model")
+                  or row.get("model_raw") or row.get("model"), effort=document.get("effort") or row.get("effort"))
+    for key in changes.keys() & controls.keys():
+        item = controls[key]
+        if not item["can_change"] or changes[key] not in item["options"]:
+            raise ValueError(item["change_reason"] or "Setting unavailable")
+    if document and state["program"] == "dsh" and "access" in changes:
+        if start == "stopped" or not document.get("manifest_file"):
+            raise ValueError("Change dsh access on a configured live session")
+        expected = {"workspace-write":"normal","auto-review":"auto-review","danger-full-access":"full"}
+        if expected.get(document.get("dsh_approval_mode")) != before["access"]:
+            raise ValueError(reconfigure.STALE)
+        document = {**document, "dsh_approval_mode": {v:k for k,v in expected.items()}[changes["access"]]}
+    if (state["program"] == "hermes" and changes.get("access") == "normal"
+            and os.environ.get("AGENTSTACK_HERMES_PERMISSION") == "danger-full-access"):
+        raise ValueError("A machine policy overrides this choice")
+    after = {**before, **changes}
+    if changes.get("browser_mode") == "ego":
+        after = _resolve_ego_profile(after, _child_tools_module(), check_live=False)
+    if after == before:
+        raise ValueError("Choose a different setting")
+    if changes.keys() & {"model", "effort"} or document and "access" in changes:
+        chosen = _launch_model_choice(name, state, document, after["model"], after["effort"])
+        if any(chosen.get("connection", {}).get(k) != document.get(k) for k in ("url_key","server_url")):
+            raise ValueError("Keep the current connection")
+        after.update(model=chosen["model"], effort=chosen["effort"])
+    expands = [k for k, order in (("access", reconfigure.MODES["access"]),
+                                  ("computer_use", reconfigure.MODES["computer_use"]))
+               if k in changes and order.index(after[k]) > order.index(before[k])]
+    if changes.keys() & {"browser_mode","browser_profile","browser_auth","personal_browser"} and after["browser_mode"] != "off":
+        expands.append("browser_mode")
+    return dict(before=before, after=after, expands=expands, action="resume" if start == "stopped" else "restart")
+
+
+def _reconfigure(path, body, actor):
+    name = body.get("session")
+    if not isinstance(name, str) or not _valid(name):
+        raise ValueError("Invalid session")
+    reviews = reconfigure.reviews
+    module = _child_resume_module()
+    runtime = Path(RUNTIME_DIR)
+    if path == "/api/exit":
+        operation = body["operation"]
+        if (not isinstance(operation, str) or body.get("runtime_mode", "legacy") != "legacy"
+                or set(body) - {"operation","runtime_mode","session","expected_start","history_session_id","interrupt"}):
+            raise ValueError("Invalid stop request")
+        entry = reviews.take(operation, "stop", name=name, actor=actor)
+        sid, start = entry["sid"], entry["start"]
+        if body.get("expected_start",start) != start or body.get("history_session_id",sid) != sid:
+            raise ValueError(reconfigure.STALE)
+        with module.tools_change_lock(runtime, name):
+            observed, state, document = _restart_snapshot(name, sid, start)
+            if (observed != entry["snapshot"]
+                    or _restart_plan(name, sid, start, entry["changes"], state, document) != entry["plan"]):
+                raise ValueError(reconfigure.STALE)
+            result = _do_exit(name, sessions=tmux_state(), verified_program=_agent_program(name),
+                              expected_start=start, interrupt=False)
+            if not result.get("ok") or not _terminal_closed(name):
+                raise ValueError("Could not confirm exit")
+            snapshot = _restart_snapshot(name, sid, "stopped")[0]
+            if snapshot[0] != entry["snapshot"][0]:
+                raise ValueError(reconfigure.STALE)
+            proof = reviews.advance(entry, "resume", operation=operation, snapshot=snapshot)
+            return dict(ok=True, stop_proof=proof)
+    changes = reconfigure.validate(body)
+    p = body["permission"]
+    sid, start = p["history_session_id"], body["expected_start"]
+    binding = reconfigure.digest([actor, name, sid, start, changes])
+    expected = "stopped" if "operation" in p else start
+    tools = {k:v for k,v in changes.items() if k not in ("model","effort","access")}
+    perm = dict(history_session_id=sid, **tools)
+    if tools and not _valid_permission_request(perm):
+        raise ValueError("Invalid tool selection")
+    with module.tools_change_lock(runtime, name):
+        snapshot, state, document = _restart_snapshot(name, sid, expected)
+        options = dict(base=_TOOLS_UNSET, tools=_TOOLS_UNSET, open_terminal=False, audit={},
+                       permission=perm, expected_start=expected)
+        if "operation" in p:
+            entry = reviews.take(p["stop_proof"], "resume", operation=p["operation"], binding=binding,
+                                 review=p["review"], snapshot=snapshot)
+            plan = entry["plan"]
+        else:
+            plan = _restart_plan(name, sid, start, changes, state, document)
+            if body["check_only"]:
+                result = _jump_with_tools(name, module, check_only=True, **options)
+                if not result.get("ok"):
+                    return dict(ok=False, error="Cannot resume with these settings")
+                return reviews.issue((binding,snapshot), plan)
+            entry = reviews.take(p["review"], "review", binding=(binding,snapshot), plan=plan)
+            if start != "stopped":
+                operation = reviews.advance(entry, "stop", actor=actor, name=name, sid=sid, start=start,
+                                            review=p["review"], snapshot=snapshot, binding=binding, changes=changes)
+                return dict(ok=True, operation=operation)
+        after = plan["after"]
+        if changes.get("browser_mode") == "ego":
+            perm.update(browser_profile=after["browser_profile"], browser_auth=after["browser_auth"])
+        restart = dict(sid=sid, access=changes.get("access"))
+        if changes.keys() & {"model","effort"}:
+            restart["choice"] = dict(model=after["model"], effort=after["effort"])
+        restart["snapshot"] = snapshot
+        result = _jump_with_tools(name, module, restart=restart, **options)
+        if result.get("ok") and result.get("action") == "resumed":
+            return dict(ok=True, action="resumed")
+        if result.get("resume_confirmation_pending"):
+            return dict(ok=False, resume_confirmation_pending=True, error="Resume pending. Check the agent.")
+        return dict(ok=False, error="Stopped. Resume with previous settings.")
+
+
 def do_jump(session: str, *, open_terminal: bool | None = None, model=_TOOLS_UNSET,
             base=_TOOLS_UNSET, tools=_TOOLS_UNSET, permission=_TOOLS_UNSET, check_only=_TOOLS_UNSET,
             expected_start=_TOOLS_UNSET, resume_expected=_TOOLS_UNSET) -> dict:
@@ -14074,7 +14229,7 @@ def _permission_stopped_terminal(session, sessions):
     return f"{live['session_id']}|{live['created']}|{live['server_pid']}"
 
 
-def _jump_with_tools(session, module, *, base, tools, open_terminal, audit, permission=None, check_only=False,
+def _jump_with_tools(session, module, *, base, tools, open_terminal, audit, permission=None, check_only=False, restart=None,
                      expected_start=_TOOLS_UNSET):
     boot = module.boot_time()
     live = _child_session_live(session, boot)
@@ -14322,13 +14477,37 @@ def _jump_with_tools(session, module, *, base, tools, open_terminal, audit, perm
                 **({"warning": browser_warning} if browser_warning else {})}
     if approval:
         _approval_review(session, state, document, permission, False)
+    original_mail = None
+    if restart:
+        if restart.get("choice") and provider != "codex":
+            original_mail = _resume_registration(session, {program})
+            if not original_mail or original_mail["agent_id"] != state["agent_id"]:
+                raise ValueError(reconfigure.STALE)
+        if _restart_snapshot(session, sid, "stopped")[0] != restart["snapshot"]:
+            raise ValueError(reconfigure.STALE)
     generation = module.begin_tools_change(runtime, session, state, record, candidate, profile,
+                                           **({"restart":restart} if restart else {}),
                                            **({"adopt": True} if adopt else {}))
     audit["tools_change"] = "pending"
     audit["tools_change_cleared"] = False
+    if restart:
+        print("[orrery action] " + json.dumps(dict(operation="reconfigure", generation=generation,
+              settings=sorted(set(permission)-{"history_session_id"} | {k for k in ("access","choice") if restart.get(k)}))),
+              file=sys.stderr, flush=True)
 
     def finish(commit):
         try:
+            if not commit and original_mail and _child_session_live(session, boot) is False:
+                current_mail = _resume_registration(session, {program})
+                if (current_mail and current_mail["agent_id"] == original_mail["agent_id"]
+                        and current_mail.get("model") != original_mail.get("model")
+                        and current_mail.get("model") == restart["choice"]["model"]):
+                    restored = _mcp_call("register_agent", dict(existing_agent_id=state["agent_id"],
+                        project_key=state["project_key"], name=session, program=program,
+                        registration_token=state["registration_token"], model=original_mail["model"],
+                        task_description=original_mail.get("task_description", "")))
+                    if not restored.get("ok") or (restored.get("data") or {}).get("id") != state["agent_id"]:
+                        raise ValueError("Mail rollback pending")
             module.finish_tools_change(runtime, session, generation, commit=commit)
         except Exception:
             audit["tools_change_reason"] = "cleanup_failed"
@@ -14349,8 +14528,15 @@ def _jump_with_tools(session, module, *, base, tools, open_terminal, audit, perm
                 result = {"ok": False, "error": "Cannot confirm that the child is still stopped"}
             else:
                 capability = _resume_capability(session, program, category="gone", open_terminal=open_terminal)
+                flags = {}
+                if restart and restart.get("choice") and provider in ("claude","codex"):
+                    choice = restart["choice"]
+                    effort = choice["effort"]
+                    flags["launch_model"] = (["-m", choice["model"], *(["-c", f"model_reasoning_effort={effort}"] if effort else [])]
+                                             if provider == "codex" else
+                                             ["--model", choice["model"], *(["--effort", effort] if effort else [])])
                 result = (_resume_unavailable(capability) if capability != "ready" else
-                          do_resume(session, open_terminal=open_terminal, expected_history_session_id=sid,
+                          do_resume(session, open_terminal=open_terminal, expected_history_session_id=sid, **flags,
                                     **({"permission_husk": husk} if husk else {})))
         if result.get("ok") and result.get("action") != "resumed":
             result = {"ok": False, "error": "The child became active before the tools-changing resume"}
@@ -21522,7 +21708,7 @@ class Handler(BaseHTTPRequestHandler):
             # Managed this way from 2 on; every earlier release reported 1.
             try:
                 payload = {"name": "orrery-telemetry", "version": version, "api": API_GENERATION,
-                           "session_action_revision": True, "resume_target_proof": True,
+                           "session_action_revision": True, "resume_target_proof": True, "reconfigure_v1": _operator_ready(),
                            "effort_change": True, "connection_efforts": True,
                            "machine_resources": machine_resources.SUPPORTED, **_roster_scope()}
                 if INSTALLED_COMMIT:
@@ -22118,6 +22304,25 @@ class Handler(BaseHTTPRequestHandler):
                 status, result = 500, {"ok": False, "error": "browser_prefs_write_failed"}
             self._send(status, json.dumps(result).encode(),
                        "application/json; charset=utf-8")
+            return
+        if (path == "/api/jump" and isinstance(body.get("permission"), dict)
+                and "reconfigure" in body["permission"] or path == "/api/exit" and "operation" in body):
+            try:
+                admission = http_operator.Admission(Path(RUNTIME_DIR).parent,
+                    f"http://127.0.0.1:{self.server.server_address[1]}")
+                if not self.headers.get("Authorization"):
+                    raise http_operator.AdmissionError("HTTP_OPERATOR_REQUIRED")
+                admission.http(self.headers, self.client_address[0])
+            except http_operator.AdmissionError as exc:
+                self._send(exc.status, json.dumps(dict(ok=False, error=str(exc))).encode(), "application/json")
+                return
+            try:
+                result = _reconfigure(path, body, reconfigure.digest(self.headers["Authorization"]))
+            except Exception:
+                result = dict(ok=False, error=reconfigure.STALE)
+            print("[orrery action] " + json.dumps(dict(operation="reconfigure", route=path,
+                  preview=body.get("check_only") is True, ok=result["ok"])), file=sys.stderr, flush=True)
+            self._send(200 if result["ok"] else 400, json.dumps(result).encode(), "application/json")
             return
         if path in ("/api/switch", "/api/jump") and "access_mode" in body:
             self._send(400, b'{"ok":false,"error":"access_mode requires New agent"}', "application/json")

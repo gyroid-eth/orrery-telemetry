@@ -440,6 +440,7 @@ def test_http_legacy_mode_and_scope_mismatch(tmp_path):
 
 @pytest.mark.parametrize("api", range(67, max(SUPPORTED_APIS["legacy"]) + 1))
 def test_legacy_snapshot_accepts_recent_generations(api):
+    assert {85, 86} <= SUPPORTED_APIS["legacy"]
     data = snapshot(FakeDashboard({**LEGACY, "api": api}, AGENTS_LEGACY), "legacy", project_key=PROJECT)
     assert data.scope["kind"] == "legacy_project"
 

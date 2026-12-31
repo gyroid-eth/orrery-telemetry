@@ -198,7 +198,7 @@ def _approval_input(runtime, state, sid):
 
 
 def begin_tools_change(runtime: Path, name: str, validated: dict,
-                       record: Path, candidate: dict, profile: str | None, *, adopt=False) -> str:
+                       record: Path, candidate: dict, profile: str | None, *, adopt=False, restart=None) -> str:
     """Write intent before staging; recovery never reads generated config."""
     state_path, token_path, home, mcp, lock = _paths(runtime, name)
     if not _tools_record_is_canonical(runtime, name, record):
@@ -245,8 +245,45 @@ def begin_tools_change(runtime: Path, name: str, validated: dict,
                 saved['approval_sid'] = sid
                 saved['old_approval'] = document.get('dsh_approval_mode')
                 document['dsh_approval_mode'] = mode
+            if restart:
+                if (state.get("standalone") is not True or state.get("parent_agent")
+                        or state.get("launch_origin") != "child" or state.get("permission_adoption")):
+                    raise ValueError("A managed standalone launch is required")
+                sid = restart["sid"]
+                choice = restart.get("choice")
+                access = restart.get("access")
+                if access:
+                    saved["old_access"] = state.get("restart_access")
+                    state["restart_access"] = dict(generation=generation, sid=sid, access=access, phase="authorized",
+                        **{k: state[k] for k in ("agent_id","agent_name","project_key","program")})
+                if choice and state.get("gemini_launch"):
+                    plan = state["gemini_launch"]
+                    saved["old_gemini"] = {k:plan[k] for k in ("model","effort") if k in plan}
+                    plan.update(model=choice["model"], effort=choice["effort"])
+                if state["program"] in HARNESS_PROGRAMS and (choice or access):
+                    source = Path(state["harness_state_dir"]) / "input.json"
+                    document = json.loads(_read_private(source, "native input", MAX_STATE_BYTES))
+                    updates = {}
+                    if choice:
+                        updates.update(model=choice["model"], effort=choice["effort"])
+                        if state["program"] == "dsh":
+                            updates["model_switch"] = dict(id=secrets.token_hex(8), model=choice["model"],
+                                                           **{"from":document["model"]})
+                    if access:
+                        key = "dsh_approval_mode" if state["program"] == "dsh" else "hermes_permission"
+                        updates[key] = {"normal":"workspace-write","full":"danger-full-access",
+                                        "auto-review":"auto-review"}[access]
+                    if state["program"] == "hermes" and access:
+                        updates["child_sandbox"] = access == "normal"
+                    saved["native_keys"] = list(updates)
+                    saved["old_native"] = {k:document[k] for k in updates if k in document}
+                    document.update(updates)
+                    if document.get("effort") is None:
+                        document.pop("effort", None)
             if adopt:
                 saved["adopted"] = True
+            if len(json.dumps(saved).encode()) > 15000:
+                raise ValueError("The restart journal would exceed its recovery limit")
             _atomic_json(journal, saved)
             created = True
             state["tools_change_generation"] = generation
@@ -257,7 +294,7 @@ def begin_tools_change(runtime: Path, name: str, validated: dict,
                 if saved["generated"][path.name] is not None:
                     os.replace(path, path.with_name(f".{path.name}.tools-{generation}"))
             _atomic_json(record, candidate)
-            if 'old_approval' in saved:
+            if 'old_approval' in saved or 'old_native' in saved:
                 _atomic_json(source, document)
             saved["phase"] = "ready"
             _atomic_json(journal, saved)
@@ -354,12 +391,32 @@ def finish_tools_change(runtime: Path, name: str, generation: str, *, commit: bo
                     os.replace(backup, path)
                 elif saved["generated"][path.name] is None:
                     _remove_exact(path)
+            if "old_access" in saved:
+                state.pop("restart_access", None)
+                if saved["old_access"]:
+                    state["restart_access"] = saved["old_access"]
+            if "old_gemini" in saved:
+                for key in ("model", "effort"):
+                    state["gemini_launch"].pop(key, None)
+                state["gemini_launch"].update(saved["old_gemini"])
+            if "old_native" in saved:
+                source = Path(state["harness_state_dir"]) / "input.json"
+                document = json.loads(_read_private(source, "native input", MAX_STATE_BYTES))
+                for key in saved["native_keys"]:
+                    document.pop(key, None)
+                document.update(saved["old_native"])
+                _atomic_json(source, document)
             if saved["old_profile"] is not None:
                 state["codex_mcp_profile"] = saved["old_profile"]
         else:
             for path in (home, mcp):
                 _remove_exact(path.with_name(f".{path.name}.tools-{generation}"))
             state.pop("spawn_tools", None)
+            if "old_access" in saved:
+                grant = state["restart_access"]
+                if grant["generation"] != generation or grant["phase"] not in ("starting","bound"):
+                    raise ValueError("Missing authorized launch")
+                grant["phase"] = "bound"
         if phase == "rollback" and saved.get("adopted") is True:
             state_path.unlink()
         else:
@@ -632,6 +689,27 @@ def _validate_identity(
 
 def full_access_bound(runtime: Path, state: dict, sid: str, *, native=None) -> bool:
     """Match the first self receipt of an explicit standalone launch, never a later session."""
+    if "restart_access" in state:
+        # A later decision supersedes the immutable initial receipt, including on downgrade.
+        grant = state["restart_access"]
+        pending = state.get("tools_change_generation")
+        return bool(isinstance(grant, dict) and grant.get("access") == "full"
+                    and state.get("standalone") is True and not state.get("parent_agent")
+                    and state.get("launch_origin") == "child" and not state.get("permission_adoption")
+                    and state.get("resume_mode") != "conversation_only"
+                    and sid and grant.get("sid") == sid
+                    and re.fullmatch("[0-9a-f]{32}", str(grant.get("generation")))
+                    and (grant.get("phase") == "bound" or
+                         grant.get("phase") in ("authorized","starting") and pending == grant["generation"]
+                         and pending == tools_change_generation())
+                    and all(state.get(k) and grant.get(k) == state[k]
+                            for k in ("agent_name", "agent_id", "program", "project_key"))
+                    and (state["program"] not in HARNESS_PROGRAMS or native
+                         and native.get("resume_session_id") == sid
+                         and native.get("backend_id") == state.get("harness_backend")
+                         and native.get("state_dir") == state.get("harness_state_dir")
+                         and native.get("dsh_approval_mode" if state["program"] == "dsh" else "hermes_permission")
+                         == "danger-full-access"))
     saved = state.get("full_access")
     if (state.get("permission_adoption") or state.get("resume_mode") == "conversation_only"
             or not isinstance(saved, dict) or state.get("launch_origin") != "child"
@@ -740,6 +818,7 @@ def prepare_active_state(
         if standalone is not None:
             state["standalone"] = bool(standalone)
         if generation is not None:
+            state.pop("restart_access", None)
             state.pop("full_access", None)
         if state["program"] in CLAUDE_PROGRAMS or (generation and state["program"] in AGY_PROGRAMS | HARNESS_PROGRAMS):
             _record_pane_launch(state, generation or secrets.token_hex(16))
@@ -1166,6 +1245,13 @@ def begin_resume(
                 "identity_mismatch",
                 "child state and credential are from different registrations",
             )
+        grant = state.get("restart_access")
+        if grant and grant.get("phase") != "bound":
+            if (grant.get("phase") != "authorized" or not tools_change_generation()
+                    or grant.get("generation") != tools_change_generation()
+                    or state.get("tools_change_generation") != grant["generation"]):
+                raise ResumeStateError("identity_mismatch", "Restart authorization already used")
+            grant["phase"] = "starting"
         state["resume_in_progress_at"] = _timestamp(current)
         marker = None
         if program in CLAUDE_PROGRAMS | AGY_PROGRAMS | HARNESS_PROGRAMS:
@@ -1319,7 +1405,7 @@ def native_resume_input(runtime_dir: Path, state: dict[str, Any], *, approval_si
             raise ValueError('The dsh conversation changed')
         return original
     document.update(backend_kind=kind, resume_session_id=session_id)
-    if state.get('full_access') and not full_access_bound(runtime_dir, state, session_id, native=document):
+    if (state.get('full_access') or state.get('restart_access')) and not full_access_bound(runtime_dir, state, session_id, native=document):
         # Do not replay the explicit launch override against another native ID.
         if document.get('dsh_approval_mode') == 'danger-full-access':
             document['dsh_approval_mode'] = connections.DSH_DEFAULT_APPROVAL_MODE
