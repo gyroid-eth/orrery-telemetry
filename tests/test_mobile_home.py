@@ -30,6 +30,69 @@ def test_dock_and_more(phone):
     assert js("q('#home-menu').hidden")
 
 
+@pytest.mark.parametrize("phone", [(390, 844), (1180, 820)], indirect=True)
+def test_home_menu_option_b_icons_and_layout(phone):
+    _, js, wait, _ = phone
+    js("OrreryMobileTerminal.close();window.q=s=>document.querySelector(s);"
+       "window.tap=s=>q(s).click();window.panel=q('#orbit-controls')")
+    wait("q('#home-more').offsetWidth>0 && q('#home-menu').hidden")
+    js("tap('#home-more')")
+    wait("!q('#home-menu').hidden && q('#home-menu').offsetHeight>0")
+    for theme in ('dark', 'light'):
+        js(f"document.documentElement.dataset.colorTheme='{theme}'")
+        wait("getComputedStyle(q('#home-menu .home-menu-plate')).backgroundColor===" +
+             ("'rgba(244, 200, 117, 0.1)'" if theme == 'dark' else "'rgb(244, 236, 224)'"))
+        data = js("""(()=>{
+          const rect=e=>e.getBoundingClientRect();
+          const textLeft=b=>{const r=document.createRange();r.selectNodeContents(b.firstChild);
+            return r.getBoundingClientRect().left};
+          const sheet=q('#home-menu'),newRow=q('[data-home=new]'),themeRow=q('[data-home=theme]');
+          const rows=['find','split','resources','computer'].map(key=>{
+            const b=q('#home-menu [data-home='+key+']'),plate=b.querySelector('.home-menu-plate'),
+              svg=b.querySelector('svg'),small=b.querySelector('small');
+            const range=document.createRange();range.selectNodeContents(b.firstChild);
+            const smallRange=document.createRange();
+            if(small)smallRange.selectNodeContents(small);
+            const shape=svg.querySelector('circle,path,rect');
+            return {key,left:rect(plate).left,width:rect(plate).width,height:rect(plate).height,
+              radius:getComputedStyle(plate).borderRadius,bg:getComputedStyle(plate).backgroundColor,
+              svgHidden:svg.getAttribute('aria-hidden'),plateHidden:plate.getAttribute('aria-hidden'),
+              stroke:getComputedStyle(svg).strokeWidth,shapeStroke:shape?getComputedStyle(shape).strokeWidth:null,
+              ink:getComputedStyle(svg).stroke,rowHeight:rect(b).height,
+              rowOverflow:b.scrollWidth-b.clientWidth,whiteSpace:getComputedStyle(b).whiteSpace,
+              lines:range.getClientRects().length,
+              smallLines:small?smallRange.getClientRects().length:1,
+              chevron:getComputedStyle(b,'::after').content};
+          });
+          return {axis:rect(newRow).left,newText:textLeft(newRow),themeText:textLeft(themeRow),
+            sheetLeft:rect(sheet).left,sheetOverflow:sheet.scrollWidth-sheet.clientWidth,
+            docOverflow:document.documentElement.scrollWidth-innerWidth,rows};
+        })()""")
+        assert data['rows'] and [row['key'] for row in data['rows']] == ['find', 'split', 'resources', 'computer']
+        assert abs(data['axis'] - (data['sheetLeft'] + 18)) <= .5
+        assert abs(data['newText'] - data['axis']) <= .5 and abs(data['themeText'] - data['axis']) <= .5
+        assert data['sheetOverflow'] <= 0 and data['docOverflow'] <= 0
+        for row in data['rows']:
+            assert abs(row['left'] - data['axis']) <= .5, row
+            assert (row['width'], row['height'], row['radius']) == (26, 26, '50%'), row
+            assert row['svgHidden'] == 'true' and row['plateHidden'] == 'true', row
+            assert row['stroke'] == '1.5px' and row['shapeStroke'] == '1.5px', row
+            assert row['rowHeight'] >= 44, row
+            assert row['rowOverflow'] <= 0 and row['whiteSpace'] == 'nowrap', row
+            assert row['lines'] == 1 and row['smallLines'] == 1, row
+            assert row['chevron'] == '"›"', row
+        if theme == 'dark':
+            assert all(row['bg'] == 'rgba(244, 200, 117, 0.1)' and row['ink'] == 'rgb(230, 198, 141)'
+                       for row in data['rows']), data['rows']
+        else:
+            assert all(row['bg'] == 'rgb(244, 236, 224)' and row['ink'] == 'rgb(107, 86, 58)'
+                       for row in data['rows']), data['rows']
+    js("q('[data-home=find] .home-menu-plate').click()")
+    wait("!q('#graph-search').hidden")
+    js("q('#agent-search').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))")
+    wait("q('#graph-search').hidden")
+
+
 def test_entry_time_rosters_and_inline_drag(phone):
     client, js, wait, state = phone
     graph(js, wait, state, 3)
