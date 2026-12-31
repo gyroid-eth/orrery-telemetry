@@ -155,14 +155,12 @@
   </section>
   <section id="orbit-controls" class="home-glass home-sheet" aria-label="Orbit controls" hidden>
     <button class="home-handle" aria-label="Close"></button>
-    <div class="home-row"><button id="orbit-back">Orbit</button><button id="orbit-done" class="icon-button" type="button" aria-label="Close Orbit controls" title="Close Orbit controls"><svg class="mobile-icon" aria-hidden="true"><use href="#icon-close"/></svg></button></div>
+    <div class="home-row"><button id="orbit-back" hidden>‹ Back</button><button id="orbit-done" class="icon-button" type="button" aria-label="Close Orbit controls" title="Close Orbit controls"><svg class="mobile-icon" aria-hidden="true"><use href="#icon-close"/></svg></button></div>
     <div id="orbit-main">
       <div class="home-row"><label for="orbit-range">Time range　<output id="orbit-value"></output></label><button id="orbit-history">All history</button></div>
       <input id="orbit-range" type="range" min="0" max="1000" step="1">
       <div class="home-row ticks"><span>15 min</span><span>24h</span><span>30 days</span></div>
-      <button id="orbit-usage" class="usage-card"><span>Usage</span><small></small><span class="provider-grid"></span></button>
       <div class="home-row pair"><button id="orbit-focus">Focus</button><button id="orbit-all">All active</button></div>
-      <div class="home-row pair"><button id="orbit-work">Working <b></b></button><button id="orbit-wait">Waiting <b></b></button></div>
       <button id="orbit-adjust">Graph parameters</button>
     </div>
     <div id="orbit-detail" hidden></div>
@@ -274,7 +272,15 @@
 <aside id="settings" role="dialog" aria-labelledby="settings-title" aria-hidden="true" hidden>
   <div class="st-bar"><h2 id="settings-title">Network settings</h2><button id="settings-close" class="icon-button" type="button" aria-label="Close settings" title="Close settings"><svg class="mobile-icon" aria-hidden="true"><use href="#icon-close"/></svg></button></div>
   <div id="nctl-rows"></div>
-  <div class="st-foot"><button type="button" id="nc-reset">Reset</button></div>
+  <div id="settings-details" class="st-details" hidden></div>
+  <div class="st-foot">
+    <div class="st-actions">
+      <button type="button" id="settings-graph-details" aria-expanded="false" aria-controls="settings-details">Graph details</button>
+      <button type="button" id="settings-select-agents" hidden>Select agents</button>
+      <button type="button" id="settings-fullscreen">Full screen</button>
+    </div>
+    <button type="button" id="nc-reset">Reset</button>
+  </div>
 </aside>
 <dialog id="period-sheet" aria-labelledby="period-title">
   <div class="period-head"><h2 id="period-title" title="Applies to Graph and Activity">Time range</h2><button id="period-close" class="icon-button" type="button" aria-label="Close time range" title="Close time range"><svg class="mobile-icon" aria-hidden="true"><use href="#icon-close"/></svg></button></div>

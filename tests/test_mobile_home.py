@@ -37,13 +37,15 @@ def test_entry_time_rosters_and_inline_drag(phone):
     js("tap('#entry-time')")
     assert js("panel.hidden && q('#entry-range').offsetHeight>=44")
     js("tap('#entry-done')")
-    for key in ('work','wait'):
+    for key,title in (('work','Working'),('wait','Waiting')):
         js(f"tap('#entry-{key}')")
-        assert js("!panel.hidden && !q('#orbit-detail').hidden")
+        assert js(f"!panel.hidden && !q('#orbit-detail').hidden && q('#orbit-detail strong').textContent==='{title}'")
+        assert js("!q('#orbit-back').hidden && q('#orbit-back').textContent==='‹ Back'")
         js("tap('#orbit-back')")
         wait("panel.hidden")
     js("tap('#entry-open')")
-    assert js("!panel.hidden && !q('#orbit-main').hidden")
+    assert js("!panel.hidden && !q('#orbit-main').hidden && q('#orbit-back').hidden")
+    assert js("!q('#orbit-usage') && !q('#orbit-work') && !q('#orbit-wait')")
     js("tap('#orbit-done');tap('#entry-time')")
     wait("q('#entry-range').offsetHeight>=44")
     x, y, width = js("""(()=>{
@@ -86,13 +88,21 @@ def test_orbit_controls(phone):
     graph(js, wait, state, 3)
     start(js, wait)
     js("testNetwork.userView=false;testNetwork.fit();tap('#home-orbit')")
-    wait("panel.offsetHeight===424")
-    assert js("q('#orbit-adjust').getBoundingClientRect().bottom<=panel.getBoundingClientRect().bottom")
+    wait("!panel.hidden")
+    assert js("panel.offsetHeight>200&&panel.offsetHeight<424&&panel.offsetHeight<=Math.round(innerHeight*.55)+1")
+    assert js("panel.scrollHeight<=panel.clientHeight+1 && q('#orbit-adjust').getBoundingClientRect().bottom<=panel.getBoundingClientRect().bottom")
     js("tap('#orbit-all');tap('#orbit-adjust')")
-    assert js("!panel.hidden&&testNetwork.mode==='all'")
-    js("let width=q('#orbit-detail input');width.value=1.2;width.dispatchEvent(new Event('input'))")
-    assert js("testNetwork.params.LWMUL===1.2&&!panel.hidden")
-    js("tap('#orbit-back');tap('#orbit-focus')")
+    wait("panel.hidden&&!q('#settings').hidden")
+    assert js("testNetwork.mode==='all'")
+    assert js("[...q('#nctl-rows').children].filter(r=>!r.hidden).map(r=>r.querySelector('.lab').textContent)") == [
+        'Node size', 'Link distance', 'Link width', 'Repel force', 'Center gravity', 'Link spring', 'Frame repel']
+    js("let width=q('#net-LWMUL');width.value=1.2;width.dispatchEvent(new Event('input'))")
+    assert js("testNetwork.params.LWMUL===1.2&&!q('#settings').hidden")
+    js("tap('#settings-close')")
+    wait("q('#settings').hidden")
+    js("tap('#entry-open')")
+    wait("!panel.hidden&&!q('#orbit-main').hidden")
+    js("tap('#orbit-focus')")
     wait("testNetwork.mode==='focus'&&q('#gsvg .node')")
     wait("""(()=>{const r=q('#gsvg .node .ring').getBoundingClientRect();
         return !!document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)?.closest('.node')})()""")
@@ -105,6 +115,86 @@ def test_orbit_controls(phone):
     js("q('#orbit-range').value=0;q('#orbit-range').dispatchEvent(new Event('input'))")
     wait("performance.getEntriesByType('resource').some(r=>r.name.includes('/view/snapshot?')&&r.name.includes('m15'))")
     assert js("!panel.hidden&&q('#time-window').value==='0'")
+
+
+@pytest.mark.parametrize('phone', [(390, 844), (1180, 820)], indirect=True)
+def test_graph_parameters_opens_network_settings_directly_phone_and_tablet(phone):
+    _, js, wait, state = phone
+    graph(js, wait, state, 3)
+    js("OrreryMobileTerminal.close();window.q=s=>document.querySelector(s);"
+       "window.tap=s=>q(s).click();window.panel=q('#orbit-controls')")
+    wait("q('#entry-open')?.offsetWidth>0")
+    js("q('#entry-open').focus();tap('#entry-open')")
+    wait("!panel.hidden&&!q('#orbit-main').hidden")
+    js("tap('#orbit-adjust')")
+    wait("panel.hidden&&!q('#settings').hidden")
+    assert js("q('#settings-title').textContent") == 'Network settings'
+    assert js("document.activeElement.id") == 'settings-close'
+    assert js("q('#orbit-detail').hidden&&q('#orbit-detail').children.length===0")
+    labels = ['Node size', 'Link distance', 'Link width', 'Repel force', 'Center gravity', 'Link spring', 'Frame repel']
+    assert js("[...q('#nctl-rows').children].filter(r=>!r.hidden).map(r=>r.querySelector('.lab').textContent)") == labels
+    assert js("[...q('#nctl-rows').querySelectorAll('input[type=range]')].filter(i=>!i.closest('.st-row').hidden).map(i=>i.getAttribute('aria-label'))") == labels
+    js("document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))")
+    wait("q('#settings').hidden&&!history.state?.orreryLayer")
+    assert js("document.activeElement.id") == 'entry-open'
+    js("tap('#entry-open');tap('#orbit-adjust')")
+    wait("!q('#settings').hidden&&history.state?.orreryLayer===1")
+    js("history.back()")
+    wait("q('#settings').hidden&&!history.state?.orreryLayer")
+    assert js("document.activeElement.id") == 'entry-open'
+
+
+def test_network_settings_keeps_graph_details_select_agents_and_fullscreen(phone):
+    _, js, wait, state = phone
+    graph(js, wait, state, 3)
+    start(js, wait)
+    wait("!!q('[aria-label=\"Select agents on the graph\"]')&&!q('[aria-label=\"Select agents on the graph\"]').hidden")
+    js("q('#entry-open').focus();tap('#entry-open');tap('#orbit-adjust')")
+    wait("!q('#settings').hidden")
+    assert js("[...q('.st-actions').querySelectorAll('button')].map(b=>[b.textContent.trim(),b.hidden])") == [
+        ['Graph details', False], ['Select agents', False], ['Full screen', False]]
+    js("q('#settings-graph-details').click()")
+    wait("!q('#settings-details').hidden")
+    assert js("q('#settings-details').textContent.includes('Snapshot period:')")
+    assert js("q('#settings-graph-details').getAttribute('aria-expanded')") == 'true'
+    js("q('#settings-graph-details').click()")
+    wait("q('#settings-details').hidden&&q('#settings-graph-details').getAttribute('aria-expanded')==='false'")
+    js("q('#settings-select-agents').click()")
+    wait("q('#settings').hidden&&q('#mobile-main').classList.contains('workspace-picking')")
+    js("q('[aria-label=\"Cancel graph selection\"]').click()")
+    wait("!q('#mobile-main').classList.contains('workspace-picking')")
+    js("tap('#entry-open');tap('#orbit-adjust')")
+    wait("!q('#settings').hidden")
+    js("Object.defineProperty(document,'fullscreenEnabled',{configurable:true,value:false});q('#settings-fullscreen').click()")
+    wait("q('#settings').hidden&&document.documentElement.classList.contains('graph-fullscreen')")
+
+
+def test_orbit_sheet_is_compact_and_keeps_roster_and_usage_routes(phone):
+    _, js, wait, state = phone
+    state['usage'] = quotas()
+    js("location.reload()")
+    wait("document.querySelectorAll('.usage-compact').length===5")
+    start(js, wait)
+    js("tap('#home-orbit')")
+    wait("!panel.hidden&&!q('#orbit-main').hidden")
+    assert js("q('#orbit-usage')===null&&q('#orbit-work')===null&&q('#orbit-wait')===null&&q('#orbit-back').hidden")
+    assert js("panel.offsetHeight>200&&panel.offsetHeight<424&&panel.offsetHeight<=Math.round(innerHeight*.55)+1")
+    assert js("panel.scrollHeight<=panel.clientHeight+1")
+    assert js("[...panel.querySelectorAll('button')].filter(b=>b.offsetWidth>0&&b.textContent.trim()==='Orbit').length===0")
+    assert js("['#orbit-history','#orbit-range','#orbit-focus','#orbit-all','#orbit-adjust'].every(s=>q(s).getBoundingClientRect().bottom<=panel.getBoundingClientRect().bottom)")
+    for key,title in (('work','Working'),('wait','Waiting')):
+        js(f"tap('#orbit-done');tap('#entry-{key}')")
+        wait(f"!panel.hidden&&!q('#orbit-detail').hidden&&q('#orbit-detail strong').textContent==='{title}'")
+        assert js("!q('#orbit-back').hidden&&q('#orbit-back').textContent==='‹ Back'&&q('#orbit-main').hidden")
+        js("tap('#orbit-back')")
+        wait("panel.hidden")
+    js("tap('#home-more')")
+    wait("!q('#home-menu').hidden&&q('[data-home=info] .provider-grid').childElementCount===5")
+    js("tap('[data-home=info]')")
+    wait("q('#usage-sheet').open&&q('#home-menu').hidden")
+    assert js("q('#usage-title').textContent")=='Provider usage'
+    js("tap('#usage-close')")
+    wait("!q('#usage-sheet').open&&document.activeElement===q('#home-more')")
 
 
 @pytest.mark.parametrize('phone',[{'agent_fields':{'act_state':'question'}}],indirect=True)
@@ -143,7 +233,7 @@ def test_all_active_fits_above_panel_without_resetting_manual_view(phone):
     js("testNetwork.zoom(1.1);window.view=JSON.stringify(testNetwork.view);tap('#home-orbit')")
     assert js("JSON.stringify(testNetwork.view)===view")
     wait("testNetwork.labelBottom<=panel.getBoundingClientRect().top-8")
-    js("tap('#orbit-back')")
+    js("tap('#orbit-done')")
     assert js("panel.hidden&&JSON.stringify(testNetwork.view)===view")
     wait("testNetwork.labelBottom===q('#orbit-entry').getBoundingClientRect().top-8")
     state['snapshot']['agents'][0]['act_state'] = 'question'
@@ -211,7 +301,7 @@ def test_home_roster_refresh_same_count(phone, state_name):
     state['snapshot']['agents'][0]['act_state'] = state_name
     graph(js, wait, state, 2)
     start(js, wait)
-    js(f"tap('#home-orbit');tap('#orbit-{state_name}')")
+    js(f"tap('#entry-{state_name}')")
     wait("!!q('#orbit-detail [data-name=Agent1]')")
     state['snapshot']['agents'][1]['name'] = 'Replacement'
     js("document.dispatchEvent(new Event('visibilitychange'))")
@@ -484,10 +574,11 @@ def test_usage_geometry_and_theme(phone):
     wait("aligned('[data-home=info]')")
     assert js("sheetSpacing('#home-menu','[data-home=new]')")==[14,43]
     js("tap('#home-shade');tap('#entry-open')")
-    wait("aligned('#orbit-usage')")
-    assert js("sheetSpacing('#orbit-controls','#orbit-back')")==[14,43]
-    assert js("Math.round(box(q('#orbit-focus')).top-box(q('#orbit-usage b')).bottom)")==22
-    js("tap('#orbit-usage')")
+    wait("!panel.hidden&&!q('#orbit-usage')")
+    assert js("sheetSpacing('#orbit-controls','#orbit-done')")==[14,43]
+    assert js("panel.offsetHeight<424&&panel.offsetHeight<=Math.round(innerHeight*.55)+1")
+    js("tap('#orbit-done');tap('#home-more');tap('[data-home=info]')")
+    wait("q('#usage-sheet').open")
     assert js("""[...document.querySelectorAll('.usage-window-pct,.usage-balance b,.usage-provider-head>span')]
         .every(e=>Math.abs(box(e).right-innerWidth+28)<=1)""")
     assert js("Math.abs(box(q('.usage-bar-meter')).width-innerWidth+252)<=1")
@@ -633,10 +724,8 @@ def test_provider_columns_and_pace_colors(phone,count):
     wait(f"grid.children.length==={count} && grid.dataset.columns==='{count}'")
     assert js("grid.scrollWidth===grid.clientWidth")
     js("""window.colors=el=>[...el.querySelectorAll('.provider-reading b')].map(e=>getComputedStyle(e).color);
-        window.menuColors=colors(grid);tap('#home-shade');tap('#entry-open')""")
-    wait("!panel.hidden")
-    assert js("colors(q('#orbit-usage'))")==js("menuColors")
-    js("tap('#orbit-usage')")
+        window.menuColors=colors(grid);tap('#home-shade');tap('#home-more');tap('[data-home=info]')""")
+    wait("q('#usage-sheet').open")
     assert js("""[...document.querySelectorAll('.usage-provider')].every((p,i)=>{
         const row=p.querySelector('.is-binding');
         if(!row)return !!p.querySelector('.usage-balance');
@@ -785,8 +874,8 @@ def test_phone_brand_and_graph_details(phone):
     js("""tap('#entry-open');tap('#orbit-adjust');
         const legend=q('#peer-machines-legend');legend.hidden=false;
         legend.replaceChildren(...['alpha','beta','gamma'].map(t=>Object.assign(document.createElement('span'),{textContent:t})));
-        [...q('#orbit-detail').querySelectorAll('button')].find(b=>b.textContent==='Graph details').click()""")
-    assert js("q('#orbit-detail').textContent.includes('alpha · beta · gamma')")
+        [...q('#settings').querySelectorAll('button')].find(b=>b.textContent==='Graph details').click()""")
+    assert js("!q('#settings').hidden&&!q('#settings-details').hidden&&q('#settings-details').textContent.includes('alpha · beta · gamma')")
 
 
 @pytest.mark.parametrize('phone', [(1024, 768)], indirect=True)
