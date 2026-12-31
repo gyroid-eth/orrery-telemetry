@@ -169,3 +169,55 @@ body:has(.workspace-active[data-terminal-layout=full]) #mobile-new-agent{display
 .workspace-periods[hidden]{display:none}
 .mobile .workspace-periods button:last-child{font-size:20px}
 .mobile .workspace-retry{width:100%;min-height:44px;color:var(--amber);background:none;border:0}
+
+
+/* Split view uses one top bar and the folded Orbit summary above the graph. */
+body.workspace-mode>header{
+  position:relative;z-index:6;
+  min-height:calc(56px + env(safe-area-inset-top));
+  padding:env(safe-area-inset-top) max(10px,env(safe-area-inset-right)) 0 max(10px,env(safe-area-inset-left));
+}
+body.workspace-mode>header :is(.mobile-brand,#model-open,#mobile-new-agent,#mobile-theme){display:none!important}
+body.workspace-mode #usage-strip{display:none!important}
+body.workspace-mode .mobile-header-actions{flex:1;min-width:0;gap:0;justify-content:flex-end}
+body.workspace-mode .workspace-tools{display:flex;align-items:center;gap:4px;flex:1;min-width:0;justify-content:flex-end}
+body.workspace-mode .workspace-toolbar{display:flex;align-items:center;gap:4px;min-width:0}
+body.workspace-mode .workspace-controls{flex:1;min-width:0}
+body.workspace-mode .workspace-controls>[aria-label="Back to graph"]{order:-1;margin-right:auto}
+body.workspace-mode .workspace-graph-tools{flex:1;min-width:0;justify-content:flex-end}
+body.workspace-mode .workspace-graph-tools [aria-label="Cancel graph selection"]{order:-1;margin-right:auto}
+body.workspace-mode .workspace-toolbar .icon-button{width:44px;min-width:44px;height:44px;min-height:44px}
+body.workspace-mode:has(#mobile-main.workspace-active:not([data-single])) .workspace-options,
+body.workspace-mode:has(#mobile-main.workspace-picking) .workspace-options{display:grid!important}
+body.workspace-mode .workspace-menu{inset:calc(env(safe-area-inset-top) + 56px) max(10px,env(safe-area-inset-right)) auto auto}
+body.workspace-mode #graph-panel .graph-toolbar,
+body.workspace-mode #graph-panel .graph-status,
+body.workspace-mode #graph-panel .graph-footer{display:none!important}
+body.workspace-mode #graph-panel #net{border:0;border-radius:0}
+body.workspace-mode #graph-panel .wt-view{top:0;border:0;border-radius:0;padding:12px}
+
+.workspace-orbit-summary{
+  position:absolute;left:0;right:0;bottom:8px;z-index:4;
+  display:flex;justify-content:center;pointer-events:none;isolation:isolate;
+  --wash:rgb(21 19 16/.88);color:var(--home-text,#f8f1e1);
+}
+.workspace-orbit-summary[hidden]{display:none!important}
+[data-color-theme=light] .workspace-orbit-summary{--wash:rgb(255 249 235/.92);color:var(--home-text,#30291e)}
+.workspace-orbit-summary-button{
+  position:relative;pointer-events:auto;display:flex;align-items:center;justify-content:center;
+  min-height:44px;max-width:calc(100% - 16px);padding:0 10px;border:0;background:none;
+  color:inherit;font:500 13px/18px system-ui;font-variant-numeric:tabular-nums;white-space:nowrap;touch-action:manipulation;
+}
+.workspace-orbit-summary-button:before{
+  content:"";position:absolute;inset:7px 0;z-index:-1;background:var(--wash);
+  box-shadow:0 0 12px 5px var(--wash);filter:blur(4px);
+}
+.workspace-orbit-summary-button:focus-visible{outline:2px solid var(--gold);outline-offset:-2px;border-radius:16px}
+
+body.workspace-mode #phone-home:not([hidden]){display:block!important;pointer-events:none}
+body.workspace-mode #phone-home:not([hidden]) :is(#home-tabs,#home-more,#home-notice,#orbit-entry){display:none!important}
+body.workspace-mode #phone-home :is(#orbit-controls,#home-menu){pointer-events:auto}
+#orbit-controls.workspace-sheet{animation:none!important;transform-origin:50% 100%}
+@media(min-width:740px) and (min-height:540px){
+  body.workspace-mode #phone-home .home-sheet{inset:8px var(--side) auto auto;width:360px}
+}

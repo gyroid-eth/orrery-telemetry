@@ -38,7 +38,7 @@
   }
   const tools = node('div', 'workspace-tools');
   const open = button('Open agent workspace', 'agent-panes');
-  const workspaceControls = node('div', 'workspace-toolbar');
+  const workspaceControls = node('div', 'workspace-toolbar workspace-controls');
   const layoutControls = node('nav', 'icon-group');
   layoutControls.setAttribute('aria-label', 'Workspace layout');
   const alongside = button('Graph and agent panes', 'graph');
@@ -47,13 +47,29 @@
   const back = button('Back to graph', 'close');
   layoutControls.append(alongside, full);
   const options = node('button','icon-button workspace-options','⋯');
+  options.title = 'Workspace actions';
   options.setAttribute('aria-label','Workspace actions');
   const menu = node('dialog','reader-tools workspace-menu');
   menu.setAttribute('aria-label','Workspace actions');
+  const worktreesItem = node('button','reader-icon workspace-menu-worktrees','Worktrees');
+  worktreesItem.type = 'button';
+  worktreesItem.dataset.workspaceAction = 'worktrees';
+  worktreesItem.setAttribute('aria-pressed','false');
+  worktreesItem.onclick = () => {
+    menu.close();
+    const actions = window.OrreryMobileWorkspaceActions;
+    const active = actions?.worktreesOn?.() === true;
+    if (!active && layout === 'full') {layout = 'graph';render();}
+    actions?.toggleWorktrees?.(!active);
+  };
+  const orbitItem = node('button','reader-icon workspace-menu-orbit','Orbit controls');
+  orbitItem.type = 'button';
+  orbitItem.dataset.workspaceAction = 'orbit';
+  orbitItem.onclick = () => {menu.close();window.OrreryMobileWorkspaceActions?.openOrbit?.(options);};
   const usage = node('button','reader-icon usage-card','Usage');
   usage.append(node('span','provider-grid'));
   usage.onclick = () => {menu.close();window.OrreryUsage.open(options);};
-  menu.append(usage);
+  menu.append(worktreesItem, orbitItem, usage);
   for(const [id,label] of [['model-open','Machine resources'],['mobile-theme','Theme']]){
     const item=node('button','reader-icon',label);
     item.onclick=()=>{menu.close();$('#'+id).click();};
@@ -63,9 +79,16 @@
   done.onclick=()=>menu.close();
   menu.append(done);
   document.body.append(menu);
-  options.onclick=()=>{window.OrreryUsage.summary(usage.lastChild);menu.showModal();};
-  workspaceControls.append(layoutControls, add, back, options);
-  const graphTools = node('div', 'workspace-toolbar');
+  options.onclick=()=>{
+    window.OrreryUsage.summary(usage.lastChild);
+    const active = window.OrreryMobileWorkspaceActions?.worktreesOn?.() === true;
+    worktreesItem.setAttribute('aria-pressed', String(active));
+    worktreesItem.title = active ? 'Hide Worktrees' : 'Show Worktrees';
+    worktreesItem.setAttribute('aria-label', worktreesItem.title);
+    menu.showModal();
+  };
+  workspaceControls.append(back, layoutControls, add, options);
+  const graphTools = node('div', 'workspace-toolbar workspace-graph-tools');
   const graphCommit = node('button', 'workspace-commit', 'Open agents');
   graphCommit.type = 'button';
   const graphCancel = button('Cancel graph selection', 'close');
@@ -131,13 +154,28 @@
   picker.append(pickerHead, scopes, search, periods, roster, pickerActions);
   document.body.append(picker);
 
+  const orbitSummary = node('div', 'workspace-orbit-summary');
+  orbitSummary.hidden = true;
+  const orbitSummaryButton = node('button', 'workspace-orbit-summary-button');
+  orbitSummaryButton.type = 'button';
+  orbitSummaryButton.title = 'Orbit controls';
+  orbitSummaryButton.setAttribute('aria-label', 'Orbit controls');
+  const orbitSummaryText = node('span', 'workspace-orbit-summary-text', '24h · — working · — waiting ›');
+  orbitSummaryButton.append(orbitSummaryText);
+  orbitSummaryButton.onclick = () => window.OrreryMobileWorkspaceActions?.openOrbit?.(orbitSummaryButton);
+  orbitSummary.append(orbitSummaryButton);
+  graph.append(orbitSummary);
+
   const panes = node('section', 'workspace-panes');
   panes.setAttribute('aria-label', 'Agent workspace');
   main.append(panes);
 
   function setCount() {
     for (const control of [apply, graphCommit]) {
-      control.textContent = draft.size ? (opened.length ? 'Show ' : 'Open ') + draft.size : 'Open agents';
+      const label = draft.size ? (opened.length ? 'Show ' : 'Open ') + draft.size : 'Open agents';
+      control.textContent = label;
+      control.title = label;
+      control.setAttribute('aria-label', label);
       control.disabled = draft.size === 0;
     }
   }
