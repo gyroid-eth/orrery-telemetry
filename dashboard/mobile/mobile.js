@@ -5741,7 +5741,7 @@ function keepGraphReader(next,identity,onSameTarget){
  revealFoldedReader();
  const resolved=window.OrreryMobileProfile?.target?.(next);
  const wanted=ref(resolved?.isRemote?resolved.agent:identity);
- if(next===name&&relayPrefix===(resolved?.isRemote?resolved.relayPrefix:'')&&
+ if(next===name&&relayPrefix===(resolved?.isRemote ? resolved.relayPrefix : '')&&
     wanted?.mail_instance_id===selector?.mail_instance_id&&wanted?.mail_agent_id===selector?.mail_agent_id){
   onSameTarget?.();
   return true;
