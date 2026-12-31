@@ -58,10 +58,12 @@ function mount(){
  const bar=reader.open?reader.querySelector('.reader-bar'):
   document.querySelector('.workspace-active:not(.workspace-picking)')&&document.querySelector('.workspace-toolbar:not([hidden])');
  const activity=!reader.open&&!bar&&document.querySelector('.activity-head');
- const dock=head||bar||(activity?.offsetWidth?activity:null);
+ const tabs=document.querySelector('.tablet-layout #tablet-tabs');
+ const dock=head||bar||tabs||(activity?.offsetWidth?activity:null);
  const host=head||(!spot&&!draftCard&&dock)||(reader.open?reader:document.body);
  if(pill.parentNode!==host){
   if(head)head.insertBefore(pill,head.querySelector('.conversation-preview-close'));
+  else if(host===tabs)tabs.insertBefore(pill,tabs.lastElementChild);
   else if(host===bar)bar.insertBefore(pill,bar.querySelector('.workspace-add-agent,.reader-add,.reader-more')||bar.lastElementChild);
   else if(host===activity&&document.body.matches('.phone-layout'))host.prepend(pill);
   else host.append(pill);
@@ -72,6 +74,7 @@ function mount(){
 }
 new MutationObserver(mount).observe(reader,{attributes:true,attributeFilter:['open'],childList:true});
 new MutationObserver(mount).observe(document.getElementById('mobile-main'),{attributes:true,attributeFilter:['class','data-mobile-view']});
+new MutationObserver(mount).observe(document.body,{attributes:true,attributeFilter:['class']});
 if(document.documentElement)new MutationObserver(mount).observe(document.documentElement,{attributes:true,attributeFilter:['class']});
 window.addEventListener('resize',mount);
 /* A dock can borrow space from the saved position without changing it. */

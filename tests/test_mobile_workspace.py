@@ -85,10 +85,10 @@ def test_phone_activity_and_tablet_split_use_the_same_views(phone):
             const sidebar = document.querySelector('.mobile-sidebar').getBoundingClientRect();
             return !document.querySelector('#activity').hidden &&
                 document.querySelector('.sidebar-head > .activity-head') !== null &&
-                graph.width > 480 && Math.abs(sidebar.top - panel.top) < 1 &&
-                Math.abs(panel.top - toolbar.top) < 1 && toolbar.bottom <= graph.top &&
-                toolbar.right <= sidebar.left && graph.height > 0 &&
-                graph.right <= sidebar.left && sidebar.right <= innerWidth &&
+                graph.width > 480 && graph.height > 0 && toolbar.height === 0 &&
+                (innerWidth < innerHeight ? graph.bottom <= sidebar.top :
+                    graph.right <= sidebar.left && Math.abs(sidebar.top - panel.top) < 1) &&
+                sidebar.right <= innerWidth && sidebar.bottom <= innerHeight &&
                 document.documentElement.scrollWidth <= innerWidth;
         })()""")
         assert js('timeVisibility()') == ['visible', 'hidden', 'visible']
