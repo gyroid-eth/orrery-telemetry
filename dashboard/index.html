@@ -4255,7 +4255,11 @@ function focusNode(name){
     if(e.target===name)nb.add(e.source);
   }
   document.getElementById('net').classList.add('focus');
-  for(const[nm,o]of gEls.node)o.grp.classList.toggle('hl',nb.has(nm));
+  for(const[nm,o]of gEls.node){
+    const active=nb.has(nm);
+    o.grp.classList.toggle('hl',active);
+    o.role?.classList.toggle('hl',active);
+  }
   for(const o of gEls.edge)
     o.ln.classList.toggle('hl',o.s===name||o.t===name);
   for(const o of gEls.badge||[])

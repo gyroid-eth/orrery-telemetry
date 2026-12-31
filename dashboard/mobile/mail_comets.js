@@ -199,11 +199,17 @@ class MailComets{
    this.drain();
   }
  }
+ setArrival(name,visible){
+  const entry=this.network.elements.node.get(name);
+  if(!entry)return;
+  // Captions can start and finish while the graph's paint loop is idle.
+  for(const layer of [entry.grp,entry.role,entry.lbl])
+   layer?.classList.toggle('has-mail-arrival',visible);
+ }
  paintCaption(name,arrival){
-  const node=this.network.elements.node.get(name)?.grp;
   let caption=this.captions.get(name);
   if(!arrival){
-   node?.classList.remove('has-mail-arrival');
+   this.setArrival(name,false);
    caption?.shape.remove();
    this.captions.delete(name);
    return;
@@ -220,12 +226,12 @@ class MailComets{
  }
  placeCaption(name,shape){
   const node=this.node(name);
-  if(!node){shape.setAttribute('visibility','hidden');return;}
+  if(!node){this.setArrival(name,false);shape.setAttribute('visibility','hidden');return;}
   const {vx,vy,k:zoom}=this.network.view;
   const {w,h}=this.network.viewport??this.network.dimensions();
   const x=(node.x-vx)*zoom,y=(node.y-vy)*zoom;
   const inView=x>=0&&x<=w&&y>=0&&y<=h;
-  this.network.elements.node.get(name)?.grp.classList.toggle('has-mail-arrival',inView);
+  this.setArrival(name,inView);
   if(!inView){shape.setAttribute('visibility','hidden');return;}
   const offset=39*this.network.params.NSIZE/13*zoom;
   const left=Math.max(CAPTION_INSET,Math.min(w-CAPTION_WIDTH-CAPTION_INSET,x-CAPTION_WIDTH/2));
