@@ -5348,6 +5348,7 @@ function invalidateDocNotes(storageKey){
 }
 function hasPins(key){
  if(!key||key!==pinKey())return false;
+ if(window.OrreryMobileDocComments?.hasUnsavedPins?.(key))return true;
  try{
   if(localStorage.getItem(key))return true;
   // Drafts saved before instance IDs were normalized may use a dashed UUID.
@@ -5378,10 +5379,14 @@ window.OrreryMobileTerminal={bindView,restoringPeer:()=>!document.hidden&&restor
  finishTaskDictation:()=>{if(commentDictation?.taskOpen)voice.finishDictation();},
  keepStickerDraft(){
   const state=this.computerState();
-  if(this.canLeave()&&state!=='draft'&&state!=='sending')return false;
-  if(!pendingAttachmentSelection?.comment&&q('.conversation-preview-close'))conversation().closePreview(false);
+  // Saved pins survive closing Reader. Memory-only pins belong to this iframe.
+  const preview=q('.conversation-preview-close');
+  const unsaved=window.OrreryMobileDocComments?.hasUnsavedPins?.(pane?.sticker);
+  if(!unsaved&&this.canLeave()&&state!=='draft'&&state!=='sending'&&!(preview&&hasPins(pinKey())))return false;
+  if(!pendingAttachmentSelection?.comment&&preview)conversation().closePreview(false);
   else if(!pendingAttachmentSelection?.batch.explain()){
-   settingsWarning(state==='sending'?'Sending…':state==='draft'?'Send or clear your draft before closing.':'Please wait before closing.');
+   settingsWarning(unsaved?'Draft not saved. Keep this window open and check device storage.':
+    state==='sending'?'Sending…':state==='draft'?'Send or clear your draft before closing.':'Please wait before closing.');
    readerToast._hide=setTimeout(()=>readerToast.classList.remove('on'),3500);
   }
   return true;

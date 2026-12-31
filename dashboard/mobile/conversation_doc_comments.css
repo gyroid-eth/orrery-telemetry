@@ -1,5 +1,6 @@
 /* Bottom-docked inline document/PDF/image comment UI — inherits Reader tokens & fonts. */
 .mobile .doc-comment-badge{position:relative}
+.mobile .sticker-return-draft{flex:none;min-height:44px;border:0;border-radius:8px;font-weight:600}
 .doc-comment-badge span{position:absolute;right:0;top:0;padding:1px 4px;border-radius:9px;background:var(--amber);color:var(--bg);font:600 11px/1.2 var(--mono)}
 .mobile .doc-comment-trigger{position:fixed;z-index:10;background:var(--panel);color:var(--amber);box-shadow:0 2px 8px var(--hair)}
 .mobile .doc-comment-trigger[hidden],.doc-comment-popover[hidden]{display:none}

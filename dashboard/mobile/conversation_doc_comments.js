@@ -403,7 +403,15 @@
     }
     const badge=head?.querySelector('.doc-comment-badge:disabled')||btn('doc-comment-badge','');
     badge.disabled=false;
+    const draft=root.OrreryMobilePane?.sticker&&head
+      ?make('button','doc-comment-act is-primary sticker-return-draft','Return to draft'):null;
+    if(draft){
+      draft.type='button';
+      draft.onclick=()=>root.OrreryMobilePane.close();
+      head.after(draft);
+    }
     const syncBadge=()=>{
+      if(draft)draft.hidden=!durable(storageKey)||!batch.notes.length;
       onChange?.(notes,durable(storageKey)?batch.notes:notes);
       decorate(badge,'comments',notes.length+' staged comments. Open list.');
       if(notes.length)badge.append(make('span','',String(notes.length)));
@@ -695,7 +703,7 @@
       popover.open({kind:'area',box,heading,text,page,rect,imageVersion,visual,getRect:()=>rect});
     }
     function dismissLayer(){if(sheetEl){closeSheet();return true;}if(popover.isOpen()){popover.close();return true;}return false;}
-    function destroy(){inkLife.abort();popover.destroy();closeSheet();badge.remove();warningEl.remove();for(const n of notes)for(const att of n.attachments||[])revokeUrl(att);syncBack();}
+    function destroy(){inkLife.abort();popover.destroy();closeSheet();draft?.remove();badge.remove();warningEl.remove();for(const n of notes)for(const att of n.attachments||[])revokeUrl(att);syncBack();}
     paintMarks();
     function jump(id){
       const note=notes.find(n=>n.id===id);
@@ -880,5 +888,5 @@
     return unsaved.size>0||Boolean(pop&&(pop.querySelector('.doc-comment-input')?.value?.trim()||pop.querySelector('.doc-comment-att')));
   }
 
-  root.OrreryMobileDocComments=Object.freeze({createSession,bindRegionDraw,renderCard,expiredAttachment,readDraft,writeDraft,removeStoredIds,hasUnsentDraft,humanHeading,humanQuote});
+  root.OrreryMobileDocComments=Object.freeze({createSession,bindRegionDraw,renderCard,expiredAttachment,readDraft,writeDraft,removeStoredIds,hasUnsentDraft,hasUnsavedPins:key=>!!unsaved.get(key)?.notes.length,humanHeading,humanQuote});
 })(typeof window==='undefined'?globalThis:window);
