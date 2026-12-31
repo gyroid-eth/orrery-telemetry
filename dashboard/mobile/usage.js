@@ -68,6 +68,27 @@
     return image;
   }
 
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  function ring() {
+    const svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('class', 'usage-ring');
+    svg.setAttribute('viewBox', '0 0 28 28');
+    svg.setAttribute('aria-hidden', 'true');
+    for (const [name, fill] of [['usage-ring-track', false], ['usage-ring-fill', true]]) {
+      const circle = document.createElementNS(SVG_NS, 'circle');
+      circle.setAttribute('class', name);
+      if (fill) {
+        circle.setAttribute('pathLength', '100');
+        circle.setAttribute('transform', 'rotate(-90 14 14)');
+      }
+      circle.setAttribute('cx', '14');
+      circle.setAttribute('cy', '14');
+      circle.setAttribute('r', '11.5');
+      svg.append(circle);
+    }
+    return svg;
+  }
+
   function observationTime(stamp, now) {
     const value = new Date(stamp * 1000);
     const time = clock.format(value);
@@ -273,7 +294,10 @@
       item.title = main.state === 'unavailable' ? label
         : label + '. ' + observationLabel(main.state, main.observed_at, now);
       if (entry.balance_available === false) item.title += '. Account unavailable';
-      item.append(logo(asset), element('b', '', value));
+      const mark = element('span', 'usage-mark');
+      mark.append(ring(), logo(asset));
+      item.append(mark, element('b', '', value));
+      item.style.setProperty('--usage-left', String(Number(clampPercent(percent ?? 0).toFixed(2))));
       applyState(item, main, percent, binding ? windowPacePct(binding, now, entry.provider) : null);
       if (percent !== null && !entry.updating) {
         if (main.state === 'available') {

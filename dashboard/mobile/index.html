@@ -114,6 +114,10 @@
 </svg>
 <header>
   <div class="mobile-brand"><svg class="phone-saturn" width="28" height="28" viewBox="0 0 128 128" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="8"><ellipse cx="64" cy="64" rx="46" ry="23" transform="rotate(-28 64 64)"/><ellipse cx="64" cy="64" rx="46" ry="23" transform="rotate(56 64 64)"/></g><circle cx="64" cy="64" r="11" fill="currentColor"/><circle cx="103" cy="42" r="7" fill="currentColor"/></svg><img src="/assets/orbit.svg" width="30" height="30" alt=""><strong>ORRERY</strong></div>
+  <button id="usage-strip" type="button" aria-label="Provider usage. Loading usage." aria-haspopup="dialog" aria-expanded="false" aria-controls="usage-sheet">
+    <span id="usage-strip-copy" aria-hidden="true"><span id="usage-readings">Loading usage…</span><span id="usage-read-time" hidden></span></span>
+    <svg class="mobile-icon" aria-hidden="true"><use href="#icon-chevron"/></svg>
+  </button>
   <span class="sr-only" role="status">View only</span>
   <div class="mobile-header-actions">
     <button id="model-open" class="icon-button" type="button" title="Machine resources" aria-label="Machine resources" aria-controls="model-sheet" aria-haspopup="dialog" hidden><svg class="mobile-icon" aria-hidden="true"><use href="#icon-model-host"/></svg></button>
@@ -121,10 +125,6 @@
     <button id="mobile-theme" class="icon-button" type="button" title="Use light theme" aria-label="Use light theme"><svg class="mobile-icon" aria-hidden="true"><use href="#icon-sun"/></svg></button>
   </div>
 </header>
-<button id="usage-strip" type="button" aria-label="Provider usage. Loading usage." aria-haspopup="dialog" aria-expanded="false" aria-controls="usage-sheet">
-  <span id="usage-strip-copy" aria-hidden="true"><span id="usage-readings">Loading usage…</span><span id="usage-read-time" hidden></span></span>
-  <svg class="mobile-icon" aria-hidden="true"><use href="#icon-chevron"/></svg>
-</button>
 <div id="phone-home" hidden>
   <div id="home-notice" class="home-glass" hidden></div>
   <div id="orbit-entry" hidden>
