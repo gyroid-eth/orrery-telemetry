@@ -140,6 +140,12 @@ See [Installation](https://github.com/gyroid-eth/orrery/blob/master/docs/en/tele
 
 - `scope_mode` (since API 62) reports the Mail scope of the standard Dashboard. **`instance`** (new, default for fresh installs) identifies a single Mail roster with `mail_instance_id`; **`project`** (legacy, preserved on existing installs) uses per-project namespaces. Clients can treat a missing `scope_mode` field on older responses as `project` (legacy). Use `scope_mode` to select scope. An instance descriptor that disagrees with the Mail database yields `503 mail_instance_scope_unavailable`. It does not return `runtime_mode` or `capabilities`.
 
+API 86 supports local changes only when both `reconfigure_v1` on /api/version and the row's `reconfigure_v1.enabled` are true. Only managed standalone sessions qualify. Peer requests are disabled.
+
+Send session, runtime_mode=legacy, open=false, expected_start (stopped for a stopped session), check_only=true and permission={history_session_id,reconfigure} to `POST /api/jump`. Omit unchanged model, effort, access, browser_mode or computer_use fields. Review before, after and expands before widening permissions. Within 90 seconds submit the same request with check_only=false and permission.review. For a running agent pass the returned operation to `POST /api/exit`, then repeat the reviewed request with permission.operation and permission.stop_proof. Stopped agents resume directly. Never retry an uncertain launch automatically.
+
+Each step requires loopback and an operator Bearer capability. An unrestricted process under the same UID can use this secret. This boundary does not isolate same-UID processes or prove human presence.
+
 API 85 adds two loopback cockpit WebSocket routes over the existing authenticated Peer Mail relay, `/api/peer-relay/{machine}/voice/status` and `/api/peer-relay/{machine}/voice/ws`. Both require the `orrery-voice-v1` subprotocol. Update the sending dashboard, receiving Mail service and both cockpits. Phone access can stay off.
 
 The API generations the ChatGPT read-only adapter supports are listed in [`SUPPORTED_APIS`](../integrations/chatgpt_mcp/src/orrery_chatgpt_mcp/model.py). It checks the generation before reading the selected scope.

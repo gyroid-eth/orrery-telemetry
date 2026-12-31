@@ -2103,6 +2103,14 @@ class Handler(BaseHTTPRequestHandler):
         if req_headers is None:
             return
         timeout = PEER_RELAY_SPAWN_TIMEOUT if relay_path in SPAWN_ROUTES else None
+        if relay_path == '/view/terminal/session' and body_bytes:
+            try:
+                if mobile_input.decode_json(body_bytes).get('action') == 'reconfigure':
+                    self._send(403, {'ok':False, 'error':'Local sessions only'})
+                    return
+            except mobile_input.InputUnavailable:
+                self._send(400, {'error':'input_request_invalid'})
+                return
         if relay_path == '/view/terminal/session' and _session_execution(body_bytes):
             timeout = 239.0
         try:

@@ -1462,10 +1462,174 @@
     return Boolean(checked && checked.value === String(modelIndex) && !checked.closest('details:not([open])'));
   }
   function paintSwitchChoice(next, item) {
+    if (picking && next && picking.initialEffort===undefined) picking.initialEffort=effort.value;
     const key = item && providerFor(item);
     const left = machineSlug ? null : window.OrreryMobileUsage?.remaining({gemini:'antigravity', deepseek:'dsh'}[key] || key);
     switchFoot.firstElementChild.textContent = Number.isFinite(left) ? Math.round(left) + '% left' : '';
-    switchUse.disabled = !next || !switchChoiceShown() || next.launch_blocked || next.effort_required && !effort.value;
+    const collapsed = modelList.querySelector('details:not([open]) input[name="spawn-model-choice"]:checked');
+    const hint = 'Open More models to confirm your selection.';
+    if (collapsed || modelNotice.textContent===hint) {
+      modelNotice.hidden=!collapsed;
+      modelNotice.textContent=collapsed ? hint : '';
+    }
+    switchUse.disabled = !next || !switchChoiceShown() || next.launch_blocked || next.effort_required && !effort.value
+      || picking?.stopped && (!picking.cap || !Object.keys(restartChanges(picking,item)).length)
+      || picking?.changes?.browser_mode==='ego'&&!picking.changes.browser_auth;
+  }
+  const restartNames = {access:'Access',browser_mode:'Browser',computer_use:'Computer use',model:'Model',effort:'Effort'};
+  const restartLabels = {normal:'Standard',full:'Full access','auto-review':'Auto review',off:'Off',
+    temporary:'Temporary',personal:'Personal',ego:'Ego',view:'View',control:'Control'};
+  function restartButton(text, click) {
+    const b = document.createElement('button');
+    b.type = 'button'; b.textContent = text; b.onclick = click;
+    return b;
+  }
+  async function loadPermissions(context) {
+    if (!context.permissions) return;
+    const cap = await context.permissions().catch(()=>null);
+    if (!cap || picking !== context || !settings.open) return;
+    const box = context.box = document.createElement('section');
+    box.className = 'restart-options';
+    switchFoot.before(box);
+    if (!cap.enabled) { box.textContent = cap.reason; return; }
+    context.cap = cap;
+    context.changes = {};
+    if (context.stopped) {
+      switchUse.textContent='Resume';
+      paintSwitchChoice(chosenRoute(),selectedModel());
+    }
+    const rows = document.createElement('div');
+    rows.hidden = true;
+    const fold = restartButton('', () => {
+      rows.hidden = !rows.hidden;
+      fold.setAttribute('aria-expanded', String(!rows.hidden));
+      fold.querySelector('svg').setAttribute('viewBox',rows.hidden?'0 0 110 24':'90 0 20 24');
+    });
+    fold.setAttribute('aria-label','Permissions');
+    fold.setAttribute('aria-expanded','false');
+    fold.innerHTML = '<svg viewBox="0 0 110 24" aria-hidden="true"><path d="M12 3 4 6v5q0 6 8 10 8-4 8-10V6Z M32 12h18M41 3a9 9 0 1 0 .01 0M41 3q-8 9 0 18 8-9 0-18 M61 4h18v13H61ZM70 17v3m-5 0h10 M95 9l6 6 6-6"/></svg>';
+    box.append(fold, rows);
+    for (const key of ['access','browser_mode','computer_use']) {
+      const item = cap.controls[key], choices = document.createElement('div');
+      choices.hidden = true;
+      const row = restartButton(restartNames[key], () => {
+        choices.hidden = !choices.hidden;
+        row.setAttribute('aria-expanded',String(!choices.hidden));
+      });
+      const value = document.createElement('span');
+      const icon=fold.querySelector('svg').cloneNode(true);
+      icon.setAttribute('viewBox', String(rows.childElementCount/2*29)+' 0 24 24');
+      icon.style.width='18px';
+      row.prepend(icon);
+      value.textContent = restartLabels[item.value] || 'Unavailable';
+      row.append(value); rows.append(row,choices);
+      if (!item.can_change) {row.disabled=true; choices.hidden=false; choices.textContent=item.change_reason; continue;}
+      for (const option of item.options) {
+        const b = restartButton(restartLabels[option], () => {
+          if (key==='browser_mode') {
+            delete context.changes.browser_auth;
+            delete context.changes.personal_browser;
+            rows.querySelector('.restart-auth')?.remove();
+            if (option==='ego' && option!==item.value) {
+              const auth=document.createElement('div');
+              auth.className='restart-auth';
+              choices.after(auth);
+              for (const mode of ['public','login']) {
+                const button=restartButton(mode==='public'?'No sign-in':'Sign in',()=>{
+                  context.changes.browser_auth=mode;
+                  for (const other of auth.children) other.setAttribute('aria-pressed',String(other===button));
+                  paintSwitchChoice(chosenRoute(), selectedModel());
+                });
+                button.disabled=!egoAuthAvailable(mode) || mode==='login' && catalog?.browser_ego_profiles?.login_count>1;
+                auth.append(button);
+              }
+              if ([...auth.children].every(b=>b.disabled)) auth.textContent='Choose a profile on Desktop.';
+            } else if (option==='personal' && option!==item.value && chosenRoute()?.personal_browser?.id) {
+              context.changes.personal_browser=chosenRoute().personal_browser.id;
+            }
+          }
+          if (option === item.value) delete context.changes[key];
+          else context.changes[key] = option;
+          value.textContent = restartLabels[option];
+          for (const other of choices.children) other.setAttribute('aria-pressed',String(other===b));
+          row.classList.toggle('changed',option!==item.value);
+          const risk=Object.entries(context.changes).some(([field,v])=>field==='browser_mode'?v!=='off':
+            ['normal','auto-review','full','off','view','control'].indexOf(v)>
+            ['normal','auto-review','full','off','view','control'].indexOf(cap.controls[field].value));
+          switchUse.textContent = risk?'Review changes':context.stopped?'Resume':Object.keys(context.changes).length?'Restart once':'Use';
+          paintSwitchChoice(chosenRoute(), selectedModel());
+        });
+        b.setAttribute('aria-pressed',String(option===item.value));
+        choices.append(b);
+      }
+    }
+    positionModelSheet();
+  }
+  function restartChanges(context, item) {
+    const changes = {...context.changes};
+    if (item.model!==context.model) changes.model=item.model;
+    if (effort.value && effort.value!==context.initialEffort) changes.effort=effort.value;
+    return changes;
+  }
+  async function applyRestart(context, item, next) {
+    if (context.busy || !item || !next || !switchChoiceShown() || switchUse.disabled) return;
+    const changes = restartChanges(context,item);
+    if (!Object.keys(changes).length) return;
+    const harness = ({claude:'claude-code',codex:'codex-cli',antigravity:'gemini'})[context.harness] || context.harness;
+    if (providerFor(item)!==context.family || harness && harness!==next.id) {
+      modelNotice.hidden=false; modelNotice.textContent='Keep the current provider and harness.'; return;
+    }
+    context.busy=true;
+    const body = settings.querySelector('.spawn-body');
+    body.inert=true;
+    try {
+      const plan = await context.cap.run({reconfigure:changes,check_only:true});
+      if (picking!==context || !settings.open) return;
+      if (plan.expands.length) {
+        const review = document.createElement('dialog');
+        review.className='restart-review';
+        const title=document.createElement('h2');
+        title.textContent='Review changes';
+        review.append(title);
+        const who=document.createElement('p');
+        who.textContent=context.targetLabel || 'Current conversation';
+        review.append(who);
+        const summary=document.createElement('p');
+        summary.textContent=plan.action==='restart'?'Restart once on this computer':'Resume on this computer';
+        review.append(summary);
+        for (const [key,label] of Object.entries(restartNames)) {
+          const a=plan.before[key], b=plan.after[key];
+          if (a===b) continue;
+          const line=document.createElement('p');
+          line.textContent=label+'   '+(restartLabels[a]||a||'Default')+' → '+(restartLabels[b]||b||'Default');
+          review.append(line);
+        }
+        const note=document.createElement('p');
+        note.textContent=(changes.access==='full'?'Full access bypasses approvals and may remove sandbox limits. ':'')+
+          (changes.browser_auth==='login'||changes.browser_mode==='personal'?'Uses a signed-in browser. ':'')+
+          (changes.computer_use==='control'?'Allows screen control. ':'')+'Draft kept. Nothing will be sent.';
+        review.append(note);
+        const cancel=restartButton('Cancel',()=>review.close());
+        const approve=restartButton('Apply changes',()=>review.close('yes'));
+        review.onkeydown=e=>{if(e.key==='Enter')e.preventDefault();};
+        review.append(cancel,approve); settings.append(review);
+        const confirmed = new Promise(resolve=>review.onclose=()=>resolve(review.returnValue==='yes'));
+        review.showModal(); cancel.focus();
+        const accepted=await confirmed;
+        review.remove();
+        if (!accepted || picking!==context || !settings.open) return;
+      }
+      await context.cap.run({reconfigure:changes,check_only:false,review:plan.review});
+      if (picking===context) settings.close();
+    } catch (error) {
+      if (picking===context) {
+        modelNotice.hidden=false;
+        modelNotice.textContent=error?.unknown ? 'Restart not confirmed. Check the agent before retrying.'
+          : 'Check the agent and review settings again.';
+      }
+    } finally {
+      body.inert=false; context.busy=false;
+    }
   }
   function pickModel(options) {
     if (sheet.open || settings.open) return;
@@ -1478,6 +1642,7 @@
     modelNotice.hidden = true;
     switchUse.disabled = true;
     switchFoot.hidden = false;
+    void loadPermissions(picking);
     settings.classList.add('is-switching');
     settings.showModal();
     resizeLaunch();
@@ -1486,6 +1651,10 @@
   }
   switchUse.onclick = () => {
     const item = selectedModel(), next = chosenRoute(), {choose} = picking;
+    if (picking.stopped || Object.keys(picking.changes || {}).length) {
+      if (picking.cap) return applyRestart(picking,item,next);
+      return;
+    }
     if (!item || !next || !switchChoiceShown()) return;
     settings.close();
     choose({label:modelLabel(item), family:providerFor(item), value:{provider:item.provider, model:item.model, harness:next.id,
@@ -1499,6 +1668,8 @@
       [catalog, modelIndex, machineSlug] = picking.saved;
       fill(effort, [[picking.savedEffort, '']]);
       fill(harness, [[picking.savedHarness, '']]);
+      picking.box?.remove();
+      switchUse.textContent='Use';
       picking = null;
       pickerProvider = '';
       switchFoot.hidden = true;

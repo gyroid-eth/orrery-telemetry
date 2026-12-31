@@ -6,6 +6,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
+from dashboard import http_operator
 from dashboard.mobile_input import (BROWSER_MODES, CONTRACT, INSTANCE_IDENTITY_HEADER, SESSION_ACTIONS, InputClient,
                                     InputUnavailable, _session_response, request_fields)
 from mobile_reader_browser import phone  # noqa: F401
@@ -504,8 +505,11 @@ def test_phone_learns_that_only_the_count_changed():
 
 
 @pytest.mark.parametrize('identity', [True, False], ids=['instance-identity', 'no-instance-identity'])
-def test_every_session_action_reaches_the_cockpit(identity):
+def test_every_session_action_reaches_the_cockpit(identity, tmp_path, monkeypatch):
     """The real client against the Cockpit's contract, which refuses the identity header on session controls."""
+    home = tmp_path / 'operator'
+    monkeypatch.setenv('AGENTSTACK_HOME', str(home))
+    http_operator.configure(home)
     epoch, ticket, sent = 'a' * 32, 'b' * 32, []
     control = dict(value='off', action='restart', options=['off'], reason='', observation='', unavailable={})
     changed = dict(result='restarted', warning='')
@@ -515,10 +519,13 @@ def test_every_session_action_reaches_the_cockpit(identity):
         'exit': dict(result='exited', stopped=True), 'resume': dict(result='resumed', warning=''),
         'effort': dict(result='effort', value='high', pending=False),
         'browser_mode': changed, 'computer_use': changed, 'permissions': changed,
+        'reconfigure': dict(action='restart', before={'model': 'old'}, after={'model': 'fixture'},
+                            review='d' * 32, expires_in=90, expands=[]),
         'switch': dict(result='checked', kept=3, total=3, changes=[], whole=True, seen='c' * 32),
         'speed': dict(result='speed', value='fast', pending=True)}
     values = {'effort': 'high', 'browser_mode': 'off', 'computer_use': 'off',
               'permissions': {'computer_use': 'off', 'browser_mode': 'off'},
+              'reconfigure': {'reconfigure': {'model': 'fixture'}, 'check_only': True},
               'switch': {'provider': 'codex', 'model': 'fixture', 'check_only': True}, 'speed': 'fast'}
     assert set(answers) == set(SESSION_ACTIONS)
 
@@ -536,6 +543,10 @@ def test_every_session_action_reaches_the_cockpit(identity):
             elif self.path != '/_mobile/terminal/session' or self.headers.get_all(INSTANCE_IDENTITY_HEADER):
                 status, value = 403, {'error': 'input_request_denied'}
             else:
+                if payload['action'] == 'reconfigure':
+                    assert payload['value'] == values['reconfigure']
+                    assert self.headers.get_all('X-ORRERY-Mobile-Reconfigure') == ['1']
+                    assert self.headers.get_all('Authorization') == ['Bearer ' + http_operator.read_capability(home)]
                 sent.append(payload['action'])
                 value.update(ok=True, **answers[payload['action']])
             body = json.dumps(value).encode()

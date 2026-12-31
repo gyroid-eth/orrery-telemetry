@@ -141,6 +141,12 @@ version の解決順は [インストール](https://github.com/gyroid-eth/orrer
 
 - `scope_mode` は API 62 から通常 Dashboard が返す Mail のスコープです。**`instance`（新しい方式・新規 install の既定）** は `mail_instance_id` で識別する単一の Mail 台帳、**`project`（古い方式・既存環境で維持）** は従来の project 単位の台帳です。`scope_mode` が無い旧応答は `project`（古い方式）として扱えます。範囲の判定には `scope_mode` を使います。instance 設定と Mail DB が一致しない場合は `503 mail_instance_scope_unavailable` を返します。`runtime_mode` と `capabilities` は返しません。
 
+API 86 のローカル一括変更は、/api/version の `reconfigure_v1` と対象行の `reconfigure_v1.enabled` がともに真の場合のみ利用できます。管理済みの親なしセッションが対象です。別 PC には転送しません。
+
+`POST /api/jump` に session、runtime_mode=legacy、open=false、expected_start（停止済みなら stopped）、check_only=true、permission={history_session_id,reconfigure} を送ります。reconfigure の model、effort、access、browser_mode、computer_use は省略すると維持されます。拡大時は before、after、expands を明示して確認します。90 秒以内に check_only=false と permission.review で予約します。稼働中は返された operation を `POST /api/exit` に添え、元の要求に permission.operation と permission.stop_proof を追加して再開します。停止済みは予約と同時に再開します。再送はできません。
+
+各段階でループバックと operator Bearer を検証します。同一 UID で無制限に動くプロセスはこの秘密を利用でき、本人操作と区別できません。OS レベルのプロセス分離は提供しません。
+
 API 85 では、既存の Peer Mail 中継に、手元の cockpit 用の WebSocket 経路 `/api/peer-relay/{machine}/voice/status` と `/api/peer-relay/{machine}/voice/ws` が加わります。どちらも `orrery-voice-v1` サブプロトコルが必要です。送信側の dashboard、受信側の Mail サービス、両側の cockpit を更新してください。スマホからのアクセスはオフのまま使えます。
 
 ChatGPT の読み取りアダプターが対応する API 世代は、[`SUPPORTED_APIS`](../integrations/chatgpt_mcp/src/orrery_chatgpt_mcp/model.py) にあります。API 世代を検証してから次の範囲で読みます。

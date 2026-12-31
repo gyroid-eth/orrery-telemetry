@@ -31,7 +31,10 @@
     const working = key => doing(key, 'work') || asking(key);
     async function ask(action, extra, target, timeout) {
       const result = await request('session', {epoch:target.epoch, action, ...extra}, new AbortController(), timeout, false, target.relay);
-      if (result.ok !== true) throw Object.assign(new Error(result.error || 'This agent cannot switch right now'), {seen:result.count_only === true && result.seen});
+      if (result.ok !== true) throw Object.assign(new Error(result.error || 'This agent cannot switch right now'), {
+        seen:result.count_only === true && result.seen,
+        unknown:action==='reconfigure' && result.resume_confirmation_pending===true
+      });
       return result;
     }
     async function ticket(target) {
@@ -162,6 +165,32 @@
     } catch { /* storage unavailable */ }
     return {
       choose,
+      async permissions() {
+        const target = current();
+        if (!target || target.relay) return {enabled:false,reason:'Only available on this computer'};
+        const view = await ask('view', {name:target.name, ...(target.viewIdentity||target.identity),
+          ...(agentOf(target.key)?.running===false?{resume:true}:{})}, target, 15000);
+        const cap = view.reconfigure_v1;
+        if (!cap?.enabled || !view.ticket) return cap;
+        return {...cap, async run(value) {
+          const now = current();
+          if (!now || now.key !== target.key || now.epoch !== target.epoch || now.relay || now.asking
+              || switches.has(target.key)) throw new Error('Session changed. Open settings again.');
+          const payload = {ticket:view.ticket,value};
+          if (value.check_only) return ask('reconfigure',payload,target,30000);
+          switches.set(target.key,{stage:'switching',label:value.reconfigure.model||'new settings',since:Date.now()});
+          leave(target.key);
+          try {
+            const result = await ask('reconfigure',payload,target,240000);
+            if (result.action !== 'resumed') throw new Error('Check the session before retrying.');
+            return result;
+          } finally {
+            switches.delete(target.key);
+            landed(target,false,{});
+            redraw(target.key);
+          }
+        }};
+      },
       refresh: () => queueMicrotask(paint),
       line() { line = el('div', 'switch-line'); line.setAttribute('role', 'status'); queueMicrotask(paint); return line; },
       // A message sent during the switch would be lost, so that stays in the draft too.

@@ -2180,7 +2180,8 @@ readerToast.addEventListener('click',()=>{clearTimeout(readerToast._hide);reader
 const sessionControls=window.OrreryMobileSessionControls?.create(request);
 const busy=()=>['sending','preparing'].includes(phase);
 const canSwitchModel=()=>identityVerified()&&enabled&&capability?.session_controls===true&&!!window.OrreryMobileModelPicker&&
- window.OrreryMobileProfile?.agent?.(name)?.running===true;
+ (window.OrreryMobileProfile?.agent?.(name)?.running===true||
+  (!relayPrefix&&capability.session_resume===true&&window.OrreryMobileProfile?.agent?.(name)?.running===false));
 const modelSwitch=window.OrreryMobileModelSwitch?.create({
  request,agentOf:key=>window.OrreryMobileProfile?.agent?.(key),
  current:()=>name&&capability?.epoch?{key:name,name:baseName||name,relay:relayPrefix,identity:mailIdentity(),viewIdentity:sessionIdentity(),pane:phase==='changed'?null:choice,epoch:capability.epoch,asking:!!(preview?.question||preview?.approval)}:null,
@@ -2289,6 +2290,7 @@ function pickModel(){
      google:'gemini',gemini:'gemini',antigravity:'gemini',
      dsh:'deepseek','dsh-tui':'deepseek'})[provider]||provider;
  window.OrreryMobileModelPicker.open({machine:remoteMachine?.slug||'',anchor:q('.reader-summary')||sheet,
+  permissions:()=>modelSwitch.permissions(),targetLabel:q('.reader-summary')?.innerText,stopped:agent.running===false,
   family,model:agent.model_raw||agent.model||'',effort:agent.effort,harness:agent.harness||agent.harness_kind,choose:value=>modelSwitch.choose(value)});
 }
 const identityVerified=()=>!pendingSavedIdentity&&!conversation()?.reading?.();
