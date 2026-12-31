@@ -334,6 +334,8 @@ function showAgentActivity(name,filter){
  $('#activity').scrollTop=0;$('#agent-filter').focus({preventScroll:true});
 }
 function openGraphAgent(name,returnFocus){
+ const identity=window.OrreryMobileIdentity?.forName(name);
+ if(window.OrreryMobileTerminal?.keepGraphReader?.(name,identity))return;
  if(mailOnly(findAgentEntry(name)?.agent)){
   $('#graph-reader-status').hidden=true;
   showAgentActivity(name,'mail');return;
@@ -341,7 +343,7 @@ function openGraphAgent(name,returnFocus){
  const terminal=window.OrreryMobileTerminal,status=$('#graph-reader-status');
  status.hidden=terminal?.available()===true;
  if(!status.hidden){status.textContent='Reader is unavailable. Check Phone access on the desktop.';return;}
- terminal.open(name,window.OrreryMobileIdentity?.forName(name),null,closedName=>{
+ terminal.open(name,identity,null,closedName=>{
   network.focus(closedName);
   if(network.svg.contains(document.activeElement))document.activeElement.blur();
   returnFocus?.focus({preventScroll:true});
@@ -1841,13 +1843,151 @@ function renderHomeNotice(needs){
  }
 }
 const fold=$('#tablet-fold');
-fold.onclick=()=>{
- const folded=document.body.classList.toggle('tablet-folded');
- fold.setAttribute('aria-expanded',String(!folded));
- fold.setAttribute('aria-label',folded?'Expand panel':'Collapse panel');
- fold.textContent=folded?'‹':'›';
- treesView?.sync();
-};
+// A split Reader still owns its dialog, draft and scroll position. Move only the divider.
+function tabletDivider(){
+ const body=document.body,main=$('#mobile-main'),reader=$('#terminal-sheet');
+ const stacked=matchMedia('(orientation:portrait),(max-width:915px)');
+ const grip=node('button','tablet-grip'),restore=node('button','tablet-restore'),hint=node('span','tablet-snap');
+ grip.type=restore.type='button';
+ grip.setAttribute('role','separator');
+ grip.setAttribute('aria-label','Resize Orbit and side panel');
+ restore.setAttribute('aria-label','Restore split view');
+ const ratios=new Map();
+ let layout=null,drag=null,frame=0,edge=0,animation;
+ function keyboard(){
+  const v=window.visualViewport;
+  return reader.open&&(reader.hasAttribute('data-reader-keyboard')||v&&v.height*v.scale<innerHeight-100);
+ }
+ function size(value){
+  const {length,min,max,y,reading}=layout;
+  const pane=Math.round(Math.max(min,Math.min(max,value)));
+  body.style.setProperty('--split-pane',pane+'px');
+  body.classList.toggle('tablet-narrow',!y&&!edge&&length-pane<564);
+  body.classList.toggle('tablet-short-name',reading&&!y&&!edge&&pane<485);
+  grip.setAttribute('aria-valuenow',Math.round(100*(length-pane)/length));
+  return pane;
+ }
+ function paint(next,animate=false){
+  edge=next;
+  const orbit=edge===1;
+  body.classList.toggle('tablet-folded',orbit);
+  body.classList.toggle('tablet-panel-only',edge===-1);
+  fold.setAttribute('aria-expanded',String(!orbit));
+  fold.setAttribute('aria-label',orbit?'Expand panel':'Collapse panel');
+  fold.textContent=orbit?'‹':'›';
+  grip.hidden=!layout||!!edge||!!keyboard();
+  restore.hidden=!layout||!edge||!!keyboard();
+  hint.hidden=true;
+  if(!layout){
+   body.style.removeProperty('--split-pane');
+   body.classList.remove('tablet-narrow','tablet-short-name');
+   return;
+  }
+  if(animate){
+   body.classList.add('tablet-snapping');
+   clearTimeout(animation);
+   animation=setTimeout(()=>body.classList.remove('tablet-snapping'),260);
+  }
+  size(layout.saved);
+  treesView?.sync();
+ }
+ function commit(next){
+  paint(next,true);
+  (next?restore:grip).focus({preventScroll:true});
+ }
+ function cancel(){
+  cancelAnimationFrame(frame);frame=0;
+  const id=drag?.id;drag=null;
+  if(id!=null&&grip.hasPointerCapture(id))grip.releasePointerCapture(id);
+  hint.hidden=true;
+ }
+ function sync(){
+  const reading=reader.open&&reader.classList.contains('reader-fullscreen');
+  const enabled=body.classList.contains('tablet-layout')&&(!reader.open||reading);
+  const y=stacked.matches,host=reading?reader:body;
+  const length=y?main.clientHeight:main.clientWidth;
+  const key=(y?'y':'x')+(reading?'reader':'list');
+  if(!enabled&&!layout)return;
+  if(enabled&&layout?.key===key&&layout.length===length&&layout.keyboard===!!keyboard()&&grip.parentNode===host)return;
+  cancel();
+  body.classList.remove('tablet-snapping');
+  if(!enabled){layout=null;paint(0);return;}
+  // Native modal and non-modal Readers both keep the grip in their own focus tree.
+  if(grip.parentNode!==host)host.append(grip,restore,hint);
+  const initial=y?(reading?innerHeight*.6:Math.min(420,innerHeight*.36)):
+   reading?Math.min(640,innerWidth*.52):Math.min(400,innerWidth*.3);
+  const same=layout?.reading===reading;
+  layout={key,y,reading,length,keyboard:!!keyboard(),min:y?270:354,max:length-(y?265:340),
+   saved:ratios.has(key)?length*ratios.get(key):initial};
+  grip.setAttribute('aria-orientation',y?'horizontal':'vertical');
+  // A rebuilt Reader can detach the controls while keeping the same conversation.
+  paint(same?edge:0);
+ }
+ function update(){
+  frame=0;
+  const {pos,end,limit}=drag;
+  const next=pos<limit?-1:pos>end-limit?1:0;
+  if(next!==drag.edge){
+   hint.hidden=!next;
+   const title=layout.reading?'Reader':$('#tablet-trees').getAttribute('aria-pressed')==='true'?'Worktrees':'Activity';
+   hint.textContent=(next===1?'Orbit':title)+' · Full screen';
+   drag.edge=next;
+  }
+  drag.pane=size(end-pos+drag.offset);
+ }
+ function save(value){
+  layout.saved=size(value);
+  ratios.set(layout.key,layout.saved/layout.length);
+ }
+ grip.onpointerdown=e=>{
+  if(!layout||edge||!e.isPrimary||e.button!==0||drag||keyboard())return;
+  e.preventDefault();
+  body.classList.remove('tablet-snapping');
+  const y=layout.y,end=y?innerHeight:innerWidth,pos=y?e.clientY:e.clientX;
+  const rect=(layout.reading?reader:$('.mobile-sidebar')).getBoundingClientRect();
+  drag={id:e.pointerId,pos,end,offset:(y?rect.height:rect.width)-(end-pos),limit:Math.min(100,end*.085),edge:0};
+  grip.setPointerCapture(e.pointerId);
+ };
+ grip.onpointermove=e=>{
+  if(drag?.id!==e.pointerId)return;
+  drag.pos=layout.y?e.clientY:e.clientX;
+  if(!frame)frame=requestAnimationFrame(update);
+ };
+ grip.onpointerup=e=>{
+  if(drag?.id!==e.pointerId)return;
+  cancelAnimationFrame(frame);
+  drag.pos=layout.y?e.clientY:e.clientX;
+  update();
+  const {edge:next,pane}=drag;cancel();
+  if(keyboard()){paint(0);return;}
+  if(!next)save(pane);
+  else commit(next);
+ };
+ grip.onpointercancel=grip.onlostpointercapture=e=>{
+  if(drag?.id===e.pointerId){cancel();size(layout.saved);}
+ };
+ grip.onkeydown=e=>{
+  if(!layout||drag||keyboard())return;
+  const keys=layout.y?['ArrowUp','ArrowDown']:['ArrowLeft','ArrowRight'];
+  if(e.key==='Home'||e.key==='End')commit(e.key==='Home'?-1:1);
+  else if(keys.includes(e.key))save(size(layout.saved)+(e.key===keys[0]?24:-24));
+  else return;
+  e.preventDefault();
+ };
+ restore.onclick=()=>commit(0);
+ fold.onclick=()=>commit(edge===1?0:1);
+ const watcher=new MutationObserver(sync);
+ watcher.observe(body,{attributes:true,attributeFilter:['class']});
+ watcher.observe(reader,{attributes:true,attributeFilter:['open','class','data-reader-keyboard'],childList:true});
+ window.addEventListener('resize',()=>{
+  if(drag){cancel();size(layout.saved);}
+  sync();
+ });
+ window.visualViewport?.addEventListener('resize',sync);
+ new ResizeObserver(sync).observe(main);
+ sync();
+}
+tabletDivider();
 $('#tablet-activity').onclick=()=>treesView?.switchTo(false);
 $('#tablet-trees').onclick=()=>treesView?.switchTo(true);
 function syncHome(){
@@ -3040,6 +3180,30 @@ function clear(){
  checkedPinIntent=null;
  questionSelection={token:null,choices:new Set()};
  effortTurn=permissionTurn=null;stopCommentDictation();if(!voice?.active())voice?.close();keyOperation++;keyBusy='';sessionControls?.close(true);window.OrreryMobilePush?.close();sendFeedback?.reset();replyReference=preparedReference=null;inputObserver?.disconnect();inputObserver=null;readerSwipe=null;composer=false;fastIdentityController?.abort();fastIdentityController=null;fastIdentityAttempted=null;pendingSavedIdentity=null;verifiedByLive=null;stop();cancelIntent();conversation()?.unmount();tab='terminal';name='';baseName='';relayPrefix='';remoteMachine=null;capability=localCapability;selector=null;choices=[];choice=null;target=null;dropDraft();output='';preview=null;previewOK=false;message='';phase='loading';failures=0;closeDetailAtRest=null;closeAnyOpenDetail();clearTimeout(readerToast._hide);readerToast.classList.remove('on');readerToast.textContent='';sheet.replaceChildren();}
+// Only the tablet's side-by-side Reader leaves Orbit interactive.
+let alongside=false;
+function presentReader(){
+ const next=history&&!pane&&Boolean(document.body?.classList?.contains?.('tablet-layout'));
+ if(sheet.open&&next===alongside)return;
+ const focus=sheet.contains?.(document.activeElement)?document.activeElement:null;
+ // Changing modality requires closing the native dialog, not the session.
+ if(sheet.open)sheet.close();
+ alongside=next;
+ if(alongside)sheet.show();else sheet.showModal();
+ focus?.focus({preventScroll:true});
+}
+function syncReaderMode(){
+ // A sticker or another modal above the Reader must stay on top during rotation.
+ if(sheet.open&&!document.querySelector('dialog[open]:not(#terminal-sheet)'))presentReader();
+}
+new MutationObserver(syncReaderMode).observe(document.body,{attributes:true,attributeFilter:['class']});
+document.addEventListener('close',syncReaderMode,true);
+document.addEventListener('keydown',event=>{
+ if(event.key!=='Escape'||event.defaultPrevented||!alongside||!sheet.open||
+    sheet.contains(event.target)||document.querySelector('dialog[open]:not(#terminal-sheet)'))return;
+ event.preventDefault();
+ if(!dismissLayer())close();
+});
 function close(fromBack=false,keepView=false){
  if(pane&&fromBack!==true){pane.close();return;}
  if(!keepView){restoreView=null;forgetView();}
@@ -3102,8 +3266,10 @@ function livePeerKey(peer){
 async function open(n,identity=null,initialTab=null,onClose=null,verifyIdentity=null){
  if(busy()||sheet.open&&phase==='unknown'||document.hidden)return;
  const profile=window.OrreryMobileProfile,resolved=profile?.target?.(n)||null;
+ if(!verifyIdentity&&window.location?.hash!=='#notify='+n&&
+    keepGraphReader(n,identity,()=>profile?.closeReaderSources?.()))return;
  if(profile?.mailOnly?.(resolved?.agent)){
-  if(window.location.hash==='#notify='+n)consumeNotification();
+  if(window.location?.hash==='#notify='+n)consumeNotification();
   if(!pane&&sheet.open)close();
   profile.showAgentActivity(n,'mail');return;
  }
@@ -3117,6 +3283,7 @@ async function open(n,identity=null,initialTab=null,onClose=null,verifyIdentity=
     window.location?.hash==='#notify='+n&&voice?.conversing()&&target&&target.choice===choice?.choice){
   consumeNotification();conversation()?.showLatest?.();void poll();return;
  }
+ revealFoldedReader();
  peerCallKey=key;
  // Keep the entry route while navigating to another agent within this sheet.
  if(opening){previousFocus=document.activeElement;afterClose=onClose;}
@@ -3128,7 +3295,8 @@ async function open(n,identity=null,initialTab=null,onClose=null,verifyIdentity=
  selector=remoteMachine?ref(resolved.agent):ref(identity);
  pendingSavedIdentity=verifyIdentity;
  window.scrollTo({top:0,behavior:'instant'});
- if(opening){readerViewportFramesLeft=READER_VIEWPORT_MAX_FRAMES;sheet.showModal();}
+ if(opening)readerViewportFramesLeft=READER_VIEWPORT_MAX_FRAMES;
+ presentReader();
  // Consume only after the Reader accepts the target, before adding its Back
  // entry so Back cannot resurrect the same notification link.
  if(/^#notify=/.test(window.location?.hash||''))consumeNotification();
@@ -5579,7 +5747,30 @@ function currentIncarnation(){
  if(inst&&id)return inst+':'+id;
  return (relayPrefix||remoteMachine?.slug||'')+':'+(target?.epoch||'');
 }
-window.OrreryMobileTerminal={bindView,restoringPeer:()=>!document.hidden&&restoreView?.agent.includes('@'),checkingSettings,permissionRow:pendingPermissions,open,close,store,uploadBatch,dismissLayer,handlesBack:()=>sheet.open&&backEntry,layers,current:()=>name,currentIncarnation,pinKey,hasPins,canCheckPins,restorePins,checkPins,composerAttachmentCount:()=>attachments.length,invalidateDocNotes,switchingModel:key=>modelSwitch?.switching(key)===true,switchPending:()=>modelSwitch?.pending?.()===true,mail,restore:restoreSavedView,available:()=>enabled||history,inputAvailable:()=>enabled,reference:addReference,sendDocNotes,isInCall:()=>!!voice?.conversing?.(),startCommentDictation,stopCommentDictation,pickCommentAttachment,refreshReference,refreshAgent:()=>{conversation()?.syncPinOwner?.();q('.reader-input-bar')?.refreshPrimary?.();sendOptions?.refresh();modelSwitch?.refresh();},canReference:()=>['editing','accepted','refused'].includes(phase)&&tab==='conversation'&&previewOK&&!!target&&!conversation()?.reading?.(),
+// Orbit stays interactive alongside the tablet Reader. Resolve before any
+// activity routing or Reader teardown, including a tap on a mail-only node.
+function revealFoldedReader(){
+ if(alongside&&sheet.open&&!pane&&document.body.classList.contains('tablet-folded'))
+  sheet.querySelector('.tablet-restore')?.click();
+}
+function keepGraphReader(next,identity,onSameTarget){
+ if(!alongside||!sheet.open||pane)return false;
+ revealFoldedReader();
+ const resolved=window.OrreryMobileProfile?.target?.(next);
+ const wanted=ref(resolved?.isRemote?resolved.agent:identity);
+ if(next===name&&relayPrefix===(resolved?.isRemote ? resolved.relayPrefix : '')&&
+    wanted?.mail_instance_id===selector?.mail_instance_id&&wanted?.mail_agent_id===selector?.mail_agent_id){
+  onSameTarget?.();
+  return true;
+ }
+ if(window.OrreryMobileTerminal.computerState()==='clear'&&!hasPins(pinKey())&&
+    !window.OrreryMobileDocComments?.hasUnsentDraft?.()&&
+    !sheet.querySelector('.doc-comment-popover:not([hidden]),.conversation-ink-layer canvas,.pin-group'))return false;
+ settingsWarning('Finish or clear the current draft before switching agents.');
+ readerToast._hide=setTimeout(()=>readerToast.classList.remove('on'),3500);
+ return true;
+}
+window.OrreryMobileTerminal={keepGraphReader,bindView,restoringPeer:()=>!document.hidden&&restoreView?.agent.includes('@'),checkingSettings,permissionRow:pendingPermissions,open,close,store,uploadBatch,dismissLayer,handlesBack:()=>sheet.open&&backEntry,layers,current:()=>name,currentIncarnation,pinKey,hasPins,canCheckPins,restorePins,checkPins,composerAttachmentCount:()=>attachments.length,invalidateDocNotes,switchingModel:key=>modelSwitch?.switching(key)===true,switchPending:()=>modelSwitch?.pending?.()===true,mail,restore:restoreSavedView,available:()=>enabled||history,inputAvailable:()=>enabled,reference:addReference,sendDocNotes,isInCall:()=>!!voice?.conversing?.(),startCommentDictation,stopCommentDictation,pickCommentAttachment,refreshReference,refreshAgent:()=>{conversation()?.syncPinOwner?.();q('.reader-input-bar')?.refreshPrimary?.();sendOptions?.refresh();modelSwitch?.refresh();},canReference:()=>['editing','accepted','refused'].includes(phase)&&tab==='conversation'&&previewOK&&!!target&&!conversation()?.reading?.(),
  computerState:()=>['preparing','sending'].includes(phase)||modelSwitch?.pending?.()?'sending':
   voice?.active()||window.OrreryReading?.state?'voice':hasDraft()||attachmentController||pendingAttachmentSelection||phase==='unknown'?'draft':'clear',
  finishTaskDictation:()=>{if(commentDictation?.taskOpen)voice.finishDictation();},

@@ -233,6 +233,9 @@ def test_search_uses_raw_identity_and_drag_does_not_open_reader(phone):
 def test_graph_tools_fold_into_one_goo_menu_and_outside_press_closes(phone):
     client,js,wait,state=phone
     graph(js,wait,state)
+    # Tablet home hides the graph toolbar until the graph is expanded.
+    js("Object.defineProperty(document,'fullscreenEnabled',{configurable:true,value:false});document.querySelector('#graph-fullscreen').click()")
+    wait("document.documentElement.classList.contains('graph-fullscreen')")
     wait("document.querySelector('.graph-toolbar-actions.goo')!==null")
     wait("!document.querySelector('.goo-item[title=\"Select agents on the graph\"]').hidden")
     assert js("[...document.querySelectorAll('.goo-item')].map(b=>b.id||b.title)")==[
