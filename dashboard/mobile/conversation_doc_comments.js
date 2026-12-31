@@ -291,7 +291,9 @@
     };
     const setKbOffset=()=>{
       const vv=root.visualViewport;
-      pop.style.setProperty('--doc-kb-offset',(vv?Math.max(0,Math.round(root.innerHeight-(vv.height+vv.offsetTop))):0)+'px');
+      // Only the part of this preview below the visible viewport is occluded.
+      const bottom=host.getBoundingClientRect().bottom;
+      pop.style.setProperty('--doc-kb-offset',(vv?Math.max(0,Math.round(bottom-vv.height-vv.offsetTop)):0)+'px');
     };
     const ensureVisible=rect=>{
       const sh=callbacks.getScrollHost?.();if(!sh||!rect?.height)return;
@@ -334,6 +336,8 @@
       syncBack();
     }
     const reposition=()=>{if(draft&&!pop.hidden){setKbOffset();ensureVisible(draft.getRect?.()||draft.rect);}};
+    const size=root.ResizeObserver&&new root.ResizeObserver(reposition);
+    size?.observe(host);
     root.visualViewport?.addEventListener('resize',reposition);
     root.visualViewport?.addEventListener('scroll',reposition);
     function canResume(){
@@ -343,6 +347,7 @@
     }
     return {open,close,canResume,holdUploads,isOpen:()=>!pop.hidden,destroy:()=>{
       close();
+      size?.disconnect();
       root.visualViewport?.removeEventListener('resize',reposition);
       root.visualViewport?.removeEventListener('scroll',reposition);
       pop.remove();

@@ -98,7 +98,7 @@ def dials_take_a_finger(client, js, wait, tap):
 
 @pytest.mark.parametrize('kind,width', [
     ('image',374), ('refresh',820), ('slides',390), ('legacy',820), ('old-cockpit',390), ('html',390),
-    *((kind,width) for kind in ('image','pdf','md') for width in (390,820)),
+    *((kind,width) for kind in ('image','pdf','md') for width in (390,820,1180)),
 ])
 def test_annotated_page(kind, width):
     cdp = os.getenv('ORRERY_CDP_URL')
@@ -126,7 +126,7 @@ def test_annotated_page(kind, width):
             state['events'][1]['files']=[dict(label=label,kind='file',ref='b'*32)]
             state['file_preview']=dict(ok=True,kind='pdf',mime='application/pdf',media_ref='a'*32,
                                        label=label,document_path='/work/'+label)
-        check_tools = kind in ('image','pdf','md') and width in (390,820)
+        check_tools = kind in ('image','pdf','md') and width in (390,820,1180)
         if check_tools:
             # Exercise the real terminal, recipient checks and draft routing without a microphone.
             state['provider'] = {'image':('codex','claude'), 'pdf':('antigravity','dsh'),
@@ -144,7 +144,7 @@ def test_annotated_page(kind, width):
                 };
                 return voice;
               };"""
-        for client, js, wait, _ in cdp_reader(cdp, origin, (width, 1180 if width == 820 else 844), state):
+        for client, js, wait, _ in cdp_reader(cdp, origin, (width, 1180 if width == 820 else 820 if width == 1180 else 844), state):
             client.call('Emulation.setTouchEmulationEnabled', enabled=True)
             client.call('Emulation.setUserAgentOverride',userAgent='Mozilla/5.0 (iPad) AppleWebKit/605.1.15')
             js("OrreryMobileTerminal.close();OrreryMobileTerminal.open('SampleAgent',"+json.dumps(identity)+")")
@@ -185,6 +185,9 @@ def test_annotated_page(kind, width):
             gesture([(x+(.2+i*.072)*w,y+.38*h) for i in range(6)],interval=.010)
             if check_tools:
                 tap('.doc-comment-badge')
+                assert js('''(()=>{const b=document.querySelector('.doc-comment-sheet-backdrop');
+                    const p=b.closest('.conversation-preview').getBoundingClientRect(),r=b.getBoundingClientRect();
+                    return r.left>=p.left&&r.right<=p.right&&r.top>=p.top&&r.bottom<=p.bottom})()''')
                 tap('.doc-comment-edit')
                 assert js("""[...document.querySelectorAll('.doc-comment-sheet .doc-comment-ico')]
                     .filter(b=>b.offsetWidth).map(b=>b.title)""") == ['Dictation', 'Attach photo or file']
@@ -207,6 +210,19 @@ def test_annotated_page(kind, width):
                 take(js, wait, tap, 'Loop')
                 gesture([(x+w*(.5+.13*math.cos(t/5)),y+h*(.65+.14*math.sin(t/5))) for t in range(33)])
                 wait("document.activeElement?.classList.contains('doc-comment-input')")
+                if check_tools:
+                    tap('.doc-comment-popover [title="Dictation"]')
+                    wait("document.querySelector('.doc-comment-popover .doc-comment-voice-pill')?.offsetWidth>0")
+                    assert js('''(()=>{
+                      const pop=document.querySelector('.doc-comment-popover');
+                      const p=pop.closest('.conversation-preview').getBoundingClientRect();
+                      return [pop,...pop.querySelectorAll('.doc-comment-voice-pill,textarea,button:not([hidden])')].every(el=>{
+                        const r=el.getBoundingClientRect();
+                        return r.width>0&&r.height>0&&r.left>=p.left&&r.right<=p.right&&r.top>=p.top&&r.bottom<=p.bottom
+                          &&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+                      });
+                    })()''')
+                    js("speak();document.querySelector('.doc-comment-input').select()")
                 client.call('Input.insertText', text='Check dimensions')
                 wait("!!document.querySelector('.conversation-ink-layer button')")
                 if kind == 'pdf':

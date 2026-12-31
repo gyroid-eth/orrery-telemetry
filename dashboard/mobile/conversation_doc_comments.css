@@ -25,7 +25,8 @@
   box-shadow:0 10px 28px rgba(0,0,0,.48);font:14px/1.45 var(--reader-sans,system-ui,sans-serif);
 }
 .doc-comment-popover{
-  position:fixed;z-index:30;box-sizing:border-box;
+  position:absolute;z-index:30;box-sizing:border-box;
+  max-height:calc(100% - 24px - env(safe-area-inset-bottom) - var(--doc-kb-offset,0px));overflow:auto;
   left:max(12px,env(safe-area-inset-left));right:max(12px,env(safe-area-inset-right));
   bottom:calc(12px + env(safe-area-inset-bottom) + var(--doc-kb-offset,0px));
   max-width:640px;margin:0 auto;padding:8px 10px;border-radius:22px;
@@ -56,9 +57,9 @@
 .mobile .doc-comment-act.is-primary{border-color:var(--amber);background:var(--amber);color:var(--bg)}
 .doc-comment-status{margin:4px 2px 0;font-size:11.5px;color:var(--alert,#ff6a5d)}
 .doc-comment-status:empty{display:none}
-.doc-comment-sheet-backdrop{position:fixed;inset:0;z-index:35;background:rgba(0,0,0,.5);display:flex;flex-direction:column;justify-content:flex-end}
+.doc-comment-sheet-backdrop{position:absolute;inset:0;z-index:35;background:rgba(0,0,0,.5);display:flex;flex-direction:column;justify-content:flex-end}
 .doc-comment-sheet{
-  max-height:90vh;max-height:90dvh;display:flex;flex-direction:column;border-width:1px 0 0;
+  max-height:90%;display:flex;flex-direction:column;border-width:1px 0 0;
   border-radius:18px 18px 0 0;padding:10px 14px calc(14px + env(safe-area-inset-bottom));
   padding-left:max(14px,env(safe-area-inset-left));padding-right:max(14px,env(safe-area-inset-right));
 }
@@ -77,7 +78,7 @@
 .doc-comment-sheet-actions{flex:none;gap:4px;margin-top:8px;justify-content:flex-end}
 html[data-color-theme=light] .mobile .doc-comment-num,html[data-color-theme=light] .mobile .doc-comment-act.is-primary{color:var(--panel)}
 html[data-color-theme=light] .mobile .doc-comment-popover,html[data-color-theme=light] .mobile .doc-comment-sheet{border-color:var(--theme-border-control)}
-@media (max-height:520px){.doc-comment-popover{max-height:70vh;max-height:70dvh;overflow:auto}}
+@media (max-height:520px){.doc-comment-popover{max-height:min(70dvh,calc(100% - 24px - env(safe-area-inset-bottom) - var(--doc-kb-offset,0px)))}}
 
 .pin-warning{position:absolute;top:52px;left:12px;right:12px;z-index:40;background:var(--panel);padding:8px}
 
