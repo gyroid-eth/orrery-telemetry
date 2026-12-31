@@ -507,7 +507,12 @@ window.OrreryMobileProfile={forName:readerProfile,offHelp,paintPermissions,paint
  snapshotRefreshing:()=>snapshot?.refreshing===true,
  rosterObservation:()=>snapshot?.sources?.agents,
  refreshPermissions:refreshNow,face(name,model){const e=face(readerProfile(name,model)||findAgentEntry(name)?.agent||{name},1);e.setAttribute('aria-hidden','true');return e;}};
-function person(name){const a=findAgentEntry(name)?.agent||snapshot.agents.find(x=>x.name===name)||{name,provider:'',model:'',locality:null};const e=node('div','person');e.append(face(a),node('span','name',name));return e;}
+function person(name,party){
+ const agent=party&&findAgentEntry(party)?.agent;
+ const e=node('div','person');
+ e.append(face(agent||{name}),node('span','name',name));
+ return e;
+}
 let deferredSnapshot,deferredActivity;
 // Keep the graph at its home size. Only the grip and the existing sidebar
 // translate; neither list contents nor the network depend on drag progress.
@@ -663,7 +668,16 @@ function showView(view,animate=true){
  activitySlide.finish(move);
  if(view==='activity')remoteMailLoad('latest');
 }
+let searchOrigin='';
+function dismissSearch(){
+ const tab=searchOrigin;
+ setGraphSearch(false);
+ if(tab==='activity')showView('activity',false);
+ if(tab==='trees')treesView.switchTo(true);
+ graphToolFocus();
+}
 function setGraphSearch(open){
+ if(!open)searchOrigin='';
  const search=$('#graph-search'),toggle=$('#graph-search-toggle');
  search.hidden=!open;toggle.setAttribute('aria-expanded',String(open));
  if(open)$('#agent-search').focus({preventScroll:true});
@@ -844,7 +858,7 @@ function renderActivity(privacyChange=false){
    previousMailMinute=minute;
   }else previousMailMinute=null;
   const sig=base+'|'+(e.type==='mail'
-   ?[e.key,e.sort,e.source,e.target,e.kind,e._from||'',e._to||'',e._fromMachine||'',e._toMachine||'',e._fromColor||'',e._toColor||'',visual(e._from||e.source),visual(e._to||e.target)].join('\u0000')
+   ?[e.key,e.sort,e.source,e.target,e.kind,e._from||'',e._to||'',e._fromMachine||'',e._toMachine||'',e._fromColor||'',e._toColor||'',visual(e._parties?.[0]||e.source),visual(e._parties?.[1]||e.target)].join('\u0000')
    :[e.sort,e._source||'',e._targetName||e.name||'',e.to||'',e._machineName||'',e._machineColor||'',visual(e._targetName||e.name)].join('\u0000'))+'|'+(repeat?1:0);
   let key=e.type==='mail'?'m:'+e.key:'s:'+[e._source||'local',e.name,e.observed_at,e.to].join(':');
   if(seenKeys.has(key)){let n=2;while(seenKeys.has(key+'#'+n))n++;key+='#'+n;}
@@ -1297,7 +1311,7 @@ document.querySelectorAll('[data-view]').forEach(b=>b.onclick=()=>{
 $('#graph-search-toggle').onclick=()=>setGraphSearch($('#graph-search').hidden);
 $('#graph-search').addEventListener('keydown',event=>{
  if(event.key==='Escape'){
-  setGraphSearch(false);graphToolFocus();
+  dismissSearch();
  }
 });
 document.querySelectorAll('[data-kind]').forEach(b=>b.onclick=()=>{kind=b.dataset.kind;syncFilters();renderActivity();});
@@ -1376,12 +1390,13 @@ function mailButton(event,period,stamp=null,relay=''){
  const masked=OrreryPeople.masked();
  const fromName=masked?'Agent':event._from||event.source,toName=masked?'Agent':event._to||event.target;
  const fromMachine=masked?'':event._fromMachine,toMachine=masked?'':event._toMachine;
- const from=person(fromName),to=person(toName),recipient=event.kind==='cc'?'Cc':'To';
+ const [sender,receiver]=masked?[]:event._parties||[event.source,event.target];
+ const from=person(fromName,sender),to=person(toName,receiver),recipient=event.kind==='cc'?'Cc':'To';
  const paint=(el,nm,color)=>{
   const target=el.querySelector?.('.name')||el,resolved=color||(machineForAgentName(nm)?.color||'');
   if(resolved)target.style.setProperty('color',String(resolved));
  };
- paint(from,fromName,event._fromColor);paint(to,toName,event._toColor);
+ if(!masked){paint(from,sender,event._fromColor);paint(to,receiver,event._toColor);}
  for(const [el,nm,machine] of [[from,fromName,fromMachine],[to,toName,toMachine]]){
   if(machine){el.title=nm+' · '+machine;el.setAttribute('aria-label',nm+' ('+machine+')');}
  }
@@ -1585,8 +1600,8 @@ const openMenus=()=>[
  (!controls.hidden||!more.hidden)&&(()=>closeHome()),
  !$('#settings').hidden&&(()=>settings(false)),
  graphMenus.some(details=>details.open)&&(()=>closeGraphMenus()),
- !$('#graph-search').hidden&&(()=>{setGraphSearch(false);graphToolFocus();}),
- readingView==='activity'&&!tabletLayout&&!$('#mobile-main').matches('.workspace-active,.workspace-picking')&&(()=>showView('graph')),
+ !$('#graph-search').hidden&&dismissSearch,
+ (readingView==='activity'||searchOrigin==='activity')&&!tabletLayout&&!$('#mobile-main').matches('.workspace-active,.workspace-picking')&&(()=>showView('graph')),
 ].filter(Boolean);
 window.OrreryMobileMenus=openMenus;
 // Fullscreen the body, not the SVG/panel: modal sheets must remain descendants
@@ -1684,7 +1699,7 @@ const orbit=$('#home-orbit'),extras=$('#home-more'),slider=$('#orbit-range');
 const homeAction=name=>home.querySelector('[data-home="'+name+'"]');
 let homeParents=[],activeRoster=null,rosterVersion='';
 const entry=$('#orbit-entry'),direct=$('#orbit-inline'),axis=$('#entry-range'),sentence=$('#orbit-sentence');
-let inline=false,origin=null,fromMore=false,directRoster=false;
+let inline=false,origin=null,directRoster=false;
 try{localStorage.removeItem('orrery.mobile.orbitTrial');}catch{}
 function updateEntry(){
  const on=orbit.getAttribute('aria-pressed')==='true';
@@ -1701,9 +1716,6 @@ function updateEntry(){
  axis.setAttribute('aria-valuetext',period);
  direct.querySelector('output').textContent=period;
  direct.style.setProperty('--at',axis.value/10+'%');
- const info=homeAction('info');
- info.querySelector('span').textContent=on?'Time range & Usage':'Usage & Info';
- info.querySelector('small').textContent=on?period:'';
 }
 function endInline(){
  inline=false;updateEntry();window.OrreryMobileBack?.sync();
@@ -1715,7 +1727,7 @@ $('#entry-time').onclick=()=>{
 $('#entry-done').onclick=endInline;
 $('#entry-open').onclick=()=>showOrbit();
 for(const key of ['work','wait'])$('#entry-'+key).onclick=()=>{
- showOrbit(false,key==='work');
+ showOrbit(key==='work');
 };
 let priorRange;
 axis.onpointerdown=()=>{priorRange=axis.value;};
@@ -1725,7 +1737,7 @@ axis.onpointercancel=()=>{
 axis.oninput=()=>{slider.value=axis.value;slider.oninput();};
 direct.querySelector('label').onclick=()=>{if(range.disabled)showOrbit();};
 document.addEventListener('pointerdown',e=>{if(inline&&!entry.contains(e.target))endInline();},true);
-swipe(sentence,-1,showOrbit);
+swipe(sentence,-1,()=>showOrbit());
 new ResizeObserver(()=>{
  home.style.setProperty('--entry-height',entry.offsetHeight+'px');
  if(!home.hidden&&more.hidden)fitPanel();
@@ -1807,7 +1819,7 @@ function syncHome(){
 function closeHome(restore=true){
  if(controls.hidden&&more.hidden)return;
  const opener=origin||extras;
- origin=null;fromMore=false;directRoster=false;
+ origin=null;directRoster=false;
  extras.setAttribute('aria-expanded','false');orbit.setAttribute('aria-expanded','false');
  homeParents=[];activeRoster=null;
  controls.hidden=more.hidden=$('#home-shade').hidden=true;
@@ -1830,7 +1842,7 @@ function syncOrbit(){
  $('#orbit-all').setAttribute('aria-pressed',String(network.mode==='all'));
  $('#orbit-all').textContent=network.showPast?'All incl. exited':'All active';
 }
-function panelPage(title='',parents=[...(fromMore?[returnToMore]:[]),...(title?[()=>showOrbit(fromMore)]:[])]){
+function panelPage(title='',parents=title?[()=>showOrbit()]:[]){
  controls.scrollTop=0;
  homeParents=parents;activeRoster=null;
  detail.replaceChildren();detail.hidden=!title;
@@ -1839,10 +1851,8 @@ function panelPage(title='',parents=[...(fromMore?[returnToMore]:[]),...(title?[
  if(title)detail.append(node('strong','',title));
  syncOrbit();
 }
-function showOrbit(via=false,list=null){
- fromMore=via===true;
- if(!fromMore&&controls.hidden)origin=entry.contains(document.activeElement)?document.activeElement:orbit;
- if(fromMore)origin=extras;
+function showOrbit(list=null){
+ if(controls.hidden)origin=entry.contains(document.activeElement)?document.activeElement:orbit;
  inline=false;more.hidden=$('#home-shade').hidden=true;
  controls.hidden=false;orbit.setAttribute('aria-expanded','true');
  directRoster=list!==null;
@@ -1864,7 +1874,7 @@ $('#home-activity').onclick=()=>{if(readingView!=='activity')showView('activity'
 $('#orbit-back').onclick=homeBack;
 $('#orbit-done').onclick=$('#home-shade').onclick=()=>closeHome();
 network.onEmptyTap=()=>{
- if(!$('#graph-search').hidden)setGraphSearch(false);
+ if(!$('#graph-search').hidden)dismissSearch();
  closeHome(false);
 };
 document.addEventListener('keydown',e=>{
@@ -1967,7 +1977,11 @@ $('#orbit-adjust').onclick=()=>{
  }
  homeButton('Graph details',()=>{
   panelPage('Graph details',[...homeParents,()=>$('#orbit-adjust').click()]);
-  for(const item of $('.observation-content').children)if(!item.hidden)detail.append(node('p','',item.textContent));
+  for(const item of $('.observation-content').children){
+   if(item.hidden)continue;
+   const text=item.id==='peer-machines-legend'?[...item.children].map(el=>el.textContent).join(' · '):item.textContent;
+   detail.append(node('p','',text));
+  }
  });
  homeButton('More settings',()=>{closeHome();settings(true);});
  const select=$('[aria-label="Select agents on the graph"]');
@@ -2015,14 +2029,6 @@ function morePage(title,parents=[returnToMore]){
  panelPage(title,parents);
  $('#orbit-back').focus({preventScroll:true});
 }
-function usageInfo(){
- morePage('Usage & Info');
- homeButton('Usage',e=>window.OrreryUsage.open(e.currentTarget));
- homeButton('Graph details',()=>{
-  morePage('Graph details',[returnToMore,usageInfo]);
-  for(const item of $('.observation-content').children)if(!item.hidden)detail.append(node('p','',item.textContent));
- });
-}
 more.onclick=e=>{
  const key=e.target.closest('button')?.dataset.home;
  if(!key)return;
@@ -2033,12 +2039,15 @@ more.onclick=e=>{
  }
 
  if(key==='info'){
-  if(orbit.getAttribute('aria-pressed')==='true')showOrbit(true);else usageInfo();
+  closeHome(false);window.OrreryUsage.open(extras);
   return;
  }
  closeHome();
- if(['find','split','new'].includes(key))homeTab(false);
- if(key==='find')setGraphSearch(true);
+ if(key==='find'){
+  const tab=readingView==='activity'?'activity':network.worktrees?'trees':'';
+  homeTab(false);
+  searchOrigin=tab;setGraphSearch(true);
+ }
  else $(({new:'#mobile-new-agent',split:'.workspace-tools button',resources:'#model-open'})[key])?.click();
 };
 new MutationObserver(syncHome).observe($('#mobile-main'),{attributes:true,attributeFilter:['class']});
