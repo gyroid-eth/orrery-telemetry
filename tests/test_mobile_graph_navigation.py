@@ -355,6 +355,44 @@ def tap_mail_target(client, js, wait, selector):
     client.call('Input.dispatchTouchEvent', type='touchEnd', touchPoints=[])
 
 
+@pytest.mark.parametrize('phone', [(1180,820), (820,1180), (390,844)], indirect=True)
+@pytest.mark.parametrize('via_pair', [False, True])
+def test_message_reader_replaces_mail_layers(phone, via_pair):
+    client, js, wait, state = phone
+    width = js('innerWidth')
+    names = ['SampleAgent', 'OtherAgent']
+    if via_pair:
+        names.reverse()
+    event = dict(key='c'*32, source=names[0], target=names[1], kind='to', event_at=time.time())
+    state['mail'] = event
+    state['snapshot']['timeline']['mail'] = [event]
+    graph(js, wait, state, 2)
+    client.call('Emulation.setTouchEmulationEnabled', enabled=True)
+    if via_pair:
+        js('testNetwork.onMailPair("OtherAgent","SampleAgent")')
+        tap_mail_target(client, js, wait, '#pair-events .mail-route')
+    else:
+        if width == 390:
+            tap_mail_target(client, js, wait, '#home-activity')
+            wait("!!document.querySelector('#mobile-main[data-mobile-view=activity]:not(.view-sliding)')")
+        tap_mail_target(client, js, wait, '#events .activity-mail')
+    wait("document.querySelector('#message-body').textContent.includes('Fixture message body')")
+    side = 2 if via_pair else 1
+    tap_mail_target(client, js, wait, f'.terminal-mail-person:nth-child({side}) .terminal-entry')
+    wait("!!document.querySelector('#terminal-sheet[open] [data-id=question]')")
+    assert js("""!document.querySelector('#message-sheet[open],#pair-sheet[open],.terminal-mail-people')
+        && !document.querySelector('#pair-events').childElementCount
+        && !document.querySelector('#message-body').textContent""")
+    if via_pair and (shots := os.environ.get('ORRERY_SHOT_DIR')):
+        Path(shots).mkdir(parents=True, exist_ok=True)
+        name = {1180:'ipad-landscape', 820:'ipad-portrait', 390:'phone'}[width]
+        shot = client.call('Page.captureScreenshot', format='png', captureBeyondViewport=False)
+        (Path(shots)/(name+'.png')).write_bytes(base64.b64decode(shot['data']))
+    js('history.back()')
+    wait("!document.querySelector('#terminal-sheet[open]')")
+    assert js("!document.querySelector('#message-sheet[open],#pair-sheet[open]')")
+
+
 @pytest.mark.parametrize('side', ['From', 'To'])
 def test_mail_only_remote_detail_keeps_machine(phone, side):
     client, js, wait, state = phone
