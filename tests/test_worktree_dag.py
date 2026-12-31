@@ -70,6 +70,10 @@ def test_peer_graph(repos, request_card):
 
     group = read("")["repos"][0]
     result = read("?repo="+group["id"]+"&page="+group["graphs"]["fixture"])
+    for original, projected in zip(wire["dag"], result["dag"]):
+        if "inspect" in original:
+            assert projected["inspect"] != original["inspect"]
+            original["inspect"] = projected["inspect"]
     assert result["machine"] == "fixture" and result["dag"] == wire["dag"]
 
 
@@ -288,6 +292,7 @@ def test_reachability_per_machine(phone):
     assert js("row('Private open').innerText.includes('PR #51 open')")
     assert js("!row('Private ahead').innerText.includes('Off main')")
     js("row('Private ahead').click()")
+    js("q('.wd-git summary').click()")
     assert js("q('.wd-card').innerText.includes('other') && q('.wd-card').innerText.includes('main')")
 
 
@@ -440,3 +445,51 @@ def test_graph_pool_bounds_and_aborts(phone):
     js("""q('.wt-switch button:first-child').click();
       pending.forEach(p=>p.resolve(Response.json(graph)));new Promise(resolve=>setTimeout(resolve,50))""")
     assert js("pending.length===4&&pending.every(p=>p.signal.aborted)&&!q('.wd-row')")
+
+def test_parent_detail_outside_page(repos, request_card, monkeypatch):
+    repo, page = sample(repos, request_card)
+    merge = next(n for n in page["dag"] if len(n["parents"]) == 2)
+    rows = [dict(actor=name, agent=name, kind=kind, program="codex", model="", provider="",
+                 locality="", branch="", first_ts=1, last_ts=merge["at"], head_sha=merge["parents"][1])
+            for name, kind in (("One", "reserved"), ("Two", "reserved"), ("Three", "visited"))]
+    monkeypatch.setattr(dag.history, "_observations", lambda *_: (None, None, rows))
+    url = "/history?repo="+repo["id"]+"&page="+merge["inspect"]
+    detail = catalog(request_card, url)["dag"][0]
+    assert [p["kind"] for p in detail["actors"]] == ["reserved", "reserved", "visited"]
+    assert detail["parents"] == merge["parents"]
+    monkeypatch.setattr(dag.history, "_git", lambda *_: "true")
+    shallow = catalog(request_card, url)["dag"][0]
+    assert shallow["limitation"] == "shallow" and not shallow["actors"]
+
+
+def test_reader_rechecks_same_name(monkeypatch):
+    owner = ("digest", "Example", 55, "session", 12, "revision", "local")
+    monkeypatch.setattr(server, "_worktree_agents", lambda: [dict(name="Example")])
+    monkeypatch.setattr(server, "_worktree_owner", lambda _: owner)
+    bound = dict(mail_agent_id=12, history_binding="bound", history_session_id="session",
+                 transcript_path="test.jsonl", program="codex")
+    monkeypatch.setattr(server, "history_binding_row", lambda _: bound)
+    monkeypatch.setattr(server, "_tail_events", lambda *_: ([dict(role="user", kind="text", text="ok")], False))
+    assert server._worktree_reader(owner)[0] == 200
+    for field in ("mail_agent_id", "history_session_id"):
+        monkeypatch.setattr(server, "history_binding_row", lambda _: dict(bound, **{field: "other"}))
+        assert server._worktree_reader(owner) == (409, {})
+
+
+def test_contributor_drawer(phone):
+    js, wait = setup_graph(phone, """
+      graph.dag[0].actors=["One","Two","Three"].map((name,i)=>({id:name,name,
+        role:"Private role",kind:i===2?"visited":"reserved"}));
+      graph.older="older";graph.more="more";
+      graph.dag.push(point("visit",[],{actors:[graph.dag[0].actors[2]]}),point("none",[]));
+    """)
+    assert js("row('Private base').innerText.includes('One +1')")
+    assert js("row('Private visit').innerText.includes('Visited only')")
+    assert js("row('Private none').innerText.includes('No record')")
+    assert js("all('.wt-more').filter(b=>b.textContent==='Load earlier').length===1")
+    js("row('Private base').click()")
+    assert js("all('.wd-record').length===3 && !q('.wd-git').open")
+    js("q('.wd-talk').click()")
+    assert js("q('.wd-record').innerText.includes('No unique history')")
+    js("document.documentElement.dataset.demoSync='failed'")
+    wait("!q('.wd-row') && !q('.wt-view').innerHTML.includes('Private')")

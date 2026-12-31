@@ -1446,6 +1446,48 @@ def _worktree_agents(*, version_only=False):
 _worktree_agents.revision = lambda: _worktree_agents(version_only=True)
 
 
+def _worktree_owner(row):
+    project, aid = _project_key(), row.get("mail_agent_id")
+    sid, born = row.get("history_session_id"), row.get("created")
+    if (not project or project != row.get("project_key") or not aid or not sid or not born
+            or row.get("history_binding") != "bound" or not row.get("session_action_revision")):
+        return None
+    return (_actor_module()._digest(project, aid), row["name"], born, sid, aid,
+            row["session_action_revision"], _local_sticker_machine_label())
+
+
+def _worktree_reader(owner):
+    """Owner-local, read-only tail. Never route a historical click by name."""
+    _, name, _, sid, aid, _, _ = owner
+
+    def resolve():
+        matches = [_worktree_owner(a) for a in _worktree_agents() if a["name"] == name]
+        if matches != [owner]:
+            return None
+        row = history_binding_row(name) or {}
+        if (row.get("history_binding") != "bound" or row.get("history_session_id") != sid
+                or row.get("mail_agent_id") != aid or row.get("past_conversations")):
+            return None
+        return row.get("transcript_path"), row.get("program")
+
+    binding = resolve()
+    if binding and binding[0] and binding[0].endswith(".jsonl"):
+        program = binding[1] or ""
+        parser = (_codex_line_events if program.startswith("codex") else
+                  _claude_line_events if program.startswith("claude") else None)
+        if parser:
+            events, _ = _tail_events(binding[0], parser, 24)
+            messages = [dict(role=e["role"], text=e["text"][:2000]) for e in events
+                        if e.get("role") in ("user", "assistant") and e.get("kind") == "text"]
+            if messages and resolve() == binding:
+                return 200, dict(v=2, messages=messages)
+    return 409, {}
+
+
+_worktree_agents.owner = _worktree_owner
+_worktree_agents.reader = _worktree_reader
+
+
 def _worktree_grants(agents, project, deadline):
     recorder = _actor_module()
     _, observations = recorder.observations(RUNTIME_DIR)

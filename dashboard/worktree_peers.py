@@ -78,6 +78,13 @@ def _person(row):
         if value and _text(value) and re.fullmatch(r"[\w.-]{1,40}", value):
             agent[field] = value
     if "kind" in row:
+        if type(row.get("observed")) is int and 0 < row["observed"] < 2**40:
+            agent.update(observed=row["observed"], role=_text(row.get("role")))
+        if row.get("observations"):
+            agent["observations"] = [dict(kind=_string(o["kind"], "visited|reserved"), at=o["at"],
+                                          branch=_branch(o.get("branch")))
+                                     for o in _rows(row["observations"], 6)
+                                     if type(o.get("at")) is int and 0 < o["at"] < 2**40]
         agent.update(id=_id(row["id"]), kind=_string(row["kind"], "visited|reserved"))
     else:
         state = row.get("state")
@@ -164,8 +171,12 @@ def _graph(data):
             row["pr"] = n["pr"]
             if n.get("state") in ("OPEN", "MERGED", "CLOSED"):
                 row["state"] = n["state"]
+        if "inspect" in n:
+            row["inspect"] = _id(n["inspect"])
+        if n.get("limitation") in ("shallow", "limit", "unavailable", "timeout"):
+            row["limitation"] = n["limitation"]
         if "actors" in n:
-            row["actors"] = [_person(a) for a in _rows(n["actors"], 8)]
+            row["actors"] = [_person(a) for a in _rows(n["actors"], 32)]
         if "checkouts" in n:
             if type(n.get("moreCheckouts")) is int and 0 < n["moreCheckouts"] < 2**31:
                 row["moreCheckouts"] = n["moreCheckouts"]
@@ -496,6 +507,10 @@ def collect(path, config, scope, timed, relay):
             if "dag" not in graph:
                 return 503, {}
             result = dict(graph, machine=name)
+            for node in result["dag"]:
+                if node.get("inspect"):
+                    node["inspect"] = _issue(generation, "page", repo,
+                                              {name: (targets[name][0], "dag", node["inspect"])})
             for field in ("older", "more"):
                 if graph[field]:
                     result[field] = _issue(generation, "page", repo,
