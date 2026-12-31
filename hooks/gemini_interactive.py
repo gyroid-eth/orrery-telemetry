@@ -1405,11 +1405,41 @@ def _status_context(window):
     return context
 
 
+def _idle_screen(env, footer):
+    """Bind idle to a single visible task list. Never persist the transcript."""
+    target = _steer_pane(env)
+    if not target:
+        return None
+    pane = env["TMUX_PANE"]
+    stamp = ["display-message", "-p", "-t", pane,
+             TMUX_FORMAT + "|" + TMUX_PANE_OWNER_FORMAT
+             + "|#{pane_width}|#{pane_height}|#{cursor_y}|#{cursor_x}|#{pane_in_mode}|#{pane_dead}"]
+    try:
+        result = subprocess.run([*target[:4], *stamp, ";", "capture-pane", "-e", "-p", "-t", pane,
+                                 ";", *stamp], capture_output=True, text=True, timeout=.3)
+        first, *rows, last = result.stdout.splitlines()
+        launch, width, height, cursor, column, mode, dead = first.rsplit("|", 6)
+        y = int(cursor)
+        if (result.returncode or first != last or len(rows) != int(height) or not 0 < y < len(rows)
+                or (column, mode, dead) != ("2", "0", "0")
+                or launch != env["AGENTSTACK_GEMINI_TMUX_IDENTITY"] + "|" + env["AGENTSTACK_GEMINI_TMUX_PANE_OWNER"]):
+            return None
+        plain = [re.sub(r"\x1b\[[0-9;:]*m", "", line) for line in rows]
+        tail = [line.strip() for line in plain[y+1:] if line.strip()]
+        if (plain[y] not in (">", "> ") or len(tail) < 4 or tail[-1] != footer
+                or not all(re.fullmatch(r"[─━]{8,}", line) for line in (plain[y-1].strip(), tail[0], tail[-2]))
+                or not all(re.fullmatch(r"● \[(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d\] \S.* running", line)
+                           for line in tail[1:-2])):
+            return None
+        rows[y] = ">"
+        return hashlib.sha256("\n".join([width, cursor, *rows]).encode()).hexdigest()
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
 def status(runtime, name, payload):
     if not os.environ.get("AGENTSTACK_AGY_HISTORY_LAUNCH"):
         return
-    observed = time.time()
-    _observe_steer_status(os.environ, payload)
     model = payload.get("model") or {}
     label = model.get("display_name") or model.get("id") or ""
     effort = model.get("effort") or ""
@@ -1420,6 +1450,14 @@ def status(runtime, name, payload):
     old = read_status(runtime, name, identity)
     pending = payload.get("tool_confirmation_pending") is True
     activity = "ask" if pending else ACTIVITY.get(payload.get("agent_state"))
+    owner = os.environ.get("AGENTSTACK_GEMINI_TMUX_PANE_OWNER")
+    queued = payload.get("pending_input_count", 0)
+    idle = (owner and activity == "wait" and type(queued) is int and queued == 0
+            and payload.get("tool_confirmation_pending", False) is False)
+    if not idle and old.get("idle_screen"):
+        old.pop("idle_screen")
+        child_resume._atomic_json(_status_path(runtime, name), old)
+    _observe_steer_status(os.environ, payload)
     record = {"tmux": identity,
               "activity": activity,
               "tool_confirmation_pending": pending,
@@ -1429,6 +1467,15 @@ def status(runtime, name, payload):
               "conversation_transcript": old.get("conversation_transcript"),
               **_status_context(payload.get("context_window"))}
     sid = payload.get("conversation_id") or payload.get("session_id")
+    if idle:
+        # Sample before the history helper can block. An unchanged callback
+        # must not bless a new screen while a turn is starting.
+        record.update(pane_owner=owner, idle_footer=" · ".join(details))
+        if isinstance(sid, str) and CONVERSATION_UUID.fullmatch(sid):
+            record["idle_conversation"] = hashlib.sha256(sid.encode()).hexdigest()
+        unchanged = record == {k: v for k, v in old.items() if k != "idle_screen"}
+        record["idle_screen"] = (old.get("idle_screen") if unchanged else
+                                 _idle_screen(os.environ, record["idle_footer"]))
     transcript = payload.get("transcript_path")
     transcript = transcript if isinstance(transcript, str) else ""
     workspace = payload.get("workspace")
@@ -1504,15 +1551,7 @@ def status(runtime, name, payload):
                     else old.get("conversation_transcript") if sid == old.get("conversation")
                     else None
                 )
-    owner = os.environ.get("AGENTSTACK_GEMINI_TMUX_PANE_OWNER")
-    if (owner and activity == "wait" and payload.get("pending_input_count", 0) == 0
-            and payload.get("tool_confirmation_pending", False) is False):
-        record.update(pane_owner=owner, idle_footer=" · ".join(details))
-        # Renew only on native callbacks, with bounded write frequency.
-        last = old.get("idle_at")
-        record["idle_at"] = (last if type(last) is float and 0 <= observed - last < 2
-                             and record == {k: v for k, v in old.items() if k != "idle_at"} else observed)
-    if record != old:
+    if record != old and (not idle or read_status(runtime, name, identity) == old):
         child_resume._atomic_json(_status_path(runtime, name), record)
     print(" · ".join(details))
 

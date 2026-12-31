@@ -360,14 +360,16 @@ def _claude_compacting(above, footer):
     return bool(rows and CLAUDE_COMPACTING.fullmatch(rows[-1].strip()))
 
 
-def _agy_background(identity, owner, tail, above):
-    # Narrow footers omit both shortcuts and cancel. Only discount a single
-    # task already running before this pane's latest native idle observation.
+def _agy_background(identity, owner, width, lines, pasted, composer):
+    # Compare the whole native idle screen, except for the exact single-line
+    # draft this submission has just pasted. Never normalize a user's draft.
+    tail, y = composer.tail, composer.cursor
     if (not re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]*\|\$\d+\|\d+\|\d+', identity)
-            or len(tail) != 4 or not _core.BORDER.fullmatch(tail[2])
-            or not re.fullmatch(r'● \[(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d\] \S.* running', tail[1])
-            or not tail[3].startswith(('auto · ', 'plan · ', 'accept-edits · '))
-            or any(_core.AGY_SPINNER.fullmatch(row.strip()) for row in above[-5:])):
+            or composer.start != y or composer.plain[y] not in ('>', '> ', '> ' + pasted)
+            or len(tail) < 4 or not _core.BORDER.fullmatch(tail[-2])
+            or not all(_core.AGY_TOOL_RUNNING.fullmatch(row) for row in tail[1:-2])
+            or not tail[-1].startswith(('auto · ', 'plan · ', 'accept-edits · '))
+            or any(_core.AGY_SPINNER.fullmatch(row.strip()) for row in composer.above[-5:])):
         return False
     root = Path(os.environ.get('AGENTSTACK_RUNTIME_DIR') or Path.home() / '.agentstack/runtime')
     path = root / 'child-agents' / (identity.split('|')[0] + '.agy-status.json')
@@ -378,21 +380,16 @@ def _agy_background(identity, owner, tail, above):
                     or info.st_mode & 0o077 or info.st_size > 16384):
                 return False
             record = json.loads(f.read(16385))
-        observed = record['idle_at']
-        now = time.time()
-        if type(observed) not in (int, float) or not 0 <= now - observed <= 5:
-            return False
-        # A time-only task label cannot prove ordering across a clock rollback.
-        clock = time.strftime('%H:%M:%S', time.localtime(observed))
+        rows = [str(width), str(y), *lines[:y], '>', *lines[y+1:]]
         return (record['tmux'] == identity and record['pane_owner'] == owner
                 and record['activity'] == 'wait' and record['tool_confirmation_pending'] is False
-                and record['idle_footer'] == tail[3]
-                and tail[1][3:11] < clock <= time.strftime('%H:%M:%S', time.localtime(now)))
+                and record['idle_footer'] == tail[-1]
+                and record['idle_screen'] == hashlib.sha256('\n'.join(rows).encode()).hexdigest())
     except (OSError, ValueError, KeyError, TypeError, OverflowError, RecursionError):
         return False
 
 
-def frame(metadata, lines, pane):
+def frame(metadata, lines, pane, *, agy_paste=''):
     fields = metadata.split('\t')
     session = fields.pop() if len(fields) == 14 else None
     state = fields.pop() if len(fields) == 13 else None
@@ -409,7 +406,7 @@ def frame(metadata, lines, pane):
     preparing = len(fields) == 10 and fields.pop() == '1'
     launch = None
     if session and state and size and size[0]:
-        launch = (session + '|' + fields[1], pane + '|' + fields[3])
+        launch = (session + '|' + fields[1], pane + '|' + fields[3], size[0], lines, agy_paste)
     view = _frame(fields, lines, pane, size=size, agy_launch=launch)
     return replace(view, mcp_preparing=preparing, key_state=state) if view is not None else None
 
@@ -469,7 +466,7 @@ class _TelemetryParser(_core.ScreenParser):
             or (editor == 'codex' and _codex_running(lines[max(0,start-16):start], plain[max(0,start-16):start]))
             or (editor == 'dsh' and 'esc to interrupt' in tail[1:])
             or (editor == 'agy' and _core.agy_running(composer.above, tail, menu=composer.menu)
-                and not (self.agy_launch and _agy_background(*self.agy_launch, tail, composer.above)))
+                and not (self.agy_launch and _agy_background(*self.agy_launch, composer)))
         )
         size = self.size
         return dict(
@@ -682,7 +679,7 @@ def capture_text(output, *, verify=False):
     return metadata, screen
 
 
-def capture(command, pane, *, on_frame=None, verify=False):
+def capture(command, pane, *, on_frame=None, verify=False, agy_paste=''):
     meta = metadata_command(pane)
     trailer = [';', *meta] if verify else []
     result = command(*meta, ';', *screen_command(pane), *trailer)
@@ -693,7 +690,7 @@ def capture(command, pane, *, on_frame=None, verify=False):
     lines = screen.splitlines()
     if on_frame is not None:
         on_frame(metadata, lines)
-    return frame(metadata,lines,pane)
+    return frame(metadata, lines, pane, agy_paste=agy_paste)
 
 
 def notice_prefix(text):
@@ -969,6 +966,7 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
     end = time.monotonic() + timeout if deadline is None else deadline
     fd=None
     pasted=False
+    agy_paste = ''
     draft_frame = None
 
     def remember_frame(metadata, lines):
@@ -998,6 +996,8 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
 
     def capture_input(*, verify=False):
         options = {'verify': True} if verify else {}
+        if agy_paste:
+            options['agy_paste'] = agy_paste
         if on_draft_failure is not None:
             options['on_frame'] = remember_frame
         view = capture(command, pane, **options)
@@ -1235,6 +1235,8 @@ def submit(command,admit,pane,text,*,deadline=None,on_wait=None,claim_handoff=No
                     trace('paste', 'failed')
                     return defer('unknown', 'paste_failed')
                 trace('paste', 'written')
+                if current.editor == 'agy' and (require_idle or text == '/exit'):
+                    agy_paste = text
                 if recovery_target:
                     receipt = _core.DraftReceipt.start(before, recovery_target, text,
                                                        notice=getattr(enter_handoff, 'key', None))

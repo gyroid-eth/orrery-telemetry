@@ -1,5 +1,6 @@
 """Exercise native statusLine and submission together, without a live pane."""
 import json
+import subprocess
 import time
 
 import pytest
@@ -15,10 +16,12 @@ def managed(tmp_path, monkeypatch):
     monkeypatch.setenv("AGENTSTACK_AGY_HISTORY_LAUNCH", "fixture")
     monkeypatch.setenv("AGENTSTACK_GEMINI_TMUX_IDENTITY", "Example|$8|1000|19")
     monkeypatch.setenv("AGENTSTACK_GEMINI_TMUX_PANE_OWNER", "%41|400")
-    monkeypatch.delenv("TMUX", raising=False)
+    monkeypatch.setenv("TMUX", f"{tmp_path}/socket,19,8")
+    monkeypatch.setenv("TMUX_PANE", "%41")
+    monkeypatch.setattr(agy, "_set_steer_proof", lambda *args: None)
     monkeypatch.delenv("AGENTSTACK_GEMINI_STEER_READY", raising=False)
-    noon = time.mktime((2026, 1, 1, 12, 0, 0, 0, 0, -1))
-    monkeypatch.setattr(time, "time", lambda: noon)
+    evening = time.mktime((2026, 1, 1, 22, 25, 0, 0, 0, -1))
+    monkeypatch.setattr(time, "time", lambda: evening)
 
     def setup(width, state, background):
         runtime, pane = _pane(monkeypatch, editor="agy")
@@ -26,10 +29,10 @@ def managed(tmp_path, monkeypatch):
         footer = "accept-edits · Gemini Neon (High) · high"
         if width == 120:
             footer = ("? for shortcuts" if state == "idle" else "esc to cancel") + "    " + footer
-        tasks = ['  ● [11:58:00] "job running'] if background else []
+        tasks = ['  ● [22:24:51] "job running'] * int(background)
         if state == "tool_use":
             tasks.append('  ● [11:59:00] shell running')
-        above = ["⣷ Thinking... 3s"] if state == "working" else []
+        above = ["⣷ Thinking... 3s"] if state == "working" else ["Done."]
 
         def render():
             rows = [*above, border, "> " + pane.input, border, *tasks]
@@ -42,8 +45,22 @@ def managed(tmp_path, monkeypatch):
         expand = pane.expand
         pane.expand = lambda fmt, y, x: expand(
             fmt.replace("#{pane_width}", str(width)).replace("#{pane_height}", "32"), y, x)
-        agy.status(tmp_path, "Example", {"agent_state": state, "cycle_mode": "accept-edits",
-                                         "model": {"display_name": "Gemini Neon (High)", "effort": "high"}})
+        pane.samples = 0
+
+        def sample(args, **kwargs):
+            assert args[:4] == ["tmux", "-N", "-S", str(tmp_path / "socket")]
+            assert "capture-pane" in args and kwargs["timeout"] < 1
+            pane.samples += 1
+            screen, y, x = pane.render()
+            stamp = f"Example|$8|1000|19|%41|400|{width}|32|{y}|{x}|0|0\n"
+            return subprocess.CompletedProcess(args, 0, stamp + screen + stamp)
+
+        monkeypatch.setattr(agy.subprocess, "run", sample)
+        pane.payload = {"agent_state": state, "cycle_mode": "accept-edits",
+                        "conversation_id": "01234567-0123-4567-89ab-0123456789ab",
+                        "transcript_path": str(tmp_path / "missing"),
+                        "model": {"display_name": "Gemini Neon (High)", "effort": "high"}}
+        agy.status(tmp_path, "Example", pane.payload)
         return runtime, pane
 
     return setup
@@ -70,7 +87,7 @@ def test_action_gates(managed, width, state, bg):
         assert pane.mutations == ([("paste", text), ("send-keys", "-t", "%41", "C-m")] if idle else [])
 
 
-@pytest.mark.parametrize("change", ["missing", "stale", "session", "pane", "pending", "spinner", "new", "work"])
+@pytest.mark.parametrize("change", ["missing", "session", "pane", "pending", "work"])
 def test_ambiguous_task_remains_busy(managed, tmp_path, change):
     runtime, pane = managed(86, "idle", True)
     path = agy._status_path(tmp_path, "Example")
@@ -78,28 +95,59 @@ def test_ambiguous_task_remains_busy(managed, tmp_path, change):
     if change == "missing":
         path.unlink()
     else:
-        record.update({"work": {"activity": "work"}, "stale": {"idle_at": time.time() - 6},
+        record.update({"work": {"activity": "work"},
                        "session": {"tmux": "Example|$9|1000|19"},
                        "pane": {"pane_owner": "%41|401"}, "pending": {"tool_confirmation_pending": True}
                        }.get(change, {}))
         path.write_text(json.dumps(record))
-    render = pane.render
-    if change in ("spinner", "new"):
-        screen, row, col = render()
-        screen = (screen.replace("\n─", "⣷ Thinking... 1s\n─", 1) if change == "spinner"
-                  else screen.replace("11:58:00", "12:00:00"))
-        pane.render = lambda: (screen, row, col)
     assert runtime["terminal_exit_state"](_command(pane), "%41", lambda _: None) == "working"
 
 
-def test_midnight_does_not_make_a_new_task_look_old(managed, monkeypatch):
-    midnight = time.mktime((2026, 1, 2, 0, 0, 0, 0, 0, -1))
-    monkeypatch.setattr(time, "time", lambda: midnight - 1)
+@pytest.mark.parametrize("count", [1, 2])
+def test_unchanged_tasks_overnight(managed, monkeypatch, tmp_path, count):
+    runtime, pane = managed(86, "idle", count)
+    agy.status(tmp_path, "Example", pane.payload)
+    assert pane.samples == 1
+    assert "Done." not in agy._status_path(tmp_path, "Example").read_text()
+    morning = time.mktime((2026, 1, 2, 10, 18, 0, 0, 0, -1))
+    monkeypatch.setattr(time, "time", lambda: morning)
+    assert runtime["terminal_exit_state"](_command(pane), "%41", lambda _: None) == "ready"
+    assert runtime["submit_terminal_text"](_command(pane), lambda: True, "%41", "/effort high") is None
+
+
+@pytest.mark.parametrize("old,new", [("Done.", "Done!"), ("Done.", "⣷ Thinking... 1s"),
+                                     ("> ", "> x"), ("job", "Job"), ("high", "low")])
+def test_change_before_work_callback_blocks_paste(managed, old, new):
     runtime, pane = managed(86, "idle", True)
     screen, row, col = pane.render()
-    pane.render = lambda: (screen.replace("11:58:00", "00:00:00"), row, col)
-    monkeypatch.setattr(time, "time", lambda: midnight + 1)
+    pane.render = lambda: (screen.replace(old, new), row, col)
+    assert runtime["module_api"]("pane_submission")["capture"](_command(pane), "%41").running
+    expected = "draft" if old == "> " else "working"
+    assert runtime["terminal_exit_state"](_command(pane), "%41", lambda _: None) == expected
+    assert runtime["submit_terminal_text"](_command(pane), lambda: True, "%41", "message")
+    assert not pane.mutations
+
+
+@pytest.mark.parametrize("update", [{"agent_state": "working"}, {"pending_input_count": 1},
+                                    {"tool_confirmation_pending": True}])
+def test_native_revocation(managed, tmp_path, update):
+    runtime, pane = managed(86, "idle", True)
+    agy.status(tmp_path, "Example", {**pane.payload, **update})
+    assert "idle_screen" not in json.loads(agy._status_path(tmp_path, "Example").read_text())
     assert runtime["terminal_exit_state"](_command(pane), "%41", lambda _: None) == "working"
+
+
+def test_history_changes_after_own_paste_block_enter(managed):
+    runtime, pane = managed(86, "idle", True)
+    render = pane.render
+
+    def changed():
+        screen, row, col = render()
+        return (screen.replace("Done.", "Done!") if pane.input else screen), row, col
+
+    pane.render = changed
+    assert runtime["submit_terminal_text"](_command(pane), lambda: True, "%41", "message")
+    assert pane.mutations == [("paste", "message")]
 
 
 def test_turn_begins_before_paste_with_unchanged_screen(managed, tmp_path):

@@ -578,7 +578,7 @@ def submit_terminal_exit(command, admit, pane, *, interrupt_key=None, activity=N
                                         cursor_x=int(fields[6]), cursor_y=int(fields[4]),
                                         pane_in_mode=int(fields[5]), ansi=screen)
             lines = screen.splitlines()
-            view = submission['frame'](metadata, lines, pane)
+            view = submission['frame'](metadata, lines, pane, agy_paste='/exit' if left else '')
             last_view_has_generation = (bool(view.has_output_generation)
                                         if view is not None else None)
             last_view_editor = view.editor if view is not None else None
