@@ -239,6 +239,9 @@ def setup_graph(phone, script):
       };
       q('.wt-switch button:last-child').click()""")
     wait("!!q('.wd-row') && !q('.wh-header').innerText.includes('Syncing')")
+    # Initial ResizeObserver and graph completion both schedule a redraw.
+    # Finish those frames before retaining any controls for a real click.
+    js("new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done(true))))")
     return js, wait
 
 
@@ -649,8 +652,6 @@ def test_merge_list_missing_parent_inspects_only_on_open(phone):
       const direct={name:'Direct',id:'one',kind:'reserved'};
       graph.dag=[point('base',['first','missing'],{inspect:'check',actors:[direct]}),point('first',[])];
     """)
-    # Let the initial ResizeObserver redraw settle before opening the drawer.
-    js("new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done(true))))")
     js("""const originalFetch=fetch;let inspected=0;
       window.fetch=(url,opts)=>{
         if(!url.endsWith('page=check'))return originalFetch(url,opts);
@@ -677,3 +678,52 @@ def test_merge_list_side_merge_preserves_direct_evidence(phone):
     js("row('Side merge').click()")
     assert js("all('.wd-record strong').map(e=>e.textContent).sort()") == ['Author','Direct','Guest']
     assert js("!q('.wd-record').innerText.includes('Observed on merged branch')")
+
+
+def test_merge_list_missing_first_parent_cannot_claim_peer_ancestor(phone):
+    js, wait = setup_graph(phone, """
+      // The omitted X can connect F to S. Another machine seeing S does
+      // not prove that S was introduced by the second parent.
+      graph.dag=[point('base',['F','T'],{pr:42,inspect:'verify'}),point('F',['X']),point('T',['S'])];
+      remote.repos=[{id:'other',repoKey:key,name:'Sample',machines:['other'],graphs:{other:id}}];
+      peer={page:id,base:'main',root:'S',dag:[point('S',[],{refs:['earlier'],actors:[
+        {id:'shared',name:'Earlier',kind:'reserved',observed:now-1}]})]};
+    """)
+    wait("q('.wt-history').innerText.includes('Earlier')")
+    assert js("row('Private base').innerText.includes('No record') && !calls.some(u=>u.endsWith('page=verify'))")
+    js("row('Private base').click()")
+    wait("calls.some(u=>u.endsWith('page=verify'))")
+    assert js("!q('.wd-records').innerText.includes('Earlier')")
+
+
+@pytest.mark.parametrize('end', ['F', 'missing', 'root'])
+def test_merge_list_partial_main_requires_closed_branch(phone, end):
+    js, _ = setup_graph(phone, """
+      const end=""" + json.dumps(end) + """;
+      graph.dag=[point('base',['F','T'],{pr:42}),point('T',[end],{actors:[
+        {id:'one',name:'Included',kind:'reserved',observed:now}]}),point('F',['missing'])];
+      if(end==='root')graph.dag.push(point('root',[]));
+    """)
+    assert js("row('Private base').innerText.includes('Included')") == (end == 'F')
+
+
+def test_merge_list_only_propagates_dated_actor_evidence(phone):
+    js, _ = setup_graph(phone, """
+      const live={name:'Newcomer',state:'work',revision:'current',reservation:1};
+      const owner={...live,name:'Original',actorId:'original'};
+      const actors=[{name:'Original',id:'original',kind:'reserved',observed:now-1},
+        {name:'Unknown',id:'unknown',kind:'reserved'},
+        {name:'Invalid',id:'invalid',kind:'reserved',observed:String(now-1)}];
+      graph.dag=[point('base',['F','T'],{pr:42}),point('F',[]),point('T',['F'],{
+        checkouts:[{id,agents:[live,owner]}],actors}),point('topic',['folded'],{refs:['topic'],pr:43}),
+        point('folded',['F'],{actors})];
+    """)
+    assert js("row('Private T').querySelectorAll('.wt-reader').length>0")
+    assert js("row('Private base').querySelector('.wd-who').textContent") == 'Original'
+    assert js("!row('Private base').querySelector('.wt-reader')")
+    js("row('Private base').click()")
+    assert js("all('.wd-record strong').map(e=>e.textContent)") == ['Original']
+    assert js("!q('.wd-record .wt-reader') && !q('.wd-record').innerText.includes('Reserved now')")
+    assert js("""(()=>{q('.wd-talk').click();
+      return q('.wd-record').innerText.includes('No unique history') && !q('#terminal-sheet').open})()""")
+    assert js("row('Private topic').querySelector('.wd-who').textContent") == 'Original'

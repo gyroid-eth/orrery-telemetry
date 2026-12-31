@@ -818,8 +818,10 @@ window.OrreryWorktrees = (() => {
         const points=append?entry.points:new Map();
         if(!append){entry.extended=false;entry.consumed=new Set();}
         else if(token!==source.token)entry.consumed.add(token);
+        // Keep each date-ordered response distinct, including Load earlier.
+        const batch=new Map(page.dag.map((n,i)=>[n.oid,i]));
         for(const n of page.dag){
-          if(masked===plain)points.set(n.oid,remote?{...n,peerRevision}:n);
+          if(masked===plain)points.set(n.oid,{...n,batch,peerRevision});
           else points.set(n.oid,{oid:n.oid,parents:n.parents,at:n.at,title:'…',refs:n.refs?.map(withheld)});
         }
         const cursors=new Set(append?entry.cursors:[]);
@@ -883,10 +885,11 @@ window.OrreryWorktrees = (() => {
         for(const raw of page.points.values()){
           let n=g.points.get(raw.oid);
           if(!n){
-            n={...raw,group:g,refs:new Set(),children:[],boxes:[],inspections:[],people:new Map(),machines:new Set(),
+            n={...raw,group:g,refs:new Set(),children:[],boxes:[],inspections:[],people:new Map(),evidence:new Map(),batches:[],machines:new Set(),
               bases:[],moreCheckouts:0};
             g.points.set(n.oid,n);
           }
+          if(raw.batch&&String(raw.parents)===String(n.parents))n.batches.push(raw.batch);
           n.title ||= raw.title;
           n.bases.push(base);
           n.moreCheckouts+=raw.moreCheckouts||0;
@@ -901,6 +904,10 @@ window.OrreryWorktrees = (() => {
           if(raw.inspect)n.inspections.push({source:s,token:raw.inspect});
           for(const a of raw.actors||[]){
             const k=s.machine+'/'+a.id,live=n.people.get(k);
+            // Never derive historical attribution from the current checkout.
+            const {id,name,kind,observed,observations,role,reader,provider,program,harness_kind,locality}=a;
+            if(Number.isFinite(observed))n.evidence.set(k,{id,name,kind,observed,observations,
+              role,reader,provider,program,harness_kind,locality,repo:s.repo.id,machine:s.machine,remote:s.remote});
             n.people.set(k,{...live,...a,role:a.role||live?.role,repo:s.repo.id,machine:s.machine,remote:s.remote});
           }
           n.machines.add(s.machine);
@@ -921,30 +928,65 @@ window.OrreryWorktrees = (() => {
         n.spine=true;spine.push(n);
       }
       function include(target,source){
-        for(const [key,a] of source.people){
-          // Only propagate original evidence, never another row's summary.
-          if(a.included||(a.observed&&a.observed>target.at))continue;
+        for(const [key,a] of source.evidence){
+          if(!Number.isFinite(target.at)||a.observed>target.at)continue;
           const prior=target.people.get(key);
           if(!prior||(prior.included&&prior.kind==='visited'&&a.kind==='reserved'))
             target.people.set(key,{...a,included:true,folded:target.parents.length===1});
         }
       }
-      function walk(stack,seen,target){
+      // Collect before publishing: a missing first-parent ancestor may
+      // already contain any apparent contributor from another page.
+      function walk(stack,seen){
+        const added=[];
+        let complete=true;
         while(stack.length){
           const p=points.get(stack.pop());
-          if(!p||seen.has(p))continue;
-          seen.add(p);
-          if(target&&p.spine)continue;
-          if(target)include(target,p);
+          if(!p){complete=false;continue;}
+          if(seen.has(p))continue;
+          seen.add(p);added.push(p);
           for(const oid of p.parents)stack.push(oid);
         }
+        return {added,complete};
       }
-      // Oldest first: reuse the entire first-parent ancestry across the
-      // mainline. Each visible point enters this set at most once.
+      function closesInPage(n,branch,batch){
+        // A page is a single date-ordered response, not a union of
+        // machines or cursors. Every visible edge must go forward in it.
+        const later=(p,id)=>batch.get(id)>batch.get(p.oid);
+        if(!n.parents.every(id=>later(n,id)))return false;
+        const side=new Set(branch.map(p=>p.oid)),joins=new Set();
+        for(const p of branch){
+          if(!p.batches.includes(batch)||!p.parents.length)return false;
+          for(const id of p.parents){
+            if(!later(p,id))return false;
+            if(!side.has(id))joins.add(id);
+          }
+        }
+        // Prove each boundary from F using this very page. An edge from
+        // another source must not close a gap in the first-parent proof.
+        const todo=[n.parents[0]],visited=new Set();
+        while(todo.length&&joins.size){
+          const id=todo.pop(),p=points.get(id);
+          if(visited.has(id)||!p?.batches.includes(batch))continue;
+          visited.add(id);joins.delete(id);
+          for(const parent of p.parents)if(later(p,parent))todo.push(parent);
+        }
+        return !joins.size;
+      }
+      function mergePeople(n,seen,firstComplete){
+        const branch=walk(n.parents.slice(1).reverse(),seen);
+        const safe=firstComplete||(branch.complete&&n.batches.some(batch=>closesInPage(n,branch.added,batch)));
+        if(safe)for(const p of branch.added)if(!p.spine)include(n,p);
+        return firstComplete&&branch.complete;
+      }
+      // Extend the first-parent closure oldest first, including gaps in
+      // previously merged branches. Visit each mainline ancestor once.
       const reachedMain=new Set();
+      let complete=true;
       for(const n of spine.reverse()){
+        if(n.parents.length&&!reachedMain.has(points.get(n.parents[0])))complete=false;
         reachedMain.add(n);
-        walk(n.parents.slice(1).reverse(),reachedMain,n);
+        if(n.parents.length>1)complete=mergePeople(n,reachedMain,complete);
       }
       const jobs=[];
       for(const n of points.values()){
@@ -958,8 +1000,8 @@ window.OrreryWorktrees = (() => {
         if(merge&&!n.spine){
           // A side merge has its own first parent, independent of main.
           const seen=new Set([n]);
-          walk([n.parents[0]],seen);
-          walk(n.parents.slice(1).reverse(),seen,n);
+          const first=walk([n.parents[0]],seen);
+          mergePeople(n,seen,first.complete);
         }
         const segment=merge?points.get(n.parents[1]):n;
         let first=segment,folding=!merge&&stage;
