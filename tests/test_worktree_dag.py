@@ -145,15 +145,15 @@ def test_graph_view(phone, repos, request_card):
     wait("!!q('.wd-dirty')")
     assert js("!!q('.wd-edge') && !!q('.wd-point') && !q('.wh-row')")
     assert js("q('.wd-body').innerText.includes('Merged')")
-    js("const row=q('.wd-status.wd-dirty').closest('button');row.focus()")
+    js("const row=q('.wd-status.wd-dirty').closest('.wd-row').querySelector('.wd-select');row.focus()")
     if js("innerWidth>700"):
         client.call("Input.dispatchKeyEvent", type="keyDown", key="ArrowDown", code="ArrowDown")
         js("row.blur();row.focus()")
         wait("!!q('.wd-hover') && !!q('.wd-lit')")
-        js("row.dispatchEvent(new PointerEvent('pointerenter',{pointerType:'mouse',clientX:1439,clientY:899}))")
+        js("row.parentElement.dispatchEvent(new PointerEvent('pointerenter',{pointerType:'mouse',clientX:1439,clientY:899}))")
         wait("!!q('.wd-hover')")
         assert js("q('.wd-hover').getBoundingClientRect().right<=innerWidth")
-        js("row.blur();row.focus();row.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}))")
+        js("row.blur();row.focus();row.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))")
         assert js("!q('.wd-hover')")
     js("row.click()")
     wait("!!q('.wd-card:not(.wd-hover)')")
@@ -487,9 +487,113 @@ def test_contributor_drawer(phone):
     assert js("row('Private visit').innerText.includes('Visited only')")
     assert js("row('Private none').innerText.includes('No record')")
     assert js("all('.wt-more').filter(b=>b.textContent==='Load earlier').length===1")
+    assert js("!q('.wd-row .wt-reader')")
     js("row('Private base').click()")
     assert js("all('.wd-record').length===3 && !q('.wd-git').open")
     js("q('.wd-talk').click()")
     assert js("q('.wd-record').innerText.includes('No unique history')")
     js("document.documentElement.dataset.demoSync='failed'")
     wait("!q('.wd-row') && !q('.wt-view').innerHTML.includes('Private')")
+
+
+def click_face(client, js, selector):
+    x, y = js("""(() => {
+      const b=q('%s'),r=b.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;
+      if(!b.contains(document.elementFromPoint(x,y)))throw Error('face obscured');
+      return [x,y];
+    })()""" % selector)
+    for action in ("mousePressed", "mouseReleased"):
+        client.call("Input.dispatchMouseEvent", type=action, x=x, y=y, button="left", clickCount=1)
+
+
+@pytest.mark.parametrize("phone", [(390,844),(1440,900)], indirect=True)
+def test_live_reader_face(phone):
+    client = phone[0]
+    js, wait = setup_graph(phone, """
+      const agent={name:'SampleAgent',revision:'first',state:'work',program:'codex',role:'Review'};
+      const tree={id,title:'Review changes',branch:'main',agents:[agent]};
+      graph.dag[0].checkouts=[tree];
+      repo.trees=[{...tree,id:'other',agents:[{...agent,name:'Second'}]}];
+    """)
+    js("""const readTrees=window.fetch;
+      let detail=[agent];
+      window.fetch=(url,opts)=>url.includes('/detail?')?Promise.resolve(Response.json({agents:detail})):readTrees(url,opts);
+    """)
+    click_face(client, js, ".wd-row .wt-reader")
+    wait("q('#terminal-sheet').open")
+    assert js("!q('.wd-drawer')")
+    js("OrreryMobileTerminal.close()")
+    wait("!!q('.wd-select')")
+    js("q('.wd-select').click()")
+    wait("!!q('.wd-drawer .wt-reader')")
+    wait("q('.wd-drawer')?.getAnimations().length===0 && !q('.wh-header').innerText.includes('Syncing')")
+    js("detail=[{...agent,revision:'second'}]")
+    click_face(client, js, ".wd-drawer .wt-reader")
+    wait("q('.wd-record').innerText.includes('Agent unavailable')")
+    assert js("!q('#terminal-sheet').open")
+    js("detail=[agent]")
+    click_face(client, js, ".wd-drawer .wt-reader")
+    wait("q('#terminal-sheet').open")
+
+
+@pytest.mark.parametrize("phone", [(390,844),(1440,900)], indirect=True)
+def test_embedded_reader_generation_and_peer(phone):
+    client = phone[0]
+    js, wait = setup_graph(phone, """
+      const person={name:'SampleAgent',state:'wait',program:'codex',role:'Review'};
+      const second={...person,name:'Second',state:'work'};
+      remote.activities=[{id,repo:id,title:'Review changes',machine:'peer',agents:[person,second]}];
+      remote.repos=[{...repo,graphs:{peer:id}}];
+      peer={...graph,dag:[point('peer',[],{checkouts:[{id,agents:[person]}]})]};
+    """)
+    js("""q('.wt-switch button').click();
+      const host=document.createElement('div'),toolbar=document.createElement('div'),out=[];
+      host.style='position:fixed;inset:0;z-index:9999;background:var(--bg)';
+      document.body.prepend(host);host.append(toolbar);
+      const view=OrreryWorktrees.mount({host,toolbar,phone:true,change:()=>{},
+        jump:(name,_,machine,version)=>out.push([name,machine,version])});
+      view.roster([person,second].map(a=>({...a,machine:'peer'})),42);view.switchTo(true)""")
+    wait("!!q('.wd-row .wt-reader') && !q('.wh-header').innerText.includes('Syncing')")
+    click_face(client, js, ".wt-current .wt-reader")
+    wait("out.length===1")
+    js("row('Private peer').click()")
+    wait("!!q('.wd-drawer .wt-reader')")
+    wait("q('.wd-drawer')?.getAnimations().length===0 && !q('.wh-header').innerText.includes('Syncing')")
+    click_face(client, js, ".wd-drawer .wt-reader")
+    wait("out.length===2")
+    assert js("out") == [["Second","peer",42],["SampleAgent","peer",42]]
+    js("q('.wd-talk').click()")
+    wait("out.length===3")
+    assert js("out[2]") == ["SampleAgent", "peer", 42]
+    js("remote.revision='2';q('.wd-talk').click()")
+    wait("q('.wd-record').innerText.includes('Agent unavailable')")
+    js("remote.revision='1';remote.activities=[];q('.wd-record .wt-reader').click()")
+    wait("!q('.wd-record .wt-reader').disabled")
+    js("document.documentElement.dataset.demoSync='pending'")
+    wait("!q('.wt-reader')")
+    assert js("out.length===3")
+    js("view.dispose()")
+
+
+def test_mobile_peer_reader_uses_qualified_target(phone):
+    from test_mobile_graph_no_redraw import peer_snapshot
+    client, js, wait, state = phone
+    snap = peer_snapshot()
+    agent = snap['agents'][0]
+    agent.update(peer_id='peer', presence_observed=True, created=123, agent_id='7')
+    snap['machines'][1].update(connection=dict(state='connected'))
+    state['peer_snapshot'] = snap
+    js("location.reload()")
+    wait("window.OrreryMobileGraph?.agents().some(a=>a.isRemote)")
+    setup_graph(phone, """
+      const person={name:""" + json.dumps(agent['name']) + """,state:'wait',program:'codex'};
+      remote.activities=[{id,repo:id,title:'Review',machine:'peer',agents:[person]}];
+      remote.repos=[{...repo,graphs:{peer:id}}];
+      peer={...graph,dag:[point('peer',[],{checkouts:[{id,agents:[person]}]})]};
+    """)
+    wait("!!q('.wd-row .wt-reader')")
+    state['get_calls'].clear()
+    click_face(client, js, ".wd-row .wt-reader")
+    wait("q('#terminal-sheet').open")
+    wait("performance.getEntriesByType('resource').some(e=>e.name.includes('/peer-relay/node-b/view/'))")
+    assert any('/peer-relay/node-b/view/' in url for url in state['get_calls'])
