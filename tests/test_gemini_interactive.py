@@ -1144,6 +1144,26 @@ def test_status_uses_agy_1_5_21_fields_and_resolves_an_omitted_transcript(tmp_pa
     assert len(calls) == 1
 
 
+def test_wake_requires_current_idle_callback_even_with_a_background_task(tmp_path, monkeypatch):
+    runtime, _, workspace, _ = _agy_status_fixture(tmp_path, monkeypatch)
+    args = SimpleNamespace(action="wake-ready", name=NAME, identity=IDENTITY)
+    payload = dict(cwd=str(workspace), model={"id": "gemini-current"})
+    assert agy._ready_status(runtime, args) == 1
+    for state in ("working", "tool_use", "reviewing"):
+        agy.status(runtime, NAME, dict(payload, agent_state=state))
+        assert agy._ready_status(runtime, args) == 1
+    agy.status(runtime, NAME, dict(payload, agent_state="working"))
+    # No idle callback yet. Elapsed time alone cannot authorize a wake.
+    os.utime(agy._status_path(runtime, NAME), (1, 1))
+    assert agy._ready_status(runtime, args) == 1
+    agy.status(runtime, NAME, dict(payload, agent_state="idle", tool_confirmation_pending=True))
+    assert agy._ready_status(runtime, args) == 1
+    agy.status(runtime, NAME, dict(payload, agent_state="idle"))
+    assert agy._ready_status(runtime, args) == 0
+    args.identity += "-replaced"
+    assert agy._ready_status(runtime, args) == 1
+
+
 def test_status_maps_tool_confirmation_pending_to_ask_and_clears(tmp_path, monkeypatch):
     runtime, _home, workspace, _nonce = _agy_status_fixture(tmp_path, monkeypatch)
     agy.status(runtime, NAME, {

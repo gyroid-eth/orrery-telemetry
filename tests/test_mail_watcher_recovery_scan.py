@@ -309,6 +309,85 @@ def _function(source: str, name: str) -> str:
     return match.group(0)
 
 
+@pytest.mark.parametrize("system", ["Darwin", "Linux"])
+def test_agy_new_event_cannot_pass_waiting_reply(tmp_path, system, monkeypatch):
+    # Exercise the real watcher and wake-ready with an isolated status file.
+    # Only the pane adapter, event source and headless-owner check are fixtures.
+    hooks = tmp_path / "fixture/hooks"
+    hooks.mkdir(parents=True)
+    for name in ("gemini_interactive.py", "notification_key.py"):
+        (hooks / name).symlink_to(WATCHER.with_name(name))
+    shutil.copy(WATCHER, hooks / WATCHER.name)
+    lib = hooks.parent / "bin/lib"
+    lib.mkdir(parents=True)
+    (lib / "legacy-tmux-consumer.sh").write_text(r"""
+ags_legacy_tmux_available() { return 0; }
+tmux() {
+    case "$1" in
+        mail-preflight) printf '0|1|300|$1|ProbeAgent|1700000000|%%1|400\n>\n● background running\n' ;;
+        display-message) echo 'ProbeAgent|$1|1700000000|300' ;;
+        submit-input) cat "$3" >> "$STATE_DIR/sent"; echo >> "$STATE_DIR/sent" ;;
+        show-options|set-option) : ;;
+        *) return 1 ;;
+    esac
+}
+""")
+    monkeypatch.setitem(globals(), "WATCHER", hooks / WATCHER.name)
+    monkeypatch.setitem(globals(), "FAKE_DELIVER", "#!/bin/sh\nexit 10\n")
+    monkeypatch.setitem(globals(), "FAKE_EVENT_BACKEND", r'''#!/usr/bin/env python3
+import pathlib, os, time, sys
+events = pathlib.Path(os.environ["PROBE_ROOT"]) / "events"
+with events.open() as stream:
+    for path in stream:
+        print(path.strip(), end="\0" if sys.argv[0].endswith("inotifywait") else "\n", flush=True)
+''')
+    events = tmp_path / "events"
+    os.mkfifo(events)
+    runtime = tmp_path / "runtime"
+    status = runtime / "child-agents/ProbeAgent.agy-status.json"
+    status.parent.mkdir(parents=True)
+    sent = runtime / "sent"
+
+    def activity(value):
+        status.write_text(json.dumps(dict(tmux="ProbeAgent|$1|1700000000|300", activity=value)))
+        status.chmod(0o600)
+
+    def eventually(condition):
+        until = time.monotonic() + FAST_ENOUGH
+        while not condition():
+            assert time.monotonic() < until, (tmp_path / "watcher.log").read_text()
+            time.sleep(.05)
+
+    activity("work")
+    process, log, root = _start_watcher(tmp_path, system)
+    try:
+        directory = root / "projects/p/agents/ProbeAgent"
+        directory.mkdir(parents=True)
+        state = runtime / "notify-state.json"
+        # Enter was attempted for an older notice, but its receipt never arrived.
+        # Keep both its unread signal and its no-replay evidence throughout.
+        uncertain = dict(agent="ProbeAgent", msg_key="8", last_result="submit_deferred",
+                         wait_reason="prior_delivery_unconfirmed", editor_submit_attempted=True,
+                         editor_handoff_epoch=int(time.time()), last_attempt_epoch=int(time.time()))
+        state.write_text(json.dumps({"ProbeAgent:8": uncertain}))
+        unread = directory / "8.signal"
+        unread.write_text('{"message":{"id":8}}')
+        with os.fdopen(os.open(events, os.O_RDWR), "w") as stream:
+            for mid, priority in [(9, "high"), (10, "normal")]:
+                path = directory / f"{mid}.signal"
+                path.write_text(json.dumps({"message": {"id": mid, "importance": priority}}))
+                print(path, file=stream, flush=True)
+                if mid == 9:
+                    eventually(lambda: state.exists() and "gemini_not_ready" in state.read_text())
+                    assert not sent.exists()
+                    activity("wait")
+            eventually(lambda: sent.exists() and len(sent.read_text().splitlines()) >= 2)
+            assert re.findall(r"message #(\d+)", sent.read_text()) == ["9", "10"]
+            assert unread.exists() and json.loads(state.read_text())["ProbeAgent:8"] == uncertain
+    finally:
+        _stop(process, log)
+
+
 def _recovery_pass(root, state, paths):
     """Record interpreter starts and decisions before any delivery worker runs."""
     source = WATCHER.read_text(encoding="utf-8")
@@ -333,6 +412,54 @@ process_existing_signals
     subprocess.run(["/bin/bash", "-c", script, "fixture", root, WATCHER.with_name("notification_key.py"), *paths],
                    check=True, capture_output=True, timeout=15)
     return calls.read_text().splitlines()
+
+
+def test_agy_retry_filters_other_harnesses_and_skips_spent_heads(tmp_path, monkeypatch):
+    recipient = tmp_path / "signals/project/agents/ProbeAgent"
+    recipient.mkdir(parents=True)
+    later = recipient / "101.signal"
+    older = recipient / "99.signal"
+    for item in (later, older):
+        item.write_text(json.dumps({"message": {"id": int(item.stem)}}))
+    other = recipient.with_name("OtherAgent")
+    other.mkdir()
+    unrelated = other / "1.signal"
+    unrelated.write_text('{"message":{"id":1}}')
+    past = int(time.time()) - 4
+    state = {"ProbeAgent:99": dict(agent="ProbeAgent", last_attempt_epoch=past, last_result="gemini_not_ready"),
+             "ProbeAgent:101": dict(agent="ProbeAgent", last_attempt_epoch=past, last_result="gemini_queued")}
+    paths = [later, unrelated, older]
+
+    def ready():
+        return [line for line in _recovery_pass(tmp_path, state, paths) if line.endswith(":ready")]
+
+    monkeypatch.setenv("AGY_SCAN", "1")
+    assert ready() == ["ProbeAgent:99:ready"]
+    state["ProbeAgent:99"]["last_result"] = "success"
+    assert ready() == ["ProbeAgent:101:ready"]
+    state["ProbeAgent:99"]["last_result"] = "gemini_not_ready"
+    older.unlink()
+    assert ready() == ["ProbeAgent:101:ready"]
+    monkeypatch.delenv("AGY_SCAN")
+    state["OtherAgent:1"] = dict(last_attempt_epoch=past, last_result="submit_failed")
+    assert ready() == ["ProbeAgent:101:ready"]
+
+
+@pytest.mark.parametrize("result, attempted, blocks", [
+    (None, False, True), ("gemini_not_ready", False, True), ("gemini_queued", False, True),
+    ("gemini_not_ready", True, False), ("gemini_queued", True, False),
+    ("submit_failed", True, False), ("submit_deferred", False, False),
+])
+def test_agy_fifo_only_waits_for_unsent_notices(tmp_path, result, attempted, blocks):
+    recipient = tmp_path / "agents/ProbeAgent"
+    recipient.mkdir(parents=True)
+    old, reply = recipient / "8.signal", recipient / "9.signal"
+    old.write_text('{"message":{"id":8}}')
+    reply.write_text('{"message":{"id":9,"importance":"high"}}')
+    state = {"ProbeAgent:9": dict(last_result="gemini_queued")}
+    if result:
+        state["ProbeAgent:8"] = dict(last_result=result, editor_submit_attempted=attempted)
+    assert ("ProbeAgent:9:ready" in _recovery_pass(tmp_path, state, [reply])) == (not blocks)
 
 
 def test_recovery_starts_one_python_for_waiting_signals(tmp_path):
