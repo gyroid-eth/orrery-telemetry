@@ -190,6 +190,7 @@
     const status=make('div','doc-comment-status');status.setAttribute('role','status');
     const micBtn=btn('doc-comment-ico','mic','Dictation');
     const clipBtn=btn('doc-comment-ico','attachment','Attach photo or file');
+    if(callbacks.paste)clipBtn.hidden=true;
     let draft=null,dictating=false,uploads=null;
     const setDictatingUI=on=>{
       dictating=Boolean(on);micBtn.classList.toggle('is-active',dictating);
@@ -348,18 +349,19 @@
     }};
   }
 
-  function createSession({agent,source,incarnation='',path,storagePath=path,host,head,getScrollHost,getDocEl,getMarksHost,getPageMarksHost,getPageDocEl,onSend,onQuote,onJump,onChange,visible,meshVersion,terminal}){
+  function createSession({paste,agent,source,incarnation='',path,storagePath=path,host,head,getScrollHost,getDocEl,getMarksHost,getPageMarksHost,getPageDocEl,onSend,onQuote,onJump,onChange,visible,meshVersion,terminal}){
     const legacy=safeKey({agent,incarnation,storagePath});
-    let storageKey=terminal?.pinKey?.()||legacy;
+    let storageKey=paste?legacy:terminal?.pinKey?.()||legacy;
     const warningEl=make('div','doc-comment-status pin-warning');
     warningEl.setAttribute('role','alert');host.append(warningEl);
-    let batch=readDraft(storageKey);
+    let batch=paste?{notes:paste.notes}:readDraft(storageKey);
     // Never paint old marks over a replacement at the same path.
     const belongs=n=>n.storagePath===storagePath&&(!source?.imageVersion||n.imageVersion===source.imageVersion);
     let notes=durable(storageKey)?batch.notes.filter(belongs):batch.notes;
     let sheetEl=null,edits=0;
     const store=()=>{
       edits++;
+      if(paste)return paste.save(notes);
       if(durable(storageKey)&&terminal.pinKey()!==storageKey){warningEl.textContent='Recipient changed. Draft not saved.';return false;}
       if(batch.pending){warningEl.textContent="Check the previous send before editing.";return false;}
       if(durable(storageKey)){
@@ -371,7 +373,7 @@
       warningEl.textContent=!ok?warning:durable(storageKey)?'':'Mail identity unavailable. Saved for this tab only.';
       return ok;
     };
-    if(durable(storageKey)&&!notes.length){
+    if(!paste&&durable(storageKey)&&!notes.length){
       const old=readDraft(legacy);
       if(old.notes.length&&old.notes.every(n=>!source?.imageVersion||source.imageVersion===n.imageVersion)){
         notes=old.notes.map(n=>({...n,storagePath}));
@@ -524,7 +526,34 @@
       if(inkOptions)inkOptions.active=active;
       ink?.show(active);
     }
-    const commentCallbacks={
+    if(paste){
+      paste.refresh=next=>{
+        const drafts=new Map();
+        for(const [id,{ed,n}] of sheetFields){
+          const focused=document.activeElement===ed;
+          if(focused||ed.value!==(n.comment||''))drafts.set(id,{
+            focused,value:ed.value,original:n.comment||'',start:ed.selectionStart,end:ed.selectionEnd,
+          });
+        }
+        notes=batch.notes=next;
+        let changed=false;
+        for(const [id,draft] of drafts){
+          if(draft.value===draft.original)continue;
+          const note=notes.find(n=>n.id===id);
+          if(note&&note.comment===draft.original){
+            note.comment=draft.value;
+            changed=true;
+          }else if(!note||note.comment!==draft.value){
+            paste.conflicts.add({id,value:draft.value});
+          }
+        }
+        if(changed)store();
+        syncBadge();paintMarks();ink?.sync();
+        if(sheetEl)openSheet(drafts);
+      };
+      inkLife.signal.addEventListener('abort',paste.detach,{once:true});
+    }
+    const commentCallbacks={paste,
       getScrollHost,
       isInCall:()=>terminal?.isInCall?.()===true,
       startDictation:(...args)=>terminal?.startCommentDictation?.(...args)??false,
@@ -622,7 +651,8 @@
     }
 
     let sheetTools=[];
-    function openSheet(){
+    const sheetFields=new Map();
+    function openSheet(drafts=new Map()){
       if(sheetEl)closeSheet();
       let active;
       const bd=make('div','doc-comment-sheet-backdrop'),sh=make('section','doc-comment-sheet');
@@ -638,18 +668,25 @@
         const card=make('div','doc-comment-card'),top=make('div','doc-comment-card-top');
         top.append(make('span','doc-comment-num',String(idx+1)),make('span','doc-comment-meta',humanHeading(n)));
         if(onJump)top.append(btn('doc-comment-mini','forward','Jump to comment',()=>{closeSheet();onJump(n);}));
+        // The sheet instance identifies the revision that rendered these controls.
+        const id=n.id;
+        const currentIndex=()=>sheetEl===bd?notes.findIndex(item=>item.id===id&&item===n):-1;
         top.append(btn('doc-comment-mini','trash','Remove note '+(idx+1),()=>{
+          if(currentIndex()<0)return;
           // Rebuilding the sheet would cancel work in every surviving editor.
           if(sheetTools.some(t=>t!==tools&&(t.holdUploads()||t.finishDictation()))){
             sheetStatus.textContent='Finish dictation or uploads in other notes, then try removing this note again.';
             return;
           }
-          const [gone]=notes.splice(notes.indexOf(n),1);for(const att of gone?.attachments||[])revokeUrl(att);persist();ink?.sync();openSheet();
+          const index=currentIndex();
+          if(index<0)return;
+          const [gone]=notes.splice(index,1);for(const att of gone?.attachments||[])revokeUrl(att);persist();ink?.sync();openSheet();
         }));
         card.append(top,make('blockquote','doc-comment-quote',humanQuote(n)));
         const ed=make('textarea','doc-comment-edit');
         ed.rows=2;ed.value=n.comment||'';ed.placeholder='Optional instruction…';ed.setAttribute('aria-label','Instruction for note '+(idx+1));
-        ed.oninput=()=>{n.comment=ed.value;store();terminal?.invalidateDocNotes?.(storageKey);};
+        if(paste)sheetFields.set(n.id,{ed,n});
+        ed.oninput=()=>{if(currentIndex()<0)return;n.comment=ed.value;store();terminal?.invalidateDocNotes?.(storageKey);};
         const tools=commentTools(commentCallbacks,ed,ed.oninput);
         sheetTools.push(tools);
         tools.bind({editingId:n.id,attachments:n.attachments??=[]});
@@ -665,10 +702,33 @@
         };
         card.append(tools.attRow,ed,bar,tools.status);list.append(card);
       });
+      for(const draft of paste?.conflicts||[]){
+        const index=notes.findIndex(n=>n.id===draft.id);
+        const card=make('div','doc-comment-card doc-comment-conflict');
+        const copy=make('textarea');
+        copy.readOnly=true;copy.value=draft.value;
+        card.append(make('div','doc-comment-meta',index<0?'Note removed elsewhere · Local draft':
+          'Note '+(index+1)+' changed elsewhere · Local draft'),copy);
+        function resolve(useLocal){
+          if(sheetEl!==bd||!paste.conflicts.has(draft))return;
+          if(useLocal){
+            const note=notes.find(n=>n.id===draft.id);
+            if(!note)return;
+            note.comment=draft.value;
+            if(!store())return;
+          }
+          paste.conflicts.delete(draft);
+          paste.refreshLabel();
+          openSheet();
+        }
+        if(index>=0)card.append(btn('doc-comment-act','check','Use local draft',()=>resolve(true)));
+        card.append(btn('doc-comment-act','trash','Discard local draft',()=>resolve(false)));
+        list.prepend(card);
+      }
       const actions=make('div','doc-comment-sheet-actions');
       const rev=btn('doc-comment-act is-primary',notes.length?'forward':'check',durable(storageKey)||notes.length?'Return to draft':'Done',async()=>{
         if(sheetTools.some(t=>t.holdUploads()||t.finishDictation()))return;
-        if(durable(storageKey)){closeSheet();root.OrreryMobileConversation.closePreview();return;}
+        if(paste||durable(storageKey)){closeSheet();root.OrreryMobileConversation.closePreview();return;}
         if(!notes.length){closeSheet();return;}
         rev.disabled=true;sheetStatus.textContent='';
         const version=edits;
@@ -678,12 +738,20 @@
       actions.append(rev);sh.append(headRow,list,sheetStatus,actions);bd.append(sh);
       bd.addEventListener('click',e=>{if(e.target===bd)closeSheet();});
       host.append(bd);sheetEl=bd;syncBack();
+      for(const [id,draft] of drafts){
+        const field=sheetFields.get(id);
+        if(field&&draft.focused){
+          field.ed.focus();
+          field.ed.setSelectionRange(draft.start,draft.end);
+        }
+      }
     }
 
     function closeSheet(){
       if(!sheetEl)return;
+      const previous=sheetEl;sheetEl=null;sheetFields.clear();
       for(const tools of sheetTools)tools.close();
-      sheetTools=[];sheetEl.remove();sheetEl=null;syncBack();
+      sheetTools=[];previous.remove();syncBack();
     }
     badge.onclick=()=>{if(popover.holdUploads())return;popover.close();openSheet();};
 
@@ -712,7 +780,7 @@
       popover.open({...note,editingId:id,rect:tag?.getBoundingClientRect()});
     }
     function identify(key){
-      if(!key||durable(storageKey))return;
+      if(paste||!key||durable(storageKey))return;
       storageKey=key;batch=readDraft(key);
       const existing=batch.notes.filter(belongs);
       const local=notes;
