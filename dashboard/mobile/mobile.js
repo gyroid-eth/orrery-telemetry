@@ -1395,14 +1395,14 @@ function syncSettingsActions(){
  const details=$('#settings-details'),detailsButton=$('#settings-graph-details');
  if(details&&detailsButton)detailsButton.setAttribute('aria-expanded',String(!details.hidden));
 }
-function settings(open){
+function settings(open,returnFocus=null){
  const panel=$('#settings');
  if(!panel)return;
  panel.hidden=!open;panel.setAttribute('aria-hidden',String(!open));
  $('#settings-btn')?.setAttribute('aria-expanded',String(open));
  if(open){
   network?.syncControls?.();if(!network?.peerSnap)network?.pollPeerSnapshot?.(true);
-  syncSettingsActions();previousFocus=document.activeElement;$('#settings-close')?.focus?.();
+  syncSettingsActions();previousFocus=returnFocus||document.activeElement;$('#settings-close')?.focus?.();
  }else{
   const details=$('#settings-details');
   if(details){details.hidden=true;details.replaceChildren?.();}
@@ -2107,8 +2107,8 @@ function syncHome(){
  if(!controls.hidden&&tab!=='orbit'&&detail.hidden)closeHome(false,true);
 }
 function closeHome(restore=true,immediate=false){
- if(controls.hidden&&more.hidden)return;
- if(sheetClosing)return;
+ if(controls.hidden&&more.hidden)return null;
+ if(sheetClosing)return null;
  const opener=origin||extras;
  const wasWorkspace=workspaceSheetOpen||controls.classList.contains('workspace-sheet');
  origin=null;directRoster=false;
@@ -2139,9 +2139,10 @@ function closeHome(restore=true,immediate=false){
   const done=()=>{if(!sheetClosing)return;sheetClosing=false;finish();};
   sheetAnimation.onfinish=done;
   sheetAnimation.oncancel=()=>{if(sheetClosing)done();};
-  return;
+  return opener;
  }
  finish();
+ return opener;
 }
 function syncOrbit(){
  updateEntry();
@@ -2292,7 +2293,10 @@ const rosterChanges=new MutationObserver(()=>{
 });
 for(const group of statusAgentMenus)rosterChanges.observe(group.menu,{childList:true});
 rosterChanges.observe($('#graph-past-count'),{childList:true});
-$('#orbit-adjust').onclick=()=>{closeHome();settings(true);};
+$('#orbit-adjust').onclick=()=>{
+ const returnFocus=closeHome(false,true);
+ settings(true,returnFocus);
+};
 extras.onclick=()=>{
  origin=extras;updateEntry();more.scrollTop=0;
  more.hidden=$('#home-shade').hidden=false;extras.setAttribute('aria-expanded','true');

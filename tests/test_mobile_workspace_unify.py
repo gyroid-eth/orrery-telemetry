@@ -128,7 +128,7 @@ def test_split_view_unified_chrome_summary_and_orbit_sheet(phone):
     wait("!document.querySelector('.workspace-orbit-summary').hidden && document.querySelector('#graph-panel').offsetHeight>0")
     assert_summary_geometry(js)
 
-    # Tapping the summary opens the existing Orbit controls with the Expand card motion.
+    # Tapping the summary opens the compact Orbit controls with the Expand card motion.
     js("document.querySelector('.workspace-orbit-summary-button').click()")
     wait("!document.querySelector('#orbit-controls').hidden")
     assert js("""(() => {
@@ -136,15 +136,32 @@ def test_split_view_unified_chrome_summary_and_orbit_sheet(phone):
         return anims.length===1 && anims[0].effect.getTiming().duration===200 &&
             anims[0].effect.getTiming().easing.replace(/\\s/g,'')==='cubic-bezier(0.18,0.82,0.24,1)' &&
             !document.querySelector('#orbit-main').hidden &&
-            ['#orbit-range','#orbit-work','#orbit-wait','#orbit-focus','#orbit-all','#orbit-adjust']
+            ['#orbit-range','#orbit-focus','#orbit-all','#orbit-adjust']
               .every(s=>document.querySelector(s).offsetWidth>0) &&
+            !document.querySelector('#orbit-work') && !document.querySelector('#orbit-wait') &&
+            !document.querySelector('#orbit-usage') && document.querySelector('#orbit-back').hidden &&
             document.querySelector('.workspace-orbit-summary').hidden;
     })()""")
+    # Graph parameters closes the workspace sheet immediately and opens Network settings
+    # without the delayed close animation stealing focus back to the summary button.
     js("document.querySelector('#orbit-adjust').click()")
-    assert js("document.querySelector('#orbit-detail').textContent.includes('Graph parameters') && "
-              "document.querySelector('#orbit-main').hidden")
-    js("document.querySelector('#orbit-back').click()")
-    wait("!document.querySelector('#orbit-main').hidden")
+    wait("document.querySelector('#orbit-controls').hidden && !document.querySelector('#settings').hidden")
+    assert js("document.querySelector('#settings-title').textContent==='Network settings' && "
+              "document.querySelector('#orbit-controls').getAnimations().length===0 && "
+              "document.activeElement.id==='settings-close'")
+    js("new Promise(resolve=>setTimeout(resolve,250))")
+    assert js("document.activeElement.id==='settings-close' && !document.querySelector('#settings').hidden")
+    js("document.querySelector('#settings-close').click()")
+    wait("document.querySelector('#settings').hidden && !history.state?.orreryLayer")
+    assert js("""(() => {
+        const main=document.querySelector('#mobile-main');
+        return main.classList.contains('workspace-active') &&
+            !document.querySelector('.workspace-orbit-summary').hidden &&
+            document.activeElement===document.querySelector('.workspace-orbit-summary-button');
+    })()""")
+    # The normal Orbit sheet close animation and focus restoration remain intact.
+    js("document.querySelector('.workspace-orbit-summary-button').click()")
+    wait("!document.querySelector('#orbit-controls').hidden")
     js("document.querySelector('#orbit-done').click()")
     wait("document.querySelector('#orbit-controls').getAnimations().some(a=>a.effect.getTiming().duration===120 && "
          "a.effect.getTiming().easing==='ease-in')")
@@ -263,13 +280,14 @@ def test_split_view_worktrees_picking_and_demo(phone):
     })()""")
     js("document.querySelector('.workspace-orbit-summary-button').click()")
     wait("!document.querySelector('#orbit-controls').hidden")
-    js("document.querySelector('#orbit-wait').click()")
-    wait("!!document.querySelector('#orbit-detail .person-row')")
     assert js("""(() => {
-        const detail=document.querySelector('#orbit-detail');
-        return !/SampleAgent|Peer/i.test(detail.innerHTML) &&
-            detail.textContent.includes('Agent') &&
-            !detail.querySelector('[data-name]');
+        const sheet=document.querySelector('#orbit-controls');
+        return !/SampleAgent|Peer/i.test(sheet.outerHTML) &&
+            ['#orbit-range','#orbit-focus','#orbit-all','#orbit-adjust'].every(s=>{
+                const el=document.querySelector(s);
+                return el && el.offsetWidth>0 && !/SampleAgent|Peer/i.test(el.outerHTML);
+            }) &&
+            !document.querySelector('#orbit-work') && !document.querySelector('#orbit-wait');
     })()""")
     js("document.querySelector('#orbit-done').click()")
     wait("document.querySelector('#orbit-controls').hidden")
