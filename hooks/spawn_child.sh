@@ -1470,6 +1470,9 @@ append_child_workspace_environment() {
 # Double quotes only: the launch commands embed this in single quotes.
 CHILD_WORKSPACE_PRELUDE='unset NO_COLOR; unset AGENTSTACK_AUTO_OPEN_CHILD; _ags_note="${AGENTSTACK_LAUNCH_SHELL_LOG:-}"; _ags_record() { if [ -f "$_ags_note" ]; then (printf "%s\n" "$1" >>"$_ags_note") 2>/dev/null || :; fi; }; _ags_record "stage=entered"; cd "$AGENTSTACK_LAUNCH_WORK_DIR" || { _ags_rc=$?; _ags_record "stage=cd exit=$_ags_rc"; exit "$_ags_rc"; }; _ags_workspace_context="$(AGENTSTACK_EXTRA_PROTECTED_ROOTS="$AGENTSTACK_LAUNCH_EXTRA_PROTECTED_ROOTS" /bin/bash "$AGENTSTACK_LAUNCH_CONTEXT_HELPER" workspace-context-exports "$PWD" "$AGENTSTACK_LAUNCH_PROJECT_KEY")" || { _ags_rc=$?; _ags_record "stage=workspace exit=$_ags_rc"; exit "$_ags_rc"; }; eval "$_ags_workspace_context"; unset -f _ags_record; unset _ags_workspace_context _ags_note _ags_rc AGENTSTACK_LAUNCH_SHELL_LOG AGENTSTACK_LAUNCH_WORK_DIR AGENTSTACK_LAUNCH_PROJECT_KEY AGENTSTACK_LAUNCH_EXTRA_PROTECTED_ROOTS AGENTSTACK_LAUNCH_CONTEXT_HELPER;'
 
+printf -v git_shim_path '%q' "$AGENTSTACK_HOME_DIR/bin/git-shim"
+CHILD_WORKSPACE_PRELUDE+=" export PATH=$git_shim_path:\$PATH;"
+
 # One machine-readable cause for the dashboard (dashboard/spawn_failure.py).
 # Only a fixed code, integers and a fixed CLI name; never launcher text.
 launch_failure() {
@@ -3500,7 +3503,7 @@ build_embedded_task_prompt() {
 # text travels in a private file (a tmux environment value has a size limit)
 # that the child's shell reads once and removes.
 claude_child_launch_command() {
-    local inner="$CHILD_WORKSPACE_PRELUDE"' export PATH="$HOME/.local/bin:$PATH";'
+    local inner='export PATH="$HOME/.local/bin:$PATH"; '"$CHILD_WORKSPACE_PRELUDE"
     if [[ -n "${CHILD_EGO_ENV_PREFIX:-}" ]]; then
         inner+=" $CHILD_EGO_ENV_PREFIX"
     fi
@@ -3807,7 +3810,7 @@ start_harness_child() {
     HARNESS_START_PENDING=true
     tmux new-session -d -s "$CHILD_NAME" -c "$WORK_DIR" \
         -e "AGENTSTACK_PANE_LAUNCH_ID=$CHILD_REGISTRATION_GENERATION" \
-        "${TMUX_ENV_ARGS[@]}" "unset NO_COLOR; unset AGENTSTACK_AUTO_OPEN_CHILD; $command" || return 1
+        "${TMUX_ENV_ARGS[@]}" "unset NO_COLOR; unset AGENTSTACK_AUTO_OPEN_CHILD; export PATH=$git_shim_path:\$PATH; $command" || return 1
     SPAWN_TRAP_SESSION="$CHILD_NAME"
     HARNESS_START_PENDING=false
     [[ -z "$PRE_REGISTERED" ]] || PRE_REGISTERED_SESSION_STARTED=true

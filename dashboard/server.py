@@ -12227,6 +12227,14 @@ def _observe_worktrees(sessions, agents, pending, activity=None):
         pane = (session["created"], session.get("session_id"), session.get("server_pid"), session["pane_pid"])
         current[name] = (project, aid, pane, session["cwd"], program, agent.get("model_raw") or agent.get("model"),
                          agent.get("provider"), agent.get("locality"), activity.get(name))
+    try:
+        if __package__:
+            from . import worktree_git_ops
+        else:
+            import worktree_git_ops
+        worktree_git_ops.publish(RUNTIME_DIR, current, _spawn_roots, _worktree_root)
+    except Exception:
+        pass  # Optional evidence must never interrupt the roster.
     _actor_visits.sample(RUNTIME_DIR, _spawn_roots, _worktree_root, current)
 
 

@@ -92,6 +92,7 @@ if [[ -n "${TMUX:-}" ]]; then
   # shellcheck disable=SC1090
   source "$BOOTSTRAP" "$DIR"
   GEMINI_CMD="$(build_gemini_cmd)"
+  export PATH="$BIN_DIR/git-shim:$PATH"
   eval "$GEMINI_CMD"
   exit $?
 fi
@@ -100,7 +101,7 @@ GEMINI_CMD="$(build_gemini_cmd)"
 TMUX_PROJECT_OPTIONS="$(ags_tmux_project_options)"
 TMUX_CLEAR_GIT_COMMAND="$(ags_tmux_clear_git_command "$SESSION")"
 TMUX_RESTORE_WORKSPACE_COMMAND="$(ags_tmux_restore_workspace_command --raw)"
-TMUX_COMMAND="$TMUX_RESTORE_WORKSPACE_COMMAND unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR; $TMUX_CLEAR_GIT_COMMAND || exit 1; source $(printf '%q' "$BOOTSTRAP") $(printf '%q' "$DIR") && $GEMINI_CMD; exec \"\$SHELL\" -l"
+TMUX_COMMAND="$TMUX_RESTORE_WORKSPACE_COMMAND unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR; $TMUX_CLEAR_GIT_COMMAND || exit 1; source $(printf '%q' "$BOOTSTRAP") $(printf '%q' "$DIR") && (export PATH=$(printf '%q' "$BIN_DIR/git-shim"):\$PATH; $GEMINI_CMD); exec \"\$SHELL\" -l"
 ags_clear_client_project_context
 INNER="$(mktemp -t agent-start-gemini.XXXXXX)"
 cat > "$INNER" <<EOF

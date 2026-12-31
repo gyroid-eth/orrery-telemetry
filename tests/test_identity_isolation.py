@@ -392,7 +392,8 @@ def test_reserved_child_marker_and_rename_failure_are_explicit():
     assert "agent registration skipped" in bootstrap
     assert "tmux rename-session failed: current session" in bootstrap
     assert '"$TMUX_IDENTITY_MATCHED" == "1"' in bootstrap
-    assert 'source $(printf \'%q\' "$BOOTSTRAP") $(printf \'%q\' "$DIR") && $CODEX_CMD' in launcher
+    assert ('source $(printf \'%q\' "$BOOTSTRAP") $(printf \'%q\' "$DIR") && '
+            r"""(export PATH=$(printf '%q' "$BIN_DIR/git-shim"):\\\$PATH; $CODEX_CMD)""") in launcher
     assert "prepare-codex-session-binding.py" in bootstrap
     assert "AGS_REGISTERED_AGENT_ID" in bootstrap
 

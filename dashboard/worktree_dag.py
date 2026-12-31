@@ -296,6 +296,13 @@ def read(src, token, entries, runtime, deadline):
             return 409, {}
     snapshot = wt.prs.lookup(src.key) if src.key else None
     evidence = history._observations(runtime, src.common)[2] if runtime else []
+    # Keep the peer schema unchanged: legacy projections reject new kinds.
+    if runtime and not src.export:
+        if __package__:
+            from . import worktree_git_ops
+        else:
+            import worktree_git_ops
+        evidence = worktree_git_ops.read(runtime, src.common) + evidence
     if src.inspect:
         return 200, dict(v=2, page=token, dag=[_inspect(src, evidence, deadline, stamp)],
                          root=None, base="HEAD", older=None, more=None)
