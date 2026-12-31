@@ -950,7 +950,7 @@ window.OrreryWorktrees = (() => {
         for(const [key,a] of source.evidence){
           if(!Number.isFinite(target.at)||a.observed>target.at)continue;
           const prior=target.people.get(key);
-          if(!prior||(prior.included&&prior.kind==='visited'&&a.kind==='reserved'))
+          if(!prior||(prior.included&&prior.kind==='visited'&&a.kind!=='visited'))
             target.people.set(key,{...a,included:true,folded:target.parents.length===1,
               observations:a.observations?.filter(r=>Number.isFinite(r.at)&&r.at<=target.at)});
         }
@@ -1127,13 +1127,15 @@ window.OrreryWorktrees = (() => {
           'path',{d:'M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-8l-6 4v-4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM9 9h6M9 13h4'});
         line.append(go);
       }
-      const kind=a.reservation?'Reserved now':a.kind==='reserved'?'Reservation recorded':
-        a.kind==='visited'?'Visited only':'Present in checkout';
+      const operations={committed:'Committed',merged:'Merged',picked:'Cherry-picked',
+        applied:'Applied patch',rebased:'Rebased',reverted:'Reverted'};
+      const kind=operations[a.kind]||(a.reservation?'Reserved now':a.kind==='reserved'?'Reservation recorded':
+        a.kind==='visited'?'Visited only':'Present in checkout');
       card.append(line);
       if(!a.observations?.length||a.reservation)card.append(node('div','wd-fact',kind+
         (a.observed&&!a.reservation?' · '+new Date(a.observed*1000).toLocaleString():'')));
       for(const record of a.observations||[]){
-        const label=record.kind==='visited'?'Visited':'Reservation recorded';
+        const label=operations[record.kind]||(record.kind==='visited'?'Visited':'Reservation recorded');
         card.append(node('div','wd-fact',[label,record.branch,new Date(record.at*1000).toLocaleString()].filter(Boolean).join(' · ')));
       }
       card.append(note);

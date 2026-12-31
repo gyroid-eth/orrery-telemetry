@@ -121,7 +121,7 @@ def _observations(runtime, common):
 
 def _people(rows):
     people = {}
-    for r in sorted(rows, key=lambda r: r["kind"] != "reserved"):
+    for r in sorted(rows, key=lambda r: {"reserved": 1, "visited": 2}.get(r["kind"], 0)):
         uid = wt._id(r["actor"])
         people.setdefault(uid, dict(id=uid, name=r["agent"], kind=r["kind"], program=r["program"],
                                    harness_kind=wt.HARNESS_ALIASES.get(r["program"]),

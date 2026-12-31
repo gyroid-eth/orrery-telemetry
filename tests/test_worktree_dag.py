@@ -794,3 +794,33 @@ def test_peer_merge_without_shallow_flag(phone, boundary):
     """)
     assert js("row('Private M').innerText.includes('BranchActor')") == (boundary == "closed")
     assert js("!calls.some(u=>u.endsWith('page=verify'))")
+
+
+def test_direct_operations_are_local_only(repos, request_card, monkeypatch):
+    from dashboard import worktree_git_ops as ops
+    repo, page = sample(repos, request_card)
+    src = dag.resolve(wt._scope([repos[0]], None), False, repo["id"], repo["dag"])
+    row = ops.actors._row(dict(head_sha=page["root"], branch=None), "test", 1,
+                          "Integrator", "merged", 123, "codex", "model")
+    monkeypatch.setattr(ops, "read", lambda *_: [row])
+    local = catalog(request_card, "/history?repo="+repo["id"]+"&page="+repo["dag"])
+    assert next(n for n in local["dag"] if n["oid"] == page["root"])["actors"][0]["kind"] == "merged"
+    code, exported = dag.read(dag.replace(src, export=True), repo["dag"], {}, server.RUNTIME_DIR,
+                              dag.time.monotonic() + 5)
+    assert code == 200 and "Integrator" not in json.dumps(exported)
+    wire = peers.project(exported)
+    assert peers.project(wire) == wire
+
+
+def test_operation_labels_and_demo(phone):
+    js, wait = setup_graph(phone, """
+      const person=(name,kind)=>({name,id:name,kind,observed:now,observations:[{kind,at:now}]});
+      graph.dag=[point('base',['F','T'],{pr:42,actors:[person('Integrator','merged')]}),
+                 point('T',['F'],{actors:[person('Contributor','committed')]}),point('F',[])];
+    """)
+    js("row('Private base').click()")
+    assert js("all('.wd-record').some(e=>e.innerText.includes('Integrator')&&e.innerText.includes('Merged'))")
+    assert js("all('.wd-record').some(e=>e.innerText.includes('Contributor')&&e.innerText.includes('Committed'))")
+    js("""window.OrreryDemo={on:true,mask:()=>'(hidden)'};
+      document.documentElement.dataset.demo='on'""")
+    wait("!!q('.wd-row') && !/Integrator|Contributor/.test(q('.wt-view').outerHTML)")

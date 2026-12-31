@@ -1,0 +1,18 @@
+#!/bin/bash
+# Remove only our own PATH entry before Git or any of its children run.
+here=${BASH_SOURCE[0]%/*}
+path=:$PATH:
+while [[ "$path" == *":$here:"* ]]; do path=${path/":$here:"/:}; done
+path=${path#:}
+export PATH=${path%:}
+real=$(type -P git) || exit 127
+case " $* " in
+  *" --help "*|*" --version "*|*" --dry-run "*) exec "$real" "$@" ;;
+  *" commit "*|*" merge "*|*" am "*|*" cherry-pick "*|*" rebase "*|*" revert "*) ;;
+  *) exec "$real" "$@" ;;
+esac
+helper="$here/../../dashboard/worktree_git_ops.py"
+if [[ -n "$AGENT_NAME" && -n "$TMUX_PANE" && -r "$helper" && -x "$here/.python" ]]; then
+  exec "$here/.python" -IB "$helper" "$real" "$@"
+fi
+exec "$real" "$@"

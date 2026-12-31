@@ -647,6 +647,7 @@ cd $(printf '%q' "$WORKSPACE_DIR") || { _ags_note cd "\$?"; exit 1; }
 export AGENT_NAME=$(printf '%q' "$CHILD_NAME")
 export PARENT_AGENT=$(printf '%q' "$PARENT_AGENT")
 export AGENTSTACK_RESERVED_IDENTITY=1
+export PATH=$(printf '%q' "$AGENTSTACK_HOME_DIR/bin/git-shim"):"\$PATH"
 export AGENTSTACK_PROJECT_KEY=$(printf '%q' "$PROJECT_KEY")
 export AGENTSTACK_HOME=$(printf '%q' "$AGENTSTACK_HOME_DIR")
 export AGENTSTACK_CHILD_SANDBOX=$(printf '%q' "$CHILD_SANDBOX")

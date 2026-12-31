@@ -3124,6 +3124,10 @@ install_payload() {
     mkdir -p "$DASHBOARD_DIR"
     cp "$REPO_ROOT/hooks/installed-env.py" "$DASHBOARD_DIR/installed-env.py"
     cp "$REPO_ROOT/packages/agentstack_mail/src/agentstack_mail/voice_relay.py" "$DASHBOARD_DIR/voice_relay.py"
+    mkdir -p "$BIN_DIR/git-shim"
+    install -m 755 "$REPO_ROOT/bin/git-shim/git" "$BIN_DIR/git-shim/git"
+    ln -sfn "$(command -v "$PYTHON_BIN")" "$BIN_DIR/git-shim/.python"
+    cp "$REPO_ROOT/dashboard/worktree_git_ops.py" "$DASHBOARD_DIR/worktree_git_ops.py"
     cp "$REPO_ROOT/packages/agentstack_mail/src/agentstack_mail/worktree_actors.py" "$DASHBOARD_DIR/worktree_actors.py"
   fi
   plan "copy VERSION -> $INSTALL_DIR/VERSION"
