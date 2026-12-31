@@ -410,6 +410,11 @@ global.localStorage = {getItem: k => store.get(k) ?? null, setItem: (k, v) => st
 global.performance = {now: () => 0};
 let rafCount = 0;
 global.requestAnimationFrame = () => ++rafCount;
+global.ResizeObserver = class { observe() {} };
+global.MutationObserver = class { observe() {} };
+document.documentElement = {dataset: {demoSync: 'ready'}};
+document.body = new El('body');
+El.prototype.contains = function(node) { for (; node; node = node.parent) if (node === this) return true; return false; };
 eval(fs.readFileSync('./dashboard/mobile/network_view.js', 'utf8'));
 
 const nv = new window.OrreryMobileNetwork();
@@ -491,6 +496,7 @@ console.log(JSON.stringify({initialHidden, loaded, hiddenOnOne, visibleOnTwo, af
 def test_mobile_settings_retries_a_pending_peer_request_only_on_failure() -> None:
     got = _node("""
 global.window = {OrreryNetworkCore: require('./dashboard/network_core.js')};
+global.ResizeObserver = class { observe() {} };
 require('./dashboard/mobile/network_view.js');
 const twoMachines = {configured: true, machines: [{id: 'a'}, {id: 'b'}]};
 const response = status => ({status, ok: status === 200, json: async () => twoMachines});
@@ -529,6 +535,7 @@ async function scenario(force, first, second) {
 def test_remote_restore_advances_only_one_peer_poll_on_busy() -> None:
     got = _node("""
 global.window = {OrreryNetworkCore: require('./dashboard/network_core.js')};
+global.ResizeObserver = class { observe() {} };
 require('./dashboard/mobile/network_view.js');
 let now = 10000;
 Date.now = () => now;

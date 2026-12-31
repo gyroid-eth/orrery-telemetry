@@ -460,6 +460,11 @@ global.matchMedia = () => ({{matches: false}});
 global.localStorage = {{getItem: () => null, setItem(){{}}}};
 global.performance = {{now: () => 0}};
 global.requestAnimationFrame = () => 1;
+global.ResizeObserver = class {{ observe() {{}} }};
+global.MutationObserver = class {{ observe() {{}} }};
+document.documentElement = {{dataset: {{demoSync: 'ready'}}}};
+document.body = new El('body');
+El.prototype.contains = function(node) {{ for (; node; node = node.parent) if (node === this) return true; return false; }};
 eval(fs.readFileSync('./dashboard/mobile/network_view.js', 'utf8'));
 
 const snapshot = {snap_json};

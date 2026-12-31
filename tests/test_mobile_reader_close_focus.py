@@ -61,7 +61,7 @@ def assert_focus(js, wait, state, name='SampleAgent'):
     assert js("document.querySelector('[data-mode=focus]').classList.contains('active')&&!document.querySelector('[data-mode=all]').classList.contains('active')")
     assert js("!testNetwork.userView&&document.querySelector('#agent-results').hidden&&document.querySelector('#agent-search').value===''")
     assert js("document.querySelector('#gsvg :focus')===null&&!document.querySelector('#gsvg').contains(document.activeElement)")
-    assert js("(()=>{const v=OrreryNetworkCore.fit(testNetwork.map,testNetwork.dimensions(),{pad:testNetwork.portraitRadius(),insetX:testNetwork.crowdedFocus()?14:28,insetY:64,nsize:testNetwork.params.NSIZE,clouds:testNetwork.elements?.clouds});return ['vx','vy','k'].every(key=>Math.abs(v[key]-testNetwork.view[key])<.001)})()")
+    assert js("(()=>{const v=testNetwork.fitPhone();return !!v&&['vx','vy','k'].every(key=>Math.abs(v[key]-testNetwork.view[key])<.001)})()")
     assert not any(op in {'prepare', 'commit'} for op, _ in state['calls'])
 
 

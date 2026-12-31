@@ -510,8 +510,8 @@ def test_deck_origin_isolation():
     script=Path(__file__).parents[1]/'dashboard/mobile/stickers.js'
     subprocess.run(['node','-e',"""
 const assert=require('assert'),fs=require('fs');
-const element=()=>({classList:{toggle(){}},setAttribute(){},append(){},replaceChildren(){},querySelector(){},addEventListener(){}});
-global.document={body:element(),createElement:element,createElementNS:element,getElementById:element,addEventListener(){}};
+const element=()=>({dataset:{},classList:{toggle(){},contains:()=>false},setAttribute(){},append(){},replaceChildren(){},querySelector(){},addEventListener(){}});
+global.document={body:element(),querySelector:()=>null,createElement:element,createElementNS:element,getElementById:element,addEventListener(){}};
 global.location={pathname:'/'};
 global.window={addEventListener(){}};
 global.MutationObserver=class{observe(){}};
@@ -554,8 +554,10 @@ DECK_PAGE = """
 const assert=require('assert'),fs=require('fs');
 class El{
  constructor(tag){
-  this.tagName=tag.toUpperCase();this.children=[];this.attrs={};this.className='';
+  this.tagName=tag.toUpperCase();this.style={};this.children=[];this.attrs={};this.className='';
   this.classList={
+   contains:x=>this.className.split(' ').includes(x),
+   remove:x=>this.classList.toggle(x,false),
    add:(...c)=>{for(const x of c)if(!this.className.split(/\\s+/).includes(x))this.className=(this.className?this.className+' ':'')+x;},
    toggle:(x,on)=>{if(on)this.classList.add(x);else this.className=this.className.split(/\\s+/).filter(v=>v!==x).join(' ');}
   };
@@ -566,6 +568,8 @@ class El{
  get textContent(){return this.children.length?this.children.map(c=>c.nodeType===3?c.data:c.textContent).join(''):this._text;}
  setAttribute(k,v){this.attrs[k]=String(v);}
  getAttribute(k){return this.attrs[k];}
+ matches(s){return s.startsWith('.')&&this.classList.contains(s.slice(1));}
+ closest(s){return s.split(',').some(p=>this.matches(p))?this:this.parentNode?.closest(s);}
  append(...nodes){
   for(const n of nodes){
    const item=typeof n==='string'?{nodeType:3,data:n,parentNode:this}:n;
@@ -598,7 +602,7 @@ global.AbortSignal={timeout:()=>undefined};
 let uuidSeq=0;
 global.crypto={randomUUID:()=>`11111111-1111-4111-8111-11111111111${++uuidSeq}`};
 global.document={
- documentElement:html,body,addEventListener(){},
+ documentElement:html,body,querySelector:s=>body.querySelector(s),addEventListener(){},
  createElement:t=>new El(t),createElementNS:(_ns,t)=>new El(t),
  getElementById:id=>id==='terminal-sheet'?reader:null,
 };

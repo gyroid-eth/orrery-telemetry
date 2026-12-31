@@ -199,6 +199,7 @@ class Element{
  prepend(...nodes){this.children.unshift(...nodes)}
  replaceChildren(...nodes){this.children=nodes}
  insertBefore(node,anchor){const i=anchor?this.children.indexOf(anchor):-1;if(i>=0)this.children.splice(i,0,node);else this.children.push(node)}
+ hasAttribute(k){return Object.hasOwn(this,k)}
  setAttribute(k,v){this[k]=v}
  getAttribute(k){return this[k]??null}
  addEventListener(){} remove(){} focus(){} after(){} closest(){} querySelectorAll(){return []}
@@ -219,7 +220,7 @@ async function run(harness,peer,lang){
  const listeners={};
  const doc={dispatchEvent(event){for(const fn of listeners[event.type]||[])fn(event);return !event.defaultPrevented},querySelector:s=>s==='#terminal-sheet'?sheet:s.startsWith('#')?sheet.find(e=>e.id===s.slice(1))||new Element():null,
   querySelectorAll:()=>[],createElement:()=>new Element(),createElementNS:()=>new Element(),hidden:false,
-  activeElement:new Element(),addEventListener(k,fn){(listeners[k]??=[]).push(fn)},documentElement:{dataset:{demoSync:'ready'}}};
+  activeElement:new Element(),addEventListener(k,fn){(listeners[k]??=[]).push(fn)},body:new Element(),documentElement:Object.assign(new Element(),{dataset:{demoSync:'ready'}})};
  const follow=scenario?.startsWith('steer-'),hand=scenario?.startsWith('hand-');
  const state={working:false,photos:0,plays:0,stops:0,streams:0,sent:[]},name='Atlas',prefix=peer?'/view/peer-relay/east':'';
  const fresh=['hermes','codex'].includes(harness);
@@ -407,9 +408,10 @@ async function run(harness,peer,lang){
  assert.equal(state.ws,undefined);
  media.getUserMedia=getMic;
  if(scenario==='fold'||scenario==='compact'){
-  Object.assign(context,{frameElement:new Element(),matchMedia:()=>({matches:true}),
+  const OrreryPeople={masked:()=>false,onDemoChange(){}};
+  Object.assign(context,{OrreryPeople,frameElement:new Element(),matchMedia:()=>({matches:true}),
    ResizeObserver:class{observe(){} disconnect(){}},
-   OrreryMobilePane:{name,compact:()=>scenario==='fold',fold(){},expand:()=>true}});
+   OrreryMobilePane:{name,parent:{OrreryPeople},compact:()=>scenario==='fold',fold(){},expand:()=>true}});
   doc.documentElement.toggleAttribute=()=>{};
   doc.getElementById=()=>sheet;
   const workspace=script('workspace.js'),create=doc.createElement;

@@ -1242,14 +1242,18 @@ class Element{
  constructor(tag='div'){this.tag=tag;this.children=[];this.dataset={};this.style={};this._classes=new Set();this.classList={add:(...v)=>v.forEach(x=>this._classes.add(x)),remove:(...v)=>v.forEach(x=>this._classes.delete(x)),toggle:(v,f)=>{const on=f===undefined?!this._classes.has(v):Boolean(f);if(on)this._classes.add(v);else this._classes.delete(v);return on;},contains:v=>this._classes.has(v)};this.isConnected=true;this.open=false;this.textContent='';}
  set id(value){this._id=value;elements.set('#'+value,this);}get id(){return this._id;}
  append(...values){this.children.push(...values);}replaceChildren(...values){this.children=[...values];}
- setAttribute(){}addEventListener(){}focus(){}querySelectorAll(){return [];}querySelector(){return null;}closest(){return null;}after(value){this.afterValue=value;}remove(){}
+ attrs=new Map();
+ setAttribute(k,v){this.attrs.set(k,String(v));}
+ hasAttribute(k){return this.attrs.has(k);}
+ toggleAttribute(k,on=!this.hasAttribute(k)){if(on)this.setAttribute(k,'');else this.attrs.delete(k);return on;}
+ addEventListener(){}focus(){}querySelectorAll(){return [];}querySelector(){return null;}closest(){return null;}after(value){this.afterValue=value;}remove(){}
  getBoundingClientRect(){return {top:0,right:300,width:300};}
  showModal(){this.open=true;}close(){this.open=false;}
 }
 const q=s=>{if(!elements.has(s))elements.set(s,new Element());return elements.get(s);};
 q('#selected-name').textContent='Masked display name';
 q('#agent-picker').value='Alpha';
-const doc={querySelector:q,querySelectorAll:()=>[],createElement:t=>new Element(t),createElementNS:(ns,t)=>new Element(t),addEventListener(){},hidden:false,activeElement:new Element()};
+const doc={documentElement:new Element('html'),body:new Element('body'),querySelector:q,querySelectorAll:()=>[],createElement:t=>new Element(t),createElementNS:(ns,t)=>new Element(t),addEventListener(){},hidden:false,activeElement:new Element()};
 const timers=new Map();let timer=0;
 function target(){return {name:'Alpha',pane_label:'Window 0 · pane 0',choice:'c'.repeat(64),revision:'d'.repeat(64)};}
 const context={document:doc,console,TextEncoder,AbortController,MutationObserver:class{observe(){}},innerHeight:900,
@@ -1263,6 +1267,8 @@ const context={document:doc,console,TextEncoder,AbortController,MutationObserver
    ...(operation==='prepare'?{text:payload.text,expires_in:30,confirmation:'f'.repeat(64)}:{})};
  return {ok:true,text:async()=>JSON.stringify(value)};}};
 context.window=context;context.addEventListener=()=>{};context.scrollTo=()=>{};
+const targets=new WeakMap();
+context.OrreryPeople={identify:(el,name)=>targets.set(el,name),target:el=>targets.get(el),masked:()=>false};
 context.AGENTSTACK_DEMO={portraitURL:()=>'/fixture.svg'};context.OrreryMobileIdentity={forName:()=>ids};
 vm.runInNewContext(source,context);
 const settle=async()=>{for(let i=0;i<15;i++)await new Promise(resolve=>setImmediate(resolve));};
