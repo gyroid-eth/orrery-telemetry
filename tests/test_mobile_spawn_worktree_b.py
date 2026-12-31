@@ -1,0 +1,365 @@
+"""Option B mobile worktree picker: direct, create and join paths in isolation."""
+from contextlib import contextmanager
+import os
+from pathlib import Path
+import time
+
+import pytest
+
+from dashboard.mobile_spawn import MobileSpawn
+from mobile_reader_browser import serve_reader, wait_until
+from test_mobile_spawn import local_catalog
+
+
+ROOT = Path(__file__).resolve().parents[1]
+REPO_PATH = '/workspace/orrery-telemetry'
+REPO_NAME = 'orrery-telemetry'
+ACTOR = dict(name='FixtureAgent', revision='r1', provider='codex')
+MAIN = dict(path=REPO_PATH, index=0, people=[], branch='main', sha='d'*40,
+            title='Main', merged=False, updated=497000)
+ACTIVE = dict(path='/workspace/feature', index=2, people=[ACTOR], branch='feature',
+              sha='a'*40, title='Active work', merged=False, updated=499000)
+FREE = dict(path='/workspace/fix-timeline', index=3, people=[], branch='fix/timeline',
+            sha='c'*40, title='Fix timeline', merged=False, updated=498000)
+GIT_ROOT = dict(index=0, path=REPO_PATH, label=REPO_NAME)
+GIT_LISTING = dict(roots=[GIT_ROOT], breadcrumbs=[GIT_ROOT], directories=[], truncated=False,
+                   choices=[MAIN, ACTIVE, FREE], source=REPO_PATH, repo='b'*32,
+                   create=True, tip='d'*40, base='main', now=500000)
+VAULT_ROOT = dict(index=0, path='/workspace/vault', label='vault')
+VAULT_LISTING = dict(roots=[VAULT_ROOT], breadcrumbs=[VAULT_ROOT], directories=[],
+                     truncated=False)
+
+SNAPSHOT = {
+    'configured': True, 'version': 1, 'agents': [], 'messages': [],
+    'machines': [
+        {'id': 'peer-alpha', 'name': 'Alpha', 'slug': 'alpha', 'isLocal': True, 'shareable': True,
+         'glyph': '◆', 'glyph_id': 'diamond', 'color': '#f2b65a',
+         'connection': {'state': 'connected', 'label': 'Connected'}},
+        {'id': 'peer-beta', 'name': 'Beta', 'slug': 'beta', 'isLocal': False, 'shareable': True,
+         'glyph': '▲', 'glyph_id': 'triangle', 'color': '#68b6d6',
+         'connection': {'state': 'connected', 'label': 'Connected'}},
+        {'id': 'peer-gamma', 'name': 'Gamma', 'slug': 'gamma', 'isLocal': False, 'shareable': True,
+         'glyph': '⚙', 'glyph_id': 'emoji', 'emoji': '⚙', 'color': '#b48ef0',
+         'connection': {'state': 'offline', 'label': 'Offline'}},
+    ],
+}
+
+VIEWPORT = """(() => {
+  const sizes = {
+    width: window.innerWidth, height: window.innerHeight,
+    offsetLeft: 0, offsetTop: 0, pageLeft: 0, pageTop: 0,
+  };
+  const viewport = window.visualViewport;
+  for (const key of Object.keys(sizes)) {
+    Object.defineProperty(viewport, key, {configurable: true, get: () => sizes[key]});
+  }
+  window.__setVisualViewport = (values, event = 'resize') => {
+    Object.assign(sizes, values);
+    viewport.dispatchEvent(new Event(event));
+  };
+})()"""
+
+SURFACES = [
+    pytest.param((390, 844), 'dark', id='phone-dark'),
+    pytest.param((390, 844), 'light', id='phone-light'),
+    pytest.param((1180, 820), 'dark', id='ipad-dark'),
+]
+
+COMPACT_CASES = [
+    pytest.param((390, 844), 'dark', False, id='phone-dark'),
+    pytest.param((390, 844), 'light', False, id='phone-light'),
+    pytest.param((390, 844), 'dark', True, id='phone-dark-keyboard'),
+    pytest.param((390, 844), 'light', True, id='phone-light-keyboard'),
+    pytest.param((1180, 820), 'dark', False, id='ipad-dark'),
+]
+
+
+@pytest.fixture(scope='module')
+def browser():
+    playwright = pytest.importorskip('playwright.sync_api')
+    with playwright.sync_playwright() as runtime:
+        options = {'headless': True, 'args': ['--use-mock-keychain', '--password-store=basic']}
+        binary = os.environ.get('ORRERY_TEST_BROWSER_BIN')
+        if binary:
+            options['executable_path'] = binary
+        instance = runtime.chromium.launch(**options)
+        try:
+            yield instance
+        finally:
+            instance.close()
+
+
+def configure(state, *, non_git=False):
+    root = VAULT_ROOT if non_git else GIT_ROOT
+    source = dict(local_catalog(), worktree_picker=True, dirs=[dict(path=root['path'], label=root['label'])])
+    state['spawn_catalog'] = dict(
+        MobileSpawn(lambda: source, None, None).catalog('fixture', configurable=True),
+        folder_picker=True)
+    if non_git:
+        state['spawn_dirs'] = {0: VAULT_LISTING}
+    else:
+        state['spawn_dirs'] = {
+            0: GIT_LISTING,
+            2: dict(GIT_LISTING, breadcrumbs=[GIT_ROOT, ACTIVE]),
+            3: dict(GIT_LISTING, breadcrumbs=[GIT_ROOT, FREE]),
+        }
+    state['visual_assets'] = {'/spawn_worktrees.js': (ROOT / 'dashboard/spawn_worktrees.js').read_bytes()}
+    state['spawn_receipt'] = dict(state='ready', name='FixtureCurie')
+    state['peer_snapshot'] = SNAPSHOT
+
+
+def wait_calls(state, needle, timeout=5):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if any(needle in call for call in state['get_calls']):
+            return
+        time.sleep(.02)
+    raise AssertionError('missing GET containing ' + needle)
+
+
+@contextmanager
+def spawn_page(browser, size, theme, *, non_git=False):
+    width, height = size
+    with serve_reader() as (origin, state):
+        configure(state, non_git=non_git)
+        context = browser.new_context(
+            viewport={'width': width, 'height': height},
+            is_mobile=width < 740,
+            has_touch=width < 740,
+        )
+        page = context.new_page()
+        page.add_init_script(VIEWPORT)
+        if theme == 'light':
+            page.add_init_script(
+                "try { localStorage.setItem('orrery.mobile.theme.v1', 'light'); } catch (_) {}")
+        try:
+            page.goto(origin)
+            wait_until(page, "typeof OrreryMobileTerminal !== 'undefined' && "
+                             "document.querySelector('#mobile-new-agent')")
+            page.evaluate("OrreryMobileTerminal.close(); document.querySelector('#mobile-new-agent').click()")
+            wait_until(page, "document.querySelector('#spawn-sheet')?.open && "
+                             "!document.querySelector('#spawn-editor').hidden")
+            wait_until(page, "document.documentElement.dataset.colorTheme === " + repr(theme))
+            wait_until(page, "document.querySelectorAll('#spawn-machines .spawn-machine').length === 3")
+            yield page, state
+        finally:
+            context.close()
+
+
+def settle(page):
+    page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
+
+
+def fill_task(page):
+    page.locator('#spawn-task').fill('Review the worktree selection.')
+
+
+def chip_text(page):
+    return ' '.join(page.locator('#spawn-folder-name').inner_text().split())
+
+
+def open_picker(page, *, git=True):
+    page.locator('#spawn-folder-chip').click()
+    wait_until(page, "document.getElementById('spawn-folder-chip').getAttribute('aria-expanded')==='true' "
+                     "&& !document.getElementById('spawn-folder-picker').inert")
+    if git:
+        wait_until(page, "!document.getElementById('spawn-worktree-panel').hidden && "
+                         "!!document.querySelector('#spawn-worktree-panel .launch-trees.compact')")
+
+
+def commit_picker(page):
+    page.locator('#spawn-folder-use').click()
+    wait_until(page, "document.getElementById('spawn-folder-picker').inert && "
+                     "document.getElementById('spawn-folder-chip').getAttribute('aria-expanded')==='false'")
+
+
+def launch_and_read(page, state):
+    page.locator('#spawn-review-button').click()
+    wait_until(page, "document.getElementById('spawn-notice').textContent.includes('is ready')")
+    posted = [body for operation, body in state['calls'] if operation == 'spawn']
+    assert len(posted) == 1
+    return posted[0]
+
+
+@pytest.mark.parametrize('size, theme', SURFACES)
+def test_non_git_folder_launches_plain_direct_dir_without_toggle(browser, size, theme):
+    with spawn_page(browser, size, theme, non_git=True) as (page, state):
+        wait_calls(state, 'worktrees=1')
+        settle(page)
+        assert page.locator('#spawn-worktree-toggle').is_hidden()
+        assert chip_text(page) == 'vault'
+        open_picker(page, git=False)
+        assert page.locator('#spawn-worktree-panel').is_hidden()
+        assert page.locator('#spawn-worktree-panel .launch-trees').count() == 0
+        page.locator('#spawn-folder-chip').click()
+        wait_until(page, "document.getElementById('spawn-folder-picker').inert")
+        fill_task(page)
+        posted = launch_and_read(page, state)
+        assert posted['directory'] == 0
+        assert 'checkout' not in posted
+
+
+@pytest.mark.parametrize('size, theme', SURFACES)
+def test_git_repo_direct_dir_launches_from_picker(browser, size, theme):
+    with spawn_page(browser, size, theme) as (page, state):
+        wait_until(page, "!document.getElementById('spawn-worktree-toggle').hidden")
+        assert chip_text(page) == REPO_NAME + ' direct'
+        open_picker(page)
+        direct = page.locator('#spawn-worktree-panel .tree-direct')
+        assert 'Use this directory' in direct.inner_text()
+        direct.click()
+        assert 'Use this directory' in page.locator('#spawn-folder-use').inner_text()
+        assert page.locator('#spawn-review-button').is_hidden()
+        commit_picker(page)
+        assert chip_text(page) == REPO_NAME + ' direct'
+        fill_task(page)
+        posted = launch_and_read(page, state)
+        assert posted['directory'] == 0
+        assert 'checkout' not in posted
+
+
+@pytest.mark.parametrize('size, theme', SURFACES)
+def test_git_repo_new_worktree_payload(browser, size, theme):
+    with spawn_page(browser, size, theme) as (page, state):
+        wait_until(page, "!document.getElementById('spawn-worktree-toggle').hidden")
+        page.locator('#spawn-worktree-new').click()
+        wait_until(page, "document.getElementById('spawn-folder-chip').getAttribute('aria-expanded')==='true' "
+                         "&& !document.getElementById('spawn-folder-picker').inert && "
+                         "!document.getElementById('spawn-worktree-panel').hidden && "
+                         "!!document.querySelector('#spawn-worktree-panel .launch-trees.compact')")
+        assert page.locator('#spawn-worktree-new').get_attribute('aria-pressed') == 'true'
+        create = page.locator('#spawn-worktree-panel .tree-create-button')
+        assert create.inner_text().startswith('New from main')
+        create.click()
+        assert 'Create worktree' in page.locator('#spawn-folder-use').inner_text()
+        assert page.locator('#spawn-review-button').is_hidden()
+        commit_picker(page)
+        assert chip_text(page) == REPO_NAME + ' main · New worktree'
+        fill_task(page)
+        posted = launch_and_read(page, state)
+        assert posted['directory'] == 0
+        assert posted['checkout'] == dict(repo='b'*32, mode='create', sha='d'*40,
+                                          branch='main', owners=[])
+
+
+@pytest.mark.parametrize('size, theme', SURFACES)
+def test_git_repo_join_in_use_worktree_requires_confirmation(browser, size, theme):
+    with spawn_page(browser, size, theme) as (page, state):
+        wait_until(page, "!document.getElementById('spawn-worktree-toggle').hidden")
+        page.locator('#spawn-worktree-join').click()
+        wait_until(page, "document.getElementById('spawn-folder-chip').getAttribute('aria-expanded')==='true' "
+                         "&& !document.getElementById('spawn-folder-picker').inert && "
+                         "!document.getElementById('spawn-worktree-panel').hidden && "
+                         "!!document.querySelector('#spawn-worktree-panel .launch-trees.compact')")
+        assert page.locator('#spawn-worktree-join').get_attribute('aria-pressed') == 'true'
+        active = page.locator('#spawn-worktree-panel .tree-row').filter(has_text='Active work')
+        assert active.count() == 1
+        text = ' '.join(active.inner_text().split())
+        assert 'In use' in text and 'FixtureAgent' in text and 'Join' in text
+        free = page.locator('#spawn-worktree-panel .tree-row').filter(has_text='Fix timeline')
+        assert 'In use' not in free.inner_text() and 'Use' in free.inner_text()
+        active.click()
+        wait_until(page, "document.getElementById('spawn-folder-use').textContent.includes('Join')")
+        # The row selection alone is not a launch confirmation: the commit
+        # button must be pressed, and Launch stays hidden while the picker is open.
+        assert page.locator('#spawn-folder-picker').evaluate('el => !el.inert')
+        assert page.locator('#spawn-review-button').is_hidden()
+        assert len([1 for operation, _ in state['calls'] if operation == 'spawn']) == 0
+        commit_picker(page)
+        assert chip_text(page) == REPO_NAME + ' feature · Join'
+        fill_task(page)
+        posted = launch_and_read(page, state)
+        assert posted['directory'] == 2
+        assert posted['checkout'] == dict(repo='b'*32, mode='use', sha='a'*40,
+                                          branch='feature', owners=['FixtureAgent:r1'])
+
+
+def test_git_picker_escape_closes_picker_before_sheet(browser):
+    with spawn_page(browser, (390, 844), 'dark') as (page, _):
+        wait_until(page, "!document.getElementById('spawn-worktree-toggle').hidden")
+        open_picker(page)
+        page.keyboard.press('Escape')
+        wait_until(page, "document.getElementById('spawn-folder-picker').inert && "
+                         "document.getElementById('spawn-folder-chip').getAttribute('aria-expanded')==='false'")
+        assert page.locator('#spawn-sheet').evaluate('el => el.open') is True
+
+
+def intersects(first, second):
+    return (first['left'] < second['right'] - .5 and first['right'] > second['left'] + .5
+            and first['top'] < second['bottom'] - .5 and first['bottom'] > second['top'] + .5)
+
+
+def compact_snapshot(page):
+    return page.evaluate("""() => {
+        const box = id => {
+            const el = document.getElementById(id);
+            if (!el) return null;
+            const r = el.getBoundingClientRect();
+            return {left: r.left, top: r.top, right: r.right, bottom: r.bottom,
+                    width: r.width, height: r.height,
+                    hidden: el.hidden || getComputedStyle(el).display === 'none'};
+        };
+        const viewport = window.visualViewport;
+        return {
+            boxes: {
+                close: box('spawn-close'), task: box('spawn-task'), mic: box('spawn-mic'),
+                chip: box('spawn-folder-chip'), toggle: box('spawn-worktree-toggle'),
+                rail: box('rail-machine'), menu: box('spawn-machines'),
+                sheet: box('spawn-sheet'),
+            },
+            viewport: {left: viewport?.offsetLeft ?? 0, top: viewport?.offsetTop ?? 0,
+                       width: viewport?.width ?? innerWidth, height: viewport?.height ?? innerHeight},
+            open: document.getElementById('spawn-machines').matches(':popover-open'),
+            menuVisibility: getComputedStyle(document.getElementById('spawn-machines')).visibility,
+            taskFocused: document.activeElement?.id === 'spawn-task',
+            toggleText: document.getElementById('spawn-worktree-toggle').innerText,
+        };
+    }""")
+
+
+@pytest.mark.parametrize('size, theme, keyboard', COMPACT_CASES)
+def test_compact_keyboard_fit_has_no_overlap_with_close_machines_or_task(browser, size, theme, keyboard):
+    with spawn_page(browser, size, theme) as (page, _):
+        wait_until(page, "!document.getElementById('spawn-worktree-toggle').hidden")
+        page.locator('#spawn-task').focus()
+        if keyboard:
+            page.evaluate("window.__setVisualViewport({height: 520, offsetTop: 0}, 'resize')")
+            settle(page)
+        snapshot = compact_snapshot(page)
+        boxes, viewport = snapshot['boxes'], snapshot['viewport']
+        assert snapshot['taskFocused'] is True
+        assert snapshot['toggleText'].replace('\\n', ' ').split() == ['New', 'worktree', 'Join']
+        assert boxes['toggle']['hidden'] is False
+        assert boxes['close']['width'] >= 44 and boxes['close']['height'] >= 44
+        assert boxes['toggle']['height'] >= 44 and boxes['chip']['height'] >= 44
+        # Composer controls stack cleanly under the fixed close row.
+        assert boxes['close']['bottom'] <= boxes['chip']['top'] - .5
+        assert boxes['close']['bottom'] <= boxes['toggle']['top'] - .5
+        assert not intersects(boxes['close'], boxes['task'])
+        assert not intersects(boxes['close'], boxes['mic'])
+        assert not intersects(boxes['close'], boxes['chip'])
+        assert not intersects(boxes['close'], boxes['toggle'])
+        assert boxes['chip']['bottom'] <= boxes['toggle']['top'] + .5
+        assert boxes['toggle']['bottom'] <= boxes['task']['top'] + .5
+        assert not intersects(boxes['chip'], boxes['toggle'])
+        assert not intersects(boxes['chip'], boxes['task'])
+        assert not intersects(boxes['toggle'], boxes['task'])
+        assert boxes['sheet']['left'] >= -1 and boxes['sheet']['right'] <= viewport['width'] + 1
+        assert boxes['task']['bottom'] <= viewport['top'] + viewport['height'] + .5
+        assert boxes['task']['top'] >= viewport['top'] - .5
+        # The machine popover from the base layout still anchors above its rail
+        # button and never covers the compact composer or its task.
+        page.locator('#rail-machine').click()
+        wait_until(page, "document.getElementById('spawn-machines').matches(':popover-open')")
+        settle(page)
+        popover = compact_snapshot(page)
+        menu, rail = popover['boxes']['menu'], popover['boxes']['rail']
+        assert popover['open'] is True and popover['menuVisibility'] != 'hidden'
+        assert menu['left'] >= viewport['left'] + 7.5
+        assert menu['right'] <= viewport['left'] + viewport['width'] - 7.5
+        assert menu['top'] >= viewport['top'] + 7.5
+        assert menu['bottom'] <= viewport['top'] + viewport['height'] - 7.5
+        assert 0 <= rail['top'] - menu['bottom'] <= 12
+        assert not intersects(menu, popover['boxes']['task'])
+        assert not intersects(menu, popover['boxes']['toggle'])
+        assert not intersects(menu, popover['boxes']['chip'])

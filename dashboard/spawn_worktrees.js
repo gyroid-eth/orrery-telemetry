@@ -26,6 +26,40 @@
     .tree-face img {width:28px;height:28px;border-radius:50%;object-fit:cover}
     .tree-face .tree-brand {position:absolute;right:-4px;bottom:-3px;width:14px;height:14px;background:white}
     @container (max-width:480px) {.tree-row .tree-title {flex-direction:column;gap:2px}}
+    .launch-trees.compact {display:grid;gap:7px;min-width:0}
+    .launch-trees.compact .tree-head {display:flex;align-items:baseline;justify-content:space-between;gap:8px}
+    .launch-trees.compact .tree-head strong {font-size:13px;font-weight:600}
+    .launch-trees.compact .tree-head small {flex:none}
+    .launch-trees.compact .tree-search {display:flex;align-items:center;gap:7px;min-width:0;padding:0 9px;
+      border-radius:9px;background:color-mix(in srgb,var(--ink) 6%,var(--panel))}
+    .launch-trees.compact .tree-search input {min-height:44px;padding:0;border:0;background:none;font-size:16px}
+    .launch-trees.compact .tree-search :is(svg,.mobile-icon) {width:16px;height:16px;flex:none;color:var(--ink-dim)}
+    .launch-trees.compact .tree-list {display:grid;gap:2px;max-height:min(30dvh,238px);overflow:auto;
+      overscroll-behavior:contain;scrollbar-width:thin}
+    .launch-trees.compact .tree-row {width:100%;min-height:48px;border:0;border-radius:10px;
+      background:transparent;text-align:left;cursor:pointer}
+    .launch-trees.compact .tree-row[aria-pressed=true] {background:var(--control-active,var(--hair));
+      box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--amber) 45%,var(--hair))}
+    .launch-trees.compact .tree-row .tree-title {font-weight:600}
+    .launch-trees.compact .tree-row .tree-title small {font-weight:400}
+    .launch-trees.compact .tree-action {flex:none;color:var(--amber);font-size:13px;font-weight:600}
+    .launch-trees.compact .tree-occupants {display:flex;flex-direction:column;align-items:flex-end;gap:1px;
+      flex:none;max-width:34%;overflow-wrap:anywhere;text-align:right}
+    .launch-trees.compact .tree-in-use {font-size:12px;color:var(--amber);font-weight:600;white-space:nowrap}
+    .launch-trees.compact .tree-occupants small {font-size:11px;line-height:1.2}
+    .launch-trees.compact .tree-direct {display:flex;align-items:center;gap:10px;min-height:48px;width:100%;
+      padding:7px 9px;border:1px solid var(--hair);border-radius:10px;background:transparent;text-align:left;cursor:pointer}
+    .launch-trees.compact .tree-direct[aria-pressed=true] {border-color:var(--amber);background:var(--control-active)}
+    .launch-trees.compact .tree-direct-icon {display:grid;place-items:center;flex:none;width:30px;height:30px;
+      border-radius:8px;background:color-mix(in srgb,var(--ink) 7%,var(--panel));font-size:15px}
+    .launch-trees.compact .tree-direct-text {display:flex;flex-direction:column;min-width:0;gap:1px}
+    .launch-trees.compact .tree-direct-text strong {font-size:13px;font-weight:600}
+    .launch-trees.compact .tree-create {display:grid;gap:5px;padding-top:8px;border-top:1px solid var(--hair)}
+    .launch-trees.compact .tree-create label {font-size:12px;color:var(--ink-dim)}
+    .launch-trees.compact .tree-create select {min-height:44px;font-size:16px}
+    .launch-trees.compact .tree-create-button {min-height:44px;padding:0 10px;border:1px solid var(--hair);
+      border-radius:9px;font-weight:600;text-align:center;cursor:pointer}
+    .launch-trees.compact .tree-create-button[aria-pressed=true] {border-color:var(--amber);background:var(--control-active)}
   `);
   const brands = new Map(Object.entries({claude:'anthropic.svg','claude-code':'anthropic.svg',
     codex:'openai.svg',gemini:'google.svg',antigravity:'google.svg',dsh:'dsh.svg',hermes:'hermes.png'}));
@@ -33,8 +67,8 @@
     const wrap = node('span'), img = node('img');
     wrap.className = 'tree-face';
     img.alt = a.name;
-    img.onerror = () => img.replaceWith(node('small',a.name.slice(0,2)));
-    img.src = portrait(a.name);
+    img.onerror = () => img.replaceWith?.(node('small',a.name.slice(0,2)));
+    if (typeof portrait === 'function') img.src = portrait(a.name);
     wrap.append(img);
     const asset = brands.get(a.provider) || brands.get(a.harness_kind) || brands.get(a.program);
     if (asset) {
@@ -150,5 +184,144 @@
       if (!panel.hidden) paint();
     }};
   }
-  window.OrrerySpawnWorktrees = {mount};
+  function mountCompact(host, data, {machine, portrait, select, resize, demo}) {
+    if (!styles.isConnected && typeof document.head?.append === 'function') document.head.append(styles);
+    host?.replaceChildren?.();
+    const root = node('section');
+    root.className = 'launch-trees compact';
+    root.setAttribute('aria-label','Branches and worktrees');
+    const rows = (data.choices || []).slice().sort((a,b) => Number((b.people||[]).length>0)-Number((a.people||[]).length>0)
+      || b.updated-a.updated);
+    const initial = rows.filter(r => (r.people||[]).length || (!r.merged && r.updated >= data.now-72*3600));
+    const aliases = new Map(rows.map((row,i)=>[row,'Workspace '+(i+1)]));
+    let lastDemo = Boolean(demo());
+    let picked = null, pickedCreate = false;
+    const head = node('div'), title = node('strong','Switch worktree');
+    const count = node('small', rows.length + (rows.length === 1 ? ' worktree' : ' worktrees'));
+    head.className = 'tree-head';
+    head.append(title, count);
+    const direct = node('button');
+    direct.type = 'button';
+    direct.className = 'tree-direct';
+    const directIcon = node('span','⌂'), directText = node('span');
+    directIcon.className = 'tree-direct-icon';
+    directText.className = 'tree-direct-text';
+    direct.append(directIcon, directText);
+    const searchLabel = node('label'), search = node('input');
+    searchLabel.className = 'tree-search';
+    search.type = 'search';
+    search.placeholder = 'Search branches or worktrees';
+    search.setAttribute('aria-label',search.placeholder);
+    search.onkeydown = e => { if (e.key === 'Enter') e.preventDefault(); };
+    searchLabel.append(node('span','⌕'),search);
+    const list = node('div');
+    list.className = 'tree-list';
+    let creating = node('button');
+    creating.type = 'button';
+    creating.className = 'tree-create-button';
+    let baseSelect = null, bases = [];
+    function paintBase() {
+      if (!data.create || !bases.length) {
+        creating.hidden = true;
+        return;
+      }
+      creating.hidden = false;
+      const index = Math.max(0, baseSelect ? baseSelect.selectedIndex : 0);
+      baseSelect.replaceChildren(...bases.map((r,i)=>new Option(demo() ? 'Base '+(i+1) :
+        (r.branch || 'Detached')+' · '+r.sha.slice(0,8), i)));
+      baseSelect.selectedIndex = index;
+      const selected = baseSelect.selectedOptions?.[0]?.textContent
+        ?? baseSelect.options?.[index]?.textContent ?? '';
+      creating.textContent = 'New from '+selected;
+    }
+    if (data.create) {
+      bases = (data.choices || []).map(r=>({...r}));
+      const source = rows.find(r=>r.path===data.source);
+      if (source && data.tip) bases.unshift({...source,branch:data.base,sha:data.tip});
+      if (bases.length) {
+        const section = node('div'), label = node('label','Base branch');
+        section.className = 'tree-create';
+        baseSelect = node('select');
+        baseSelect.setAttribute('aria-label','Base branch');
+        label.htmlFor = 'spawn-tree-base';
+        baseSelect.id = 'spawn-tree-base';
+        baseSelect.onchange = paintBase;
+        creating.onclick = () => pick(bases[Math.max(0,baseSelect.selectedIndex)], true);
+        section.append(label, baseSelect, creating, node('p','Only committed changes are included.'));
+        root.append(head, direct, searchLabel, list, section);
+      } else root.append(head, direct, searchLabel, list);
+    } else root.append(head, direct, searchLabel, list);
+    function pick(row, create = false) {
+      picked = row;
+      pickedCreate = Boolean(row && create);
+      const checkout = row && {repo:data.repo, mode:create?'create':'use', sha:row.sha, branch:row.branch,
+        owners:create?[]:(row.people||[]).map(a => a.name+':'+a.revision)};
+      select(row && {path:row.path,index:row.index,checkout,
+        label:machine+' · '+(create?'Create':'Use')+' · '+(row.branch||'Detached')+' · '+row.sha.slice(0,8)});
+      paint();
+    }
+    direct.onclick = () => pick(null);
+    function paintDirect() {
+      const masked = demo();
+      direct.setAttribute('aria-pressed', String(picked === null));
+      directText.replaceChildren(node('strong', masked ? 'Workspace' : 'Use this directory'),
+        node('small', masked ? 'Direct' : 'Direct · launch in this repo folder'));
+    }
+    function paint() {
+      const masked = demo(), q = search.value.trim().toLowerCase();
+      const matches = q ? rows.filter(r => (masked ? [aliases.get(r)] : [r.title,r.branch,...(r.people||[]).map(a=>a.name)])
+        .some(s=>String(s||'').toLowerCase().includes(q))).sort((a,b)=>Number(a.merged)-Number(b.merged)) : initial;
+      paintDirect();
+      paintBase();
+      creating.setAttribute('aria-pressed', String(pickedCreate));
+      list.replaceChildren();
+      if (creating.hidden && q) { /* Create is unavailable; search still filters worktrees. */ }
+      for (const r of matches) {
+        const b = node('button'), main = node('span'), action = node('span');
+        b.type = 'button';
+        b.className = 'tree-row';
+        b.setAttribute('aria-pressed', String(picked === r && !pickedCreate));
+        main.className = 'tree-title';
+        main.append(node('span',masked?aliases.get(r):r.title),
+          node('small',masked?'Branch':(r.branch||r.sha.slice(0,8))+' · '+machine+(r.merged?' · Merged':'')));
+        b.append(main);
+        if (!masked) for (const a of (r.people||[]).slice(0,2)) b.append(face(a,portrait));
+        if ((r.people||[]).length) {
+          const people = node('span');
+          people.className = 'tree-occupants';
+          people.append(node('span','In use' + (masked ? '' : ' · '+r.people.length)));
+          if (!masked) people.append(node('small',r.people.map(a=>a.name).join(', ')));
+          b.append(people);
+        }
+        action.className = 'tree-action';
+        action.textContent = (r.people||[]).length ? 'Join' : 'Use';
+        b.append(action);
+        b.onclick = () => pick(r);
+        list.append(b);
+      }
+      if (!list.childElementCount) list.append(node('p', q ? 'No matching worktrees.' : 'No worktrees shown.'));
+      resize?.();
+    }
+    search.oninput = paint;
+    host?.append?.(root);
+    paint();
+    resize?.();
+    return {
+      remove: () => { host?.replaceChildren?.(); root.remove?.(); },
+      refresh: () => {
+        if (lastDemo !== Boolean(demo())) {
+          lastDemo = Boolean(demo());
+          search.value = '';
+        }
+        paint();
+      },
+      focusMode: mode => {
+        if (mode === 'create') (baseSelect || creating)?.focus?.({preventScroll:true});
+        else if (mode === 'join') search.focus?.({preventScroll:true});
+        else direct.focus?.({preventScroll:true});
+      },
+      search,
+    };
+  }
+  window.OrrerySpawnWorktrees = {mount, mountCompact};
 })();

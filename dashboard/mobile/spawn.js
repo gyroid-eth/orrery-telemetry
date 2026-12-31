@@ -14,6 +14,9 @@
   const folderStatus = $('spawn-folder-status'), folderUse = $('spawn-folder-use'), folderRetry = $('spawn-folder-retry');
   const folderLocations = $('spawn-folder-locations'), folderTrail = $('spawn-folder-trail');
   const folderSearchField = $('spawn-folder-search-field');
+  const worktreeToggle = $('spawn-worktree-toggle');
+  const worktreeNew = $('spawn-worktree-new'), worktreeJoin = $('spawn-worktree-join');
+  const worktreePanel = $('spawn-worktree-panel');
   const switchFoot = $('spawn-switch'), switchUse = $('spawn-switch-use');
   const settings = $('spawn-settings'), modelChip = $('spawn-model-chip');
   const modelName = $('spawn-model-name'), effortMark = $('spawn-model-effort');
@@ -915,34 +918,181 @@
     }
   }
 
-  let treeView, treeRequest, pendingTree, launchTree;
+  let treeView, treeSelectedRequest, treeDraftRequest, pendingTree, launchTree, treeData, treeDraftData;
+  let worktreeIntent = 'direct';
+  const treeCache = new Map();
   const treeDemo = () => window.OrreryDemo?.on || document.documentElement.dataset.demo === 'on';
-  const treeLabel = () => treeDemo() ? 'Workspace' : launchTree.label;
-  function resetTrees() {
-    treeRequest?.abort();
-    treeView?.remove();
-    treeView = treeRequest = pendingTree = null;
-    if (folderUse.lastChild?.nodeType === 3) folderUse.lastChild.nodeValue = 'Use this folder';
+  function treeDataReady(data) {
+    return Boolean(data?.choices?.length);
   }
-  async function loadTrees(folder) {
-    if (!folder || !catalog.worktree_picker) return;
-    const controller = treeRequest = new AbortController();
+  function activeTreeData() {
+    return treeDataReady(treeData) ? treeData : null;
+  }
+  function treeRepoName(data) {
+    const source = data?.source || '';
+    const leaf = source.replace(/\/+$/,'').split('/').filter(Boolean).at(-1);
+    if (leaf) return leaf;
+    const current = chosenFolder();
+    return current ? folderLabel(current, true) : 'Repo';
+  }
+  function treeModeFor(choice) {
+    return !choice ? 'direct' : choice.checkout.mode === 'create' ? 'create' : 'join';
+  }
+  function treeLabel() {
+    if (treeDemo()) return 'Workspace';
+    if (!launchTree) return '';
+    const repo = treeRepoName(activeTreeData() || treeDraftData);
+    const branch = launchTree.checkout.branch || 'Detached';
+    const mode = launchTree.checkout.mode === 'create' ? 'New worktree'
+      : launchTree.checkout.owners?.length ? 'Join' : 'Worktree';
+    return repo + ' · ' + branch + ' · ' + mode;
+  }
+  function setFolderUseLabel() {
+    const label = !pendingTree ? (activeTreeData() && treeDraftData ? 'Use this directory' : 'Use this folder')
+      : pendingTree.checkout.mode === 'create' ? 'Create worktree'
+        : pendingTree.checkout.owners?.length ? 'Join' : 'Use worktree';
+    if (folderUse?.lastChild?.nodeType === 3) folderUse.lastChild.nodeValue = label;
+  }
+  function paintWorktreeToggle() {
+    if (!worktreeToggle) return;
+    const git = Boolean(activeTreeData() && catalog?.worktree_picker);
+    worktreeToggle.hidden = !git;
+    if (!git) return;
+    const mode = folderOpen() ? (pendingTree ? treeModeFor(pendingTree) : worktreeIntent)
+      : treeModeFor(launchTree);
+    worktreeNew?.setAttribute('aria-pressed', String(mode === 'create'));
+    worktreeJoin?.setAttribute('aria-pressed', String(mode === 'join'));
+  }
+  function clearDraftTrees() {
+    treeDraftRequest?.abort();
+    treeDraftRequest = null;
+    treeView?.remove();
+    treeView = null;
+    treeDraftData = null;
+    if (worktreePanel) worktreePanel.hidden = true;
+  }
+  function resetTreeView() {
+    clearDraftTrees();
+    pendingTree = null;
+    setFolderUseLabel();
+    paintWorktreeToggle();
+  }
+  function resetTrees() {
+    treeSelectedRequest?.abort();
+    treeSelectedRequest = null;
+    resetTreeView();
+    treeData = null;
+    treeCache.clear();
+    worktreeIntent = 'direct';
+    paintWorktreeToggle();
+  }
+  async function fetchTreeData(folder, {force = false, signal} = {}) {
+    if (!folder || !catalog?.worktree_picker) return null;
+    const key = folder.path || String(folder.index);
+    if (!force && treeCache.has(key)) return treeCache.get(key);
     const params = new URLSearchParams({catalog:catalog.catalog,directory:folder.index,worktrees:1});
+    const data = await request(machinePrefix(machineSlug)+'/dirs?'+params, signal ? {signal} : {});
+    const value = treeDataReady(data) ? data : null;
+    treeCache.set(key, value);
+    return value;
+  }
+  async function loadSelectedTrees(force = false) {
+    const folder = chosenFolder();
+    if (!folder || !catalog?.worktree_picker) {
+      treeSelectedRequest?.abort();
+      treeSelectedRequest = null;
+      treeData = null;
+      paintWorktreeToggle();
+      paintFolderSelection();
+      return;
+    }
+    const key = folder.path || String(folder.index);
+    if (!force && treeCache.has(key)) {
+      treeData = treeCache.get(key);
+      paintWorktreeToggle();
+      paintFolderSelection();
+      return;
+    }
+    treeSelectedRequest?.abort();
+    const controller = treeSelectedRequest = new AbortController();
+    const target = machineSlug, catalogId = catalog.catalog;
     try {
-      const data = await request(machinePrefix(machineSlug)+'/dirs?'+params,{signal:controller.signal});
-      if (!data.choices?.length || controller.signal.aborted) return;
-      await import('/spawn_worktrees.js');
-      if (controller.signal.aborted || !folderOpen()) return;
-      treeView = window.OrrerySpawnWorktrees.mount(folderTrail,data,{
-        machine:machineName(machineSlug)||machineSlug||'This PC', demo:treeDemo,
-        portrait:name=>machinePrefix(machineSlug).replace(/spawn$/, 'portrait?window=24&name=')+encodeURIComponent(name),
-        select:choice=>{
-          pendingTree = choice;
-          folderUse.lastChild.nodeValue = !choice ? 'Use this folder' :
-            choice.checkout.mode==='create' ? 'Create worktree' : choice.checkout.owners.length ? 'Join' : 'Use worktree';
-        },
-      });
-    } catch (_) { /* Older machines still offer the normal folder picker. */ }
+      const value = await fetchTreeData(folder, {force, signal:controller.signal});
+      if (controller.signal.aborted) return;
+      if (treeSelectedRequest === controller) treeSelectedRequest = null;
+      if (machineSlug !== target || catalog?.catalog !== catalogId) return;
+      const current = chosenFolder();
+      if (!current || (current.path || String(current.index)) !== key) return;
+      treeData = value;
+    } catch (_) {
+      if (controller.signal.aborted) return;
+      if (treeSelectedRequest === controller) treeSelectedRequest = null;
+      if (machineSlug !== target || catalog?.catalog !== catalogId) return;
+      const current = chosenFolder();
+      if (!current || (current.path || String(current.index)) !== key) return;
+      if (!launchTree) treeData = null;
+    }
+    paintWorktreeToggle();
+    paintFolderSelection();
+  }
+  async function paintWorktreePanel() {
+    if (!worktreePanel) return;
+    if (!folderOpen() || !catalog?.worktree_picker || !treeDataReady(treeDraftData)) {
+      treeView?.remove();
+      treeView = null;
+      worktreePanel.hidden = true;
+      setFolderUseLabel();
+      return;
+    }
+    worktreePanel.hidden = false;
+    try {
+      if (!window.OrrerySpawnWorktrees?.mountCompact) await import('/spawn_worktrees.js');
+    } catch (_) {
+      worktreePanel.hidden = true;
+      setFolderUseLabel();
+      return;
+    }
+    if (!folderOpen() || !treeDataReady(treeDraftData) || !window.OrrerySpawnWorktrees?.mountCompact) return;
+    treeView?.remove();
+    treeView = window.OrrerySpawnWorktrees.mountCompact(worktreePanel, treeDraftData, {
+      machine: machineName(machineSlug)||machineSlug||'This PC', demo: treeDemo,
+      portrait: name=>machinePrefix(machineSlug).replace(/spawn$/, 'portrait?window=24&name=')+encodeURIComponent(name),
+      select: choice => {
+        pendingTree = choice;
+        worktreeIntent = treeModeFor(choice);
+        setFolderUseLabel();
+        paintWorktreeToggle();
+      },
+    });
+    if (worktreeIntent === 'create' || worktreeIntent === 'join') treeView?.focusMode?.(worktreeIntent);
+    setFolderUseLabel();
+    paintWorktreeToggle();
+  }
+  async function loadPickerTrees(folder) {
+    if (!folder || !catalog?.worktree_picker) {
+      clearDraftTrees();
+      setFolderUseLabel();
+      return;
+    }
+    clearDraftTrees();
+    const controller = treeDraftRequest = new AbortController();
+    const target = machineSlug, catalogId = catalog.catalog;
+    try {
+      const value = await fetchTreeData(folder, {force:true, signal:controller.signal});
+      if (controller.signal.aborted || treeDraftRequest !== controller) return;
+      treeDraftRequest = null;
+      if (machineSlug !== target || catalog?.catalog !== catalogId || !folderOpen()) return;
+      const current = folderBrowse?.breadcrumbs?.at(-1);
+      if (!current || (current.path || current.index) !== (folder.path || folder.index)) return;
+      treeDraftData = value;
+      paintWorktreePanel();
+    } catch (_) {
+      if (treeDraftRequest !== controller) return;
+      treeDraftRequest = null;
+      if (machineSlug !== target || catalog?.catalog !== catalogId || !folderOpen()) return;
+      treeDraftData = null;
+      paintWorktreePanel();
+    }
   }
   if (window.MutationObserver) new MutationObserver(()=>{
     treeView?.refresh();
@@ -1001,12 +1151,32 @@
   function paintFolderSelection() {
     const current = chosenFolder();
     if (!current) return;
-    folderName.style.whiteSpace = launchTree ? 'normal' : '';
-    folderName.style.overflowWrap = launchTree ? 'anywhere' : '';
-    folderName.textContent = launchTree ? treeLabel() : folderLabel(current, true);
-    folderChip.title = launchTree ? treeLabel() : folderPath(current);
-    folderChip.setAttribute('aria-label', 'Launch folder: ' + folderChip.title);
+    paintWorktreeToggle();
+    const git = Boolean(activeTreeData() && catalog?.worktree_picker);
     const masked = treeDemo();
+    let label = folderLabel(current, true), detail = '';
+    if (masked && (git || launchTree)) label = 'Workspace';
+    else if (launchTree) {
+      label = treeRepoName(activeTreeData() || treeDraftData);
+      detail = (launchTree.checkout.branch || 'Detached') + ' · ' +
+        (launchTree.checkout.mode === 'create' ? 'New worktree'
+          : launchTree.checkout.owners?.length ? 'Join' : 'Worktree');
+    } else if (git) {
+      label = treeRepoName(activeTreeData());
+      detail = 'direct';
+    }
+    folderName.style.whiteSpace = detail ? '' : launchTree ? 'normal' : '';
+    folderName.style.overflowWrap = detail ? '' : launchTree ? 'anywhere' : '';
+    if (detail) {
+      const name = folderText('span', label), mode = folderText('span', detail);
+      name.className = 'spawn-destination-name';
+      mode.className = 'spawn-destination-mode';
+      folderName.replaceChildren(name, mode);
+    } else folderName.textContent = label;
+    folderChip.title = launchTree ? treeLabel()
+      : git ? (masked ? 'Workspace' : label + ' · ' + detail)
+        : folderPath(current);
+    folderChip.setAttribute('aria-label', 'Launch folder: ' + folderChip.title);
     for (const option of directory.options) option.textContent = masked ? 'Workspace' :
       folderLabel(folderChoices.get(Number(option.value)));
 
@@ -1027,7 +1197,14 @@
   }
 
   function chooseFolder(item, choice = null) {
+    const draft = treeDataReady(treeDraftData) ? treeDraftData : null;
     launchTree = choice;
+    worktreeIntent = treeModeFor(choice);
+    const sameDraft = draft && (choice
+      ? draft.choices.some(row => row.path === choice.path)
+      : draft.source === (item.path || '') || folderBrowse?.breadcrumbs?.at(-1)?.path === item.path);
+    if (sameDraft) treeData = draft;
+    else if (item.path !== chosenFolder()?.path) treeData = null;
     const wasBrowsing = folderOpen();
     closeFolderPicker();
     if (!folderChoices.has(item.index)) directory.add(new Option('', item.index));
@@ -1111,9 +1288,11 @@
   }
 
   function closeFolderPicker() {
-    resetTrees();
+    resetTreeView();
     stopFolderRequest();
     setFolderOpen(false);
+    worktreeIntent = treeModeFor(launchTree);
+    paintWorktreeToggle();
   }
 
   async function readFolders(index, query, focusTrail = false) {
@@ -1132,9 +1311,11 @@
       if (searching) folderMatches = data;
       else {
         folderBrowse = data;
-        loadTrees(data.breadcrumbs.at(-1));
+        resetTreeView();
+        if (data.breadcrumbs?.length) loadPickerTrees(data.breadcrumbs.at(-1));
       }
       paintFolderBrowser();
+      setFolderUseLabel();
       const empty = searching ? 'No matching folders.' : data.breadcrumbs.length
         ? 'No subfolders.' : data.roots.length ? 'Choose a root folder.' : 'No launch roots available.';
       folderStatusMessage(data.truncated ? 'Only some folders are shown. Try narrowing the folder or search.'
@@ -1160,7 +1341,7 @@
   }
 
   function browseFolders(index) {
-    resetTrees();
+    resetTreeView();
     const focusTrail = folderPicker.contains(document.activeElement);
     stopFolderRequest();
     folderSearch.value = '';
@@ -1188,17 +1369,22 @@
     }
   }
 
-  function openFolderPicker() {
+  function openFolderPicker(mode = null) {
     dismissToolHelp();
     folderBrowse = null;
     folderRootsOpen = false;
+    worktreeIntent = mode || treeModeFor(launchTree);
+    pendingTree = null;
+    setFolderUseLabel();
     setFolderOpen(true);
+    paintWorktreeToggle();
     if (catalog.folder_picker) {
       browseFolders(chosenFolder()?.index);
     } else {
       folderSearch.value = '';
       folderStatusMessage('');
       paintFolderBrowser();
+      if (chosenFolder()) loadPickerTrees(chosenFolder());
     }
   }
 
@@ -1249,6 +1435,7 @@
       $('spawn-role-field').hidden = !catalog.configurable;
       updateModel();
       show('editor');
+      if (!picking) loadSelectedTrees();
     } catch (error) {
       if (picking && catalogRequest === controller) {
         modelNotice.textContent = 'Models are unavailable right now.';
@@ -1795,12 +1982,32 @@
     paintFolderSelection();
     syncBrowser(chosenRoute());
     canReview();
+    loadSelectedTrees();
   };
+  function toggleWorktreeMode(mode) {
+    if (!activeTreeData()) return;
+    if (folderOpen()) {
+      if (worktreeIntent === mode && !pendingTree) {
+        closeFolderPicker();
+        folderChip.focus?.({preventScroll:true});
+        return;
+      }
+      worktreeIntent = mode;
+      pendingTree = null;
+      setFolderUseLabel();
+      paintWorktreeToggle();
+      treeView?.focusMode?.(mode);
+      return;
+    }
+    openFolderPicker(mode);
+  }
+  worktreeNew.onclick = () => toggleWorktreeMode('create');
+  worktreeJoin.onclick = () => toggleWorktreeMode('join');
   folderChip.onclick = () => folderOpen() ? closeFolderPicker() : openFolderPicker();
   folderLocations.onclick = () => {
     folderRootsOpen = !folderRootsOpen;
-    if (folderRootsOpen) resetTrees();
-    else loadTrees(folderBrowse?.breadcrumbs.at(-1));
+    if (folderRootsOpen) resetTreeView();
+    else loadPickerTrees(folderBrowse?.breadcrumbs.at(-1));
     if (folderRootsOpen) {
       stopFolderRequest();
       folderSearch.value = '';
@@ -1817,9 +2024,14 @@
     if (event.key === 'Enter') first?.click();
     else first?.focus();
   };
-  folderUse.onclick = () => pendingTree
-    ? chooseFolder(folderChoices.get(pendingTree.index) || {path:pendingTree.path,index:pendingTree.index},pendingTree)
-    : chooseFolder(folderBrowse.breadcrumbs.at(-1));
+  folderUse.onclick = () => {
+    if (pendingTree) {
+      chooseFolder(folderChoices.get(pendingTree.index) || {path:pendingTree.path,index:pendingTree.index}, pendingTree);
+      return;
+    }
+    const target = folderBrowse?.breadcrumbs?.at(-1);
+    if (target) chooseFolder(target);
+  };
   folderRetry.onclick = () => folderRetryAction?.();
   effort.onchange = () => {syncEffort();canReview();};
   task.oninput = canReview;
