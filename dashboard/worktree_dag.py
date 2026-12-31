@@ -235,11 +235,18 @@ def _actors(nodes, evidence, src):
 _differences = OrderedDict()
 
 
+def _shallow(src, deadline):
+    try:
+        return history._git(src.place, deadline, "rev-parse", "--is-shallow-repository").strip() != "false"
+    except wt._errors:
+        return True  # An unknown boundary cannot prove ancestry.
+
+
 def _inspect(src, evidence, deadline, stamp):
     oid, parents, at = src.inspect
     result = dict(oid=oid, parents=list(parents), at=at, title="", actors=[])
     try:
-        if history._git(src.place, deadline, "rev-parse", "--is-shallow-repository").strip() != "false":
+        if _shallow(src, deadline):
             return dict(result, limitation="shallow")
         actual = _log(src.place, deadline, [oid], 1)
         if not actual or tuple(actual[0]["parents"]) != parents:
@@ -332,6 +339,7 @@ def read(src, token, entries, runtime, deadline):
     tips = [s for s in selected if s.strip("0")]
     titles = None
     if src.pending or src.frontier:
+        shallow = not src.export and _shallow(src, deadline)
         nodes = _log(src.place, deadline, tips)
     else:
         # Never cache projection, dirty state, actors or grants. They are
@@ -340,15 +348,17 @@ def read(src, token, entries, runtime, deadline):
         cached = _walks.get(key) if stamp else None
         if cached and cached[0] > time.monotonic():
             _walks.move_to_end(key)
-            titles = cached[2]
+            titles, shallow = cached[2:]
             nodes = [dict(n, parents=list(n["parents"])) for n in cached[1]]
         else:
+            # The inventory stamp covers the Git shallow boundary file.
+            shallow = not src.export and _shallow(src, deadline)
             nodes = _log(src.place, deadline, tips, min(POINTS, FIRST_POINTS))
             if stamp:
                 # PR subjects come from the same immutable commits. Do not store bodies.
                 titles = _pr_titles(src.place, deadline, nodes)
                 frozen = tuple(dict(n, parents=tuple(n["parents"])) for n in nodes)
-                _walks[key] = time.monotonic()+60, frozen, titles
+                _walks[key] = time.monotonic()+60, frozen, titles, shallow
                 while len(_walks) > 24:
                     _walks.popitem(last=False)
     for sha in selected:
@@ -411,5 +421,6 @@ def read(src, token, entries, runtime, deadline):
     found = {n["oid"] for n in visible}
     frontier = sorted((parent_ids | set(selected) | set(src.frontier[TIPS:])) - found)
     return 200, dict(v=2, page=token, dag=visible, root=root, base=base_name or "HEAD",
+                     **({} if src.export else {"shallow": shallow}),
                      older=_grant(replace(src, frontier=tuple(frontier), pending=())) if frontier and found else None,
                      more=_grant(replace(src, pending=tuple(remaining))) if remaining else None)

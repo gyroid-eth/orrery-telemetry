@@ -219,7 +219,7 @@ def setup_graph(phone, script):
       const q=s=>document.querySelector(s), all=s=>[...document.querySelectorAll(s)];
       const original=window.fetch, now=Math.floor(Date.now()/1000), id='a'.repeat(32), key='f'.repeat(64);
       const point=(k,parents,extra={})=>({oid:k,parents,title:'Private '+k,at:now,...extra});
-      const graph={page:id,base:'main',root:'base',dag:[point('base',[])]};
+      const graph={shallow:false,page:id,base:'main',root:'base',dag:[point('base',[])]};
       const repo={id,repoKey:key,name:'Private repo',dag:id,trees:[]};
       const local={v:2,can_edit:true,revision:'1',repos:[repo]};
       const remote={v:2,revision:'1',repos:[],activities:[]}, calls=[];
@@ -239,6 +239,9 @@ def setup_graph(phone, script):
       };
       q('.wt-switch button:last-child').click()""")
     wait("!!q('.wd-row') && !q('.wh-header').innerText.includes('Syncing')")
+    # Initial ResizeObserver and graph completion both schedule a redraw.
+    # Finish those frames before retaining any controls for a real click.
+    js("new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done(true))))")
     return js, wait
 
 
@@ -597,3 +600,197 @@ def test_mobile_peer_reader_uses_qualified_target(phone):
     wait("q('#terminal-sheet').open")
     wait("performance.getEntriesByType('resource').some(e=>e.name.includes('/peer-relay/node-b/view/'))")
     assert any('/peer-relay/node-b/view/' in url for url in state['get_calls'])
+
+
+MERGED_BRANCH = """
+  const actor=(name,kind='reserved',observed=now)=>({name,id:name,kind,observed,program:'codex'});
+  graph.dag=[
+    point('base',['trunk','tip','extra'],{actors:[],pr:42,title:'Improve navigation'}),
+    point('trunk',['root','shared'],{actors:[actor('Trunk')],pr:41,title:'Previous change'}),
+    point('shared',['root'],{actors:[actor('AlreadyMerged')]}),
+    point('root',[]),
+    point('tip',['middle'],{actors:[actor('BlueNewton'),actor('Late','reserved',now+1)]}),
+    point('extra',['middle'],{actors:[actor('Visitor','visited')]}),
+    point('topic',['hidden'],{refs:['topic'],title:'Update examples'}),
+    point('hidden',['root'],{actors:[actor('Writer')]})
+  ];
+  remote.repos=[{id:'other',repoKey:key,name:'Sample',machines:['other'],graphs:{other:id}}];
+  peer={page:id,base:'main',root:'trunk',dag:[
+    point('middle',['shared'],{actors:[actor('GreenEuler')]}),
+    point('trunk',['root','shared'])
+  ]};
+  const mergeRow=()=>row('Improve navigation');
+"""
+
+
+@pytest.mark.parametrize("phone", [(390,844),(1440,900)], indirect=True)
+def test_merge_list_actors_across_machines(phone):
+    js, wait = setup_graph(phone, MERGED_BRANCH)
+    wait("mergeRow()?.innerText.includes('BlueNewton +1')")
+    assert js("!mergeRow().querySelector('.wd-unknown') && !q('.wd-drawer')")
+    wide = js("innerWidth>1000")
+    if wide:
+        # The tablet rail stays narrow even on a large viewport. Exercise
+        # the shared desktop presentation at its actual list breakpoint.
+        js("q('.wt-view').style.cssText='width:1000px!important;max-width:none!important'")
+        wait("!q('.wt-view').classList.contains('wt-small')")
+    assert js("mergeRow().querySelectorAll('.wt-face').length") == (2 if wide else 1)
+    assert js("row('Update examples').innerText.includes('Writer')")
+    assert js("calls.filter(u=>u.includes('page=')).length") == 2
+    js("mergeRow().click()")
+    assert js("all('.wd-record strong').map(e=>e.textContent).sort()") == ['BlueNewton','GreenEuler','Visitor']
+    assert js("all('.wd-record').every(e=>e.innerText.includes('Observed on merged branch'))")
+    js("q('.wd-close').click();q('.wt-search').value='GreenEuler';q('.wt-search').dispatchEvent(new Event('input'))")
+    assert js("!!mergeRow()")
+    js("""window.OrreryDemo={on:true,mask:()=>'(hidden)'};
+      document.documentElement.dataset.demo='on'""")
+    wait("!!q('.wd-row') && !q('.wd-row .wt-face') && !/BlueNewton|GreenEuler/.test(q('.wt-view').outerHTML)")
+
+
+def test_merge_list_missing_parent_inspects_only_on_open(phone):
+    js, wait = setup_graph(phone, """
+      const direct={name:'Direct',id:'one',kind:'reserved'};
+      graph.dag=[point('base',['first','missing'],{inspect:'check',actors:[direct]}),point('first',[])];
+    """)
+    js("""const originalFetch=fetch;let inspected=0;
+      window.fetch=(url,opts)=>{
+        if(!url.endsWith('page=check'))return originalFetch(url,opts);
+        inspected++;
+        return Promise.resolve(Response.json({page:'check',dag:[{...graph.dag[0],
+          actors:[direct,{name:'Beyond',id:'two',kind:'reserved'}]}]}));
+      }""")
+    assert js("calls.every(u=>!u.includes('page=check')) && !q('.wt-view').innerText.includes('Beyond')")
+    js("row('Private base').click()")
+    wait("q('.wd-records')?.innerText.includes('Beyond')")
+    assert js("inspected===1 && all('.wd-record').length===2 && !q('.wd-record').innerText.includes('Observed on merged')")
+
+
+def test_merge_list_side_merge_preserves_direct_evidence(phone):
+    js, _ = setup_graph(phone, """
+      const actor=(name,kind='reserved')=>({name,id:name,kind,observed:now});
+      graph.dag.push(
+        point('side',['left','right'],{actors:[actor('Direct')],title:'Side merge'}),
+        point('left',['fork']),
+        point('right',['fork'],{actors:[actor('Direct'),actor('Guest','visited'),actor('Author')]}),
+        point('fork',['base'],{actors:[actor('Shared')]}));
+    """)
+    assert js("row('Side merge').innerText.includes('Direct +1')")
+    js("row('Side merge').click()")
+    assert js("all('.wd-record strong').map(e=>e.textContent).sort()") == ['Author','Direct','Guest']
+    assert js("!q('.wd-record').innerText.includes('Observed on merged branch')")
+
+
+def test_merge_list_missing_first_parent_cannot_claim_peer_ancestor(phone):
+    js, wait = setup_graph(phone, """
+      // The omitted X can connect F to S. Another machine seeing S does
+      // not prove that S was introduced by the second parent.
+      graph.dag=[point('base',['F','T'],{pr:42,inspect:'verify'}),point('F',['X']),point('T',['S'])];
+      remote.repos=[{id:'other',repoKey:key,name:'Sample',machines:['other'],graphs:{other:id}}];
+      peer={page:id,base:'main',root:'S',dag:[point('S',[],{refs:['earlier'],actors:[
+        {id:'shared',name:'Earlier',kind:'reserved',observed:now-1}]})]};
+    """)
+    wait("q('.wt-history').innerText.includes('Earlier')")
+    assert js("row('Private base').innerText.includes('No record') && !calls.some(u=>u.endsWith('page=verify'))")
+    js("row('Private base').click()")
+    wait("calls.some(u=>u.endsWith('page=verify'))")
+    assert js("!q('.wd-records').innerText.includes('Earlier')")
+
+
+@pytest.mark.parametrize('end', ['F', 'missing', 'root'])
+def test_merge_list_partial_main_requires_closed_branch(phone, end):
+    js, _ = setup_graph(phone, """
+      const end=""" + json.dumps(end) + """;
+      graph.dag=[point('base',['F','T'],{pr:42}),point('T',[end],{actors:[
+        {id:'one',name:'Included',kind:'reserved',observed:now}]}),point('F',['missing'])];
+      if(end==='root')graph.dag.push(point('root',[]));
+    """)
+    assert js("row('Private base').innerText.includes('Included')") == (end == 'F')
+
+
+def test_merge_list_only_propagates_dated_actor_evidence(phone):
+    js, _ = setup_graph(phone, """
+      const live={name:'Newcomer',state:'work',revision:'current',reservation:1};
+      const owner={...live,name:'Original',actorId:'original'};
+      const actors=[{name:'Original',id:'original',kind:'reserved',observed:now-1},
+        {name:'Unknown',id:'unknown',kind:'reserved'},
+        {name:'Invalid',id:'invalid',kind:'reserved',observed:String(now-1)}];
+      graph.dag=[point('base',['F','T'],{pr:42}),point('F',[]),point('T',['F'],{
+        checkouts:[{id,agents:[live,owner]}],actors}),point('topic',['folded'],{refs:['topic'],pr:43}),
+        point('folded',['F'],{actors})];
+    """)
+    assert js("row('Private T').querySelectorAll('.wt-reader').length>0")
+    assert js("row('Private base').querySelector('.wd-who').textContent") == 'Original'
+    assert js("!row('Private base').querySelector('.wt-reader')")
+    js("row('Private base').click()")
+    assert js("all('.wd-record strong').map(e=>e.textContent)") == ['Original']
+    assert js("!q('.wd-record .wt-reader') && !q('.wd-record').innerText.includes('Reserved now')")
+    assert js("""(()=>{q('.wd-talk').click();
+      return q('.wd-record').innerText.includes('No unique history') && !q('#terminal-sheet').open})()""")
+    assert js("row('Private topic').querySelector('.wd-who').textContent") == 'Original'
+
+
+def test_shallow_boundary_invalidates_cached_walk_without_changing_peer_wire(repos, request_card):
+    repo, page = sample(repos, request_card)
+    assert page["shallow"] is False
+    path = "/history?repo="+repo["id"]+"&page="+repo["dag"]
+    boundary = repos[1] / ".git" / "shallow"
+    boundary.write_bytes(git(repos[1], "rev-parse", "HEAD^"))
+    shallow = catalog(request_card, path)
+    assert shallow["shallow"] is True
+    src = dag.resolve(wt._scope([repos[0]], None), False, repo["id"], repo["dag"])
+    code, exported = dag.read(dag.replace(src, export=True), repo["dag"], {}, None,
+                              dag.time.monotonic() + 5)
+    assert code == 200 and "shallow" not in exported
+    wire = peers.project(exported)
+    assert "shallow" not in wire and peers.project(wire) == wire
+    assert "shallow" not in peers.project(shallow)
+    boundary.unlink()
+    assert catalog(request_card, path)["shallow"] is False
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_merge_list_disputed_parent_is_not_a_root(phone, reverse):
+    js, wait = setup_graph(phone, """
+      const short=point('F',[]),long=point('F',['X']);
+      const parents=""" + ("[long,short]" if reverse else "[short,long]") + """;
+      graph.dag=[point('base',['F','T'],{pr:42,inspect:'verify'}),parents[0]];
+      remote.repos=[{id:'other',repoKey:key,name:'Sample',machines:['other'],graphs:{other:id}}];
+      peer={page:id,base:'main',root:'F',dag:[parents[1],point('T',['S']),
+        point('S',[],{refs:['earlier'],actors:[{id:'shared',name:'Earlier',kind:'reserved',observed:now-1}]})]};
+    """)
+    wait("q('.wt-history').innerText.includes('Earlier')")
+    assert js("row('Private base').innerText.includes('No record') && !calls.some(u=>u.endsWith('page=verify'))")
+    js("row('Private base').click()")
+    wait("calls.some(u=>u.endsWith('page=verify'))")
+    assert js("!q('.wd-records').innerText.includes('Earlier')")
+
+
+@pytest.mark.parametrize("shallow", [True, False])
+def test_merge_list_shallow_and_later_observations(phone, shallow):
+    js, _ = setup_graph(phone, """
+      graph.shallow=""" + json.dumps(shallow) + """;
+      graph.dag=[point('base',['F','T'],{pr:42}),point('T',['F'],{actors:[
+        {id:'one',name:'Author',kind:'reserved',observed:now,observations:[
+          {at:now,kind:'reserved',branch:'Original'},{at:now+1,kind:'visited',branch:'Later'}]}]}),
+        point('F',[])];
+    """)
+    assert js("row('Private base').innerText.includes('No record')") == shallow
+    js("row('Private base').click()")
+    assert js("q('.wd-records').innerText.includes('Original')") != shallow
+    assert js("!q('.wd-records').innerText.includes('Later')")
+
+
+@pytest.mark.parametrize("boundary", ["first", "side", "closed"])
+def test_peer_merge_without_shallow_flag(phone, boundary):
+    js, _ = setup_graph(phone, """
+      delete repo.dag;
+      remote.repos=[{id:'other',repoKey:key,name:'Sample',machines:['other'],graphs:{other:id}}];
+      const end=""" + json.dumps(boundary) + """;
+      peer={page:id,base:'main',root:'M',dag:[
+        point('M',['F','T'],{pr:42,inspect:'verify'}),point('T',['S']),
+        point('S',end==='side'?[]:['F'],{actors:[
+          {id:'one',name:'BranchActor',kind:'reserved',observed:now-1}]}),
+        point('F',end==='first'?[]:['missing'])]};
+    """)
+    assert js("row('Private M').innerText.includes('BranchActor')") == (boundary == "closed")
+    assert js("!calls.some(u=>u.endsWith('page=verify'))")
