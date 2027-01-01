@@ -594,6 +594,44 @@ def test_reader_rechecks_same_name(monkeypatch):
         assert server._worktree_reader(owner) == (409, {})
 
 
+@pytest.mark.parametrize("phone", [(390,844),(820,1180),(1440,872)], indirect=True)
+def test_open_drawer_survives_refresh(phone):
+    js, wait = setup_graph(phone, """
+      repo.trees=graph.dag[0].checkouts=[{id,branch:'topic',revision:'rev',agents:[],dirty:false,title:'Sample'}];
+      graph.dag[0].actors=Array.from({length:12},(_,i)=>({name:'Sample'+i,id:String(i),kind:'visited'}));
+      graph.dag.push(point('other',[]));
+    """)
+    js("""q('.wt-switch button:first-child').click();
+      const host=document.body.appendChild(document.createElement('div'));
+      const view=OrreryWorktrees.mount({host,toolbar:host.appendChild(document.createElement('nav')),
+        phone:true,change:()=>{}});
+      host.querySelector('.wt-view').style.cssText='position:fixed;inset:0;z-index:9999';
+      view.switchTo(true)""")
+    wait("!!row('Sample') && !q('.wh-header').innerText.includes('Syncing')")
+    js("""row('Sample').click();
+      const paper=q('.wd-drawer'), git=q('.wd-git'), summary=git.querySelector('summary');
+      git.open=true;summary.focus();paper.scrollTop=50;
+      const offset=paper.scrollTop, person=q('.wd-record')""")
+    wait("paper.getAnimations().length===0")
+    assert js("""(()=>{
+      for(let i=0;i<6;i++)view.roster([],i);
+      const first=q('.wd-row');
+      view.roster([],5);
+      if(q('.wd-row')!==first)return false;
+      view.render();
+      return offset>0 && paper===q('.wd-drawer') && paper.scrollTop===offset &&
+        git.open && summary===document.activeElement && person===q('.wd-record') &&
+        !paper.getAnimations().length;
+    })()""")
+    js("""q('.wd-drawer .wt-title').click();
+      const input=q('.wt-input');input.value='Keep this draft';view.roster([],7);view.render()""")
+    assert js("input===document.activeElement && input.value==='Keep this draft'")
+    js("view.cancelEdit();q('.wd-close').click();row('Sample').click()")
+    assert js("!paper.isConnected && !q('.wd-drawer').classList.contains('wd-out')")
+    js("row('Private other').click()")
+    assert js("!paper.isConnected && q('.wd-drawer').textContent.includes('Private other')")
+
+
 def test_contributor_drawer(phone):
     js, wait = setup_graph(phone, """
       graph.dag[0].actors=["One","Two","Three"].map((name,i)=>({id:name,name,
