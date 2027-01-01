@@ -15126,11 +15126,56 @@ def _spawn_root_error() -> str:
     return f"Choose a directory allowed by AGENTSTACK_SPAWN_ROOTS: {roots}"
 
 
+def _worktree_root_raw() -> str:
+    install_root = os.environ.get("AGENTSTACK_HOME") or os.path.expanduser("~/.agentstack")
+    raw = os.environ.get("AGENTSTACK_WORKTREE_ROOT")
+    if raw is None or raw == "":
+        raw = os.path.join(install_root, "worktrees")
+    if raw == "~":
+        raw = os.path.expanduser("~")
+    elif raw.startswith("~/"):
+        raw = os.path.join(os.path.expanduser("~"), raw[2:])
+    return raw
+
+
+def _worktree_root_writable(root: str) -> bool:
+    probe = root
+    while not os.path.lexists(probe):
+        parent = os.path.dirname(probe)
+        if parent == probe:
+            return False
+        probe = parent
+    try:
+        if not os.path.isdir(probe):
+            return False
+        mode = os.stat(probe).st_mode
+        return bool(mode & 0o222) and os.access(probe, os.W_OK | os.X_OK)
+    except OSError:
+        return False
+
+
+def _worktree_creation_status() -> tuple[bool, str]:
+    if sys.platform not in ("linux", "darwin"):
+        return False, "New worktrees are unavailable on this platform."
+    raw = _worktree_root_raw()
+    if not os.path.isabs(raw):
+        return False, "Worktree folder must be an absolute path."
+    if ".." in raw.split(os.sep):
+        return False, "Worktree folder cannot contain '..'."
+    root = os.path.abspath(raw)
+    if os.path.islink(root) or os.path.realpath(root) != root:
+        return False, "Worktree folder cannot contain symlinks."
+    if os.path.lexists(root) and not os.path.isdir(root):
+        return False, "Worktree folder is not a directory."
+    if "Syncthing" in root or "Obsidian" in root:
+        return False, "Worktree folder cannot be in Syncthing or Obsidian."
+    if not _worktree_root_writable(root):
+        return False, "Worktree folder is not writable."
+    return True, ""
+
+
 def _creation_allowed():
-    root = _worktree_root()
-    return (sys.platform in ("linux", "darwin") and os.path.realpath(root) == root
-            and (not os.path.lexists(root) or os.path.isdir(root))
-            and any(_is_within_root(root, allowed) for allowed in _spawn_roots()))
+    return _worktree_creation_status()[0]
 
 
 def _spawn_worktrees(path):
@@ -15138,11 +15183,19 @@ def _spawn_worktrees(path):
     if not resolved:
         return {}
     roots = _spawn_roots()
+    allowed, reason = _worktree_creation_status()
     try:
-        return dict(path=resolved[0], roots=roots, **worktrees.launch_choices(
-            resolved[0], roots, _worktree_root(), _worktree_agents, RUNTIME_DIR, _creation_allowed()))
+        data = worktrees.launch_choices(
+            resolved[0], roots, _worktree_root(), _worktree_agents, RUNTIME_DIR, allowed)
     except worktrees._errors:
         return {}
+    if not data:
+        return {}
+    result = dict(path=resolved[0], roots=roots, **data)
+    result["create"] = allowed
+    if not allowed:
+        result["create_reason"] = reason
+    return result
 
 
 def _verify_checkout(path, choice):

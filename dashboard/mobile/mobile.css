@@ -617,6 +617,7 @@ html[data-color-theme=light] .mobile #net .peer-cloud-pill{fill:rgba(252,250,245
   background:var(--control-active);color:var(--amber);
   box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--amber) 55%,var(--hair))
 }
+.mobile .spawn-worktree-toggle button:disabled{opacity:.45;cursor:not-allowed}
 .spawn-worktree-panel{padding-top:8px}
 .spawn-folder-picker:has(#spawn-worktree-panel:not([hidden])) .spawn-folder-inner{
   max-height:min(52dvh,440px);overflow:auto;overscroll-behavior:contain;scrollbar-width:thin

@@ -104,7 +104,7 @@ def browser():
             instance.close()
 
 
-def configure(state, *, non_git=False):
+def configure(state, *, non_git=False, create=True, create_reason=None):
     root = VAULT_ROOT if non_git else GIT_ROOT
     source = dict(local_catalog(), worktree_picker=True, dirs=[dict(path=root['path'], label=root['label'])])
     state['spawn_catalog'] = dict(
@@ -113,10 +113,13 @@ def configure(state, *, non_git=False):
     if non_git:
         state['spawn_dirs'] = {0: VAULT_LISTING}
     else:
+        listing = dict(GIT_LISTING, create=create)
+        if create_reason is not None:
+            listing['create_reason'] = create_reason
         state['spawn_dirs'] = {
-            0: GIT_LISTING,
-            2: dict(GIT_LISTING, breadcrumbs=[GIT_ROOT, ACTIVE], source=ACTIVE['path']),
-            3: dict(GIT_LISTING, breadcrumbs=[GIT_ROOT, FREE], source=FREE['path']),
+            0: listing,
+            2: dict(listing, breadcrumbs=[GIT_ROOT, ACTIVE], source=ACTIVE['path']),
+            3: dict(listing, breadcrumbs=[GIT_ROOT, FREE], source=FREE['path']),
         }
     state['visual_assets'] = {'/spawn_worktrees.js': (ROOT / 'dashboard/spawn_worktrees.js').read_bytes()}
     state['spawn_receipt'] = dict(state='ready', name='FixtureCurie')
@@ -134,10 +137,10 @@ def wait_calls(state, needle, timeout=5):
 
 @contextmanager
 def spawn_page(browser, size, theme, *, non_git=False, mock_viewport=True,
-               wait_machines=True, hold_peer=False):
+               wait_machines=True, hold_peer=False, create=True, create_reason=None):
     width, height = size
     with serve_reader() as (origin, state):
-        configure(state, non_git=non_git)
+        configure(state, non_git=non_git, create=create, create_reason=create_reason)
         context = browser.new_context(
             viewport={'width': width, 'height': height},
             is_mobile=width < 740,
@@ -466,6 +469,53 @@ def test_git_repo_launch_direct_without_opening_picker(browser, size, theme):
         posted = launch_and_read(page, state)
         assert posted['directory'] == 0
         assert 'checkout' not in posted
+
+
+@pytest.mark.parametrize('how', ['direct', 'join'])
+def test_create_unavailable_disables_new_worktree_but_keeps_join_and_direct(browser, how):
+    reason = 'Worktree folder is not writable.'
+    with spawn_page(browser, (390, 844), 'dark', create=False, create_reason=reason) as (page, state):
+        wait_until(page, "!document.getElementById('spawn-worktree-toggle').hidden")
+        new_button = page.locator('#spawn-worktree-new')
+        join_button = page.locator('#spawn-worktree-join')
+        assert new_button.is_disabled()
+        assert join_button.is_enabled()
+        reason_note = page.locator('#spawn-worktree-create-reason')
+        assert reason_note.is_visible()
+        assert reason_note.inner_text().strip() == reason
+        page.evaluate("document.getElementById('spawn-worktree-new').click()")
+        page.wait_for_timeout(150)
+        assert page.locator('#spawn-folder-picker').evaluate('el => el.inert') is True
+        if how == 'direct':
+            open_picker(page)
+            assert page.locator('#spawn-worktree-panel .tree-create-button').count() == 0
+            page.locator('#spawn-worktree-panel .tree-direct').click()
+            wait_until(page, "document.getElementById('spawn-folder-use').textContent.includes('Use this directory')")
+        else:
+            join_button.click()
+            wait_until(page, "!!document.querySelector('#spawn-worktree-panel .launch-trees.compact') && "
+                             "!document.getElementById('spawn-worktree-panel').hidden")
+            page.locator('#spawn-worktree-panel .tree-row').filter(has_text='Active work').click()
+            wait_until(page, "document.getElementById('spawn-folder-use').textContent.includes('Join')")
+        commit_picker(page)
+        fill_task(page)
+        posted = launch_and_read(page, state)
+        if how == 'direct':
+            assert posted['directory'] == 0 and 'checkout' not in posted
+        else:
+            assert posted['directory'] == 2
+            assert posted['checkout']['mode'] == 'use'
+            assert posted['checkout']['owners'] == ['FixtureAgent:r1']
+
+
+def test_create_unavailable_without_server_reason_shows_short_fallback(browser):
+    with spawn_page(browser, (390, 844), 'dark', create=False) as (page, _):
+        wait_until(page, "!document.getElementById('spawn-worktree-toggle').hidden")
+        assert page.locator('#spawn-worktree-new').is_disabled()
+        note = page.locator('#spawn-worktree-create-reason')
+        assert note.is_visible()
+        text = note.inner_text().strip()
+        assert text and '\n' not in text
 
 
 NOTE = dict(index=5, path=REPO_PATH + '/notes', label='notes')

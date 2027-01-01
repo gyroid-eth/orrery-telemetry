@@ -699,7 +699,7 @@ class MobileSpawn:
                         offered.append(dict(use, mode='create', owners=[], sha=data['tip'], branch=data['base']))
                 catalog.checkouts[index] = offered
                 rows.append(dict(row, index=index))
-            return {k:data[k] for k in ('repo','source','base','tip','create','now')} | {'choices':rows}
+            return {k:data[k] for k in ('repo','source','base','tip','create','now','create_reason') if k in data} | {'choices':rows}
 
     def folders(self, epoch, token, index=None, *, query=None, validate_only=False, trees=False):
         with self._lock:

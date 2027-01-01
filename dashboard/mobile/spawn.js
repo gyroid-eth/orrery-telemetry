@@ -17,6 +17,7 @@
   const worktreeToggle = $('spawn-worktree-toggle');
   const worktreeNew = $('spawn-worktree-new'), worktreeJoin = $('spawn-worktree-join');
   const worktreeNote = $('spawn-worktree-note');
+  const worktreeCreateReason = $('spawn-worktree-create-reason');
   const worktreePanel = $('spawn-worktree-panel');
   const switchFoot = $('spawn-switch'), switchUse = $('spawn-switch-use');
   const settings = $('spawn-settings'), modelChip = $('spawn-model-chip');
@@ -988,10 +989,25 @@
     folderUse.disabled = !crumbs.length || folderRootsOpen || Boolean(folderRequest) || folderUseBlocked();
     setFolderUseLabel();
   }
+  function paintWorktreeCreateReason(git) {
+    if (!worktreeCreateReason) return;
+    const data = git ? activeTreeData() : null;
+    const allowed = Boolean(data && data.create === true);
+    const reason = git && !allowed
+      ? (data?.create_reason || 'New worktrees are unavailable on this machine.') : '';
+    worktreeCreateReason.hidden = !reason;
+    worktreeCreateReason.textContent = reason;
+  }
   function paintWorktreeToggle() {
     if (!worktreeToggle) return;
     const git = Boolean(activeTreeData() && catalog?.worktree_picker);
+    const allowed = git && activeTreeData()?.create === true;
     worktreeToggle.hidden = !git;
+    paintWorktreeCreateReason(git);
+    if (worktreeNew) {
+      worktreeNew.disabled = git && !allowed;
+      worktreeNew.setAttribute('aria-disabled', String(git && !allowed));
+    }
     if (!git) return;
     const mode = folderOpen() ? (pendingTree ? treeModeFor(pendingTree) : worktreeIntent)
       : treeModeFor(launchTree);
