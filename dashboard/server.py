@@ -12799,7 +12799,13 @@ def _scan_stuck_mail_drafts():
             continue
         reason = entry.get("wait_reason") or "unknown"
         since_text = datetime.fromtimestamp(episode).astimezone().isoformat(timespec="seconds")
-        if kind == 'draft':
+        if reason == 'editor_not_empty':
+            subject = f"{agent} の端末に Mail 通知を入力できません"
+            body = ("端末で入力欄や選択画面を確認してください。"
+                    "Codex の「Approaching rate limits」が表示されている場合は、"
+                    "Esc でモデルを変更せずに入力欄に戻れます。"
+                    f"理由: {reason}、停止開始: {since_text}。")
+        elif kind == 'draft':
             subject = f"{agent} の端末入力欄に未送信の Mail 通知が残っています"
             body = ("Mail の通知が端末入力欄に残ったままで、送信を確認できません。"
                     f"理由: {reason}、停止開始: {since_text}。"

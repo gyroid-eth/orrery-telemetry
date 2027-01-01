@@ -50,6 +50,41 @@ def open_split(phone, layout='graph'):
     return client, js, wait, state
 
 
+@pytest.mark.parametrize('phone', SIZES, indirect=True)
+def test_split_close_keeps_other_reader(phone):
+    _, js, wait, _ = open_split(phone, 'full')
+    js("""window.kept=reader('SampleAgent');window.doc=kept.contentDocument;
+        window.closeButton=d=>d.querySelector('.reader-bar .terminal-close');
+        window.splitClose=d=>{
+          const b=closeButton(d), more=d.querySelector('.reader-more');
+          return b.querySelector('use[href="#icon-close"]')?.getBoundingClientRect().width>0 &&
+            b.offsetWidth===44 && b.offsetHeight===44 && b.offsetLeft>more.offsetLeft+more.offsetWidth;
+        }""")
+    assert js("splitClose(doc) && splitClose(reader('Peer').contentDocument)")
+    js("""window.field=doc.querySelector('#terminal-text');field.value='123';
+        field.dispatchEvent(new Event('input',{bubbles:true}));
+        window.list=doc.querySelector('.conversation-list');list.scrollTop=0""")
+    wait("list.scrollTop===0")
+    js("""window.peer=reader('Peer').contentWindow;
+        window.leave=peer.OrreryMobileTerminal.canLeave;
+        peer.OrreryMobileTerminal.canLeave=()=>false;closeButton(peer.document).click()""")
+    assert js("peer.document.querySelector('.reader-toast.on')?.offsetWidth>0 && !doc.querySelector('.reader-toast.on')")
+    js("peer.OrreryMobileTerminal.canLeave=leave")
+    js("closeButton(reader('Peer').contentDocument).click()")
+    wait("!reader('Peer') && !doc.documentElement.hasAttribute('data-split-reader')")
+    assert js("reader('SampleAgent')===kept && field.value==='123' && list.scrollTop===0")
+    if js("document.body.hasAttribute('data-phone-shell')"):
+        assert js("closeButton(doc).querySelector('path').getBoundingClientRect().width>0")
+        js("doc.querySelector('.reader-add').click()")
+    else:
+        js("document.querySelector('[aria-label=\"Add agents\"]').click()")
+    wait("document.querySelector('.workspace-picker').open")
+    js("""document.querySelector('.workspace-roster [data-agent=Peer]').click();
+        document.querySelector('.workspace-picker .workspace-commit').click()""")
+    wait("!document.querySelector('.workspace-loading') && splitClose(doc)")
+    assert js("reader('SampleAgent')===kept && field.value==='123'")
+
+
 def assert_summary_geometry(js):
     assert js("""(() => {
         const summary=document.querySelector('.workspace-orbit-summary').getBoundingClientRect();

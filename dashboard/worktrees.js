@@ -1571,12 +1571,14 @@ window.OrreryWorktrees = (() => {
         for(const next of earlier)if(!signal.aborted)await next();
       }));
     }
+    let renderedWidth;
     function render(pulse){
       if(!session||disposed||edit)return;
       const old=pane.scrollTop;
       const anchor=old>0&&[...history.querySelectorAll(".wh-row")].find(r=>r.getBoundingClientRect().bottom>=pane.getBoundingClientRect().top);
       const y=anchor&&anchor.getBoundingClientRect().top;
-      small=list.clientWidth<730;
+      renderedWidth=list.clientWidth;
+      small=renderedWidth<730;
       pane.classList.toggle('wt-small',small);
       const query=search.value.trim().toLowerCase();
       const sources=graphSources();
@@ -1590,7 +1592,12 @@ window.OrreryWorktrees = (() => {
       const restore=anchor&&[...history.querySelectorAll('.wh-row')].find(r=>r.anchorKey===anchor.anchorKey);
       pane.scrollTop=restore?old+restore.getBoundingClientRect().top-y:old;
     }
-    const sizes=new ResizeObserver(redraw);
+    const sizes=new ResizeObserver(()=>{
+      // Both roster changes and Reader feedback can change the list height.
+      // Rebuilding the open drawer for that change erases its own response.
+      if(list.clientWidth===renderedWidth&&history.querySelector('.wd-drawer'))return;
+      redraw();
+    });
     sizes.observe(list);
     async function update(remote,signal,force){
       const endpoint=remote?'/peers':'', previous=remote?peers:data;

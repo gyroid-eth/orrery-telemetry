@@ -938,6 +938,15 @@ def test_a_closed_notice_leaves_the_idle_scan_cheap(tmp_path, monkeypatch):
     assert len(scans) == 1
 
 
+def test_busy_editor_does_not_imply_a_pasted_notice(tmp_path, monkeypatch):
+    _, _, alerts = _stalled_fixture(
+        tmp_path, monkeypatch, {'FixtureChild:7': (7, 90, 'editor_not_empty')})
+    server._scan_stuck_mail_drafts()
+    (subject, body), = alerts
+    assert '残' not in subject + body
+    assert '選択画面' in body and 'Approaching rate limits' in body and 'Esc' in body
+
+
 def test_a_visible_draft_keeps_the_draft_wording(tmp_path, monkeypatch):
     _now, _state, alerts = _stalled_fixture(
         tmp_path, monkeypatch, {'FixtureChild:7': (7, 90, 'draft_not_confirmed')})

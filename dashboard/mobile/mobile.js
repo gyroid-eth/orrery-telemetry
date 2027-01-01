@@ -1881,9 +1881,6 @@ function homeBack(){
  const parent=homeParents.at(-1);
  if(parent)parent();else closeHome();
 }
-for(const tab of $('#home-tabs').children){
- tab.insertAdjacentHTML('afterbegin','<svg aria-hidden="true" viewBox="0 0 16 12"><ellipse cx="8" cy="6" rx="7" ry="3.2" transform="rotate(-24 8 6)" fill="none" stroke="currentColor"/><circle cx="13" cy="2.4" r="1.5" fill="currentColor"/></svg>');
-}
 new MutationObserver(()=>{
  const items=[...$('#usage-readings').children];
  const low=items.filter(e=>e.textContent.includes('%')).sort((a,b)=>parseFloat(a.textContent)-parseFloat(b.textContent))[0];
@@ -2302,6 +2299,7 @@ extras.onclick=()=>{
  more.hidden=$('#home-shade').hidden=false;extras.setAttribute('aria-expanded','true');
  window.OrreryUsage?.acknowledge();
  syncTheme();
+ syncPenSound();
  syncComputer();
  for(const [key,selector] of Object.entries({new:'#mobile-new-agent',split:'.workspace-tools button',resources:'#model-open'})){
   const target=$(selector);homeAction(key).disabled=!target||target.hidden||target.disabled;
@@ -2312,6 +2310,23 @@ function computerLabel(){
  const html=document.documentElement;
  return window.OrreryDemo?.on||html.dataset.demo==='on'||['pending','failed'].includes(html.dataset.demoSync)
   ?'•••':location.hostname.replace(/\.tail[a-z0-9]+\.ts\.net$/i,'');
+}
+function syncPenSound(toggle=false){
+ const button=homeAction('sound');
+ let on=false;
+ try{
+  on=localStorage.getItem('orrery.pen.sound')!=='0';
+  button.disabled=false;
+  if(toggle){
+   const newValue=on?'0':'1';
+   localStorage.setItem('orrery.pen.sound',newValue);
+   on=!on;
+   // The browser only notifies other documents. Notify this page's ink wheel too.
+   window.dispatchEvent(new StorageEvent('storage',{key:'orrery.pen.sound',newValue}));
+  }
+ }catch{button.disabled=true;}
+ button.setAttribute('aria-checked',String(on));
+ button.querySelector('small').textContent=on?'On':'Off';
 }
 function syncTheme(){
  homeAction('theme').querySelector('small').textContent=document.documentElement.dataset.colorTheme==='light'?'☀ Light':'☾ Dark';
@@ -2342,6 +2357,7 @@ more.onclick=e=>{
  const key=e.target.closest('button')?.dataset.home;
  if(!key)return;
  if(key==='theme'){$('#mobile-theme').click();syncTheme();return;}
+ if(key==='sound'){syncPenSound(true);return;}
  if(key==='computer'&&$('#switch-computer')){$('#switch-computer').click();closeHome();return;}
  if(key==='computer'){
   morePage('Computer');detail.append(node('p','home-address'));syncComputer();return;
@@ -3335,7 +3351,14 @@ document.addEventListener('keydown',event=>{
  if(!dismissLayer())close();
 });
 function close(fromBack=false,keepView=false){
- if(pane&&fromBack!==true){pane.close();return;}
+ if(pane&&fromBack!==true){
+  if(pane.close()===false){
+   settingsWarning(phase==='unknown'?'Check the send status before closing.':
+    busy()?'Wait for sending to finish before closing.':'Finish or cancel the attachment before closing.');
+   readerToast._hide=setTimeout(()=>readerToast.classList.remove('on'),3500);
+  }
+  return;
+ }
  if(!keepView){restoreView=null;forgetView();}
  const entry=backEntry,remove=entry&&window.history.state?.orreryConversation===true,closedName=name,finished=afterClose,restore=previousFocus;
  backEntry=null;previousFocus=afterClose=null;clear();if(sheet.open)sheet.close();
@@ -5315,6 +5338,12 @@ function readerBar(){
   const finds=value==='conversation'&&tab===value&&conversation()?.findBox?.();
   const [label,path]=finds?['Find in conversation','m21 21-4.3-4.3M19 11a8 8 0 1 1-16 0 8 8 0 0 1 16 0']:icons[value],b=action('','reader-icon '+(value==='close'?'terminal-close':''),()=>value==='close'?(tab==='conversation'&&conversation()?.dismissPreview?.()?undefined:close()):value===tab&&finds?conversation().find():switchTab(value));b.setAttribute('aria-label',label);b.title=label;
   const svg=document.createElementNS('http://www.w3.org/2000/svg','svg'),line=document.createElementNS('http://www.w3.org/2000/svg','path');svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('aria-hidden','true');line.setAttribute('d',path);svg.append(line);b.append(svg);
+  if(value==='close'&&pane&&!pane.sticker){
+   b.id='close-pane';b.title='Close pane';b.setAttribute('aria-label','Close pane for');
+   b.setAttribute('aria-labelledby','close-pane terminal-title');
+   const cross=document.createElementNS(svg.namespaceURI,'use');
+   cross.setAttribute('href','#icon-close');svg.append(cross);
+  }
   if(['conversation','terminal'].includes(value)){b.dataset.tab=value;b.setAttribute('aria-pressed',String(tab===value));b.disabled=busy();}
   if(phone&&value==='close'){
    line.setAttribute('d','M15 5l-7 7 7 7');bar.prepend(b);
@@ -5349,7 +5378,8 @@ function readerBar(){
    tool.append(make('span','',label));
    if(!tool.title)tool.title=label;
   }
-  if(phone){
+  const tablet=phone&&owner.document.body.classList.contains('tablet-layout');
+  if(tablet){
    const usage=action('Usage','reader-icon usage-card',()=>owner.OrreryUsage.open(more));
    usage.append(make('span','provider-grid'));
    tools.append(usage);
@@ -5357,21 +5387,22 @@ function readerBar(){
     const target=owner.document.getElementById(id);
     if(target)tools.append(action(text,'reader-icon',()=>target.click()));
    }
-   if(pane?.alongside)tools.append(action('Graph and agent panes','reader-icon',pane.alongside));
   }
-  const sound=make('input');
-  if(tab==='conversation'){
+  if(phone&&pane?.alongside)tools.append(action('Graph and agent panes','reader-icon',pane.alongside));
+  let sound;
+  if(tab==='conversation'&&(!phone||tablet||pane)){
    const label=make('label','reader-icon');
+   sound=make('input');
    sound.type='checkbox';sound.id='penWheelSound';
    sound.onchange=()=>{try{localStorage.setItem('orrery.pen.sound',sound.checked?'1':'0');}catch{sound.checked=false;}};
    label.append(sound,make('span','','Pen wheel sound'));tools.append(label);
   }
   tools.ontoggle=()=>{
-   if(phone&&tools.matches(':popover-open')){
+   if(tablet&&tools.matches(':popover-open')){
     owner.OrreryUsage?.summary(tools.querySelector('.provider-grid'));
     owner.OrreryUsage?.acknowledge();
    }
-   try{sound.checked=localStorage.getItem('orrery.pen.sound')!=='0';}catch{}
+   if(sound)try{sound.checked=localStorage.getItem('orrery.pen.sound')!=='0';}catch{}
    window.OrreryMobileBack?.sync();
   };
   tools.addEventListener('click',e=>{if(e.target.closest('button')&&tools.matches(':popover-open'))tools.hidePopover();},true);

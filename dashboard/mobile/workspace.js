@@ -559,7 +559,8 @@
   function closePane(frame) {
     const card = frame.closest('.workspace-card');
     const name = OrreryPeople.target(card);
-    if (!card || cards.get(name) !== card || !canRemove(name)) return;
+    if (!card || cards.get(name) !== card) return;
+    if (!canRemove(name)) return false;
     removeCard(name);
     opened = opened.filter(item => item !== name);
     active = opened.length > 0;
@@ -716,7 +717,7 @@
     // Only hand off the toolbar when the sole Reader actually supplies its replacements.
     const single = opened.length===1 && layout==='full' && cards.get(opened[0])?.firstElementChild;
     const bar = single && !single.inert && single.contentDocument?.querySelector('.reader-bar[data-compact]');
-    const delegated = !!(bar && bar.querySelector('.reader-add') && bar.querySelector('.reader-more') && bar.querySelector('.usage-card'));
+    const delegated = !!(bar && bar.querySelector('.reader-add') && bar.querySelector('.reader-more'));
     main.toggleAttribute('data-single',delegated);
     for (const frame of panes.querySelectorAll('iframe')) {
       const root = frame.contentDocument?.documentElement;

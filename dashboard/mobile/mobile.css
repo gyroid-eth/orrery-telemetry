@@ -2135,16 +2135,10 @@ html[data-color-theme=light] .phone-layout>header .mobile-brand img{mix-blend-mo
 body.mobile:has(dialog[open]:not(.tablet-layout.tablet-folded #terminal-sheet)) #phone-home :is(#home-tabs,#home-more,#home-notice),
 body.mobile:not(.workspace-orbit-open):has(#mobile-main.workspace-picking,.workspace-picker[open]) #phone-home{display:none!important}
 #home-tabs{display:grid;grid-template-columns:64fr 94fr 80fr;bottom:18px;left:var(--side);right:calc(var(--side) + 68px);height:56px;padding:4px;color:var(--home-sub);touch-action:none}
-#home-tabs:has(#home-orbit[aria-pressed=true]){grid-template-columns:86fr 101fr 91fr}
-#home-tabs:has(#home-trees[aria-pressed=true]){grid-template-columns:72fr 123fr 83fr}
-#home-tabs:has(#home-activity[aria-pressed=true]){grid-template-columns:72fr 98fr 108fr}
 #phone-home #home-tabs button{font:600 clamp(12px,3.85vw,15px)/20px var(--serif,Georgia),serif;letter-spacing:.018em;isolation:isolate}
 #phone-home #home-more{bottom:18px;right:var(--side);width:56px;height:56px;color:var(--gold);font:700 23px system-ui}
 #phone-home [aria-pressed=true]{color:var(--gold)}
 #home-tabs [aria-pressed=true]:before,.pair [aria-pressed=true]:before{content:"";position:absolute;inset:2px;z-index:-1;border-radius:22px;background:var(--sel);box-shadow:inset 0 0 0 .5px var(--rim)}
-#home-tabs svg{width:16px;height:12px;flex:none}
-#home-tabs button:not([aria-pressed=true]) svg{display:none}
-#home-orbit[aria-pressed=true]:after{content:"";position:absolute;top:3px;width:14px;height:6px;clip-path:polygon(0 70%,50% 0,100% 70%,100% 100%,50% 40%,0 100%);background:var(--gold)}
 #home-activity.has-notice:after,#home-more.has-warning:after{content:"";position:absolute;top:6px;right:6px;width:6px;height:6px;border-radius:50%;background:var(--warn)}
 #phone-home .home-needs{color:var(--warn);width:100%;justify-content:start}
 #phone-home #home-notice button:first-child:after{content:"›";margin-left:auto;padding-right:12px}
@@ -2169,9 +2163,9 @@ html[data-color-theme=light] #phone-home #home-menu{--home-menu-plate:#f4ece0;--
 #home-menu .home-menu-plate{position:absolute;left:0;top:50%;display:grid;place-items:center;width:26px;height:26px;margin-top:-13px;border-radius:50%;background:var(--home-menu-plate);box-shadow:inset 0 0 0 .75px var(--home-menu-plate-rim)}
 #home-menu .home-menu-icon{width:24px;height:24px;fill:none;stroke:var(--home-menu-ink);stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round;overflow:visible}
 #phone-home #home-menu button[data-home=new]{color:var(--gold);font:600 18px var(--serif);min-height:56px}
-#home-menu button[data-home]:not([data-home=theme],[data-home=new]):after,#orbit-adjust:after{content:"›";font-size:21px}
+#home-menu button[data-home]:not([data-home=theme],[data-home=sound],[data-home=new]):after,#orbit-adjust:after{content:"›";font-size:21px}
 #home-menu small{margin-left:auto;color:var(--home-sub);max-width:58%;overflow:hidden;text-overflow:ellipsis}
-#home-menu [data-home=theme] small{background:var(--sel);color:var(--gold);border-radius:20px;padding:5px 12px}
+#home-menu :is([data-home=theme],[data-home=sound]) small{background:var(--sel);color:var(--gold);border-radius:20px;padding:5px 12px}
 #orbit-controls{height:auto;max-height:55%;padding-bottom:10px}
 #phone-home #orbit-done{margin-left:auto}
 .home-row{height:48px;display:flex;align-items:center;justify-content:space-between}
@@ -2184,11 +2178,10 @@ html[data-color-theme=light] #phone-home #home-menu{--home-menu-plate:#f4ece0;--
 #orbit-main>.pair,#orbit-adjust{margin-top:6px}
 #orbit-detail label{display:block;margin-top:8px}
 #orbit-detail .face{width:26px;height:26px}
-@media(max-width:360px){#home-tabs svg{display:none}#home-tabs [aria-pressed=true]{text-decoration:underline;text-underline-offset:5px}}
 @media(prefers-reduced-motion:no-preference){.home-sheet{animation:home-rise .18s ease-out}}
 @keyframes home-rise{from{translate:0 24px;opacity:0}}
 .phone-saturn,.mobile.phone-layout>header:before,
-.mobile.phone-layout>header .mobile-brand img,#home-orbit:after,#home-orbit svg{display:none!important}
+.mobile.phone-layout>header .mobile-brand img{display:none!important}
 .phone-layout .mobile-brand .phone-saturn{display:block!important;color:var(--gold)}
 #orbit-entry{position:absolute;inset:auto var(--side) 83px;pointer-events:auto;isolation:isolate;
  font:13px/18px system-ui;font-variant-numeric:tabular-nums;color:var(--home-text);--wash:rgb(21 19 16/.88)}
@@ -2265,7 +2258,11 @@ html:not([data-workspace-compose-overlay]) .reader-bar[data-compact]>.reader-sum
 .reader-bar[data-compact] .reader-tools .provider-grid{width:100%}
 html[data-single-sticker] .reader-bar[data-compact] .reader-add{margin-left:68px}
 html[data-split-reader] .reader-bar[data-compact] .reader-add{display:none}
+html[data-reader-pane]:not([data-split-reader]) .reader-bar[data-compact] .reader-tools label:has(#penWheelSound){display:none}
 html[data-reader-pane] .reader-bar[data-compact] .terminal-close svg{width:18px}
+html:not([data-split-reader]) #close-pane use,html[data-split-reader] #close-pane path{display:none}
+html[data-split-reader] #close-pane{order:1;margin-left:8px}
+html[data-split-reader] #close-pane svg{width:19px;height:19px;stroke-width:1.65}
 #phone-home #orbit-entry button{font-variant-numeric:tabular-nums}
 #phone-home #orbit-entry input:focus:not(:focus-visible){outline:none}
 #orbit-inline input::-moz-range-track{height:2px;background:var(--hair)}

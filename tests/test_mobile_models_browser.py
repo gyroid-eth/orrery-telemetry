@@ -304,7 +304,10 @@ def test_draft_survives_model_sheet(phone):
 
     tap_reader("doc.querySelector('.reader-more')")
     wait("document.querySelector('.workspace-reader-frame').contentDocument.querySelector('.reader-tools:popover-open')?.offsetWidth>0")
-    tap_reader("[...doc.querySelectorAll('.reader-tools button')].find(b=>b.textContent==='Machine resources')")
+    tap_reader("[...doc.querySelectorAll('.reader-tools button')].find(b=>b.textContent==='Graph and agent panes')")
+    wait("document.querySelector('.workspace-options').offsetWidth>0")
+    tap(client,js,'.workspace-options')
+    js("[...document.querySelectorAll('.workspace-menu button')].find(b=>b.textContent==='Machine resources').click()")
     wait("document.querySelector('.model-row')!==null")
     js('history.back()')
     wait("!document.querySelector('#model-sheet').open")

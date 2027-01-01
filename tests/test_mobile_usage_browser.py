@@ -78,14 +78,13 @@ def test_phone_provider_cards_and_low_transition(phone):
         window.refresh=()=>document.dispatchEvent(new Event('visibilitychange'));refresh()""")
     wait("q('[data-home=info] .provider-grid').childElementCount===5")
     js("tap('.reader-more')")
-    wait("q('.reader-tools .provider-grid')?.childElementCount===5")
+    assert js("!q('#reader-tools .provider-grid')")
     js("q('.reader-tools').hidePopover();OrreryMobileTerminal.close();tap('#home-more')")
     assert js("""(()=>{
         const info=q('#home-menu button[data-home]:nth-of-type(3)');
         return info.dataset.home==='info' && !info.hasAttribute('data-low') &&
           info.querySelector('.provider-grid').childElementCount===5 &&
-          info.querySelector('span').textContent==='Usage' &&
-          info.querySelector('.provider-grid').textContent===q('.reader-tools .provider-grid').textContent
+          info.querySelector('span').textContent==='Usage'
     })()""")
     js("tap('#home-shade')")
     state['usage']['providers'][0]['windows'][0]['remaining_percent'] = 15
