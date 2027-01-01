@@ -353,7 +353,8 @@ def test_progress_budget(repos, request_card, monkeypatch, progress_clock, compl
 
 def mock_phone_catalog(js):
     # Active rows now belong to the phone/tablet view only.
-    js("""window.fetch=async url=>Response.json(url.endsWith('/peers') ?
+    js("""window.fetch=async (url,opts)=>Response.json(url.endsWith('/title') ?
+      OrreryDemoWorktrees.save(JSON.parse(opts.body)) : url.endsWith('/peers') ?
       {v:2,repos:[],activities:[]} : url.includes('/detail?') ?
       OrreryDemoWorktrees.detail(new URL(url,location.href).searchParams) : OrreryDemoWorktrees.list())""")
 
@@ -669,8 +670,10 @@ def test_edit_demo(demo_page):
     _, js, size, open_page = demo_page
     size(1440,900)
     open_worktrees(demo_page)
+    mock_phone_catalog(js)
     js("""const el=s=>document.querySelector('.wt-'+s);
-      el('pick').click()""")
+      const panel=OrreryWorktrees.mount({host:document.body,toolbar:document.body,phone:true,change:()=>{},avatarKey:()=>null});
+      document.querySelector('#net').remove();panel.switchTo(true);new Promise(r=>setTimeout(()=>{el('pick').click();r(true)},80))""")
     backgrounds = []
     for mode in ('dark','light'):
         js("document.documentElement.dataset.colorTheme='"+mode+"'")
@@ -682,9 +685,10 @@ def test_edit_demo(demo_page):
       const key=(key,opts)=>input.dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true,...opts}));
       key('Enter',{isComposing:true});key('Escape',{keyCode:229});window.dispatchEvent(new Event('resize'))""")
     assert js("input===el('input') && input.selectionStart===2 && input.selectionEnd===5")
-    js("key('Enter',{})")
+    saved = ";new Promise(r=>setTimeout(()=>r(true),80))"
+    js("key('Enter',{})"+saved)
     assert js("el('title').textContent==='<img src=x> New' && !el('title img')")
-    js("el('title').click();el('input').value='';el('input').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter'}))")
+    js("el('title').click();el('input').value='';el('input').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter'}))"+saved)
     assert js("el('title').textContent==='Search within a notebook'")
     js("el('title').click();el('input').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}))")
     assert js("!el('input')")
