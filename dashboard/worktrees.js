@@ -449,7 +449,7 @@ window.OrreryWorktrees = (() => {
         line.append(supplement&&masked!==plain?node('span','wt-face'):readerFace(a,false),who,pick,node('small','wt-place',[repo.name,a.machine||data?.machine].filter(Boolean).map(v=>masked(v)).join(' · ')),activity(a));
         target.append(line);
         if(key===selected){
-          if(masked===plain)target.append(card(t,repo,a));
+          if(!supplement||masked===plain)target.append(card(t,repo,a));
           else target.append(node('div','wt-detail',masked(activityTitle(t,a))+' · '+status.get(a.state)));
         }
       }
