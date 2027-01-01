@@ -69,6 +69,36 @@ def test_catalog_batches_occupied_branches(repos, monkeypatch):
     assert rows == {key: row for item in places for key, row in scan([item]).items()}
 
 
+def test_active_scan_rechecks_git_and_occupancy(repos, monkeypatch):
+    root, main, feature = repos
+    calls = []
+    scan = wt._active
+    def counted(*args):
+        calls.append(1)
+        return scan(*args)
+    monkeypatch.setattr(wt, "_active", counted)
+    people = [dict(name="First", cwd=str(feature), program="codex", act_state="work", session_action_revision="rev")]
+    def listing(export=False):
+        code, data = wt.read("/api/worktrees", [root], lambda: people, export=export)
+        assert code == 200
+        return data["repos"][0]["trees"][0]
+    first = listing()
+    people[0]["name"] = "Second"
+    assert listing()["agents"][0]["name"] == "Second"
+    assert len(calls) == 1
+    listing(True)
+    assert len(calls) == 2
+    commit(feature, "next")
+    assert listing()["head"] != first["head"]
+    git(feature, "checkout", "-qb", "another")
+    assert listing()["branch"] == "another"
+    git(main, "pack-refs", "--all")
+    listing()
+    git(main, "worktree", "add", "-qb", "extra", str(root / "extra"))
+    listing()
+    assert len(calls) == 6
+
+
 def test_origin_identity():
     urls = ["https://github.com/Team/Repo.git/", "git@github.com:team/repo", "ssh://git@github.com/team/Repo"]
     assert len({prs.repository_key(u) for u in urls}) == 1

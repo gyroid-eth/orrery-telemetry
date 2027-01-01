@@ -378,6 +378,33 @@ def _row(common, item, branch, head, target, remote, base_sha, ancestor, outside
 # This table is independent of the search inventory and contains occupied places only.
 _live = {}
 _watch = {}
+_active_scans = OrderedDict()
+
+
+def _active_inventory(place, common, active, deadline, scope, watched, export):
+    # _occupied already authorized this request's checkouts. Keep only Git
+    # facts here, never people, grants, titles or the projected response.
+    items = frozenset(item for owner, item in active if owner == common)
+    key = scope, export, common, place, items
+    stamp = _git_stamp(common, place, deadline)
+    old = _active_scans.get(key)
+    if stamp and old and old[0] > time.monotonic() and old[1] == stamp:
+        _active_scans.move_to_end(key)
+        watched.update(old[2])
+        return old[3]
+    files = set()
+    scan = _active(place, common, active, deadline, scope, files)
+    # Optional Git reads can degrade gracefully for this request only.
+    complete = None not in files
+    files.discard(None)
+    watched.update(files)
+    if (complete and stamp and len(scan[2]) == len(items)
+            and stamp == _git_stamp(common, place, deadline)):
+        _active_scans[key] = time.monotonic() + 60, stamp, files, scan
+        _active_scans.move_to_end(key)
+        while len(_active_scans) > 2 * _MAX_REPOS:
+            _active_scans.popitem(last=False)
+    return scan
 
 
 def _active(place, common, active, deadline, scope, watched):
@@ -385,7 +412,9 @@ def _active(place, common, active, deadline, scope, watched):
     def optional(*args):
         try:
             return git(*args).decode().strip()
-        except subprocess.CalledProcessError:
+        except subprocess.CalledProcessError as exc:
+            if exc.returncode != 1 and not (args[0] == "symbolic-ref" and exc.returncode == 128):
+                watched.add(None)
             return ""
 
     watched.update(common / name for name in ("packed-refs", "config", "refs/remotes/origin/HEAD"))
@@ -457,8 +486,9 @@ def _active(place, common, active, deadline, scope, watched):
             try:
                 git("merge-base", "--is-ancestor", head, remote)
                 ancestor = True
-            except subprocess.CalledProcessError:
-                pass
+            except subprocess.CalledProcessError as exc:
+                if exc.returncode != 1:
+                    watched.add(None)
         uid, record = _row(common, item, branch, head, base, remote, sha, ancestor,
                            False if ancestor else None, int(stamp) if stamp.isdecimal() else 0)
         rows[uid] = record
@@ -635,7 +665,7 @@ def _list(scope, sources, active, deadline, entries, roster, export, inventory, 
         key = (scope, common)
         if not inventory:
             try:
-                table[key] = now + 300, _active(place, common, active, deadline, scope, watched)
+                table[key] = now + 300, _active_inventory(place, common, active, deadline, scope, watched, export)
             except _errors:
                 partial = True
             continue
@@ -669,7 +699,8 @@ def _list(scope, sources, active, deadline, entries, roster, export, inventory, 
                 table[key] = now, table[key][1]
             tree = dict(row, dirty=None, agents=sorted(agents, key=_rank))
             tree.update(_fields(row, meta, entries, snapshot))
-            if agents and not inventory and not _personal(tree) and tree["source"] not in ("manual", "pr"):
+            if (agents and not inventory and "first" not in meta and not _personal(tree)
+                    and tree["source"] not in ("manual", "pr")):
                 try:
                     _first_subject(work._git_reader(item, deadline), meta, base)
                     tree.update(_fields(row, meta, entries, snapshot))
@@ -754,6 +785,7 @@ def _detail(uid, allowed, agents, deadline, entries):
     if resolved:
         row, place, head, meta, git, base, common, key = resolved
         roots, managed = allowed
+        meta = meta.copy()
         _subjects(git, meta)
         fields = _fields(row, meta, entries, prs.lookup(key), detail=True)
         merged = fields["merge"] == "Merged"
