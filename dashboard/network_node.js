@@ -233,6 +233,17 @@ function mountStateGlyph(glyph){
         items.delete(text);
         continue;
       }
+      // Mobile moves the entire layer during touch. Only the base view
+      // and paint()'s translate/scale belong in each anchor, even on rebase.
+      if(graph.previewView){
+        const {vx,vy,k}=graph.previewView,parts=text.parentNode.parentNode.transform.baseVal;
+        if(parts.numberOfItems){
+          const p=parts.getItem(0).matrix,s=k*(parts.numberOfItems>1?parts.getItem(1).matrix.a:1);
+          const transform='matrix('+[s,0,0,s,(p.e-vx)*k,(p.f-vy)*k]+')';
+          if(item.transform!==transform)item.anchor.style.transform=item.transform=transform;
+        }
+        continue;
+      }
       const m=text.parentNode.getCTM();
       if(!m)continue;
       const [x,y]=doc.defaultView.getComputedStyle(text).transformOrigin.split(' ').map(parseFloat);

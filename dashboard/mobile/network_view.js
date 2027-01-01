@@ -858,7 +858,7 @@ class NetworkView{
    this.applyView(true);base=next;scale=1;x=y=0;
   }
   if(!this.preview&&wide)this.net.classList.add('wide-preview');
-  this.preview=base;
+  this.preview=this.svg.previewView=base;
   this.net.classList.add('graph-preview');
   const transform=`translate3d(${x}px,${y}px,0) scale(${scale})`;
   this.svg.style.transform=transform;
@@ -866,7 +866,7 @@ class NetworkView{
  }
  applyView(rebase=false){
   if(this.preview&&!rebase){
-   this.preview=null;this.net.classList.remove('graph-preview','wide-preview');
+   this.preview=this.svg.previewView=null;this.net.classList.remove('graph-preview','wide-preview');
    this.svg.style.transform='';
    for(const layer of this.net.querySelectorAll('.state-layer'))layer.style.removeProperty('transform');
   }

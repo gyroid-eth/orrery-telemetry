@@ -126,6 +126,35 @@ def test_working_ring_is_visible_with_the_selection_ring(phone, mode):
     ]
 
 
+def test_preview_positions_approval_without_forcing_layout(phone):
+    _, js, wait, state = phone
+    graph(js, wait, state)
+    set_decode(js, act_state='ask')
+    wait("!!document.querySelector('.state-ask')")
+    assert js("""(async()=>{
+        const n=testNetwork,group=n.elements.node.get('Agent0').grp;
+        n.ios=true;
+        const ctm=SVGGraphicsElement.prototype.getCTM,style=window.getComputedStyle;
+        let reads=0;
+        SVGGraphicsElement.prototype.getCTM=function(){reads++;return ctm.call(this)};
+        window.getComputedStyle=(...args)=>{if(args[0].closest?.('.act-ask'))reads++;return style(...args)};
+        try{
+            for(const k of [1.32,.4,1.5]){
+                n.moveView({vx:10,vy:20,k},true);
+                await new Promise(requestAnimationFrame);
+                const m=group.getScreenCTM();
+                const anchor=n.net.querySelector('.state-ask').parentNode.getBoundingClientRect();
+                if(Math.hypot(m.e-anchor.x,m.f-anchor.y)>1)return 'misplaced';
+            }
+            return reads;
+        }finally{
+            SVGGraphicsElement.prototype.getCTM=ctm;window.getComputedStyle=style;n.applyView();
+        }
+    })()""") == 0
+    set_decode(js, act_state='wait')
+    wait("!document.querySelector('.state-ask')")
+
+
 def test_ios_split_preview_covers_the_panel_within_fullscreen_budget(phone):
     client, js, wait, state = phone
     client.call('Emulation.setDeviceMetricsOverride', width=1112, height=834, deviceScaleFactor=2, mobile=True)
