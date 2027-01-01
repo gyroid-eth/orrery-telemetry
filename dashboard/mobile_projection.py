@@ -1138,16 +1138,23 @@ class MobileMailStore:
         return self._register(value['scope'],snapshot['window'],value['events'],
                               instance=expected_instance,generation=generation)
 
-    def page(self,window,cursor=None,*,pair=None,direction='both',expected_instance=_UNSET,generation=None,include_shadow=False):
+    def page(self,window,cursor=None,*,pair=None,direction='both',expected_instance=_UNSET,generation=None,include_shadow=False,preview=False):
         with self._lock:
             expected=self._instance if expected_instance is _UNSET else expected_instance
-        raw=self.upstream.mail_page(window,cursor,pair=pair,direction=direction,include_shadow=include_shadow)
+        raw=self.upstream.mail_page(window,cursor,pair=pair,direction=direction,include_shadow=include_shadow,
+                                    **({'preview':True} if preview else {}))
         _check_mail_instance(raw,expected)
         value=mail_events(raw)
         if raw.get('pair')!=(list(pair) if pair else None) or raw.get('direction')!=direction:raise ValueError('page_context')
         if not self._register(value['scope'],window,value['events'],
                               instance=expected,generation=generation,allow_same_scope=True):
             raise ValueError('mail_instance_mismatch')
+        if preview:
+            previews=raw.get('previews',{})
+            for event in value['events']:
+                snippet=previews.get(event['key']) if isinstance(previews,dict) else None
+                if isinstance(snippet,(list,tuple)) and len(snippet)==2 and all(isinstance(s,str) for s in snippet):
+                    event.update(subject=snippet[0][:160],excerpt=snippet[1][:120])
         return {'window':window,'events':value['events'],'scope':value['scope'],
                 'next_cursor':value['next_cursor'],'pair':raw['pair'],'direction':direction}
 

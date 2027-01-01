@@ -237,9 +237,9 @@
     <section id="activity" aria-label="Activity" hidden>
       <div class="activity-head">
         <nav aria-label="Activity filter">
-          <button class="icon-button active" type="button" data-kind="all" aria-pressed="true" title="All activity" aria-label="All activity"><svg class="mobile-icon" aria-hidden="true"><use href="#icon-activity"/></svg></button>
-          <button class="icon-button" type="button" data-kind="mail" aria-pressed="false" title="Mail" aria-label="Mail"><svg class="mobile-icon" aria-hidden="true"><use href="#icon-mail"/></svg></button>
-          <button class="icon-button" type="button" data-kind="state" aria-pressed="false" title="Status changes" aria-label="Status changes"><svg class="mobile-icon" aria-hidden="true"><use href="#icon-working"/></svg></button>
+          <button class="active" type="button" data-kind="all" aria-pressed="true">All</button>
+          <button type="button" data-kind="mail" aria-pressed="false">Mail</button>
+          <button type="button" data-kind="state" aria-pressed="false">Status</button>
         </nav>
         <button type="button" class="period-trigger" data-period aria-controls="period-sheet" aria-expanded="false" title="Change time range: Last 24h. Applies to Graph and Activity." aria-label="Change time range: Last 24h"><svg class="mobile-icon" aria-hidden="true"><use href="#icon-calendar"/></svg><span>24h</span></button>
         <details id="activity-notes" class="observation-note">
@@ -301,10 +301,10 @@
   <p id="pair-status" class="quiet" role="status"></p><div id="pair-events"></div>
   <nav class="mail-paging" aria-label="Pair Mail pages"><button id="pair-newer" type="button" disabled>Newer</button><span id="pair-page-label"></span><button id="pair-older" type="button" disabled>Older</button></nav>
 </dialog>
-<dialog id="message-sheet" class="mail-sheet" aria-labelledby="message-title">
-  <div class="period-head"><h2 id="message-title">Message</h2><button id="message-close" class="icon-button" type="button" aria-label="Close message" title="Close message"><svg class="mobile-icon" aria-hidden="true"><use href="#icon-close"/></svg></button></div>
-  <p id="message-route" class="quiet"></p><p id="message-status" class="quiet" role="status"></p>
-  <h3 id="message-subject"></h3><div id="message-body" class="conversation-text"></div>
+<dialog id="message-sheet" aria-labelledby="message-subject">
+  <button id="message-close" class="icon-button" type="button" aria-label="Close message" title="Close message"><svg class="mobile-icon" aria-hidden="true"><use href="#icon-close"/></svg></button>
+  <h3 id="message-subject"></h3><p id="message-status" class="quiet" role="status"></p>
+  <div id="message-body" class="conversation-text"></div>
 </dialog>
 <dialog id="terminal-sheet" class="terminal-sheet" aria-labelledby="terminal-title"></dialog>
 <dialog id="spawn-sheet" class="spawn-sheet" aria-labelledby="spawn-title">

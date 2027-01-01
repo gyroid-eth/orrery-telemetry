@@ -36,6 +36,27 @@ def mail():
     con.close()
 
 
+def test_activity_preview_is_bounded_and_scoped(mail):
+    con, now = mail
+    con.execute("UPDATE messages SET subject=?,body_md=? WHERE id=1",
+                ("題"*200, "\n```md\n### " + "空"*150 + "\nprivate second line"))
+    con.execute("ALTER TABLE agents ADD COLUMN program TEXT")
+    con.execute("UPDATE agents SET program='peer-mail' WHERE id=3")
+    traced = []
+    con.set_trace_callback(traced.append)
+    page = graph_data.mobile_mail_page(con, 1, '15m', now=now, include_shadow=True, preview=True)
+    assert len([q for q in traced if 'body_md' in q]) == 1
+    assert len(page['previews']) == 2
+    assert all(e['target'] == 'Beta' for e in page['events'] if e['key'] in page['previews'])
+    assert ('題'*160, '空'*120) in page['previews'].values()
+    assert 'private second line' not in str(page)
+    assert 'previews' not in graph_data.mobile_mail_page(con, 1, '15m', now=now)
+    con.execute("UPDATE agents SET name='Gamma@air' WHERE id=3")
+    page = graph_data.mobile_mail_page(con, 1, '15m', now=now, include_shadow=True, preview=True)
+    assert len(page['previews']) == 3
+    assert not con.execute('SELECT 1 FROM message_recipients WHERE read_ts OR ack_ts').fetchone()
+
+
 def test_recipient_row_counts_window_and_event_metadata(mail):
     con, now = mail
     traced = []
@@ -301,6 +322,10 @@ def test_real_loopback_content_page_and_batch_routes_keep_global_fail_closed(mai
         assert get('/api/mobile-message?event='+event['key']+'&mode=invalid')[0]==400
         assert get('/api/mobile-message?event='+'f'*32)[0]==410
         assert get('/api/mobile-mail-page?window=all&shadow=0')[0]==400
+        assert get('/api/mobile-mail-page?window=all&preview=0')[0]==400
+        status,headers,activity=get('/api/mobile-mail-page?window=all&preview=1')
+        assert status==200 and headers['Cache-Control']=='no-store'
+        assert activity['previews'][event['key']]==['NEVER-SUBJECT','NEVER-BODY']
         status,_,mixed=get('/api/mobile-mail-page?window=all&shadow=1')
         assert status==200 and 'shadow' not in json.dumps(mixed)
         status,_,page=get('/api/mobile-mail-page?window=all&a=Alpha&b=Beta&direction=both')

@@ -374,11 +374,12 @@ class Upstream:
     def graph_effects_asset(self,path):
         return self._read(path,GRAPH_EFFECTS_ASSETS[path],128*1024,missing=True)
 
-    def mail_page(self,window,cursor,*,pair=None,direction='both',include_shadow=False):
+    def mail_page(self,window,cursor,*,pair=None,direction='both',include_shadow=False,preview=False):
         query={'window':window}
         if cursor is not None:query['cursor']=cursor
         if pair is not None:query.update(a=pair[0],b=pair[1],direction=direction)
         if include_shadow:query['shadow']='1'
+        if preview:query['preview']='1'
         return json.loads(self._read('/api/mobile-mail-page?'+urlencode(query),'application/json',MAX_UPSTREAM_BYTES,expired=True))
 
     def cache_page(self,cursor):
@@ -1341,7 +1342,7 @@ class Handler(BaseHTTPRequestHandler):
         if parts.path in {'/view/message','/view/mail'}:
             query=parse_qs(parts.query,keep_blank_values=True)
             window=query.get('window',['day'])[0]
-            allowed={'window','event','mode','message'} if parts.path=='/view/message' else {'window','cursor','a','b','direction','shadow'}
+            allowed={'window','event','mode','message'} if parts.path=='/view/message' else {'window','cursor','a','b','direction','shadow','preview'}
             if set(query)-allowed or any(len(v)!=1 for v in query.values()) or window not in WINDOWS:
                 self._send(400,{'error':'invalid_mail_query'});return
             key=query.get('event',[''])[0];cursor=query.get('cursor',[None])[0]
@@ -1350,7 +1351,7 @@ class Handler(BaseHTTPRequestHandler):
             # The Mail id from the card's notification (#949): the body is
             # returned only when the event is that Mail.
             message_id=query.get('message',[None])[0]
-            if shadow not in {None,'1'}:self._send(400,{'error':'invalid_mail_query'});return
+            if shadow not in {None,'1'} or query.get('preview',['1'])!=['1']:self._send(400,{'error':'invalid_mail_query'});return
             if parts.path=='/view/message':
                 valid=bool(EVENT_KEY.fullmatch(key)) and mode in {'content','subject'} and (
                     message_id is None or mode=='content' and bool(MAIL_MESSAGE_ID.fullmatch(message_id)))
@@ -1361,10 +1362,10 @@ class Handler(BaseHTTPRequestHandler):
                 valid=(shadow!='1' or not pair_fields) and (cursor is None or bool(EVENT_KEY.fullmatch(cursor))) and (
                     pair is not None and pair_fields=={'a','b','direction'} and all(endpoint(n,shadow=True) for n in pair) and
                     direction in {'both','forward','reverse'} and (pair[0]!=pair[1] or direction=='both') or
-                    pair is None and (cursor is not None or shadow=='1'))
+                    pair is None and (cursor is not None or shadow=='1' or 'preview' in query))
             if not valid:self._send(400,{'error':'invalid_mail_query'});return
             instance_check={}
-            page_meta={}
+            page_meta={'preview':True} if 'preview' in query else {}
             if isinstance(self.server.mobile_store,SnapshotStore) and isinstance(self.server.mobile_mail,MobileMailStore):
                 record=self.server.mobile_store.published_record(window)
                 if pair:

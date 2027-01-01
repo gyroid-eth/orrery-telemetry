@@ -367,15 +367,15 @@ def test_message_reader_replaces_mail_layers(phone, via_pair):
     client.call('Emulation.setTouchEmulationEnabled', enabled=True)
     if via_pair:
         js('testNetwork.onMailPair("OtherAgent","SampleAgent")')
-        tap_mail_target(client, js, wait, '#pair-events .mail-route')
+        tap_mail_target(client, js, wait, '#pair-events .mail-toggle')
     else:
         if width == 390:
             tap_mail_target(client, js, wait, '#home-activity')
             wait("!!document.querySelector('#mobile-main[data-mobile-view=activity]')")
-        tap_mail_target(client, js, wait, '#events .activity-mail')
+        tap_mail_target(client, js, wait, '#events .activity-mail .mail-toggle')
     wait("document.querySelector('#message-body').textContent.includes('Fixture message body')")
     side = 2 if via_pair else 1
-    tap_mail_target(client, js, wait, f'.terminal-mail-person:nth-child({side}) .terminal-entry')
+    tap_mail_target(client, js, wait, f'.expanded .activity-person:nth-of-type({side})')
     wait("!!document.querySelector('#terminal-sheet[open] [data-id=question]')")
     assert js("""!document.querySelector('#message-sheet[open],#pair-sheet[open],.terminal-mail-people')
         && !document.querySelector('#pair-events').childElementCount
@@ -408,10 +408,10 @@ def test_mail_only_remote_detail_keeps_machine(phone, side):
     client.call('Emulation.setTouchEmulationEnabled', enabled=True)
     tap_mail_target(client, js, wait, '#home-activity')
     wait("!!document.querySelector('#mobile-main[data-mobile-view=activity]')")
-    tap_mail_target(client, js, wait, '[data-event="'+event['key']+'"]')
+    tap_mail_target(client, js, wait, '[data-event="'+event['key']+'"] .mail-toggle')
     wait("document.querySelector('#message-subject').textContent==='Peer message'")
     idx = 0 if side=='From' else 1
-    selector = '.terminal-mail-person:nth-child('+str(idx+1)+') .terminal-entry'
+    selector = '.expanded .activity-person:nth-of-type('+str(idx+1)+')'
     tap_mail_target(client, js, wait, selector)
     assert not js("document.querySelector('#terminal-sheet').open")
     assert not js("document.querySelector('#message-sheet').open")

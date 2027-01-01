@@ -1168,7 +1168,7 @@ for (const file of [
   for (let i = 0; i < 30; i++) await Promise.resolve();
   const mixedPairMessage = {
     open: root.querySelector('#message-sheet').open,
-    route: root.querySelector('#message-route').textContent,
+    route: root.querySelectorAll('#pair-events .mail-route')[1].title,
     subject: root.querySelector('#message-subject').textContent,
     body: root.querySelector('#message-body').textContent,
     url: fetchedUrls.map(x => x.url).filter(u => u.startsWith('/view/peer-relay/host-b/view/message?') || u.startsWith('/view/message?')).at(-1),
@@ -1268,14 +1268,14 @@ for (const file of [
     act = got["activity"]
     assert act["rows"] == 3 and act["stateRows"] == 4 and act["totalEvents"] == 7
     assert act["pageLabel"] == "Latest activity · all machines"
-    assert act["localUrl"] == "/view/mail?window=day&shadow=1"
-    assert act["remoteUrl"] == "/view/peer-relay/host-b/view/mail?window=day&shadow=1"
+    assert act["localUrl"] == "/view/mail?window=day&shadow=1&preview=1"
+    assert act["remoteUrl"] == "/view/peer-relay/host-b/view/mail?window=day&shadow=1&preview=1"
     # Piggybacks on the existing /view/mail?shadow=1 requests with zero extra state polling.
     assert sorted(act["activityFetches"]) == [
-        "/view/mail?window=day&shadow=1",
-        "/view/peer-relay/host-b/view/mail?window=day&shadow=1",
+        "/view/mail?window=day&shadow=1&preview=1",
+        "/view/peer-relay/host-b/view/mail?window=day&shadow=1&preview=1",
     ]
-    # All 7 events (2 machines' state changes + Mail) are interleaved in strict time order.
+    # Latest status per person precedes the time-ordered Mail rows.
     assert act["orderedKinds"] == [
         {
             "kind": "state",
@@ -1287,7 +1287,6 @@ for (const file of [
             "rowTitle": "RemoteBeta · host-b · Started working",
             "status": "Started working",
         },
-        {"kind": "mail", "event": "d" * 32},
         {
             "kind": "state",
             "name": "LocalAlpha",
@@ -1298,7 +1297,6 @@ for (const file of [
             "rowTitle": "LocalAlpha · host-a · Now waiting",
             "status": "Now waiting",
         },
-        {"kind": "mail", "event": "e" * 32},
         {
             "kind": "state",
             "name": "RemoteGamma",
@@ -1309,7 +1307,6 @@ for (const file of [
             "rowTitle": "RemoteGamma · host-b · Finished",
             "status": "Finished",
         },
-        {"kind": "mail", "event": "f" * 32},
         {
             "kind": "state",
             "name": "LocalWaiter",
@@ -1320,6 +1317,9 @@ for (const file of [
             "rowTitle": "LocalWaiter · host-a · Finished",
             "status": "Finished",
         },
+        {"kind": "mail", "event": "d" * 32},
+        {"kind": "mail", "event": "e" * 32},
+        {"kind": "mail", "event": "f" * 32},
     ]
     assert act["stateFilterNames"] == ["RemoteBeta", "LocalAlpha", "RemoteGamma", "LocalWaiter"]
     assert "RemoteBeta" in act["labels"][0] and "LocalAlpha" in act["labels"][0]
@@ -1385,7 +1385,7 @@ for (const file of [
         "/view/peer-relay/host-b/view/mail?window=day&a=LocalAlpha%40host-a&b=RemoteBeta&direction=forward"
     )
     assert "RemoteBeta@host-b" in mp["labels"][0] and "LocalAlpha" in mp["labels"][0]
-    assert mp["labels"][1].startswith("LocalAlphaRemoteBeta@host-b")
+    assert mp["labels"][1].startswith("LocalAlpha→RemoteBeta@host-b")
     mpm = got["mixedPairMessage"]
     assert mpm["open"] is True
     assert mpm["route"].startswith("LocalAlpha → RemoteBeta@host-b")

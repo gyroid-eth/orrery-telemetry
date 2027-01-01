@@ -1302,8 +1302,7 @@ const selected=calls.find(c=>c.operation==='targets').payload;
  }
  context.OrreryMobileTerminal.close();
  // Mail participant entry carries the actual event identity, not name lookup.
- context.OrreryMobileTerminal.mail({source:'Alpha',target:'Beta',mail_instance_id:ids.mail_instance_id,source_agent_id:7,target_agent_id:8});
- const mailTo=q('#message-route').afterValue.children[1].children[1];
+ const mailTo=context.OrreryMobileTerminal.mail('Beta',{mail_instance_id:ids.mail_instance_id,mail_agent_id:8});
  await mailTo.onclick();await settle();
  const mailSelector=calls.filter(c=>c.operation==='targets').at(-1).payload;
  assert.equal(mailSelector.name,'Beta');
@@ -1827,6 +1826,8 @@ def test_relay_mail_page_and_message_reject_instance_mismatch_after_upstream_swi
             elif self.path.startswith('/api/mobile-mail-page?'):
                 data = {**mail_scope, 'status': 'available', 'window': 'day', 'scope': scope_hex, 'next_cursor': None,
                         'events': [event], 'pair': ['Alpha', 'Beta'], 'direction': 'both'}
+                if 'preview=1' in self.path:
+                    data.update(pair=None, previews={event_key:['Title','Line'], 'd'*32:['Unknown','Discard']})
             elif self.path.startswith('/api/mobile-message?'):
                 if 'mode=subject' in self.path:
                     data = {**mail_scope, 'scope': scope_hex, 'event': event, 'subject': 'Fixture subject', 'importance': 'normal'}
@@ -1851,6 +1852,11 @@ def test_relay_mail_page_and_message_reject_instance_mismatch_after_upstream_swi
         config = relay.Config('owner@example.test', 'https://viewer.example.ts.net:9443', upstream_port=upstream_port)
         with serving(relay.make_server(config, test_port=0)) as port:
             assert request(port, '/view/snapshot?window=day')[0] == 200
+            # A preview is opt-in and never enters the issued metadata used for details.
+            assert request(port, '/view/mail?window=day&preview=0')[0] == 400
+            status, _, body = request(port, '/view/mail?window=day&preview=1')
+            assert status == 200 and json.loads(body)['events'] == [dict(event, subject='Title', excerpt='Line')]
+            assert request(port, f'/view/message?window=day&event={event_key}&mode=subject')[0] == 200
             # Same instance A succeeds.
             status, _, body = request(port, '/view/mail?window=day&a=Alpha&b=Beta&direction=both')
             assert status == 200 and json.loads(body)['events'][0]['key'] == event_key
@@ -1860,6 +1866,7 @@ def test_relay_mail_page_and_message_reject_instance_mismatch_after_upstream_swi
             # and /view/message must be rejected (503), never 200.
             for bad_inst in (inst_b, None):
                 state['mail_content_instance'] = bad_inst
+                assert request(port, '/view/mail?window=day&preview=1')[0] == 503
                 status, _, body = request(port, '/view/mail?window=day&a=Alpha&b=Beta&direction=both')
                 assert status == 503 and json.loads(body) == {'error': 'mail_unavailable'}
                 assert request(port, f'/view/message?window=day&event={event_key}&mode=subject')[0] == 503

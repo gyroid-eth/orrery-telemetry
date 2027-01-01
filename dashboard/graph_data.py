@@ -485,7 +485,28 @@ def _mobile_event(pid,row):
             'source':source,'target':target,'kind':kind,'event_at':stamp,'count':1}
 
 
-def mobile_mail_page(con,pid,window,cursor=None,*,now=None,cursors=None,pair=None,direction='both',include_shadow=False):
+def _page_previews(con,pid,rows):
+    # Only admitted recipient rows, and at most the one shadow allowed by message().
+    if not rows:return {}
+    local_sender,local_target=(_local_agent_filter(con,a) for a in ('sa','ra'))
+    values=','.join(['(?,?)']*len(rows))
+    query=f"""WITH page(mid,rid) AS (VALUES {values})
+        SELECT mid,rid,substr(subject,1,160),substr(body_md,1,1024)
+        FROM page JOIN messages m ON m.id=mid JOIN agents sa ON sa.id=m.sender_id
+        JOIN agents ra ON ra.id=rid
+        WHERE m.project_id=? AND typeof(subject)='text' AND typeof(body_md)='text'
+          AND (({local_sender}) OR instr(sa.name,'@')>0)
+          AND (({local_target}) OR instr(ra.name,'@')>0)
+          AND (({local_sender}) OR ({local_target}))"""
+    previews={}
+    for mid,rid,title,body in con.execute(query,[v for row in rows for v in row[:2]]+[pid]):
+        lines=(s.strip().lstrip('#').strip() for s in body.splitlines())
+        first=next((s for s in lines if s and not s.startswith(('```','~~~'))),'')
+        previews[mid,rid]=(title,first[:120])
+    return previews
+
+
+def mobile_mail_page(con,pid,window,cursor=None,*,now=None,cursors=None,pair=None,direction='both',include_shadow=False,preview=False):
     now=time.time() if now is None else now
     registry=MOBILE_MAIL_CURSORS if cursors is None else cursors
     scope=_mobile_scope(con,pid)
@@ -498,10 +519,12 @@ def mobile_mail_page(con,pid,window,cursor=None,*,now=None,cursors=None,pair=Non
         rows=con.execute(cte+f'''SELECT message_id,recipient_id,source,target,kind,event_at
             FROM delivery WHERE {bounds} ORDER BY event_at DESC,message_id DESC,recipient_id DESC LIMIT ?''',
             [*args,size+1]).fetchall()
+        snippets=_page_previews(con,pid,rows[:size]) if preview else {}
     more=len(rows)>size
     last=rows[size-1] if more else None
     token=registry.issue(scope,window,(last[0],last[1],last[5]),size,pair=pair,direction=direction) if more else None
     return {'status':'available','scope':scope,'window':window,'events':[_mobile_event(pid,r) for r in rows[:size]],
+            **({'previews':{_mobile_event(pid,r)['key']:snippets[r[:2]] for r in rows[:size] if r[:2] in snippets}} if preview else {}),
             'next_cursor':token,'observed_at':int(now),'pair':list(pair) if pair else None,'direction':direction}
 
 
