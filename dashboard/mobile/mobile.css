@@ -2257,11 +2257,8 @@ html[data-color-theme=light] #phone-home #home-menu{--home-menu-plate:#f4ece0;--
 #orbit-main .ticks{display:none}
 #orbit-main #orbit-range{height:44px}
 #orbit-main>.pair,#orbit-adjust{margin:0}
-#phone-home #home-menu button.usage-card,.mobile .reader-tools button.usage-card{
+.mobile .reader-tools button.usage-card{
  display:grid;grid-template-columns:1fr auto;align-content:center;width:100%;min-height:88px;text-align:left;gap:10px;padding-block:10px;align-items:baseline;font:500 15px/20px system-ui}
-#home-menu button[data-home=info]:after{display:none}
-#home-menu [data-low] span:first-child:after{content:" Low";color:var(--warn)}
-#phone-home .usage-card small{font:400 12px/16px system-ui}
 .provider-grid{grid-column:1/-1;width:100%;display:grid;grid-template-columns:repeat(var(--columns,1),minmax(0,1fr));gap:12px}
 .provider-grid .provider-reading{display:flex;position:relative;flex-direction:column;align-items:center;gap:4px}
 .provider-grid .usage-mark{display:contents}

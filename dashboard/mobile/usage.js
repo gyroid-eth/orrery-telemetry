@@ -208,10 +208,7 @@
     return section;
   }
 
-  const previousTier = new Map();
   let origin = strip;
-  const info = document.querySelector('[data-home=info]');
-  function acknowledge() { info?.removeAttribute('data-low'); }
   function summary(grid) {
     if (!grid) return;
     if (!readings.children.length) {
@@ -260,7 +257,6 @@
   function cards() {
     for (const grid of document.querySelectorAll('.provider-grid')) {
       summary(grid);
-      if (grid.offsetWidth) acknowledge();
     }
   }
   function render() {
@@ -307,14 +303,6 @@
       item.append(mark, element('b', '', value));
       item.style.setProperty('--usage-left', String(Number(clampPercent(percent ?? 0).toFixed(2))));
       applyState(item, main, percent, binding ? windowPacePct(binding, now, entry.provider) : null);
-      if (percent !== null && !entry.updating) {
-        if (main.state === 'available') {
-          const low = item.dataset.usageTier === 'low';
-          if (low && previousTier.get(entry.provider) === false && !sheet.open)
-            info?.setAttribute('data-low','');
-          previousTier.set(entry.provider, low);
-        }
-      }
       items.push(item);
       labels.push(item.title);
       if (main.state !== 'unavailable') {
@@ -378,12 +366,11 @@
     request = null;
   }
 
-  window.OrreryUsage = {summary, acknowledge, open};
+  window.OrreryUsage = {summary, open};
   strip.addEventListener('click', () => open(strip));
   function open(button) {
     origin = button;
     render();
-    acknowledge();
     sheet.showModal();
     strip.setAttribute('aria-expanded', 'true');
   }

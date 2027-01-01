@@ -45,13 +45,13 @@ def test_usage_opens_from_header_and_labels_stale_unavailable_and_reset(phone):
     assert js("document.getElementById('usage-strip').getAttribute('aria-label').includes('Stale')")
     assert js("document.getElementById('usage-strip').getAttribute('aria-label').includes('OpenCode Go Unavailable')")
     assert js("Array.from(document.querySelectorAll('.usage-compact')).every(el=>el.offsetTop===document.querySelector('.usage-compact').offsetTop)")
-    js("document.getElementById('home-more').click();document.querySelector('[data-home=info]').click()")
+    js("document.getElementById('usage-strip').click()")
     assert js("document.getElementById('usage-sheet').matches(':modal')")
     sheet = js("document.getElementById('usage-details').innerText")
     for value in ('5h window', '7d window', '64%', '18%', '$8.40', 'Unavailable', 'Resets in', 'Reset passed'):
         assert value in sheet
     js("document.getElementById('usage-close').click()")
-    wait("document.activeElement.id==='home-more'")
+    wait("document.activeElement.id==='usage-strip'")
 
     js("document.getElementById('usage-strip').click()")
     for event in ('mousePressed', 'mouseReleased'):
@@ -64,45 +64,7 @@ def test_usage_opens_from_header_and_labels_stale_unavailable_and_reset(phone):
     assert '64%' not in js("document.getElementById('usage-strip').innerText")
 
 
-def test_phone_provider_cards_and_low_transition(phone):
-    _, js, wait, state = phone
-    now = int(time.time())
-    state['usage'] = dict(server_time=now, fresh_seconds=300, providers=[
-        dict(provider=p, status='available', windows=[
-            dict(window_seconds=18000, remaining_percent=value, status='available',
-                 observed_at=now-10, resets_at=now+3600)])
-        for p, value in zip(('claude','codex','antigravity','opencode-go'),(60,3,55,80))
-    ] + [dict(provider='dsh', status='available', windows=[], balance_usd='8.40',
-              balance_available=True, observed_at=now-10)])
-    js("""window.q=s=>document.querySelector(s);window.tap=s=>q(s).click();
-        window.refresh=()=>document.dispatchEvent(new Event('visibilitychange'));refresh()""")
-    wait("q('[data-home=info] .provider-grid').childElementCount===5")
-    js("tap('.reader-more')")
-    assert js("!q('#reader-tools .provider-grid')")
-    js("q('.reader-tools').hidePopover();OrreryMobileTerminal.close();tap('#home-more')")
-    assert js("""(()=>{
-        const info=q('#home-menu button[data-home]:nth-of-type(3)');
-        return info.dataset.home==='info' && !info.hasAttribute('data-low') &&
-          info.querySelector('.provider-grid').childElementCount===5 &&
-          info.querySelector('span').textContent==='Usage'
-    })()""")
-    js("tap('#home-shade')")
-    state['usage']['providers'][0]['windows'][0]['remaining_percent'] = 15
-    js("refresh()")
-    wait("!!q('[data-home=info][data-low]')")
-    js("tap('#entry-work')")
-    wait("!q('#orbit-detail').hidden && !!q('[data-home=info][data-low]')")
-    js("tap('#orbit-back');tap('#home-more')")
-    wait("q('[data-home=info]').offsetWidth>0 && !q('[data-home=info][data-low]')")
-    js("tap('[data-home=info]')")
-    wait("q('#usage-sheet').open&&!q('[data-home=info][data-low]')")
-    js("tap('#usage-close')")
-    wait("document.activeElement===q('#home-more')")
-    js("tap('#home-more');refresh()")
-    wait("!q('#home-menu').hidden&&!q('[data-home=info][data-low]')")
-
-
-def test_usage_card_keeps_unavailable_readings_inside_phone_width(phone):
+def test_usage_strip_keeps_unavailable_readings_inside_phone_width(phone):
     _, js, wait, fixture = phone
     now = int(time.time())
     fixture['usage'] = dict(server_time=now, fresh_seconds=300, providers=[
@@ -113,9 +75,8 @@ def test_usage_card_keeps_unavailable_readings_inside_phone_width(phone):
     wait("document.querySelectorAll('.usage-compact').length===4")
     assert js("""(() => {
         OrreryMobileTerminal.close();
-        document.querySelector('#home-more').click();
-        const strip = document.querySelector('[data-home=info]').getBoundingClientRect();
-        const entries = Array.from(document.querySelectorAll('[data-home=info] .provider-reading'), el => el.getBoundingClientRect());
+        const strip = document.querySelector('#usage-strip').getBoundingClientRect();
+        const entries = Array.from(document.querySelectorAll('#usage-strip .usage-compact'), el => el.getBoundingClientRect());
         return innerWidth === 390 && document.body.scrollWidth === 390
           && entries.length===4 && entries[0].height>0
           && entries.every(entry => entry.right <= strip.right && entry.bottom <= strip.bottom);

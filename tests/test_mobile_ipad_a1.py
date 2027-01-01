@@ -52,7 +52,7 @@ def test_tablet_panels(phone):
         rect('#net').bottom<=rect('#terminal-sheet').top""")
     js("tap('.reader-bar .terminal-close')")
     wait("rect('.wt-view').height>0 && !!q('#tablet-tabs .auto-slot')")
-    js("tap('#tablet-activity');tap('#home-more');tap('[data-home=info]')")
+    js("tap('#tablet-activity');tap('#usage-strip')")
     wait("q('#usage-sheet').open")
     js("history.back()")
     wait("!q('#usage-sheet').open && rect('#activity').height>0")

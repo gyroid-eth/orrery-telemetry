@@ -22,7 +22,7 @@ def test_dock_and_more(phone):
     js("tap('#home-orbit');tap('#home-more')")
     assert js("q('.wt-view').hidden&&panel.hidden")
     assert js("[...document.querySelectorAll('#home-menu [data-home]')].map(b=>b.firstChild.textContent.trim())")==[
-        '+ New agent', 'Usage', 'Find agent', 'Split view', 'Machine resources', 'Computer', 'Theme', 'Pen wheel sound']
+        '+ New agent', 'Find agent', 'Split view', 'Machine resources', 'Computer', 'Theme', 'Pen wheel sound']
     js("window.was=document.documentElement.dataset.colorTheme;tap('[data-home=theme]')")
     wait("document.documentElement.dataset.colorTheme!==was")
     assert js("!q('#home-menu').hidden")
@@ -38,6 +38,7 @@ def test_home_menu_option_b_icons_and_layout(phone):
     wait("q('#home-more').offsetWidth>0 && q('#home-menu').hidden")
     js("tap('#home-more')")
     wait("!q('#home-menu').hidden && q('#home-menu').offsetHeight>0")
+    js("Promise.all(q('#home-menu').getAnimations().map(a=>a.finished))")
     for theme in ('dark', 'light'):
         js(f"document.documentElement.dataset.colorTheme='{theme}'")
         wait("getComputedStyle(q('#home-menu .home-menu-plate')).backgroundColor===" +
@@ -265,13 +266,11 @@ def test_orbit_sheet_is_compact_and_keeps_roster_and_usage_routes(phone):
         assert js("!q('#orbit-back').hidden&&q('#orbit-back').textContent==='‹ Back'&&q('#orbit-main').hidden")
         js("tap('#orbit-back')")
         wait("panel.hidden")
-    js("tap('#home-more')")
-    wait("!q('#home-menu').hidden&&q('[data-home=info] .provider-grid').childElementCount===5")
-    js("tap('[data-home=info]')")
+    js("tap('#usage-strip')")
     wait("q('#usage-sheet').open&&q('#home-menu').hidden")
     assert js("q('#usage-title').textContent")=='Provider usage'
     js("tap('#usage-close')")
-    wait("!q('#usage-sheet').open&&document.activeElement===q('#home-more')")
+    wait("!q('#usage-sheet').open&&document.activeElement===q('#usage-strip')")
 
 
 @pytest.mark.parametrize('phone',[{'agent_fields':{'act_state':'question'}}],indirect=True)
@@ -361,12 +360,12 @@ def test_demo_remasks_open_computer_and_menu(phone):
 
 @pytest.mark.parametrize('tab', ['orbit', 'activity', 'trees'])
 @pytest.mark.parametrize('back', ["tap('#usage-close')", 'history.back()'])
-def test_more_returns_through_parents(phone, tab, back):
+def test_usage_strip_returns_to_home_tab(phone, tab, back):
     _, js, wait, _ = phone
     start(js, wait)
     if tab!='orbit':
         js(f"tap('#home-{tab}')")
-    js("tap('#home-more');tap('[data-home=info]')")
+    js("tap('#usage-strip')")
     wait("q('#usage-sheet').open && history.state?.orreryLayer>0")
     js(back)
     wait(f"!q('#usage-sheet').open && q('#home-{tab}').ariaPressed==='true' && panel.hidden && q('#home-menu').hidden")
@@ -646,24 +645,18 @@ def test_usage_geometry_and_theme(phone):
     wait("document.querySelectorAll('.usage-compact').length===5")
     start(js,wait)
     js("""window.box=e=>e.getBoundingClientRect();
-        window.aligned=selector=>{
-          const card=q(selector), cells=[...card.querySelectorAll('.provider-reading')];
-          return box(card).left===28 && box(card).height===88 && cells.length===5 &&
-            cells.every(cell=>Math.abs(box(cell.querySelector('b')).bottom-box(cells[0].querySelector('b')).bottom)<=1);
-        };
         tap('#home-more')""")
     js("""window.sheetSpacing=(sheet,first)=>{
         const handle=q(sheet+' .home-handle'), rect=box(q(first));
         const y=box(handle).top+parseFloat(getComputedStyle(handle,'::before').top);
         return [Math.round(y-box(q(sheet)).top),Math.round(rect.top+rect.height/2-y-3)];
     }""")
-    wait("aligned('[data-home=info]')")
     assert js("sheetSpacing('#home-menu','[data-home=new]')")==[14,43]
     js("tap('#home-shade');tap('#entry-open')")
     wait("!panel.hidden&&!q('#orbit-usage')")
     assert js("sheetSpacing('#orbit-controls','#orbit-done')")==[14,43]
     assert js("panel.offsetHeight<424&&panel.offsetHeight<=Math.round(innerHeight*.55)+1")
-    js("tap('#orbit-done');tap('#home-more');tap('[data-home=info]')")
+    js("tap('#orbit-done');tap('#usage-strip')")
     wait("q('#usage-sheet').open")
     assert js("""[...document.querySelectorAll('.usage-window-pct,.usage-balance b,.usage-provider-head>span')]
         .every(e=>Math.abs(box(e).right-innerWidth+28)<=1)""")
@@ -739,11 +732,8 @@ def test_legacy_entry_and_long_currency(phone):
     wait("document.querySelectorAll('.usage-compact').length===5")
     start(js,wait)
     assert js("q('#orbit-inline').hidden && !q('#orbit-sentence').hidden && !localStorage.getItem('orrery.mobile.orbitTrial')")
-    js("tap('#home-more');window.grid=q('[data-home=info] .provider-grid')")
-    wait("grid.dataset.columns==='3'")
-    js("grid.style.width='165px'")
-    wait("grid.dataset.columns==='1'")
-    assert js("grid.scrollWidth===grid.clientWidth && grid.textContent.includes('123,456.78')")
+    js("tap('#usage-strip')")
+    wait("q('#usage-sheet').open && q('#usage-details').textContent.includes('123,456.78')")
 
 
 
@@ -798,7 +788,7 @@ def test_demo_clears_roster_attributes_and_attention_targets(phone):
 
 
 @pytest.mark.parametrize('count',range(1,6))
-def test_provider_columns_and_pace_colors(phone,count):
+def test_provider_ring_and_detail_pace_colors(phone,count):
     _,js,wait,state=phone
     data=quotas()
     data['providers']=data['providers'][:count]
@@ -806,21 +796,17 @@ def test_provider_columns_and_pace_colors(phone,count):
     js('location.reload()')
     wait(f"document.querySelectorAll('.usage-compact').length==={count}")
     start(js,wait)
-    js("tap('#home-more');window.grid=q('[data-home=info] .provider-grid')")
-    wait(f"grid.children.length==={count} && grid.dataset.columns==='{count}'")
-    assert js("grid.scrollWidth===grid.clientWidth")
-    js("""window.colors=el=>[...el.querySelectorAll('.provider-reading b')].map(e=>getComputedStyle(e).color);
-        window.menuColors=colors(grid);tap('#home-shade');tap('#home-more');tap('[data-home=info]')""")
+    js("window.ringTiers=[...document.querySelectorAll('.usage-compact')].map(e=>e.dataset.usageTier);tap('#usage-strip')")
     wait("q('#usage-sheet').open")
     assert js("""[...document.querySelectorAll('.usage-provider')].every((p,i)=>{
         const row=p.querySelector('.is-binding');
         if(!row)return !!p.querySelector('.usage-balance');
-        return getComputedStyle(row.querySelector('.usage-window-pct')).color===menuColors[i]
-          && getComputedStyle(row.querySelector('.usage-bar-fill')).backgroundColor===menuColors[i];
+        return row.dataset.usageTier===ringTiers[i]
+          && getComputedStyle(row.querySelector('.usage-bar-fill')).backgroundColor===getComputedStyle(row.querySelector('.usage-window-pct')).color;
     })""")
-    assert js("menuColors[0] === 'rgb(255, 175, 134)'")
+    assert js("getComputedStyle(q('.is-binding .usage-window-pct')).color === 'rgb(255, 175, 134)'")
     if count>1:
-        assert js("menuColors[1]!==menuColors[0]")
+        assert js("ringTiers[1]!==ringTiers[0]")
 
 
 @pytest.mark.parametrize('word', ['node-b', 'RemoteFeynman'])

@@ -987,7 +987,6 @@ function showNotices(notices,data,label){
   notice.classList.toggle('has-warning',Boolean(notices.length));
  }
  const healthLabel=$('#health-label'),warning=notices.length?label:'';
- homeAction('info').title=notices.join(' ');
  extras.classList.toggle('has-warning',!!notices.length);
  if(healthLabel.textContent!==warning)healthLabel.textContent=warning;
  for(const id of ['health','activity-health']){
@@ -1914,7 +1913,7 @@ function renderHomeNotice(needs){
   if(!button){
    button=node('button','home-needs');
    button.onclick=()=>{closeHome();showView('activity',false);};
-   const anchor=container === more ? homeAction('info') : (container.querySelector('#orbit-main .ticks')||container.querySelector('#orbit-main')||container);
+   const anchor=container === more ? homeAction('new') : (container.querySelector('#orbit-main .ticks')||container.querySelector('#orbit-main')||container);
    anchor?.after?.(button);
   }
   button.textContent='Needs attention · '+needs.length;
@@ -2181,7 +2180,7 @@ function showOrbit(list=null,opener=null){
  controls.hidden=false;orbit.setAttribute('aria-expanded','true');
  directRoster=list!==null;
  if(directRoster)roster(list);
- else{panelPage();window.OrreryUsage?.acknowledge();}
+ else panelPage();
  fitPanel();$('#orbit-done').focus({preventScroll:true});
  updateWorkspaceOrbitSummary();
  if(workspace&&!reducedMotion.matches&&typeof controls.animate==='function'){
@@ -2299,7 +2298,6 @@ $('#orbit-adjust').onclick=()=>{
 extras.onclick=()=>{
  origin=extras;updateEntry();more.scrollTop=0;
  more.hidden=$('#home-shade').hidden=false;extras.setAttribute('aria-expanded','true');
- window.OrreryUsage?.acknowledge();
  syncTheme();
  syncPenSound();
  syncComputer();
@@ -2365,10 +2363,6 @@ more.onclick=e=>{
   morePage('Computer');detail.append(node('p','home-address'));syncComputer();return;
  }
 
- if(key==='info'){
-  closeHome(false);window.OrreryUsage.open(extras);
-  return;
- }
  closeHome();
  if(key==='find'){
   const tab=readingView==='activity'?'activity':network.worktrees?'trees':'';
@@ -5414,7 +5408,6 @@ function readerBar(){
   tools.ontoggle=()=>{
    if(tablet&&tools.matches(':popover-open')){
     owner.OrreryUsage?.summary(tools.querySelector('.provider-grid'));
-    owner.OrreryUsage?.acknowledge();
    }
    if(sound)try{sound.checked=localStorage.getItem('orrery.pen.sound')!=='0';}catch{}
    window.OrreryMobileBack?.sync();
