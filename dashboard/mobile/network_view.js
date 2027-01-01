@@ -859,7 +859,6 @@ class NetworkView{
   const {w,h}=this.dimensions(),wide=this.ios&&w<=innerWidth*.7,mx=wide?.5:.2;
   let scale=next.k/base.k,x=(base.vx-next.vx)*next.k,y=(base.vy-next.vy)*next.k;
   if(scale>2||x>w*mx*scale||y>h*.2*scale||x+w*(1+mx)*scale<w||y+h*1.2*scale<h){
-   if(!this.ios)return this.applyView();
    // Keep the preview layers alive across a rebase instead of painting twice.
    this.applyView(true);base=next;scale=1;x=y=0;
   }
