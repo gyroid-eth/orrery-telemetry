@@ -291,8 +291,8 @@
     };
     const setKbOffset=()=>{
       const vv=root.visualViewport;
-      // Only the part of this preview below the visible viewport is occluded.
-      const bottom=host.getBoundingClientRect().bottom;
+      // Measure from the same edge as the popover's CSS bottom.
+      const bottom=root.getComputedStyle(pop).position==='fixed'?root.innerHeight:host.getBoundingClientRect().bottom;
       pop.style.setProperty('--doc-kb-offset',(vv?Math.max(0,Math.round(bottom-vv.height-vv.offsetTop)):0)+'px');
     };
     const ensureVisible=rect=>{

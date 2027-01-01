@@ -79,6 +79,13 @@
 html[data-color-theme=light] .mobile .doc-comment-num,html[data-color-theme=light] .mobile .doc-comment-act.is-primary{color:var(--panel)}
 html[data-color-theme=light] .mobile .doc-comment-popover,html[data-color-theme=light] .mobile .doc-comment-sheet{border-color:var(--theme-border-control)}
 @media (max-height:520px){.doc-comment-popover{max-height:min(70dvh,calc(100% - 24px - env(safe-area-inset-bottom) - var(--doc-kb-offset,0px)))}}
+/* A landscape phone's preview can shrink to a single line above the keyboard.
+   The full-screen Reader can also use the space over its header. */
+@media (max-height:520px){
+  .phone-layout .doc-comment-popover{
+    position:fixed;max-height:min(70dvh,calc(100dvh - 16px - env(safe-area-inset-bottom) - var(--doc-kb-offset,0px)));
+  }
+}
 
 .pin-warning{position:absolute;top:52px;left:12px;right:12px;z-index:40;background:var(--panel);padding:8px}
 
