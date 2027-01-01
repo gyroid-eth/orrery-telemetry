@@ -1095,6 +1095,7 @@ _PROCESS_TREE_LOCK = threading.Lock()
 
 def _parse_process_tree(
     output: str,
+    *, births=None,
 ) -> tuple[dict[int, str], dict[int, list[int]]] | None:
     """Parse one `ps -axo pid,ppid,comm` snapshot."""
     names: dict[int, str] = {}
@@ -1108,7 +1109,16 @@ def _parse_process_tree(
             ppid = int(parts[1])
         except ValueError:
             continue
-        names[pid] = os.path.basename(parts[2]).lower()
+        command = parts[2]
+        if births is not None:
+            # LC_ALL=C lstart has fixed width. Preserve the space-padded day
+            # exactly as in the separate action check, even for paths with spaces.
+            stamp = command[:24]
+            if not re.fullmatch(r"[A-Za-z]{3} [A-Za-z]{3} [ \d]\d \d\d:\d\d:\d\d \d{4}", stamp) or not command[24:25].isspace():
+                return None
+            births[pid] = stamp
+            command = command[24:].lstrip()
+        names[pid] = os.path.basename(command).lower()
         children.setdefault(ppid, []).append(pid)
     return (names, children) if names else None
 
@@ -1141,12 +1151,37 @@ def _linux_roster_tree():
     return (names, children) if names else None
 
 
+def _roster_tree(**options):
+    # Collect births only during this fresh read, never in the shared tree cache.
+    if sys.platform != "darwin" or not (options.get("fresh") or _fresh_roster_observation()):
+        return _process_tree_snapshot(**options), None
+    births = {}
+    previous = getattr(_DISPLAY_OBSERVATION_CONTEXT, "births", None)
+    _DISPLAY_OBSERVATION_CONTEXT.births = births
+    try:
+        tree = _process_tree_snapshot(**options)
+        return tree, births or None
+    finally:
+        _DISPLAY_OBSERVATION_CONTEXT.births = previous
+
+
 def _read_process_tree():
     if sys.platform == "linux" and _fresh_roster_observation():
         tree = _linux_roster_tree()
         if tree is not None:
             return tree
     if sys.platform != "win32":
+        births = getattr(_DISPLAY_OBSERVATION_CONTEXT, "births", None)
+        if births is not None:
+            try:
+                result = subprocess.run(["ps", "-axo", "pid=,ppid=,lstart=,comm="],
+                                        capture_output=True, text=True, timeout=3,
+                                        env={**os.environ, "LC_ALL": "C"})
+                if not result.returncode and (tree := _parse_process_tree(result.stdout, births=births)):
+                    return tree
+            except (OSError, subprocess.SubprocessError, UnicodeError):
+                pass
+            births.clear()
         try:
             result = subprocess.run(
                 ["ps", "-axo", "pid=,ppid=,comm="],
@@ -1411,7 +1446,7 @@ def _worktree_agents(*, version_only=False):
     """Bind roster rows to one fresh batch of pane and provider observations."""
     rows = json.loads(_roster_response_body(_AGENTS_REUSE, HISTORY_DAYS_DEFAULT, "live"))["agents"]
     sessions = tmux_state()
-    tree = None if version_only else _process_tree_snapshot(fresh=True)
+    tree, births = (None, None) if version_only else _roster_tree(fresh=True)
     bound = []
     agents = []
     for row in rows:
@@ -1432,7 +1467,8 @@ def _worktree_agents(*, version_only=False):
         if fields:
             bound.append((row, session.get("cwd"), fields))
     if bound:
-        births = _action_process_births({pid for _, _, fields in bound for pid in fields[3:5]}, display=True)
+        if births is None:
+            births = _action_process_births({pid for _, _, fields in bound for pid in fields[3:5]}, display=True)
         agents = [dict(row, cwd=cwd, role=(row.get("annot") or {}).get("role", "")) for row, cwd, fields in bound
                   if _action_launch_revision(fields, births) == row["session_action_revision"]]
     try:
@@ -4814,7 +4850,7 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
     record_timing("mail")
     # One `ps` snapshot per refresh (4.5s TTL) shared by every registered
     # agent, Codex and Claude alike.
-    process_tree = _process_tree_snapshot() if sessions else None
+    process_tree, births = _roster_tree() if sessions else (None, None)
     codex_apps = _codex_app_runtimes()
     now = int(time.time())
     didx = _deliverables_index()  # {agent: [...]}（60秒キャッシュ）
@@ -5068,9 +5104,10 @@ def build_agents(history_days: float | None = HISTORY_DAYS_DEFAULT, *, defer_his
         and row["name"] not in unbound_panes
         if (fields := _action_launch_fields(sessions[row["name"]], row["program"], process_tree)) is not None
     }
-    births = _action_process_births(
-        {pid for fields in action_launches.values() for pid in fields[3:5]}, display=True,
-    )
+    if births is None:
+        births = _action_process_births(
+            {pid for fields in action_launches.values() for pid in fields[3:5]}, display=True,
+        )
     for row in rows:
         fields = action_launches.get(row["name"])
         revision = _action_launch_revision(fields, births)

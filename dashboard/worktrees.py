@@ -1,6 +1,7 @@
 """Local, read-only Git observations. No work runs outside a view request."""
 from collections import OrderedDict
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
+from copy import deepcopy
 import hashlib
 import json
 import tempfile
@@ -93,6 +94,7 @@ def _entries(path):
 
 
 def _store(path, entries):
+    global _settings_generation
     raw = json.dumps(dict(version=1, entries=entries), ensure_ascii=False).encode()
     if len(entries) > _MAX_ENTRIES or len(raw) > _MAX_BYTES:
         raise ValueError
@@ -101,7 +103,9 @@ def _store(path, entries):
             out.write(raw)
             out.flush()
             out.close()
-            os.replace(out.name, path)
+            with _admission:
+                os.replace(out.name, path)
+                _settings_generation += 1
         finally:
             Path(out.name).unlink(missing_ok=True)
 
@@ -378,6 +382,33 @@ def _row(common, item, branch, head, target, remote, base_sha, ancestor, outside
 # This table is independent of the search inventory and contains occupied places only.
 _live = {}
 _watch = {}
+_active_scans = OrderedDict()
+
+
+def _active_inventory(place, common, active, deadline, scope, watched, export):
+    # _occupied already authorized this request's checkouts. Keep only Git
+    # facts here, never people, grants, titles or the projected response.
+    items = frozenset(item for owner, item in active if owner == common)
+    key = scope, export, common, place, items
+    stamp = _git_stamp(common, place, deadline)
+    old = _active_scans.get(key)
+    if stamp and old and old[0] > time.monotonic() and old[1] == stamp:
+        _active_scans.move_to_end(key)
+        watched.update(old[2])
+        return old[3]
+    files = set()
+    scan = _active(place, common, active, deadline, scope, files)
+    # Optional Git reads can degrade gracefully for this request only.
+    complete = None not in files
+    files.discard(None)
+    watched.update(files)
+    if (complete and stamp and len(scan[2]) == len(items)
+            and stamp == _git_stamp(common, place, deadline)):
+        _active_scans[key] = time.monotonic() + 60, stamp, files, scan
+        _active_scans.move_to_end(key)
+        while len(_active_scans) > 2 * _MAX_REPOS:
+            _active_scans.popitem(last=False)
+    return scan
 
 
 def _active(place, common, active, deadline, scope, watched):
@@ -385,7 +416,9 @@ def _active(place, common, active, deadline, scope, watched):
     def optional(*args):
         try:
             return git(*args).decode().strip()
-        except subprocess.CalledProcessError:
+        except subprocess.CalledProcessError as exc:
+            if exc.returncode != 1 and not (args[0] == "symbolic-ref" and exc.returncode == 128):
+                watched.add(None)
             return ""
 
     watched.update(common / name for name in ("packed-refs", "config", "refs/remotes/origin/HEAD"))
@@ -457,8 +490,9 @@ def _active(place, common, active, deadline, scope, watched):
             try:
                 git("merge-base", "--is-ancestor", head, remote)
                 ancestor = True
-            except subprocess.CalledProcessError:
-                pass
+            except subprocess.CalledProcessError as exc:
+                if exc.returncode != 1:
+                    watched.add(None)
         uid, record = _row(common, item, branch, head, base, remote, sha, ancestor,
                            False if ancestor else None, int(stamp) if stamp.isdecimal() else 0)
         rows[uid] = record
@@ -635,7 +669,7 @@ def _list(scope, sources, active, deadline, entries, roster, export, inventory, 
         key = (scope, common)
         if not inventory:
             try:
-                table[key] = now + 300, _active(place, common, active, deadline, scope, watched)
+                table[key] = now + 300, _active_inventory(place, common, active, deadline, scope, watched, export)
             except _errors:
                 partial = True
             continue
@@ -669,7 +703,8 @@ def _list(scope, sources, active, deadline, entries, roster, export, inventory, 
                 table[key] = now, table[key][1]
             tree = dict(row, dirty=None, agents=sorted(agents, key=_rank))
             tree.update(_fields(row, meta, entries, snapshot))
-            if agents and not inventory and not _personal(tree) and tree["source"] not in ("manual", "pr"):
+            if (agents and not inventory and "first" not in meta and not _personal(tree)
+                    and tree["source"] not in ("manual", "pr")):
                 try:
                     _first_subject(work._git_reader(item, deadline), meta, base)
                     tree.update(_fields(row, meta, entries, snapshot))
@@ -754,6 +789,7 @@ def _detail(uid, allowed, agents, deadline, entries):
     if resolved:
         row, place, head, meta, git, base, common, key = resolved
         roots, managed = allowed
+        meta = meta.copy()
         _subjects(git, meta)
         fields = _fields(row, meta, entries, prs.lookup(key), detail=True)
         merged = fields["merge"] == "Merged"
@@ -973,8 +1009,50 @@ def _selected(scope, sources, active, prefs, menu, export):
                                       for k, r in prefs.items() if r.get("hidden")})
 
 
+_inflight = {}
+_admission = threading.Lock()
+_settings_generation = 0
+
+
 def read(path, allowed_roots, agents, *, managed=None, history=None, runtime=None, export=False,
          picks=None, menu=False):
+    if picks is not None or menu or path not in ("/api/worktrees", "/api/worktrees/revision"):
+        return _read(path, allowed_roots, agents, managed=managed, history=history, runtime=runtime,
+                     export=export, picks=picks, menu=menu)
+    # Share only overlapping identical displays. Action checks and picker
+    # transactions never join a display, nor can they reuse a completed one.
+    roots = tuple(allowed_roots)
+    with _admission:
+        generation = _settings_generation
+        key = path, export, roots, managed, runtime, id(agents), id(history), generation
+        pending = _inflight.get(key)
+        if pending is None:
+            _inflight[key] = flight = Future()
+    if pending is not None:
+        try:
+            return deepcopy(pending.result(timeout=work.REQUEST_BUDGET))
+        except TimeoutError:
+            return 503, {}
+    try:
+        result = _read(path, roots, agents, managed=managed, history=history, runtime=runtime, export=export)
+        # A preference write can land between selecting rows and stamping
+        # files. Never let that earlier list carry the new revision.
+        with _admission:
+            superseded = generation != _settings_generation
+        if superseded and "revision" in result[1]:
+            result[1]["revision"] = _id("superseded", generation, result[1]["revision"])
+    except BaseException as error:
+        flight.set_exception(error)
+        raise
+    finally:
+        with _admission:
+            del _inflight[key]
+    flight.set_result(result)
+    return result[0], result[1].copy()  # The local HTTP handler adds machine.
+
+
+def _read(path, allowed_roots, agents, *, managed=None, history=None, runtime=None, export=False,
+          picks=None, menu=False):
     if export and path == "/api/worktrees/inventory":
         return 400, {}
     page = re.fullmatch(r"/api/worktrees/history\?repo=([0-9a-f]{32})&page=([0-9a-f]{32})", path)

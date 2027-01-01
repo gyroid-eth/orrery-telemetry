@@ -30,6 +30,41 @@ from test_codex_transcript_prefers_session_index import _compress
 from test_legacy_default_tmux_compatibility import native_default  # noqa: F401 (fixture)
 
 
+@pytest.mark.parametrize("program", ["claude-code", "codex-cli", "antigravity", "dsh", "hermes"])
+@pytest.mark.parametrize("platform", ["darwin", "linux"])
+def test_fresh_roster_births_are_request_local(monkeypatch, platform, program):
+    stamp = "Fri Jan  1 01:02:03 2027"
+    monkeypatch.setattr(server.sys, "platform", platform)
+    monkeypatch.setattr(server, "_PROCESS_TREE_CACHE", {})
+    monkeypatch.setattr(server, "_linux_roster_tree", lambda: None)
+    calls = []
+
+    def run(argv, **opts):
+        calls.append(argv[-1])
+        if "lstart" in argv[-1]:
+            assert opts["env"]["LC_ALL"] == "C"
+            return SimpleNamespace(returncode=0, stdout=f"42 1 {stamp} /App Dir/{program}\n")
+        return SimpleNamespace(returncode=0, stdout=f"42 1 /App Dir/{program}\n")
+
+    monkeypatch.setattr(server.subprocess, "run", run)
+    with server._fresh_roster_observation_scope():
+        tree, births = server._roster_tree()
+    assert tree == ({42: program}, {1: [42]})
+    assert births == ({42: stamp} if platform == "darwin" else None)
+    assert server._roster_tree() == (tree, None)
+    assert len(calls) == 1
+    assert server._roster_tree(fresh=True)[0] == tree
+    assert len(calls) == 2
+
+
+def test_invalid_combined_snapshot_discards_partial_births(monkeypatch):
+    monkeypatch.setattr(server.sys, "platform", "darwin")
+    monkeypatch.setattr(server, "_PROCESS_TREE_CACHE", {})
+    replies = iter(["42 1 Fri Jan  1 01:02:03 2027 codex\n43 1 invalid\n", "43 1 dsh\n"])
+    monkeypatch.setattr(server.subprocess, "run", lambda *a, **kw: SimpleNamespace(returncode=0, stdout=next(replies)))
+    assert server._roster_tree(fresh=True) == (({43: "dsh"}, {1: [43]}), None)
+
+
 def _clear_roster_caches():
     server.invalidate_display_reuse()
     for cache in (server._STOPPED_BINDINGS, server._FINISHED_CARDS, server._FINISHED_HARNESS_METADATA,
