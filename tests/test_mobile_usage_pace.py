@@ -41,6 +41,11 @@ class ClassList {{
   contains(x) {{
     return String(this.el.className || '').split(/\\s+/).filter(Boolean).includes(x);
   }}
+  toggle(x, on = !this.contains(x)) {{
+    const rest = String(this.el.className || '').split(/\\s+/).filter(c => c && c !== x);
+    this.el.className = (on ? [...rest, x] : rest).join(' ');
+    return on;
+  }}
 }}
 class El {{
   constructor(tag, ns = null) {{
