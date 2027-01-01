@@ -1193,13 +1193,44 @@ def test_sheet_close_icons(phone):
     wait("!q('#orbit-done').offsetWidth")
 
 
+def open_display(js, wait):
+    js("tap('#home-more');tap('[data-home=settings]')")
+    wait("q('[data-page=display] img')?.naturalWidth>0")
+    js("tap('[data-page=display]')")
+
+
+def test_photo_reply_does_not_move_theme_under_a_finger(phone):
+    client, js, wait, _ = phone
+    start(js, wait)
+    client.call('Emulation.setTouchEmulationEnabled', enabled=True)
+    js("""const src=Object.getOwnPropertyDescriptor(HTMLImageElement.prototype,'src');
+        Object.defineProperty(HTMLImageElement.prototype,'src',{...src,set(v){
+          if(v==='/portraits/photo/Curie.png'){
+            window.sample=this;window.release=()=>src.set.call(this,v);
+          }else src.set.call(this,v);
+        }});
+        tap('#home-more');tap('[data-home=settings]');tap('[data-page=display]');
+        Promise.all(q('#home-menu').getAnimations().map(a=>a.finished)).then(()=>true)""")
+    x, y = js("""(()=>{const r=q('[data-choice=light]').getBoundingClientRect();
+        return [r.x+r.width/2,r.y+r.height/2]})()""")
+    client.call('Input.dispatchTouchEvent', type='touchStart', touchPoints=[dict(x=x, y=y)])
+    js("release()")
+    wait("sample.naturalWidth>0")
+    assert js(f"document.elementFromPoint({x},{y}).dataset.choice") == 'light'
+    client.call('Input.dispatchTouchEvent', type='touchEnd', touchPoints=[])
+    wait("document.documentElement.dataset.colorTheme==='light'")
+    assert not js("!!q('[data-choice=photo]')")
+    js("tap('#home-settings-back');tap('[data-page=display]')")
+    assert js("!!q('[data-choice=photo]')")
+
+
 @pytest.mark.parametrize('phone',[(320,700),(390,844),(411,867),(1180,820)],indirect=True)
 def test_device_display_preferences(phone):
     _,js,wait,state=phone
     state['usage']=quotas()
     js("OrreryMobileTerminal.close();window.q=s=>document.querySelector(s);window.tap=s=>q(s).click()")
     wait("q('#home-more').offsetWidth && !history.state?.orreryLayer")
-    js("tap('#home-more');tap('[data-home=settings]');tap('[data-page=display]')")
+    open_display(js, wait)
     wait("history.state?.orreryLayer===3 && !!q('[data-choice=photo]')")
     js("""tap('[data-choice=auto]');tap('[aria-label="Increase text size"]');
         tap('[data-choice=photo]');tap('[data-page=rings]')""")
@@ -1213,7 +1244,7 @@ def test_device_display_preferences(phone):
     wait("q('#home-more').offsetWidth && !history.state?.orreryLayer")
     assert js("OrreryMobileTheme.textSize()===110 && OrreryMobileTheme.mode==='auto'")
     assert js("!q('#usage-readings .usage-compact').offsetWidth && q('#usage-details').children.length===5")
-    js("tap('#home-more');tap('[data-home=settings]');tap('[data-page=display]')")
+    open_display(js, wait)
     wait("!!q('[data-choice=photo]')")
     assert js("q('[data-choice=photo]').ariaPressed==='true' && q('[data-page=rings] small').textContent==='4 of 5'")
 
@@ -1222,8 +1253,8 @@ def test_display_switches_existing_face_and_voice(phone):
     _,js,wait,_=phone
     start(js,wait)
     js("""window.pic=new Image();pic.src='/portraits/Curie.png';
-        AGENTSTACK_DEMO.attachPortraitFallback(pic,'SampleCurie',()=>pic.remove());document.body.append(pic);
-        tap('#home-more');tap('[data-home=settings]');tap('[data-page=display]')""")
+        AGENTSTACK_DEMO.attachPortraitFallback(pic,'SampleCurie',()=>pic.remove());document.body.append(pic)""")
+    open_display(js, wait)
     wait("!!q('[data-choice=photo]')")
     js("tap('[data-choice=photo]')")
     wait("pic.src.endsWith('/portraits/photo/Curie.png') && pic.naturalWidth>0")

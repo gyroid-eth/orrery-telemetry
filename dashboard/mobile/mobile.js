@@ -2307,6 +2307,7 @@ function prefChoices(label,options,value,set,host=prefs){
  }
 }
 const prefTitles={rings:'Usage rings',main:'Settings',demo:'Demo mode',display:'Display',voice:'Voice',notifications:'Notifications',pen:'Pen'};
+let faceSample;
 function menuSettings(page,from){
  const show=!!page;
  window.OrreryMobilePush?.closeInline();
@@ -2331,7 +2332,13 @@ function menuSettings(page,from){
    if(state.computer)prefs.append(node('small','pref-note','On from this computer'));
  }
  if(page==='main'){
-  prefLink('display','Display',theme.mode[0].toUpperCase()+theme.mode.slice(1));
+  // Check one level early. Adding a row to an open bottom sheet moves the
+  // theme and text size controls under the user's finger.
+  if(!faceSample||faceSample.complete&&!faceSample.naturalWidth){
+   faceSample=new Image();faceSample.hidden=true;
+   faceSample.src='/portraits/photo/Curie.png';
+  }
+  prefLink('display','Display',theme.mode[0].toUpperCase()+theme.mode.slice(1)).append(faceSample);
   if(voice&&window.OrreryMobileTerminal?.inputAvailable())prefLink('voice','Voice',({ja:'日本語',en:'English'})[voice.currentLanguage()]||'Auto');
   const notifications=prefLink('notifications','Notifications');
   window.OrreryMobilePush?.enabled().then(on=>{
@@ -2357,18 +2364,14 @@ function menuSettings(page,from){
    size=theme.textSize(value);reset.textContent=size+'%';less.disabled=size===90;plus.disabled=size===150;
   }
   steps.append(less,reset,plus);row.append(label,steps);prefs.append(row);resize();
-  const faces=node('div');prefs.append(faces);
-  // Old or disconnected hosts may have no high-resolution portrait set.
-  const sample=new Image();
-  sample.onload=()=>{
-   if(!faces.isConnected)return;
+  if(faceSample?.naturalWidth){
+   const faces=node('div');prefs.append(faces);
    prefChoices('Agent faces',[['pixel','Pixel'],['photo','Photo']],photos?'photo':'pixel',choice=>{
     photos=choice==='photo';
     try{localStorage.setItem(faceKey,choice);}catch(_){}
     for(const img of document.querySelectorAll('img,image.pimg'))portraits.get(img)?.();
    },faces);
-  };
-  sample.src='/portraits/photo/Curie.png';
+  }
   const rings=window.OrreryUsage?.rings();
   if(rings)prefLink('rings','Usage rings',rings.filter(r=>r[2]).length+' of '+rings.length);
  }else if(page==='rings'){
