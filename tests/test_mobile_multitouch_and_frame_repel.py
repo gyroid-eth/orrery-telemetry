@@ -393,6 +393,8 @@ def test_mobile_multitouch_simultaneous_node_drag_and_background_pinch(tmp_path:
         with serve_reader() as (origin, state):
             sample = state["snapshot"]["agents"][0]
             agents = [dict(sample, name=f"Agent{i}", ctx_used=30) for i in range(3)]
+            if ios:
+                agents[0].update(act_state="ask",act_disp="ask",running=True,state="run")
             state["snapshot"]["agents"] = agents
             state["snapshot"]["graph"].update(nodes=agents, edges=[], spawn=[])
             tab = client = None
@@ -511,9 +513,12 @@ def test_mobile_multitouch_simultaneous_node_drag_and_background_pinch(tmp_path:
                     if (!svg.style.transform || svg.getAttribute('viewBox')!==box)
                       throw Error('expected a composited pinch preview');
                     const preview=pt(elB.dataset.name);
+                    const glyph=testNetwork.net.querySelector('.state-layer:not(.ring-layer)');
+                    if (!glyph || glyph.style.transform!==svg.style.transform)
+                      throw Error('status glyph missed preview: '+!!glyph);
                     fire(svg,'pointercancel',8,pB.x+50,pB.y);
                     fire(svg,'pointerup',7,pA.x,pA.y);
-                    if (svg.style.transform || svg.getAttribute('viewBox')===box ||
+                    if (glyph.style.transform || svg.style.transform || svg.getAttribute('viewBox')===box ||
                         Math.abs(pt(elB.dataset.name).x-preview.x)>1)
                       throw Error('preview jumped or remained after cancel');
                     testNetwork.view={...beforeView};testNetwork.applyView();

@@ -849,14 +849,13 @@ class NetworkView{
   this.net.classList.add('graph-preview');
   const transform=`translate3d(${x}px,${y}px,0) scale(${scale})`;
   this.svg.style.transform=transform;
-  const rings=this.net.querySelector('.ring-layer');
-  if(rings)rings.style.transform=transform;
+  for(const layer of this.net.querySelectorAll('.state-layer'))layer.style.transform=transform;
  }
  applyView(){
   if(this.preview){
    this.preview=null;this.net.classList.remove('graph-preview');
    this.svg.style.transform='';
-   this.net.querySelector('.ring-layer')?.style.removeProperty('transform');
+   for(const layer of this.net.querySelectorAll('.state-layer'))layer.style.removeProperty('transform');
   }
   const {w,h}=this.dimensions(),v=this.view;
   this.viewport={w,h};
