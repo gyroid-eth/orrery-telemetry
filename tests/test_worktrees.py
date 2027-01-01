@@ -554,6 +554,17 @@ def test_phone_title_permissions(repos, request_card):
             assert json.loads(request(port,"/view/worktrees")[2])["can_edit"]
             assert post(port, raw, target)[0] == 403
             assert post(port, raw, "/view/peer/test/worktrees/title", **headers)[0] != 200
+            def choose(action, **fields):
+                code, _, body = post(port, json.dumps(dict(repos=action, **fields)), target, **headers)
+                assert code == 200, (code, body)
+                return json.loads(body)
+            repository(repos[0], "added")
+            item = choose("folders", query="added")["folders"][0]
+            choose("add", key=item["key"], folder=item["folder"])
+            choose("hide", key=item["key"])
+            assert any(r.get("hidden") for r in choose("list")["rows"])
+            choose("restore", key=item["key"])
+            assert "added" in [r["name"] for r in json.loads(request(port, "/view/worktrees")[2])["repos"]]
             code, cache, body = post(port, raw, target, **headers)
             assert code == 200 and "no-store" in cache and json.loads(body)["title"] == "Mobile"
             assert post(port, raw, target, **headers)[0] == 409
@@ -888,3 +899,158 @@ def test_active_title_priority_and_revision(repos, request_card, monkeypatch):
     git(main, "branch", "-D", "main")
     agent["cwd"] = str(main)
     check("branch", "New topic")
+
+
+def test_repo_picker(repos, monkeypatch):
+    root, main, _ = repos
+    (root/"nested").mkdir()
+    repository(root/"nested", "launch")
+    before = repository(root, "project")
+    (root/"escape").mkdir()
+    (root/"escape"/".git").write_text("gitdir: "+str(root.parent/"outside"))
+    monkeypatch.setattr(server, "_load_peer_snapshot_config", lambda: None)
+    monkeypatch.setattr(server, "_worktree_history", lambda deadline: [])
+    headers = {worktrees.HEADER: "1"}
+    with serving(dashboard_http_fixture(server)) as port:
+        def pick(action, **kw):
+            status, _, raw = post(port, json.dumps(dict(repos=action, **kw)), **headers)
+            assert status == 200, (status, raw)
+            return json.loads(raw)
+
+        def listing():
+            con = http.client.HTTPConnection("127.0.0.1", port)
+            try:
+                con.request("GET", "/api/worktrees", headers=headers)
+                return json.loads(con.getresponse().read())
+            finally:
+                con.close()
+
+        assert post(port, '{"repos":"list"}')[0] == 403
+        folders = {f["name"]:f for f in pick("folders")["folders"]}
+        assert main.name in folders and not {"one branch", "detached"}.intersection(folders)
+        assert pick("folders", query="detached")["folders"][0]["key"] == folders[main.name]["key"]
+        assert folders["escape"]["reason"] == "outside" and str(root.parent) not in json.dumps(folders)
+        assert folders["nested"]["reason"] == "folder"
+        for name in ("project", "nested"):
+            entry = folders[name] if name == "project" else pick("folders", folder=folders[name]["folder"])["folders"][0]
+            added = pick("add", key=entry["key"], folder=entry["folder"])
+            assert any(r["id"] == added["id"] for r in listing()["repos"])
+        assert sum(r["name"] == "launch" for r in listing()["repos"]) == 2
+        pick("hide", key=entry["key"])
+        assert sum(r["name"] == "launch" for r in listing()["repos"]) == 1
+        assert any(r.get("hidden") for r in pick("list")["rows"])
+        pick("restore", key=entry["key"])
+        assert sum(r["name"] == "launch" for r in listing()["repos"]) == 2
+        for row in pick("list")["rows"]:
+            pick("hide", key=row["key"])
+        result = listing()
+        assert not result["repos"] and result["unassigned"]
+        assert all(r["hidden"] for r in pick("list")["rows"])
+        pick("restore", key=folders["project"]["key"])
+        assert [r["name"] for r in listing()["repos"]] == [before.name]
+
+
+def test_repo_picker_multiple_roots(world, monkeypatch):
+    root = world[0]
+    vault = root.parent/"vault"
+    outside = repository(root.parent, "outside")
+    git(outside, "worktree", "add", "--detach", str(vault))
+    repository(vault, "notes")
+    repository(root, "video-kit")
+    (root/"nested").mkdir()
+    monkeypatch.setenv("AGENTSTACK_SPAWN_ROOTS", f"{vault}:{root}")
+    monkeypatch.setattr(server, "RUNTIME_DIR", root.parent/"runtime")
+    monkeypatch.setattr(server, "_load_peer_snapshot_config", lambda: None)
+    monkeypatch.setattr(server, "_worktree_agents", lambda: [])
+    monkeypatch.setattr(server, "_worktree_history", lambda deadline: [])
+    with serving(dashboard_http_fixture(server)) as port:
+        def pick(action, **fields):
+            status, _, raw = post(port, json.dumps(dict(repos=action, **fields)), **{worktrees.HEADER:"1"})
+            assert status == 200 and str(outside).encode() not in raw
+            return json.loads(raw)
+        rows = {r["name"]: r for r in pick("folders")["folders"]}
+        assert rows["vault"]["reason"] == "outside" and not rows["vault"]["key"]
+        assert rows["nested"]["reason"] == "folder" and rows["notes"]["key"]
+        item, = pick("folders", query="VIDEO-kit")["folders"]
+        assert item == rows["video-kit"]
+        pick("add", key=item["key"], folder=item["folder"])
+        assert [r["name"] for r in pick("list")["rows"]] == ["video-kit"]
+
+
+def test_repo_picker_capacity(world, monkeypatch):
+    root = world[0]
+    monkeypatch.setattr(server, "RUNTIME_DIR", root.parent/"runtime")
+    monkeypatch.setattr(server, "_load_peer_snapshot_config", lambda: None)
+    monkeypatch.setattr(server, "_worktree_agents", lambda: [])
+    paths = []
+    monkeypatch.setattr(server, "_worktree_history", lambda deadline: paths)
+    with serving(dashboard_http_fixture(server)) as port:
+        def select(action, **fields):
+            return post(port, json.dumps(dict(repos=action, **fields)), **{worktrees.HEADER:"1"})
+        assert json.loads(select("list")[2])["rows"] == []
+        paths.extend(str(repository(root, f"project-{i}")) for i in range(12))
+        extra = repository(root, "extra")
+        folder = worktrees._tag(root)+worktrees._tag(extra)
+        key = worktrees._tag(extra/".git")
+        assert select("add", folder=folder, key=key)[0] == 409
+        first = json.loads(select("list")[2])["rows"][0]
+        assert select("hide", key=first["key"])[0] == 200
+        assert select("add", folder=folder, key=key)[0] == 200
+        paths.insert(0, str(repository(root, "new-auto")))
+        rows = json.loads(select("list")[2])["rows"]
+        assert len([r for r in rows if not r.get("hidden")]) == 12
+        assert any(r["key"] == key and r["manual"] for r in rows)
+        assert select("restore", key=first["key"])[0] == 409
+        assert select("list", machine="offline")[0] != 200
+
+
+def test_repo_picker_phone_mask_and_back(phone):
+    _, js, wait, _ = phone
+    js("""OrreryMobileTerminal.close(); OrreryMobileGraph.show();
+      const q=s=>document.querySelector(s), orig=window.fetch;
+      const item={key:"a".repeat(32),id:"r",name:"Secret",folder:"b".repeat(32)};
+      window.folderQueries=[];
+      window.fetch=async (url,opts)=>{
+        if(!url.startsWith('/view/worktrees'))return orig(url,opts);
+        if(url.endsWith('/title')){
+          const action=JSON.parse(opts.body).repos;
+          if(action==='hide')item.hidden=true;
+          if(action==='restore')item.hidden=false;
+          if(action==='folders'){
+            const {query,offset}=JSON.parse(opts.body);
+            folderQueries.push(query);
+            const extra={...item,name:'Extra',key:'c'.repeat(32)};
+            return Response.json({more:offset===0,folders:offset===0?
+              [item,...Array.from({length:47},(_,i)=>({...extra,name:'Folder '+i}))]:[extra]});
+          }
+          return Response.json({rows:[item]});
+        }
+        return Response.json({v:2,can_edit:true,revision:"1",repos:[],activities:[]});
+      };
+      window.OrreryDemo={on:true,mask:t=>t.replace(/Secret/g,'***')};
+      document.documentElement.dataset.demo='on';
+      q('.wt-switch button:last-child').click()""")
+    wait("!!q('.wh-filter[aria-haspopup]')")
+    js("q('.wh-filter').click()")
+    wait("!!q('.wr-menu button[title^=Hide]')")
+    assert js("!q('.wr-menu').outerHTML.includes('Secret')")
+    js("q('.wr-menu button[title^=Hide]').click()")
+    wait("!!q('.wr-menu button[title^=Restore]')")
+    js("q('.wr-notice button').click()")
+    wait("!!q('.wr-menu button[title^=Hide]')")
+    js("q('.wr-add').click()")
+    wait("!!q('.wr-items button[title^=Add]')")
+    js("q('.wr-search input').value='Secret';q('.wr-search input').oninput()")
+    wait("q('.wr-items button[title^=Already]') && !q('.wr-items button[title^=Add]')")
+    js("q('.wr-search input').value='Extra';q('.wr-search input').oninput()")
+    wait("!!q('.wr-items button[title=\"Add Extra\"]')")
+    assert js("folderQueries.every(q=>q==='') && !q('.wr-more')")
+    js("q('.wr-search input').value='';q('.wr-search input').oninput()")
+    wait("q('.wr-items .wr-more') && document.querySelectorAll('.wr-items .wr-row').length===48")
+    assert js("!q('.wr-tabs') && q('.wr-items button[title^=Already]').disabled && !!q('.wr-search svg')")
+    wait("Math.abs(q('.wr-menu').getBoundingClientRect().top-q('.wh-filter').getBoundingClientRect().bottom-6)<1")
+    assert js("!q('.wr-menu').outerHTML.includes('Secret') && q('.wr-menu').scrollWidth<=innerWidth")
+    js("history.back()")
+    wait("!!q('.wr-add')")
+    js("history.back()")
+    wait("!q('.wr-menu')")

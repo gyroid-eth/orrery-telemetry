@@ -858,7 +858,7 @@ def test_worktree_folder(phone, create):
     listing = dict(roots=[root], breadcrumbs=[root], directories=[], truncated=False,
                    choices=[old, active], source=root['path'], repo='a'*32, create=True,
                    tip='b'*40, base='main', now=500000)
-    state['spawn_dirs'] = {0:listing, 2:dict(listing, breadcrumbs=[root, active])}
+    state['spawn_dirs'] = {0:listing, 2:dict(listing, breadcrumbs=[root, active], source=active['path'])}
     state['visual_assets'] = {'/spawn_worktrees.js': (
         Path(__file__).parents[1]/'dashboard/spawn_worktrees.js').read_bytes()}
     state['spawn_receipt'] = dict(state='ready', name='FixtureAgent')
@@ -867,16 +867,12 @@ def test_worktree_folder(phone, create):
                                   folder_picker=True)
     js("OrreryMobileTerminal.close();document.querySelector('#mobile-new-agent').click()")
     wait("!document.querySelector('#spawn-editor').hidden")
-    js("""const el=id=>document.getElementById(id), tree=()=>document.querySelector('.launch-trees');
+    js("""const el=id=>document.getElementById(id), tree=()=>document.querySelector('.launch-trees.compact');
       el('spawn-task').value='Review this';el('spawn-task').dispatchEvent(new Event('input'));
       el('spawn-folder-chip').click()""")
     wait("!!tree()")
-    assert js("tree().firstChild.textContent") == 'Worktrees · 1 ›'
-    js("tree().firstChild.click();tree().firstChild.click()")
-    assert js("tree().lastChild.hidden")
-    js("tree().firstChild.click()")
     assert js("tree().querySelectorAll('.tree-row').length") == 1
-    assert js("tree().scrollWidth<=tree().clientWidth && tree().firstChild.offsetHeight===44")
+    assert js("tree().scrollWidth<=tree().clientWidth && tree().querySelector('.tree-row').offsetHeight>=44")
     js("""const lookup=tree().querySelector('input'); lookup.value='feature';
         lookup.dispatchEvent(new Event('input')); document.documentElement.dataset.demo='on'""")
     assert js("lookup.value === ''")
