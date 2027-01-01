@@ -1624,9 +1624,14 @@ async function mailMove(older){
  finally{clearTimeout(timeout);if(generation===mailGeneration){mailController=null;renderActivity();}}
 }
 $('#mail-older').onclick=()=>mailMove(true);$('#mail-newer').onclick=()=>mailMove(false);
+function resetPairEvents(){
+ // A row can acquire the shared sheet while the next page is in flight.
+ if(openRoute?.closest?.('#pair-events'))clearDetail();
+ const container=$('#pair-events');container.replaceChildren();return container;
+}
 function clearPair(close=true){
  pairGeneration++;pairController?.abort();pairController=null;pair=null;
- $('#pair-events').replaceChildren();$('#pair-status').textContent='';
+ resetPairEvents();$('#pair-status').textContent='';
  if(close&&$('#pair-sheet').open)$('#pair-sheet').close();
 }
 function openPair(a,b){
@@ -1670,7 +1675,7 @@ function mixedSources(context){
  return context.direction==='forward'?[forward]:context.direction==='reverse'?[reverse]:all;
 }
 function renderMixedPair(context){
- const container=$('#pair-events');container.replaceChildren();
+ const container=resetPairEvents();
  for(const event of context.events){const article=node('article','event');article.append(mailButton(event,context.window,null,event._relay));container.appendChild(article);}
  const more=context.activeSources.some(source=>context.cursors[source.key]);
  $('#pair-status').textContent=context.events.length?(more?'Up to 200 events per machine. More metadata is available.':'End of matching Mail metadata.'):'No matching Mail events observed.';
@@ -1723,7 +1728,7 @@ async function pairLoad(move=0){
   if(generation!==pairGeneration||pair!==context||document.hidden)return;
   if(!response.ok||data.window!==context.window||data.direction!==context.direction||!Array.isArray(data.events))throw Error('unavailable');
   context.data=data;context.positions=positions;context.position=position;$('#pair-sheet').scrollTop=0;
-  const container=$('#pair-events');container.replaceChildren();
+  const container=resetPairEvents();
   for(const event of data.events){const article=node('article','event');article.append(mailButton(event,context.window,null,context.relayPrefix));container.appendChild(article);}
   $('#pair-status').textContent=data.events.length?(data.next_cursor?'Up to 200 events. More metadata is available.':'End of matching Mail metadata.'):'No matching Mail events observed.';
  }catch(_){if(generation===pairGeneration)$('#pair-status').textContent='Pair metadata unavailable or expired. Previous matching page is retained if present.';}
@@ -1732,7 +1737,7 @@ async function pairLoad(move=0){
 $('#pair-close').onclick=()=>{clearDetail();clearPair();};
 $('#pair-sheet').addEventListener('close',()=>{if(!$('#pair-sheet').open){clearDetail();clearPair(false);}});
 $('#pair-directions').querySelectorAll('button').forEach(button=>button.onclick=()=>{
- if(!pair||pair.direction===button.dataset.direction)return;clearDetail();pair.direction=button.dataset.direction;pair.positions=[null];pair.position=0;pair.data=null;pair.events=[];pair.history=[];pair.cursors={local:null,remote:null};$('#pair-events').replaceChildren();pairLoad();
+ if(!pair||pair.direction===button.dataset.direction)return;clearDetail();pair.direction=button.dataset.direction;pair.positions=[null];pair.position=0;pair.data=null;pair.events=[];pair.history=[];pair.cursors={local:null,remote:null};resetPairEvents();pairLoad();
 });
 $('#pair-newer').onclick=()=>pairLoad(-1);$('#pair-older').onclick=()=>pairLoad(1);
 // Browser clocks can differ from the host; age advances from the reported
