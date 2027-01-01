@@ -68,8 +68,8 @@ def test_phone_activity_and_tablet_split_use_the_same_views(phone):
     assert js("""(() => {
         const row = document.querySelector('.activity-mail');
         const sender = row.querySelector('.person .name').getBoundingClientRect();
-        const arrow = row.querySelector('.mail-forward').getBoundingClientRect();
-        const recipient = row.querySelector('.route-to .face').getBoundingClientRect();
+        const arrow = row.querySelector('.mail-arrow').getBoundingClientRect();
+        const recipient = row.querySelectorAll('.person')[1].querySelector('.face').getBoundingClientRect();
         return Math.abs(arrow.left + arrow.width / 2 - (sender.right + recipient.left) / 2) < 3;
     })()""")
 
@@ -91,12 +91,12 @@ def test_phone_activity_and_tablet_split_use_the_same_views(phone):
                 sidebar.right <= innerWidth && sidebar.bottom <= innerHeight &&
                 document.documentElement.scrollWidth <= innerWidth;
         })()""")
-        assert js('timeVisibility()') == ['visible', 'hidden', 'visible']
-        assert not js('recipientOnSameLine()')
+        assert js('timeVisibility()') == ['visible', 'visible', 'visible']
+        assert js('recipientOnSameLine()')
         assert js("getComputedStyle(document.querySelector('.activity-head .period-trigger')).display") == 'none'
         assert js("""(() => {
-            const stamp = document.querySelector('.activity-mail .repeat-minute');
-            return stamp.closest('button').getAttribute('aria-label').endsWith(stamp.textContent);
+            const row = document.querySelector('.activity-mail');
+            return row.getAttribute('aria-label').endsWith(row.querySelector('time').textContent);
         })()""")
 
     client.call('Emulation.setDeviceMetricsOverride', width=390, height=844,
