@@ -2,6 +2,7 @@
 from urllib.parse import urlsplit
 from pathlib import Path
 import json
+import os
 import shutil
 import subprocess
 from types import SimpleNamespace
@@ -388,6 +389,141 @@ def test_mobile_listing_passes_create_reason_when_creation_is_blocked(checkout, 
     data = service.folders("peer", catalog["catalog"], 0, trees=True)
     assert data["create"] is False
     assert "symlink" in data["create_reason"].lower()
+
+
+def launch_through_script(monkeypatch, tmp_path, repo, script_name, *,
+                          checkout=True, on_register=None):
+    runtime = tmp_path / "launch-runtime"
+    runtime.mkdir(exist_ok=True)
+    here = tmp_path / "launch-here"
+    here.mkdir(exist_ok=True)
+    monkeypatch.setattr(server, "RUNTIME_DIR", str(runtime))
+    monkeypatch.setattr(server, "HERE", str(here))
+    monkeypatch.setattr(server, "_project_key", lambda: "/fixture/project")
+    monkeypatch.setattr(server, "_spawn_name_status", lambda _: "available")
+    monkeypatch.setattr(server, "_tmux_run",
+                        lambda *a, **k: SimpleNamespace(returncode=0, stdout="", stderr=""))
+    monkeypatch.setattr(server.time, "sleep", lambda _: None)
+    monkeypatch.setattr(server, "_spawn_launch_record", lambda *a, **k: None)
+    monkeypatch.setattr(server, "_write_annotation", lambda *a, **k: {"ok": True})
+    monkeypatch.setattr(server, "_record_name_substitution", lambda *a, **k: None)
+    monkeypatch.setattr(server, "_failed_spawn_cleanup", lambda *a, **k: True)
+    state = {"swapped": False}
+
+    def mcp(method, args, timeout=15):
+        if method == "register_agent":
+            if on_register and not state["swapped"]:
+                state["swapped"] = True
+                on_register(runtime)
+            return {"ok": True, "data": {
+                "id": 73, "name": args["name"], "registration_token": "fixture-token"}}
+        return {"ok": True, "data": {}}
+
+    monkeypatch.setattr(server, "_mcp_call", mcp)
+    launched = []
+    real_popen = subprocess.Popen
+
+    def popen(args, **kwargs):
+        if isinstance(args, (list, tuple)) and os.path.basename(str(args[0])) in (
+                "spawn_child.sh", "spawn_gemini_preregistered.sh"):
+            launched.append((args, kwargs))
+            return None
+        return real_popen(args, **kwargs)
+
+    monkeypatch.setattr(server.subprocess, "Popen", popen)
+    data = server._spawn_worktrees(str(repo))
+    is_gemini = script_name == "spawn_gemini_preregistered.sh"
+    provider = "gemini" if is_gemini else "claude"
+    program = "antigravity" if is_gemini else "claude-code"
+    payload = {
+        "standalone": True, "name": "Fixture-Curie", "task": "Check worktree",
+        "dir": str(repo), "provider": provider, "model": "fixture-model",
+    }
+    if checkout:
+        payload["checkout"] = dict(mode="create", repo=data["repo"], branch=data["base"],
+                                   sha=data["tip"], owners=[])
+    else:
+        payload.update(worktree=True, worktree_base=data["tip"])
+    spec = server.SpawnLaunchSpec(
+        provider=provider, program=program, model="fixture-model",
+        script=str(Path(__file__).resolve().parents[1] / "hooks" / script_name),
+        task_mail=not is_gemini)
+    result = server.spawn_with_launch_spec(payload, spec)
+    return result, launched, runtime
+
+
+@pytest.mark.parametrize("script", ["spawn_child.sh", "spawn_gemini_preregistered.sh"])
+@pytest.mark.parametrize("root_case", ["tilde", "tilde-double-slash", "no-home"])
+def test_create_checkout_launches_with_the_inspected_worktree_root(
+        checkout, monkeypatch, tmp_path, script, root_case):
+    repo, _, _ = checkout
+    base = repo.parent.parent
+    if root_case in ("tilde", "tilde-double-slash"):
+        home = base / "home"
+        home.mkdir()
+        monkeypatch.setenv("HOME", str(home))
+        raw = "~/worktrees" if root_case == "tilde" else "~//worktrees"
+        monkeypatch.setenv("AGENTSTACK_WORKTREE_ROOT", raw)
+        expected = str(home / "worktrees")
+    else:
+        monkeypatch.delenv("AGENTSTACK_HOME", raising=False)
+        monkeypatch.delenv("AGENTSTACK_WORKTREE_ROOT", raising=False)
+        install = base / "install"
+        (install / "hooks").mkdir(parents=True)
+        monkeypatch.setattr(server, "HOOKS_DIR", str(install / "hooks"))
+        expected = str(install / "worktrees")
+    root, reason = server._worktree_creation_root()
+    assert reason == "" and root == expected
+    result, launched, _ = launch_through_script(monkeypatch, tmp_path, repo, script)
+    assert result["ok"] is True
+    assert len(launched) == 1
+    args, kwargs = launched[0]
+    assert args[0].endswith(script)
+    assert kwargs["env"]["AGENTSTACK_WORKTREE_ROOT"] == expected
+
+
+@pytest.mark.parametrize("script", ["spawn_child.sh", "spawn_gemini_preregistered.sh"])
+def test_plain_worktree_launch_keeps_existing_worktree_root_env(
+        checkout, monkeypatch, tmp_path, script):
+    repo, _, _ = checkout
+    base = repo.parent.parent
+    home = base / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("AGENTSTACK_WORKTREE_ROOT", "~/worktrees")
+    result, launched, _ = launch_through_script(
+        monkeypatch, tmp_path, repo, script, checkout=False)
+    assert result["ok"] is True
+    assert len(launched) == 1
+    _, kwargs = launched[0]
+    assert kwargs["env"]["AGENTSTACK_WORKTREE_ROOT"] == "~/worktrees"
+
+
+@pytest.mark.parametrize("script", ["spawn_child.sh", "spawn_gemini_preregistered.sh"])
+def test_create_checkout_rechecks_root_before_launch_and_cleans_up(
+        checkout, monkeypatch, tmp_path, script):
+    repo, _, _ = checkout
+    base = repo.parent.parent
+    managed = base / "race-managed"
+    managed.mkdir()
+    target = base / "race-target"
+    target.mkdir()
+    monkeypatch.setenv("AGENTSTACK_WORKTREE_ROOT", str(managed))
+
+    def swap(runtime):
+        (runtime / "agent_token_Fixture-Curie").write_text("owner-token")
+        managed.rmdir()
+        managed.symlink_to(target, target_is_directory=True)
+
+    result, launched, runtime = launch_through_script(
+        monkeypatch, tmp_path, repo, script, on_register=swap)
+    assert result["ok"] is False
+    assert result.get("error_code") == "launch_directory"
+    assert result.get("registration_retained") is True
+    assert "symlink" in result["error"].lower()
+    assert launched == []
+    assert not list((runtime / "spawn-tokens").glob("*.token"))
+    assert (runtime / "agent_token_Fixture-Curie").read_text() == "owner-token"
 
 
 def test_loopback_picker(checkout):

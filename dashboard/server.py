@@ -8326,15 +8326,21 @@ def _roster_codex_meta(path, *, fs=None):
         return None, None
 
 
+def _worktree_root_configuration() -> tuple[str, str]:
+    """Return the launcher's configured worktree root and its absolute path."""
+    install_root = os.environ.get("AGENTSTACK_HOME")
+    if not install_root:
+        hooks_parent = os.path.dirname(os.path.abspath(HOOKS_DIR))
+        install_root = hooks_parent if os.path.isdir(hooks_parent) else os.path.expanduser(
+            "~/.agentstack")
+    raw = os.environ.get("AGENTSTACK_WORKTREE_ROOT") or os.path.join(
+        install_root, "worktrees")
+    return raw, os.path.abspath(os.path.expanduser(raw))
+
+
 def _worktree_root() -> str:
     """Return the persistent root used by spawn_child.sh for new worktrees."""
-    install_root = os.environ.get("AGENTSTACK_HOME") or os.path.expanduser(
-        "~/.agentstack"
-    )
-    configured = os.environ.get("AGENTSTACK_WORKTREE_ROOT") or os.path.join(
-        install_root, "worktrees"
-    )
-    return os.path.abspath(os.path.expanduser(configured))
+    return _worktree_root_configuration()[1]
 
 
 def _worktree_git_common_dir(cwd: str | None) -> str | None:
@@ -15126,18 +15132,6 @@ def _spawn_root_error() -> str:
     return f"Choose a directory allowed by AGENTSTACK_SPAWN_ROOTS: {roots}"
 
 
-def _worktree_root_raw() -> str:
-    install_root = os.environ.get("AGENTSTACK_HOME") or os.path.expanduser("~/.agentstack")
-    raw = os.environ.get("AGENTSTACK_WORKTREE_ROOT")
-    if raw is None or raw == "":
-        raw = os.path.join(install_root, "worktrees")
-    if raw == "~":
-        raw = os.path.expanduser("~")
-    elif raw.startswith("~/"):
-        raw = os.path.join(os.path.expanduser("~"), raw[2:])
-    return raw
-
-
 def _worktree_root_writable(root: str) -> bool:
     probe = root
     while not os.path.lexists(probe):
@@ -15154,28 +15148,27 @@ def _worktree_root_writable(root: str) -> bool:
         return False
 
 
-def _worktree_creation_status() -> tuple[bool, str]:
+def _worktree_creation_root() -> tuple[str, str]:
+    raw, root = _worktree_root_configuration()
     if sys.platform not in ("linux", "darwin"):
-        return False, "New worktrees are unavailable on this platform."
-    raw = _worktree_root_raw()
-    if not os.path.isabs(raw):
-        return False, "Worktree folder must be an absolute path."
+        return root, "New worktrees are unavailable on this platform."
     if ".." in raw.split(os.sep):
-        return False, "Worktree folder cannot contain '..'."
-    root = os.path.abspath(raw)
+        return root, "Worktree folder cannot contain '..'."
+    if not os.path.isabs(os.path.expanduser(raw)):
+        return root, "Worktree folder must be an absolute path."
     if os.path.islink(root) or os.path.realpath(root) != root:
-        return False, "Worktree folder cannot contain symlinks."
+        return root, "Worktree folder cannot contain symlinks."
     if os.path.lexists(root) and not os.path.isdir(root):
-        return False, "Worktree folder is not a directory."
+        return root, "Worktree folder is not a directory."
     if "Syncthing" in root or "Obsidian" in root:
-        return False, "Worktree folder cannot be in Syncthing or Obsidian."
+        return root, "Worktree folder cannot be in Syncthing or Obsidian."
     if not _worktree_root_writable(root):
-        return False, "Worktree folder is not writable."
-    return True, ""
+        return root, "Worktree folder is not writable."
+    return root, ""
 
 
 def _creation_allowed():
-    return _worktree_creation_status()[0]
+    return not _worktree_creation_root()[1]
 
 
 def _spawn_worktrees(path):
@@ -15183,10 +15176,11 @@ def _spawn_worktrees(path):
     if not resolved:
         return {}
     roots = _spawn_roots()
-    allowed, reason = _worktree_creation_status()
+    root, reason = _worktree_creation_root()
+    allowed = not reason
     try:
         data = worktrees.launch_choices(
-            resolved[0], roots, _worktree_root(), _worktree_agents, RUNTIME_DIR, allowed)
+            resolved[0], roots, root, _worktree_agents, RUNTIME_DIR, allowed)
     except worktrees._errors:
         return {}
     if not data:
@@ -15200,9 +15194,12 @@ def _spawn_worktrees(path):
 
 def _verify_checkout(path, choice):
     try:
-        if not _spawn_root_matches(path) or choice["mode"] == "create" and not _creation_allowed():
+        if not _spawn_root_matches(path):
             raise ValueError
-        added = worktrees.verify_launch(path, _spawn_roots(), _worktree_root(), _worktree_agents, choice)
+        root, reason = _worktree_creation_root()
+        if choice["mode"] == "create" and reason:
+            raise ValueError
+        added = worktrees.verify_launch(path, _spawn_roots(), root, _worktree_agents, choice)
     except worktrees._errors:
         return dict(ok=False, error_code="checkout_changed", error="Worktree unavailable. Choose a folder again.")
     if added:
@@ -18272,6 +18269,13 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
         if require_spawn_root and not _spawn_root_matches(work_dir):
             remove_spawn_credentials(keep_owner_credential=True)
             return retained_registration_error(_spawn_root_error(), error_code="launch_directory")
+        checkout = payload.get("checkout")
+        if isinstance(checkout, dict) and checkout.get("mode") == "create":
+            creation_root, creation_reason = _worktree_creation_root()
+            if creation_reason:
+                remove_spawn_credentials(keep_owner_credential=True)
+                return retained_registration_error(creation_reason, error_code="launch_directory")
+            env["AGENTSTACK_WORKTREE_ROOT"] = creation_root
         args = _spawn_argv(request, spec, child_name, token_file, task_file)
         launcher_started = time.time()
         proc = subprocess.Popen(args, stdout=log_fh, stderr=log_fh, env=env,
