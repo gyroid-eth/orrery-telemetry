@@ -1,1 +1,3 @@
-Worktrees highlights pending replies and uses short task titles from file reservations. The narrow timeline fits more rows without shrinking tap targets.
+### Worktrees で、返事待ちと仕事の題が先に見えるようにしました
+
+未回答の件数を上に出し、ファイルの予約に書かれた目的から、仕事の題を短く表示します。幅の狭い画面でも、押せる大きさを変えずに、より多くの行が見えます。
