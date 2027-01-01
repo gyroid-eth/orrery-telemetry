@@ -879,14 +879,25 @@ def _candidate(scope, folder):
 
 def browse(scope, token, offset, query):
     parent = _folder(scope, token, {})
-    paths = _children(scope, parent)
-    if not parent and len(paths) == 1 and not os.path.lexists(paths[0]/".git"):
-        token = _tag(paths[0])
-        paths = _children(scope, paths[0])
-    paths = [p for p in paths if query.casefold() in p.name.casefold()]
+    if parent:
+        prefixes = dict.fromkeys(_children(scope, parent), token)
+    else:
+        # One level across all roots. Keep root repositories selectable too.
+        prefixes = {}
+        for root in scope[0]:
+            try:
+                children = _children(scope, root)
+            except (OSError, ValueError):
+                continue
+            if os.path.lexists(root/".git"):
+                prefixes[root] = ""
+            prefixes.update(dict.fromkeys(children, _tag(root)))
+    needle = query.casefold()
     # Group before pagination. Prefer the main checkout even if a linked one sorts first.
     repos, folders = {}, []
-    for p in paths:
+    for p in prefixes:
+        if needle not in p.name.casefold():
+            continue
         marker = p/".git"
         if not os.path.lexists(marker):
             folders.append((p, "", "folder"))
@@ -897,7 +908,7 @@ def browse(scope, token, offset, query):
         elif common not in repos or marker == common:
             repos[common] = (p, _tag(common), "")
     items = sorted(repos.values(), key=lambda row: row[0].name.casefold()) + folders
-    rows = [dict(name="~" if p == Path.home() else p.name, folder=token+_tag(p), key=key, reason=reason)
+    rows = [dict(name="~" if p == Path.home() else p.name, folder=prefixes[p]+_tag(p), key=key, reason=reason)
             for p, key, reason in items[offset:offset+48]]
     return dict(folders=rows, more=len(items)>offset+48)
 

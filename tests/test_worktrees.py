@@ -950,6 +950,33 @@ def test_repo_picker(repos, monkeypatch):
         assert [r["name"] for r in listing()["repos"]] == [before.name]
 
 
+def test_repo_picker_multiple_roots(world, monkeypatch):
+    root = world[0]
+    vault = root.parent/"vault"
+    outside = repository(root.parent, "outside")
+    git(outside, "worktree", "add", "--detach", str(vault))
+    repository(vault, "notes")
+    repository(root, "video-kit")
+    (root/"nested").mkdir()
+    monkeypatch.setenv("AGENTSTACK_SPAWN_ROOTS", f"{vault}:{root}")
+    monkeypatch.setattr(server, "RUNTIME_DIR", root.parent/"runtime")
+    monkeypatch.setattr(server, "_load_peer_snapshot_config", lambda: None)
+    monkeypatch.setattr(server, "_worktree_agents", lambda: [])
+    monkeypatch.setattr(server, "_worktree_history", lambda deadline: [])
+    with serving(dashboard_http_fixture(server)) as port:
+        def pick(action, **fields):
+            status, _, raw = post(port, json.dumps(dict(repos=action, **fields)), **{worktrees.HEADER:"1"})
+            assert status == 200 and str(outside).encode() not in raw
+            return json.loads(raw)
+        rows = {r["name"]: r for r in pick("folders")["folders"]}
+        assert rows["vault"]["reason"] == "outside" and not rows["vault"]["key"]
+        assert rows["nested"]["reason"] == "folder" and rows["notes"]["key"]
+        item, = pick("folders", query="VIDEO-kit")["folders"]
+        assert item == rows["video-kit"]
+        pick("add", key=item["key"], folder=item["folder"])
+        assert [r["name"] for r in pick("list")["rows"]] == ["video-kit"]
+
+
 def test_repo_picker_capacity(world, monkeypatch):
     root = world[0]
     monkeypatch.setattr(server, "RUNTIME_DIR", root.parent/"runtime")

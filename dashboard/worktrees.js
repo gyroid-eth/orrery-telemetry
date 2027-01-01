@@ -927,12 +927,16 @@ window.OrreryWorktrees = (() => {
             for(const f of result.folders){
               const name=masked(f.name);
               if(masked!==plain&&!name.toLowerCase().includes(query.toLowerCase()))continue;
+              const enter=()=>{path.push(f.folder);browse();};
+              if(f.reason==='folder'){
+                row(items,name,'',enter,icon('Open '+name,'M9 5L16 12L9 19',enter),'□');
+                continue;
+              }
               const present=rows.some(r=>!r.hidden&&r.key===f.key);
               const action=icon((present?'Already shown ':f.key?'Add ':'Unavailable ')+name,present?'M4 12L10 18L21 6':f.key?'M4 12H20M12 4V20':
                 'M6 11H18V21H6ZM8 11V7A4 4 0 0 1 16 7V11',()=>save('add',machine,f));
               action.disabled=present||!f.key;
-              row(items,name,f.key?'':f.reason==='outside'?'Outside allowed folders':'Not a Git repository',
-                ()=>{path.push(f.folder);browse();},action,f.key?'▣':'□');
+              row(items,name,f.key?'':'Outside allowed folders',enter,action,f.key?'▣':'□');
             }
             if(result.more){
               if(masked!==plain&&query&&items.childElementCount===before)return load(offset+48);
@@ -1586,7 +1590,7 @@ window.OrreryWorktrees = (() => {
       fitFilter(selector);
       const switchRepo=g=>{graphFilter=g?.key||'';graphLimit=100;picked='';render();};
       selector.onchange=()=>switchRepo(groups[selector.value]);
-      const head=node('div','wh-header');
+      const head=node('div',graphFilter?'wh-header wh-selected':'wh-header');
       head.append(node('h3','','Timeline'),node('span','wh-sep','·'),filterWrap);
       const states=Object.entries(peers?.status||{}).map(([name,s])=>masked(name)+' '+(s==='unsupported'?'needs update':s));
       for(const r of peers?.repos||[])for(const m of r.machines||[])
@@ -1602,7 +1606,8 @@ window.OrreryWorktrees = (() => {
         g.gold=i===1;
         graphLanes(g,order,single);
         const pill=node('span',(g.gold?'gold':'silver')+' wh-pill');
-        pill.append(node('span','wh-pill-dot','●'),document.createTextNode(' '+masked(g.repo.name)));
+        pill.append(node('span','wh-pill-dot','●'));
+        if(!graphFilter||!small)pill.append(' '+masked(g.repo.name));
         head.append(pill);
       });
       const actions=node('span','wh-actions');
