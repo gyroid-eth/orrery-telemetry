@@ -482,7 +482,40 @@ def test_mobile_multitouch_simultaneous_node_drag_and_background_pinch(tmp_path:
                   const beforeC = {x: testNetwork.map.get('Agent2').x, y: testNetwork.map.get('Agent2').y};
                   const beforeView = {...testNetwork.view};
 
+                  const button = document.getElementById('settings-btn');
+                  const gone = button.parentNode.appendChild(document.createElement('button'));
+                  fire(gone,'pointerdown',5,10,10);
+                  gone.remove();
+                  elA.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,pointerType:'touch',
+                    pointerId:6,isPrimary:true,clientX:pA.x,clientY:pA.y}));
+                  if (!testNetwork.draggedNodes.has(6) || testNetwork.bgPointers.size)
+                    throw Error('removed control left a stale touch');
+                  fire(svg,'pointercancel',6,pA.x,pA.y);
+                  const allowed = (...targets) => button.dispatchEvent(Object.assign(
+                    new Event('touchmove',{bubbles:true,cancelable:true}),
+                    {touches:targets.map(target=>({target}))}));
+                  if (!allowed(button) || !allowed(button,document.body) || allowed(button,elA))
+                    throw Error('wrong scope for browser zoom');
+                  const home = document.getElementById('home-more');
+                  if (allowed(home,elA)) throw Error('home overlay zoom');
+                  for (const [a,b] of [[elA,svg],[svg,elA],[elA,elB],[button,elA],[svg,button],[home,svg]]) {
+                    fire(a, 'pointerdown', 7, pA.x, pA.y);
+                    fire(b, 'pointerdown', 8, pB.x, pB.y);
+                    fire(svg, 'pointermove', 8, pB.x + (pB.x-pA.x), pB.y);
+                    const zoom = {...testNetwork.view};
+                    fire(svg, 'pointerup', 8, pB.x, pB.y);
+                    fire(svg, 'pointermove', 7, pA.x+30, pA.y);
+                    fire(svg, 'pointerup', 7, pA.x+30, pA.y);
+                    if (Math.abs(zoom.k-2)>.02 || JSON.stringify(zoom)!==JSON.stringify(testNetwork.view)
+                        || [...testNetwork.map.values()].some(g=>g.fixed)
+                        || testNetwork.map.get(elA.dataset.name).x!==beforeA.x
+                        || testNetwork.map.get(elB.dataset.name).x!==beforeB.x)
+                      throw Error('pinch failed: '+a.tagName+' / '+b.tagName+' '+JSON.stringify(zoom));
+                    testNetwork.view={...beforeView}; testNetwork.applyView();
+                  }
                   fire(elA, 'pointerdown', 1, pA.x, pA.y);
+                  // Establish the first drag before grabbing a second node.
+                  fire(svg, 'pointermove', 1, pA.x + 8, pA.y);
                   fire(elB, 'pointerdown', 2, pB.x, pB.y);
                   const downState = {
                     dragSize: testNetwork.draggedNodes.size,

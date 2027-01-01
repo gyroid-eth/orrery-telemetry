@@ -989,20 +989,52 @@ class NetworkView{
  }
  initPointers(){
   const draggedNodes=this.draggedNodes,bgPointers=this.bgPointers;
-  let bgPan=null,pinch=null;
+  let bgPan=null,pinch=null,firstTouch=null;
+  const panel=this.svg.closest('#graph-panel')||this.svg;
+  const overlays='#orbit-sentence,#home-tabs,#home-more,#home-notice';
+  const roots=[panel,...document.querySelectorAll(overlays+',#usage-strip')];
+  const onGraph=target=>panel.contains(target)||(!panel.hidden&&target.closest?.(overlays+',.phone-layout #usage-strip'));
+  const listen=(type,fn,options=true)=>{
+   for(const root of roots)root.addEventListener(type,fn,options);
+  };
+  // Include controls over the map, but leave single-finger scrolling and taps alone.
+  const blockZoom=e=>{
+   if(e.touches.length===2&&[...e.touches].every(t=>onGraph(t.target))&&!panel.classList.contains('wt-active'))e.preventDefault();
+  };
+  for(const type of ['touchstart','touchmove'])listen(type,blockZoom,{capture:true,passive:false});
+  for(const type of ['pointerup','pointercancel'])listen(type,e=>{
+   if(firstTouch?.id===e.pointerId)firstTouch=null;
+  },true);
   const bgGeometry=()=>{const[a,b]=[...bgPointers.values()];return{d:Math.hypot(a.x-b.x,a.y-b.y),x:(a.x+b.x)/2,y:(a.y+b.y)/2};};
   const highlight=name=>{if(name!==this.highlighted)this.highlightLinks(name);};
   const capture=id=>{try{this.svg.setPointerCapture(id);}catch(_){}};
   this.cancelPointers=()=>{
-   bgPointers.clear();bgPan=pinch=null;
+   bgPointers.clear();bgPan=pinch=firstTouch=null;
    this.releaseNode();highlight('');
   };
-  this.svg.addEventListener('pointerdown',e=>{
-   if(e.button!==0)return;
+  listen('pointerdown',e=>{
+   if(e.button!==0||!onGraph(e.target))return;
+   const inside=this.svg.contains(e.target);
+   let joining=false;
+   if(e.pointerType==='touch'&&!panel.classList.contains('wt-active')){
+    // A removed control may never receive pointerup.
+    if(e.isPrimary||!firstTouch)firstTouch={id:e.pointerId,x:e.clientX,y:e.clientY};
+    else if(!pinch){
+     const {id,x,y}=firstTouch;
+     firstTouch=null;
+     // A drag already underway keeps its independent second grab.
+     if(!draggedNodes.get(id)?.moved){
+      if(draggedNodes.has(id))this.releaseNode();
+      if(!bgPointers.has(id))bgPointers.set(id,{x,y});
+      capture(id);joining=true;
+     }
+    }
+   }
+   if(!inside&&!joining)return;
    const target=e.target.closest('.node'),nodeName=target?.dataset.name;
    // A touch's compatibility mousedown can hit a different node after rebuild.
    if(this.mode==='focus'&&nodeName&&nodeName!==this.selected)e.preventDefault();
-   const grabbed=nodeName&&!this.pickNode?this.map.get(nodeName):null;
+   const grabbed=!joining&&nodeName&&!this.pickNode?this.map.get(nodeName):null;
    if(grabbed){
     if(this.isNodeDragged(nodeName))return;
     const wp=this.screenToWorld(e.clientX,e.clientY);
@@ -1030,7 +1062,7 @@ class NetworkView{
    if(bgPointers.size!==1)return;
    bgPan={id:e.pointerId,x:e.clientX,y:e.clientY,vx:this.view.vx,vy:this.view.vy,node:nodeName||'',edge,moved:false};
    if(!draggedNodes.size)highlight(nodeName||'');
-  });
+  },true);
   this.svg.addEventListener('pointermove',e=>{
    const held=draggedNodes.get(e.pointerId);
    if(held){
