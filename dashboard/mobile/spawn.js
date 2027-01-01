@@ -962,7 +962,7 @@
     if (folderUse?.lastChild?.nodeType === 3) folderUse.lastChild.nodeValue = label;
   }
   function folderUseBlocked() {
-    return folderOpen() && Boolean(activeTreeData() || treeDraftData) && catalog?.worktree_picker === true
+    return folderOpen() && catalog?.worktree_picker === true
       && !pendingTree && worktreeIntent !== 'direct';
   }
   function updateFolderUseButton() {
@@ -992,7 +992,10 @@
   function resetTreeView({clearInitial = true} = {}) {
     clearDraftTrees();
     pendingTree = null;
-    if (clearInitial) treeInitialChoice = null;
+    if (clearInitial) {
+      treeInitialChoice = null;
+      worktreeIntent = 'direct';
+    }
     setFolderUseLabel();
     paintWorktreeToggle();
   }
@@ -1063,6 +1066,11 @@
       treeView?.remove();
       treeView = null;
       worktreePanel.hidden = true;
+      if (folderOpen()) {
+        pendingTree = null;
+        treeInitialChoice = null;
+        worktreeIntent = 'direct';
+      }
       updateFolderUseButton();
       paintWorktreeToggle();
       return;
@@ -1100,7 +1108,13 @@
   async function loadPickerTrees(folder) {
     if (!folder || !catalog?.worktree_picker) {
       clearDraftTrees();
-      setFolderUseLabel();
+      if (folderOpen()) {
+        pendingTree = null;
+        treeInitialChoice = null;
+        worktreeIntent = 'direct';
+      }
+      updateFolderUseButton();
+      paintWorktreeToggle();
       return;
     }
     clearDraftTrees();

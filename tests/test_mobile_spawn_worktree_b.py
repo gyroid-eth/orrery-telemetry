@@ -118,7 +118,7 @@ def wait_calls(state, needle, timeout=5):
 
 
 @contextmanager
-def spawn_page(browser, size, theme, *, non_git=False):
+def spawn_page(browser, size, theme, *, non_git=False, mock_viewport=True):
     width, height = size
     with serve_reader() as (origin, state):
         configure(state, non_git=non_git)
@@ -128,7 +128,8 @@ def spawn_page(browser, size, theme, *, non_git=False):
             has_touch=width < 740,
         )
         page = context.new_page()
-        page.add_init_script(VIEWPORT)
+        if mock_viewport:
+            page.add_init_script(VIEWPORT)
         if theme == 'light':
             page.add_init_script(
                 "try { localStorage.setItem('orrery.mobile.theme.v1', 'light'); } catch (_) {}")
@@ -411,6 +412,118 @@ def test_git_repo_launch_direct_without_opening_picker(browser, size, theme):
         posted = launch_and_read(page, state)
         assert posted['directory'] == 0
         assert 'checkout' not in posted
+
+
+NOTE = dict(index=5, path=REPO_PATH + '/notes', label='notes')
+
+
+def configure_non_git_subfolder(state):
+    for key, listing in list(state['spawn_dirs'].items()):
+        state['spawn_dirs'][key] = dict(listing, directories=[NOTE])
+    state['spawn_dirs'][5] = dict(
+        roots=[GIT_ROOT], breadcrumbs=[GIT_ROOT, NOTE], directories=[], truncated=False)
+
+
+@pytest.mark.parametrize('start', ['direct', 'new-pressed', 'join-pressed', 'new-committed', 'join-committed'])
+def test_moving_to_a_non_git_folder_from_the_picker_keeps_direct_commit_usable(browser, start):
+    with spawn_page(browser, (390, 844), 'dark') as (page, state):
+        configure_non_git_subfolder(state)
+        wait_until(page, "!document.getElementById('spawn-worktree-toggle').hidden")
+        if start == 'direct':
+            page.locator('#spawn-folder-chip').click()
+        else:
+            selector = '#spawn-worktree-new' if start.startswith('new') else '#spawn-worktree-join'
+            page.locator(selector).click()
+        wait_until(page, "!!document.querySelector('#spawn-worktree-panel .launch-trees.compact') && "
+                         "!document.getElementById('spawn-worktree-panel').hidden")
+        if start.endswith('committed'):
+            if start.startswith('join'):
+                page.locator('#spawn-worktree-panel .tree-row').filter(has_text='Active work').click()
+            elif page.locator('#spawn-folder-use').is_disabled() or \
+                    'Create' not in page.locator('#spawn-folder-use').inner_text():
+                page.locator('#spawn-worktree-panel .tree-create-button').click()
+            commit_picker(page)
+            page.wait_for_timeout(250)
+            page.locator('#spawn-folder-chip').click()
+            wait_until(page, "!!document.querySelector('#spawn-worktree-panel .launch-trees.compact') && "
+                             "!document.getElementById('spawn-worktree-panel').hidden")
+        page.locator('#spawn-folder-list [data-folder-index="5"]').click()
+        wait_until(page, "document.getElementById('spawn-folder-picker').querySelector('[aria-current=location]')"
+                         "?.textContent === 'notes'")
+        page.wait_for_timeout(500)
+        use = page.locator('#spawn-folder-use')
+        assert 'Use this folder' in use.inner_text()
+        assert use.is_enabled()
+        assert page.locator('#spawn-worktree-panel').is_hidden()
+        assert page.locator('#spawn-worktree-panel .tree-direct').count() == 0
+        commit_picker(page)
+        fill_task(page)
+        posted = launch_and_read(page, state)
+        assert posted['directory'] == 5
+        assert 'checkout' not in posted
+
+
+def test_worktree_fetch_failure_keeps_the_folder_directly_usable(browser):
+    with spawn_page(browser, (390, 844), 'dark') as (page, state):
+        wait_until(page, "!document.getElementById('spawn-worktree-toggle').hidden")
+        page.route('**/view/spawn/dirs*', lambda route: route.fulfill(
+            status=503, content_type='application/json', body='{"error":"folder_unavailable"}')
+            if 'worktrees=1' in route.request.url else route.continue_())
+        page.locator('#spawn-worktree-new').click()
+        wait_until(page, "!document.getElementById('spawn-folder-picker').inert && "
+                         "document.getElementById('spawn-worktree-panel').hidden")
+        wait_until(page, "document.getElementById('spawn-folder-use').textContent.includes('Use this folder')")
+        use = page.locator('#spawn-folder-use')
+        assert use.is_enabled()
+        commit_picker(page)
+        fill_task(page)
+        posted = launch_and_read(page, state)
+        assert posted['directory'] == 0
+        assert 'checkout' not in posted
+
+
+CLIP_SIZES = [(390, 844), (390, 480), (1180, 820)]
+
+
+@pytest.mark.parametrize('size', CLIP_SIZES)
+@pytest.mark.parametrize('how', ['new', 'direct'])
+def test_picker_commit_button_is_fully_visible_when_it_opens(browser, size, how):
+    with spawn_page(browser, size, 'dark', mock_viewport=False) as (page, _):
+        wait_until(page, "!document.getElementById('spawn-worktree-toggle').hidden")
+        assert page.evaluate('window.innerHeight') == size[1]
+        assert abs(page.evaluate('window.visualViewport.height') - size[1]) <= 1
+        page.locator('#spawn-worktree-new' if how == 'new' else '#spawn-folder-chip').click()
+        wait_until(page, "!!document.querySelector('#spawn-worktree-panel .launch-trees.compact') && "
+                         "!document.getElementById('spawn-worktree-panel').hidden")
+        page.wait_for_timeout(500)
+        measured = page.evaluate("""() => {
+          const box = id => {
+            const r = document.getElementById(id).getBoundingClientRect();
+            return {left:r.left,top:r.top,right:r.right,bottom:r.bottom,width:r.width,height:r.height};
+          };
+          const button = document.getElementById('spawn-folder-use');
+          const inner = document.querySelector('#spawn-folder-picker .spawn-folder-inner');
+          return {
+            button: box('spawn-folder-use'), sheet: box('spawn-sheet'), close: box('spawn-close'),
+            task: box('spawn-task'), picker: box('spawn-folder-picker'),
+            enabled: !button.disabled, label: button.textContent.trim(),
+            innerScrollable: getComputedStyle(inner).overflowY === 'auto' &&
+              inner.scrollHeight >= inner.clientHeight,
+          };
+        }""")
+        button, sheet = measured['button'], measured['sheet']
+        assert measured['enabled'] is True
+        if how == 'new':
+            assert 'Create worktree' in measured['label']
+        else:
+            assert 'Use this directory' in measured['label']
+        assert button['height'] >= 44
+        assert button['top'] >= sheet['top'] and button['bottom'] <= sheet['bottom'] - .5
+        assert not intersects(button, measured['close'])
+        assert not intersects(button, measured['task'])
+        assert button['top'] >= measured['picker']['bottom'] - .5
+        assert measured['picker']['top'] >= measured['task']['bottom'] - .5
+        assert measured['innerScrollable'] is True
 
 
 @pytest.mark.parametrize('mode', ['new', 'join'])

@@ -800,6 +800,26 @@ html[data-color-theme=light] #rail-logo:not([src$=".png"],[src$="dsh.svg"]){filt
 .mobile #spawn-sheet:has(#spawn-editor:not([hidden])){background:var(--elev,var(--panel))}
 .mobile #spawn-sheet:has(#spawn-editor:not([hidden]))>.spawn-head{flex:none;padding:6px 9px 3px 15px;background:var(--panel);border-bottom:1px solid var(--hair)}
 .mobile #spawn-editor{gap:3px;padding:8px 12px}
+/* With the picker open, keep the footer in view and scroll only the picker itself. */
+.mobile #spawn-sheet:has(#spawn-folder-picker:not([inert])){
+  display:flex;flex-direction:column;overflow:hidden;
+  height:min(85dvh,calc(var(--spawn-visible-height,100dvh) - 22px))
+}
+.mobile #spawn-sheet:has(#spawn-folder-picker:not([inert]))>.spawn-head,
+.mobile #spawn-sheet:has(#spawn-folder-picker:not([inert]))>#spawn-notice{flex:none}
+.mobile #spawn-sheet:has(#spawn-folder-picker:not([inert]))>#spawn-editor{
+  display:flex;flex-direction:column;flex:1 1 auto;min-height:0;overflow:hidden
+}
+.mobile #spawn-sheet:has(#spawn-folder-picker:not([inert]))>#spawn-editor>*{flex:none}
+.mobile #spawn-sheet:has(#spawn-folder-picker:not([inert]))>#spawn-editor>#spawn-folder-picker{
+  flex:1 1 0;min-height:0;overflow:hidden;display:grid;grid-template-rows:minmax(0,1fr)
+}
+.mobile #spawn-sheet:has(#spawn-folder-picker:not([inert])) #spawn-folder-picker .spawn-folder-clip{
+  height:100%
+}
+.mobile #spawn-sheet:has(#spawn-folder-picker:not([inert])) #spawn-folder-picker .spawn-folder-inner{
+  max-height:100%;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin
+}
 .mobile #spawn-task{background:transparent;border:none;height:78px;padding-inline-start:6px}
 #spawn-editor .spawn-context{flex-wrap:wrap;gap:3px}
 .mobile #spawn-editor .spawn-model-chip{flex:1 0 100%;border:0;border-radius:0;border-bottom:1px solid var(--hair);background:transparent}
