@@ -11,6 +11,62 @@ def start(js, wait):
     wait("q('#home-tabs').offsetHeight>=44")
 
 
+@pytest.mark.parametrize('case', ['idle', 'draft', 'terminal', 'other', 'peer', 'notify', 'history-first'])
+def test_reader_late_capability(phone, case):
+    client, js, wait, state = phone
+    start(js, wait)
+    wait("!history.state?.orreryEntry")
+    endpoint = 'terminal' if case == 'history-first' else 'history'
+    client.call('Page.addScriptToEvaluateOnNewDocument', source=f"""
+        window.q=s=>document.querySelector(s);
+        const originalFetch=window.fetch;
+        window.fetch=async(url,...args)=>{{
+          if(url==='/view/{endpoint}'&&!window.release)
+            await new Promise(resolve=>window.release=resolve);
+          return originalFetch(url,...args);
+        }};""")
+    client.call('Page.reload', ignoreCache=True)
+    wait("!!window.release && window.OrreryMobileTerminal?.available()")
+    state['get_calls'].clear()  # Discard the fixture's pre-reload Reader.
+    if case == 'notify':
+        js("location.hash='notify=SampleAgent'")
+    else:
+        js("OrreryMobileTerminal.open('SampleAgent')")
+    if case == 'history-first':
+        wait("!!q('[data-id=question]')")
+    elif case != 'notify':
+        wait("q('#terminal-text')?.disabled===false")
+        if case == 'draft':
+            js("q('#terminal-text').focus()")
+            client.call('Input.insertText', text='Keep this draft')
+        if case == 'terminal':
+            js("q('#terminal-output').dispatchEvent(new WheelEvent('wheel',{bubbles:true}))")
+        if case == 'other':
+            state['targets'] = [dict(name='OtherAgent', pane_label='Other', choice='other', revision='other')]
+            js("OrreryMobileTerminal.open('OtherAgent')")
+        if case == 'peer':
+            state['reader_peer'] = 'beta'
+            js("""OrreryMobileProfile.target=()=>({agent:{name:'SampleAgent'},isRemote:true,
+                baseName:'SampleAgent',machine:{slug:'beta'},relayPrefix:'/view/peer-relay/beta'});
+                OrreryMobileTerminal.open('SampleAgent@beta')""")
+    js("release()")
+    wait("q('body>header>span').textContent==='History · Terminal'")
+    if case in ('draft', 'terminal'):
+        assert js("q('[data-tab=terminal]')?.ariaPressed==='true'")
+        js("q('.reader-more').click();q('[data-tab=conversation]').click()")
+    wait("!!q('[data-id=question]')")
+    if case == 'peer':
+        calls = [url for url in state['get_calls'] if '/view/conversation?' in url]
+        assert calls and all(url.startswith('/view/peer-relay/beta/') for url in calls)
+    wait("q('#terminal-text')?.disabled===false")
+    assert js("q('#terminal-text')?.value") == ('Keep this draft' if case == 'draft' else '')
+    assert js("q('.conversation-list').ariaLabel") == 'Conversation record for ' + (
+        'OtherAgent' if case == 'other' else 'SampleAgent')
+    assert js("history.state?.orreryConversation===true")
+    js("history.back()")
+    wait("!q('#terminal-sheet').open")
+
+
 def test_dock_and_more(phone):
     _, js, wait, _ = phone
     start(js, wait)

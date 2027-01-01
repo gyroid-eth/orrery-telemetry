@@ -3473,6 +3473,16 @@ function livePeerKey(peer){
  const id=ref({mail_instance_id:a.mail_instance_id,mail_agent_id:Number(a.agent_id)});
  return id&&JSON.stringify([id,a.created]);
 }
+// A terminal can be in use before the history check finishes.
+let keepTerminal=false;
+for(const type of ['pointerdown','wheel','keydown'])sheet.addEventListener(type,()=>{
+ if(!history)keepTerminal=true;
+},{passive:true});
+function mountHistory(){
+ if(!pane&&!backEntry)backEntry=window.OrreryMobileBack?.enter({orreryConversation:true})||{};
+ tab=enabled&&!noTerminal()&&(keepTerminal||hasDraft()||busy()||historyView)?'terminal':'conversation';
+ conversation().mount(name,{baseName,relayPrefix,machine:remoteMachine});
+}
 async function open(n,identity=null,initialTab=null,onClose=null,verifyIdentity=null){
  if(busy()||sheet.open&&phase==='unknown'||document.hidden)return;
  const profile=window.OrreryMobileProfile,resolved=profile?.target?.(n)||null;
@@ -3510,8 +3520,8 @@ async function open(n,identity=null,initialTab=null,onClose=null,verifyIdentity=
  // Consume only after the Reader accepts the target, before adding its Back
  // entry so Back cannot resurrect the same notification link.
  if(/^#notify=/.test(window.location?.hash||''))consumeNotification();
- if(opening&&history&&!pane)backEntry=window.OrreryMobileBack?.enter({orreryConversation:true})||{};
- if(history){tab=initialTab==='terminal'&&enabled&&!noTerminal()?'terminal':'conversation';conversation().mount(n,{baseName,relayPrefix,machine:remoteMachine});}
+ keepTerminal=initialTab==='terminal';
+ if(history)mountHistory();
  syncPastedImages();
  if(pendingSavedIdentity){phase='loading';message='Verifying agent identity…';render();verifyPendingIdentity();return;}
  if(!enabled){phase='history-only';render();return;}
@@ -6061,8 +6071,19 @@ window.OrreryMobileTerminal={keepGraphReader,bindView,restoringPeer:()=>!documen
  },
  flushAttachmentSelection,stopVoice:()=>voice?.close(),canLeave:()=>!busy()&&phase!=='unknown'&&!attachmentController&&!pendingAttachmentSelection};entries();
 const historyChecked=window.OrreryMobileConversation?window.OrreryMobileConversation.enabled():Promise.resolve(false);
-historyChecked.then(value=>{if(value!==true)return;history=true;const mode=document.querySelector('body>header>span');if(mode)mode.textContent=enabled?'History · Terminal':'History enabled';entries();});
-const terminalChecked=readCapability(new AbortController()).then(value=>{localCapability=value;if(!relayPrefix)capability=value;enabled=true;const mode=document.querySelector('body>header>span');if(mode)mode.textContent=history?'History · Terminal':'Terminal enabled';entries();}).catch(()=>{});
+historyChecked.then(value=>{
+ if(value!==true||history)return;
+ history=true;
+ if(sheet.open&&name){presentReader();mountHistory();render();}
+ const mode=document.querySelector('body>header>span');if(mode)mode.textContent=enabled?'History · Terminal':'History enabled';
+ entries();
+});
+const terminalChecked=readCapability(new AbortController()).then(value=>{
+ localCapability=value;if(!relayPrefix)capability=value;enabled=true;
+ if(sheet.open&&phase==='history-only'&&!noTerminal())void list();
+ const mode=document.querySelector('body>header>span');if(mode)mode.textContent=history?'History · Terminal':'Terminal enabled';
+ entries();
+}).catch(()=>{});
 Promise.all([historyChecked,terminalChecked]).then(()=>{
  startupReady=true;document.dispatchEvent?.(new Event('orrery-mobile-input-ready'));
  if(pane){if(enabled||history)startPane();else pane.unavailable();}
