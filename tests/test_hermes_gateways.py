@@ -191,8 +191,13 @@ def test_the_phone_opens_a_resident_as_conversation_only(phone):
         shown = "Boolean(document.querySelector('#terminal-sheet [aria-label=\"Terminal\"]')?.getClientRects().length)"
         if terminal is False:
             wait("document.querySelector('[data-id=question]')!==null")
+            js("document.querySelector('#terminal-sheet .reader-more').click()")
+            wait("!!document.querySelector('#reader-tools:popover-open')")
             assert js(shown) is False
             assert js("document.querySelector('#terminal-sheet #terminal-text')") is None
             assert "Refresh panes" not in js("document.querySelector('#terminal-sheet').innerText")
         else:
+            wait("!!document.querySelector('#terminal-text')")
+            js("document.querySelector('#terminal-sheet .reader-more').click()")
             wait(shown + "&&document.querySelector('#terminal-text')!==null")
+            assert js("document.querySelector('#terminal-sheet [data-tab=terminal]').ariaPressed==='true'")
