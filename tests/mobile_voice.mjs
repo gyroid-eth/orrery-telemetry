@@ -303,7 +303,7 @@ async function run(harness,peer,lang){
   },
   AGENTSTACK_DEMO:{portraitURL:()=>''},OrreryMobileConversation:history,
   OrreryMobileProfile:{face:()=>new Element(),target:()=>peer?remote:null},
-  OrreryMobileAgent:{forName:()=>({harness:['steer-unsupported','steer-expired'].includes(scenario)?'other':harness,
+  OrreryMobileAgent:{forName:()=>({harness:['steer-unsupported','steer-expired','steer-dictation'].includes(scenario)?'other':harness,
    running:true,state:state.working?'work':state.activity||'wait'})},
   fetch:async(url,options)=>{
    if(url.startsWith('/view/agent-identity'))return {ok:true,json:async()=>({ok:true,found:true,name,...context.fetchIdentity})};
@@ -815,6 +815,13 @@ async function run(harness,peer,lang){
    const before=scenario==='steer-refused'?['normal','steer']:['normal'];
    assert.deepEqual(modes(),before);
    assert.equal(commits(),before.length);
+   if(scenario==='steer-unsupported'){
+    state.elapsed=121000;
+    await delay(450);
+    await state.ws.onmessage({data:JSON.stringify({generation:state.mode.generation,text:'Then check sync'})});
+    assert.ok(sheet.find(e=>e.textContent==='Check offline mode Then check sync'));
+    assert.equal(commits(),before.length);
+   }
    state.working=false;
    if(scenario==='steer-unsupported'){
     state.activity='unknown';
@@ -835,13 +842,25 @@ async function run(harness,peer,lang){
    await wait(()=>state.plays===(scenario==='steer-refused'?4:1));
    assert.deepEqual(modes(),[...before,'normal']);
    if(scenario==='steer-unsupported')assert.equal(calls.filter(c=>c.op==='prepare').at(-1).body.text.replace(VOICE_TAG,''),
-    'Check offline mode Check offline mode');
-  }else if(['steer-expired','steer-draft','steer-null'].includes(scenario)){
-   if(scenario==='steer-expired'){
+    'Check offline mode Then check sync Check offline mode');
+  }else if(['steer-expired','steer-dictation','steer-draft','steer-null'].includes(scenario)){
+   if(scenario==='steer-expired'||scenario==='steer-dictation'){
     await wait(()=>sheet.find(e=>e.textContent==='Waiting to send follow-up'));
+    assert.ok(sheet.find(e=>e.className==='voice-caption'&&e.textContent==='Check offline mode'));
     state.elapsed=121000;
+    await delay(450);
+    const field=doc.querySelector('#terminal-text');
+    field.value='Manual draft';field.oninput();
+    if(scenario==='steer-dictation'){
+     find('Dictation').onclick();
+     assert.ok(find('End dictation'));
+    }else end();
+    assert.equal(field.value,'Manual draft Check offline mode');
+    if(scenario==='steer-dictation')end();
+    assert.equal(commits(),1);
+    return;
    }
-   const note=scenario==='steer-draft'?'Check terminal draft':scenario==='steer-null'?'Not sent · Added to your message':'Not sent · Check terminal';
+   const note=scenario==='steer-draft'?'Check terminal draft':'Not sent · Added to your message';
    await wait(()=>sheet.find(e=>e.textContent===note));
    await delay(450);
    assert.equal(commits(),scenario==='steer-draft'?2:1);
@@ -879,7 +898,8 @@ async function run(harness,peer,lang){
   }
   if(scenario==='steer-refused')assert.equal(wires[2],wires[1],'Retain the marker through fallback');
   if(scenario==='steer-queued')assert.deepEqual(calls.filter(c=>c.op==='queue'&&c.body.action==='queue').map(c=>c.body.text),[wires[1]]);
-  find('Interrupt playback').onclick();end();
+  find('Interrupt playback').onclick();
+  end();
   return;
  }
  if(scenario==='prepare'){

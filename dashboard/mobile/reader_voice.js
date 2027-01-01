@@ -168,11 +168,19 @@
    const settingsButton=button('settings','Voice details',()=>{details=!details;paint()});
    settingsButton.setAttribute('aria-expanded',String(details));
    if(s.chat){
+    const keepWaiting=()=>{
+     const words=s.outbox?.text;
+     if(words&&reader.identity()===s.identity&&reader.target()===s.target&&!reader.asking?.())
+      reader.draft(words);
+    };
     // The second press of a double press on Call lands here.
-    const end=button('end','End call',()=>{if(Date.now()-s.called>500)close()});
+    const end=button('end','End call',()=>{
+     if(session!==s||Date.now()-s.called<=500)return;
+     keepWaiting();close();
+    });
     end.className+=' voice-end';
     line.append(faceButton(s),summary,...s.down?[]:[meter],
-     button('draft','Dictation',()=>mode(s,false)),settingsButton,end);
+     button('draft','Dictation',()=>{if(s.chat&&valid(s)){keepWaiting();mode(s,false)}}),settingsButton,end);
    }else line.append(summary,meter,settingsButton,button('call','Call',()=>mode(s,true)));
    dock.append(line);
    if(s.sounds&&!details){
@@ -241,7 +249,11 @@
     }
     dock.append(...rows);
    }else if(s.down?s.down.tap&&notice:notice||s.asked)dock.append(element('div','voice-note'+(s.asked&&!s.down?' voice-answer':''),notice||ANSWER));
-   else if(s.caption)dock.append(element('div','voice-caption',s.caption));
+   else if(s.caption&&!s.outbox?.waiting)dock.append(element('div','voice-caption',s.caption));
+   if(s.chat&&!s.down&&!details){
+    const demo=window.OrreryDemo,shown=value=>demo?.on?demo.mask?.(value)??'…':value;
+    if(s.outbox?.waiting)dock.append(element('div','voice-caption',shown(s.outbox.text)));
+   }
   }
   function mount(panel,row){
    dock=element('div','voice-dock');mic=element('div','voice-mic');
@@ -534,6 +546,7 @@
    if(s.outbox){
     s.outbox.text+=(s.outbox.text?' ':'')+value;
     s.outbox.aside||=aside;
+    if(s.outbox.waiting)paint();
     return;
    }
    // A playback boundary advances the audio generation. It must not discard
@@ -550,10 +563,9 @@
     while(current()&&box.text){
      // Keep one marker through a refused steer and its deferred retry.
      const marker='[Voice '+crypto.randomUUID().slice(0,8);
-     const deadline=Date.now()+120000;
      let followUp=!!s.reply||reader.working(),attempted=false,retries=0,draining=null;
      while(current()){
-      if(Date.now()>=deadline||box.aside&&!s.down&&reader.ready())return failed(reader.keep?.(box.text,box.aside)?.note);
+      if(box.aside&&!s.down&&reader.ready())return failed(reader.keep?.(box.text,true)?.note);
       const working=reader.working();
       const wire=box.text+voiceTagSuffix(s,marker);
       const steer=working&&!attempted&&reader.canSteer(wire);
@@ -567,13 +579,14 @@
        draining.checked=false;
       }
       if(s.down||!reader.ready()||s.speech||!steer&&(working||s.reply&&!s.reply.checked)){
+       box.waiting=true;
        if(!s.speech&&!s.down)status(s,'Thinking','Waiting to send follow-up');
        await new Promise(resolve=>setTimeout(resolve,350));
        continue;
       }
       const body=box.text;
-      box.text='';s.caption=body;status(s,'Thinking');
-      const pending=await reader.send(body,current,wire,steer,followUp,()=>!s.speech&&Date.now()<deadline);
+      box.waiting=false;box.text='';s.caption=body;status(s,'Thinking');
+      const pending=await reader.send(body,current,wire,steer,followUp,()=>!s.speech);
       if(!current())return;
       if(!pending||pending.note)return failed(pending?.note);
       if(!pending.retry){
