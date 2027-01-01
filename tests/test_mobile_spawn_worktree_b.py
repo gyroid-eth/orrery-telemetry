@@ -163,6 +163,36 @@ def commit_label(page):
     return ' '.join(page.locator('#spawn-folder-use').inner_text().split())
 
 
+def reopen_sheet(page):
+    page.locator('#spawn-close').click()
+    wait_until(page, "!document.getElementById('spawn-sheet').open")
+    page.evaluate("document.querySelector('#mobile-new-agent').click()")
+    wait_until(page, "document.getElementById('spawn-sheet').open && "
+                     "!document.getElementById('spawn-editor').hidden && "
+                     "!document.getElementById('spawn-worktree-toggle').hidden")
+    page.wait_for_timeout(250)
+
+
+def delay_tree_fetches(page):
+    page.evaluate("""() => {
+      const original = window.fetch.bind(window);
+      window.__heldTreeFetches = [];
+      window.fetch = (url, options) => {
+        if (String(url).includes('worktrees=1')) return new Promise((resolve, reject) => {
+          window.__heldTreeFetches.push(() => original(url, options).then(resolve, reject));
+        });
+        return original(url, options);
+      };
+    }""")
+
+
+def release_tree_fetches(page):
+    page.evaluate("""() => {
+      const queued = window.__heldTreeFetches.splice(0);
+      for (const run of queued) run();
+    }""")
+
+
 def open_picker(page, *, git=True):
     page.locator('#spawn-folder-chip').click()
     wait_until(page, "document.getElementById('spawn-folder-chip').getAttribute('aria-expanded')==='true' "
@@ -526,6 +556,56 @@ def test_picker_commit_button_is_fully_visible_when_it_opens(browser, size, how)
         assert measured['innerScrollable'] is True
 
 
+def test_keyboard_height_search_result_is_fully_visible_and_clickable(browser):
+    with spawn_page(browser, (390, 844), 'dark', mock_viewport=False) as (page, state):
+        wait_until(page, "!document.getElementById('spawn-worktree-toggle').hidden")
+        page.locator('#spawn-task').fill('Keep this working sentence')
+        page.locator('#spawn-worktree-join').click()
+        wait_until(page, "!!document.querySelector('#spawn-worktree-panel .launch-trees.compact') && "
+                         "!document.getElementById('spawn-worktree-panel').hidden")
+        page.wait_for_timeout(500)
+        page.set_viewport_size({'width': 390, 'height': 480})
+        wait_until(page, "window.innerHeight===480 && Math.abs(window.visualViewport.height-480)<=1")
+        page.wait_for_timeout(400)
+        page.locator('#spawn-worktree-panel input[type=search]').fill('feature')
+        page.wait_for_timeout(300)
+        assert page.locator('#spawn-task').input_value() == 'Keep this working sentence'
+        measured = page.evaluate("""() => {
+          const rect = el => {
+            const r = el.getBoundingClientRect();
+            return {left:r.left,top:r.top,right:r.right,bottom:r.bottom,width:r.width,height:r.height};
+          };
+          const pane = document.querySelector('#spawn-folder-picker .spawn-folder-inner');
+          const search = document.querySelector('#spawn-worktree-panel input[type=search]');
+          const row = document.querySelector('#spawn-worktree-panel .tree-row');
+          const button = document.getElementById('spawn-folder-use');
+          return {
+            pane: rect(pane), search: rect(search), row: rect(row), button: rect(button),
+            sheet: rect(document.getElementById('spawn-sheet')),
+            rowText: row?.innerText || '', buttonLabel: button.textContent.trim(),
+            buttonEnabled: !button.disabled,
+          };
+        }""")
+        pane, search, row, button, sheet = (measured['pane'], measured['search'],
+                                             measured['row'], measured['button'], measured['sheet'])
+        assert 'Active work' in measured['rowText']
+        assert row['height'] >= 44
+        assert row['top'] >= pane['top'] - .5 and row['bottom'] <= pane['bottom'] + .5
+        assert row['top'] >= search['top'] - .5
+        assert search['top'] >= pane['top'] - .5 and search['bottom'] <= pane['bottom'] + .5
+        assert button['height'] >= 44
+        assert button['top'] >= sheet['top'] and button['bottom'] <= sheet['bottom'] - .5
+        page.locator('#spawn-worktree-panel .tree-row').filter(has_text='Active work').click()
+        wait_until(page, "document.getElementById('spawn-folder-use').textContent.includes('Join') && "
+                         "!document.getElementById('spawn-folder-use').disabled")
+        commit_picker(page)
+        assert page.locator('#spawn-task').input_value() == 'Keep this working sentence'
+        posted = launch_and_read(page, state)
+        assert posted['task'] == 'Keep this working sentence'
+        assert posted['checkout'] == dict(repo='b'*32, mode='use', sha='a'*40,
+                                          branch='feature', owners=['FixtureAgent:r1'])
+
+
 @pytest.mark.parametrize('mode', ['new', 'join'])
 def test_switching_back_to_direct_after_choosing_a_worktree_launches_without_checkout(browser, mode):
     with spawn_page(browser, (390, 844), 'dark') as (page, state):
@@ -553,6 +633,223 @@ def test_switching_back_to_direct_after_choosing_a_worktree_launches_without_che
         posted = launch_and_read(page, state)
         assert posted['directory'] == 0
         assert 'checkout' not in posted
+
+
+RESELECT_NOTE = "(() => { const n = document.getElementById('spawn-worktree-note'); " \
+                "return !!n && !n.hidden && n.textContent.includes('worktree'); })()"
+
+
+def test_reopening_after_closing_with_new_worktree_blocks_launch_until_reselected(browser):
+    with spawn_page(browser, (390, 844), 'dark') as (page, state):
+        wait_until(page, "!document.getElementById('spawn-worktree-toggle').hidden")
+        page.locator('#spawn-worktree-new').click()
+        wait_until(page, "!!document.querySelector('#spawn-worktree-panel .launch-trees.compact') && "
+                         "!document.getElementById('spawn-worktree-panel').hidden")
+        commit_picker(page)
+        page.locator('#spawn-task').fill('Keep this task through reopen')
+        assert chip_text(page) == REPO_NAME + ' main · New worktree'
+        reopen_sheet(page)
+        assert page.locator('#spawn-worktree-note').count() == 1
+        wait_until(page, RESELECT_NOTE)
+        assert page.locator('#spawn-review-button').is_disabled()
+        assert page.locator('#spawn-task').input_value() == 'Keep this task through reopen'
+        assert chip_text(page) == REPO_NAME + ' direct'
+        assert len([1 for operation, _ in state['calls'] if operation == 'spawn']) == 0
+
+
+@pytest.mark.parametrize('choice', ['direct', 'new', 'join'])
+def test_choosing_direct_new_or_join_clears_reselect_prompt_and_launches(browser, choice):
+    with spawn_page(browser, (390, 844), 'dark') as (page, state):
+        wait_until(page, "!document.getElementById('spawn-worktree-toggle').hidden")
+        page.locator('#spawn-worktree-new').click()
+        wait_until(page, "!!document.querySelector('#spawn-worktree-panel .launch-trees.compact') && "
+                         "!document.getElementById('spawn-worktree-panel').hidden")
+        commit_picker(page)
+        reopen_sheet(page)
+        wait_until(page, RESELECT_NOTE)
+        open_picker(page)
+        if choice == 'direct':
+            page.locator('#spawn-worktree-panel .tree-direct').click()
+        elif choice == 'new':
+            page.locator('#spawn-worktree-new').click()
+        else:
+            page.locator('#spawn-worktree-join').click()
+            page.locator('#spawn-worktree-panel .tree-row').filter(has_text='Active work').click()
+        commit_picker(page)
+        wait_until(page, "document.getElementById('spawn-worktree-note').hidden")
+        fill_task(page)
+        assert page.locator('#spawn-review-button').is_enabled()
+        posted = launch_and_read(page, state)
+        if choice == 'direct':
+            assert posted['directory'] == 0 and 'checkout' not in posted
+        elif choice == 'new':
+            assert posted['checkout']['mode'] == 'create'
+            assert posted['checkout']['branch'] == 'main'
+        else:
+            assert posted['checkout']['mode'] == 'use'
+            assert posted['checkout']['branch'] == 'feature'
+            assert posted['checkout']['owners'] == ['FixtureAgent:r1']
+
+
+def test_catalog_expired_edit_also_blocks_until_worktree_is_reselected(browser):
+    with spawn_page(browser, (390, 844), 'dark') as (page, state):
+        wait_until(page, "!document.getElementById('spawn-worktree-toggle').hidden")
+        page.locator('#spawn-worktree-new').click()
+        wait_until(page, "!!document.querySelector('#spawn-worktree-panel .launch-trees.compact') && "
+                         "!document.getElementById('spawn-worktree-panel').hidden")
+        commit_picker(page)
+        fill_task(page)
+        calls = {'n': 0}
+
+        def intercept(route):
+            if route.request.method == 'POST' and route.request.url.endswith('/view/spawn') and calls['n'] == 0:
+                calls['n'] += 1
+                route.fulfill(status=400, content_type='application/json',
+                              body='{"error":"catalog_expired"}')
+            else:
+                route.continue_()
+        page.route('**/view/spawn', intercept)
+        page.locator('#spawn-review-button').click()
+        wait_until(page, "document.querySelector('#spawn-result').innerText.includes('Edit')")
+        page.locator('#spawn-result button').first.click()
+        wait_until(page, "!document.getElementById('spawn-editor').hidden")
+        wait_until(page, "!document.getElementById('spawn-worktree-toggle').hidden")
+        wait_until(page, RESELECT_NOTE)
+        assert page.locator('#spawn-review-button').is_disabled()
+        open_picker(page)
+        page.locator('#spawn-worktree-panel .tree-direct').click()
+        commit_picker(page)
+        wait_until(page, "document.getElementById('spawn-worktree-note').hidden")
+        assert page.locator('#spawn-review-button').is_enabled()
+        posted = launch_and_read(page, state)
+        assert posted['directory'] == 0 and 'checkout' not in posted
+
+
+def test_direct_only_user_gets_no_reselect_prompt_after_reopen(browser):
+    with spawn_page(browser, (390, 844), 'dark') as (page, state):
+        wait_until(page, "!document.getElementById('spawn-worktree-toggle').hidden")
+        fill_task(page)
+        reopen_sheet(page)
+        assert page.locator('#spawn-worktree-note').is_hidden()
+        assert page.locator('#spawn-review-button').is_enabled()
+        posted = launch_and_read(page, state)
+        assert posted['directory'] == 0 and 'checkout' not in posted
+
+
+def test_reselect_prompt_is_hidden_in_demo_mode(browser):
+    with spawn_page(browser, (390, 844), 'dark') as (page, _):
+        wait_until(page, "!document.getElementById('spawn-worktree-toggle').hidden")
+        page.locator('#spawn-worktree-new').click()
+        wait_until(page, "!!document.querySelector('#spawn-worktree-panel .launch-trees.compact') && "
+                         "!document.getElementById('spawn-worktree-panel').hidden")
+        commit_picker(page)
+        reopen_sheet(page)
+        wait_until(page, RESELECT_NOTE)
+        page.evaluate("document.documentElement.dataset.demo='on'")
+        wait_until(page, "document.getElementById('spawn-worktree-note').hidden && "
+                         "document.getElementById('spawn-worktree-note').textContent === ''")
+        page.evaluate("document.documentElement.dataset.demo='off'")
+        wait_until(page, RESELECT_NOTE)
+
+
+@pytest.mark.parametrize('direction', ['join-to-new', 'new-to-join'])
+def test_toggle_pressed_before_worktree_listing_arrives_wins(browser, direction):
+    with spawn_page(browser, (390, 844), 'dark') as (page, state):
+        wait_until(page, "!document.getElementById('spawn-worktree-toggle').hidden")
+        if direction == 'join-to-new':
+            page.locator('#spawn-worktree-join').click()
+            wait_until(page, "!!document.querySelector('#spawn-worktree-panel .launch-trees.compact') && "
+                             "!document.getElementById('spawn-worktree-panel').hidden")
+            page.locator('#spawn-worktree-panel .tree-row').filter(has_text='Active work').click()
+            commit_picker(page)
+        else:
+            page.locator('#spawn-worktree-new').click()
+            wait_until(page, "!!document.querySelector('#spawn-worktree-panel .launch-trees.compact') && "
+                             "!document.getElementById('spawn-worktree-panel').hidden")
+            commit_picker(page)
+        delay_tree_fetches(page)
+        page.locator('#spawn-folder-chip').click()
+        wait_until(page, "!document.getElementById('spawn-folder-picker').inert && "
+                         "window.__heldTreeFetches.length > 0")
+        if direction == 'join-to-new':
+            page.locator('#spawn-worktree-new').click()
+            assert page.locator('#spawn-worktree-new').get_attribute('aria-pressed') == 'true'
+        else:
+            page.locator('#spawn-worktree-join').click()
+            assert page.locator('#spawn-worktree-join').get_attribute('aria-pressed') == 'true'
+        release_tree_fetches(page)
+        wait_until(page, "!!document.querySelector('#spawn-worktree-panel .launch-trees.compact') && "
+                         "!document.getElementById('spawn-worktree-panel').hidden")
+        page.wait_for_timeout(250)
+        if direction == 'join-to-new':
+            assert page.locator('#spawn-worktree-new').get_attribute('aria-pressed') == 'true'
+            assert page.locator('#spawn-worktree-join').get_attribute('aria-pressed') == 'false'
+            assert page.locator('#spawn-worktree-panel .tree-direct').get_attribute('aria-pressed') == 'false'
+            assert commit_label(page) == 'Create worktree'
+            commit_picker(page)
+            fill_task(page)
+            posted = launch_and_read(page, state)
+            assert posted['checkout']['mode'] == 'create'
+            assert posted['checkout']['branch'] == 'main'
+        else:
+            assert page.locator('#spawn-worktree-join').get_attribute('aria-pressed') == 'true'
+            assert page.locator('#spawn-worktree-new').get_attribute('aria-pressed') == 'false'
+            assert page.locator('#spawn-worktree-panel .tree-direct').get_attribute('aria-pressed') == 'false'
+            assert commit_label(page) == 'Choose a worktree'
+            assert page.locator('#spawn-folder-use').is_disabled()
+            page.locator('#spawn-worktree-panel .tree-row').filter(has_text='Active work').click()
+            wait_until(page, "document.getElementById('spawn-folder-use').textContent.includes('Join') && "
+                             "!document.getElementById('spawn-folder-use').disabled")
+            commit_picker(page)
+            fill_task(page)
+            posted = launch_and_read(page, state)
+            assert posted['checkout']['mode'] == 'use'
+            assert posted['checkout']['branch'] == 'feature'
+
+
+def test_direct_after_join_uses_the_viewed_worktree_folder_name_and_shows_occupants(browser):
+    with spawn_page(browser, (390, 844), 'dark') as (page, state):
+        wait_until(page, "!document.getElementById('spawn-worktree-toggle').hidden")
+        page.locator('#spawn-worktree-join').click()
+        wait_until(page, "!!document.querySelector('#spawn-worktree-panel .launch-trees.compact') && "
+                         "!document.getElementById('spawn-worktree-panel').hidden")
+        page.locator('#spawn-worktree-panel .tree-row').filter(has_text='Active work').click()
+        commit_picker(page)
+        open_picker(page)
+        direct_row = page.locator('#spawn-worktree-panel .tree-direct')
+        direct_text = ' '.join(direct_row.inner_text().split())
+        assert 'Use this directory' in direct_text
+        assert 'In use' in direct_text and 'FixtureAgent' in direct_text
+        direct_row.click()
+        wait_until(page, "document.getElementById('spawn-folder-use').textContent.includes('Use this directory')")
+        commit_picker(page)
+        assert chip_text(page) == 'feature direct'
+        title = page.locator('#spawn-folder-chip').get_attribute('title')
+        aria = page.locator('#spawn-folder-chip').get_attribute('aria-label')
+        assert 'feature' in title and 'orrery-telemetry' not in title
+        assert 'feature' in aria and 'orrery-telemetry' not in aria
+        fill_task(page)
+        posted = launch_and_read(page, state)
+        assert posted['directory'] == 2
+        assert 'checkout' not in posted
+
+
+def test_direct_row_occupant_names_are_hidden_in_demo_mode(browser):
+    with spawn_page(browser, (390, 844), 'dark') as (page, _):
+        wait_until(page, "!document.getElementById('spawn-worktree-toggle').hidden")
+        page.locator('#spawn-worktree-join').click()
+        wait_until(page, "!!document.querySelector('#spawn-worktree-panel .launch-trees.compact') && "
+                         "!document.getElementById('spawn-worktree-panel').hidden")
+        page.locator('#spawn-worktree-panel .tree-row').filter(has_text='Active work').click()
+        commit_picker(page)
+        open_picker(page)
+        direct_row = page.locator('#spawn-worktree-panel .tree-direct')
+        assert 'FixtureAgent' in direct_row.inner_text()
+        page.evaluate("document.documentElement.dataset.demo='on'")
+        wait_until(page, "!document.querySelector('#spawn-worktree-panel .tree-direct').innerText.includes('FixtureAgent') && "
+                         "!document.querySelector('#spawn-worktree-panel .tree-direct').innerText.includes('In use')")
+        page.evaluate("document.documentElement.dataset.demo='off'")
+        wait_until(page, "document.querySelector('#spawn-worktree-panel .tree-direct').innerText.includes('FixtureAgent')")
 
 
 def test_git_picker_escape_closes_picker_before_sheet(browser):

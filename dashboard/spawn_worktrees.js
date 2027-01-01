@@ -193,6 +193,8 @@
       || b.updated-a.updated);
     const initial = rows.filter(r => (r.people||[]).length || (!r.merged && r.updated >= data.now-72*3600));
     const aliases = new Map(rows.map((row,i)=>[row,'Workspace '+(i+1)]));
+    const sourcePath = String(data.source || '').replace(/\/+$/,'');
+    const viewedRow = rows.find(r => String(r.path || '').replace(/\/+$/,'') === sourcePath);
     let lastDemo = Boolean(demo());
     let mode = initialMode === 'create' || initialMode === 'join' ? initialMode : 'direct';
     let picked = null, pickedCreate = false;
@@ -267,9 +269,12 @@
     direct.onclick = () => pick(null);
     function paintDirect() {
       const masked = demo();
+      const occupants = !masked && viewedRow ? (viewedRow.people || []).map(a => a.name).filter(Boolean) : [];
       direct.setAttribute('aria-pressed', String(picked === null && mode === 'direct'));
       directText.replaceChildren(node('strong', masked ? 'Workspace' : 'Use this directory'),
-        node('small', masked ? 'Direct' : 'Direct · launch in this repo folder'));
+        node('small', masked ? 'Direct'
+          : occupants.length ? 'Direct · In use by ' + occupants.join(', ')
+            : 'Direct · launch in this repo folder'));
     }
     function paint() {
       const masked = demo(), q = search.value.trim().toLowerCase();
@@ -305,7 +310,16 @@
       if (!list.childElementCount) list.append(node('p', q ? 'No matching worktrees.' : 'No worktrees shown.'));
       resize?.();
     }
-    search.oninput = paint;
+    search.oninput = () => {
+      paint();
+      const inner = root.closest?.('.spawn-folder-inner');
+      if (!inner || typeof inner.getBoundingClientRect !== 'function'
+          || typeof searchLabel.getBoundingClientRect !== 'function') return;
+      const bounds = inner.getBoundingClientRect();
+      const label = searchLabel.getBoundingClientRect();
+      const delta = label.top - bounds.top;
+      if (Math.abs(delta) > .5) inner.scrollTop += delta;
+    };
     host?.append?.(root);
     paintBase();
     if (initialChoice) {

@@ -16,6 +16,7 @@
   const folderSearchField = $('spawn-folder-search-field');
   const worktreeToggle = $('spawn-worktree-toggle');
   const worktreeNew = $('spawn-worktree-new'), worktreeJoin = $('spawn-worktree-join');
+  const worktreeNote = $('spawn-worktree-note');
   const worktreePanel = $('spawn-worktree-panel');
   const switchFoot = $('spawn-switch'), switchUse = $('spawn-switch-use');
   const settings = $('spawn-settings'), modelChip = $('spawn-model-chip');
@@ -181,6 +182,7 @@
   let picking = null;
   let pickerProvider = '';
   let machines = [], machineSlug = '', launchMachine = '', lastResult = null;
+  let treeReselect = false;
 
   try {
     const saved = sessionStorage.getItem(receiptKey);
@@ -330,6 +332,8 @@
     selection = null;
     resetTrees();
     launchTree = null;
+    treeReselect = false;
+    paintWorktreeNote();
     folderChoices.clear();
     folderBrowse = folderMatches = null;
     closeFolderPicker();
@@ -758,6 +762,7 @@
     }
     if (picking) paintSwitchChoice(next, item);
     reviewButton.disabled = !task.value.trim() || !next || next.launch_blocked || !chosenFolder()
+      || treeReselect
       || (next.effort_required && !effort.value)
       || (browserMode === 'personal' && personalBrowserStatus(next)?.unavailable === true)
       || (browserMode === 'ego' && !egoAuthAvailable(browserAuth));
@@ -871,6 +876,9 @@
     const {state, name} = data;
     result.replaceChildren();
     if (state === 'ready') {
+      launchTree = null;
+      treeReselect = false;
+      paintWorktreeNote();
       const remote = Boolean(launchMachine);
       const onMachine = machineName(launchMachine);
       show('result', name + ' is ready' + (onMachine ? ' on ' + onMachine : '') + '.');
@@ -951,6 +959,12 @@
     const mode = launchTree.checkout.mode === 'create' ? 'New worktree'
       : launchTree.checkout.owners?.length ? 'Join' : 'Worktree';
     return repo + ' · ' + branch + ' · ' + mode;
+  }
+  function paintWorktreeNote() {
+    if (!worktreeNote) return;
+    const show = treeReselect && !treeDemo();
+    worktreeNote.hidden = !show;
+    worktreeNote.textContent = show ? 'Choose the worktree again to launch.' : '';
   }
   function setFolderUseLabel() {
     const label = !pendingTree
@@ -1195,6 +1209,7 @@
     const current = chosenFolder();
     if (!current) return;
     paintWorktreeToggle();
+    paintWorktreeNote();
     const git = Boolean(activeTreeData() && catalog?.worktree_picker);
     const masked = treeDemo();
     let label = folderLabel(current, true), detail = '';
@@ -1205,7 +1220,7 @@
         (launchTree.checkout.mode === 'create' ? 'New worktree'
           : launchTree.checkout.owners?.length ? 'Join' : 'Worktree');
     } else if (git) {
-      label = treeRepoName(activeTreeData());
+      label = folderLabel(current, true);
       detail = 'direct';
     }
     folderName.style.whiteSpace = detail ? '' : launchTree ? 'normal' : '';
@@ -1242,6 +1257,8 @@
   function chooseFolder(item, choice = null) {
     const draft = treeDataReady(treeDraftData) ? treeDraftData : null;
     launchTree = choice;
+    treeReselect = false;
+    paintWorktreeNote();
     worktreeIntent = treeModeFor(choice);
     const sameDraft = draft && (choice
       ? draft.choices.some(row => row.path === choice.path)
@@ -1443,8 +1460,11 @@
   }
 
   async function loadCatalog() {
+    const lostTree = Boolean(launchTree);
     resetTrees();
     launchTree = null;
+    if (lostTree) treeReselect = true;
+    paintWorktreeNote();
     setAccess(false);
     catalogRequest?.abort();
     const controller = new AbortController();
@@ -1989,6 +2009,7 @@
       dialog.style.setProperty('--spawn-visible-height', height + 'px');
       dialog.style.setProperty('--spawn-visible-bottom', bottom + 'px');
     }
+    sheet.toggleAttribute('data-picker-compact', height <= 540);
     if (settings.open) positionModelSheet();
     positionMachineRow();
   }
@@ -2047,6 +2068,7 @@
     }
     if (mode === 'create') {
       worktreeIntent = 'create';
+      treeInitialChoice = null;
       if (pendingTree?.checkout?.mode === 'create') {
         setFolderUseLabel();
         paintWorktreeToggle();
@@ -2064,6 +2086,7 @@
       return;
     }
     worktreeIntent = 'join';
+    treeInitialChoice = null;
     if (pendingTree?.checkout?.mode === 'use') {
       setFolderUseLabel();
       paintWorktreeToggle();

@@ -606,6 +606,8 @@ html[data-color-theme=light] .mobile #net .peer-cloud-pill{fill:rgba(252,250,245
   background:color-mix(in srgb,var(--ink) 6%,var(--panel));border-radius:11px
 }
 .spawn-worktree-toggle[hidden]{display:none!important}
+.spawn-worktree-note{margin:3px 4px 0;color:var(--amber);font:12px/1.35 'IBM Plex Sans',system-ui,sans-serif}
+.spawn-worktree-note[hidden]{display:none!important}
 .mobile .spawn-worktree-toggle button{
   display:flex;align-items:center;justify-content:center;flex:1;min-width:0;min-height:44px;padding:0 10px;
   overflow:hidden;border:0;border-radius:8px;background:transparent;color:var(--ink-dim);
@@ -807,6 +809,9 @@ html[data-color-theme=light] #rail-logo:not([src$=".png"],[src$="dsh.svg"]){filt
 }
 .mobile #spawn-sheet:has(#spawn-folder-picker:not([inert]))>.spawn-head,
 .mobile #spawn-sheet:has(#spawn-folder-picker:not([inert]))>#spawn-notice{flex:none}
+.mobile #spawn-sheet[data-picker-compact]:has(#spawn-folder-picker:not([inert])) #spawn-editor>.spawn-input{
+  display:none
+}
 .mobile #spawn-sheet:has(#spawn-folder-picker:not([inert]))>#spawn-editor{
   display:flex;flex-direction:column;flex:1 1 auto;min-height:0;overflow:hidden
 }
