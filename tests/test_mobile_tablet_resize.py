@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from mobile_reader_browser import phone
+from test_mobile_graph_updates import graph
 
 
 def shot(client, name):
@@ -38,6 +39,30 @@ def controls(client, js):
         client.call('Input.dispatchTouchEvent',type='touch'+kind,touchPoints=points)
 
     return touch
+
+
+@pytest.mark.parametrize("phone", [(1112, 834), (834, 1112)], indirect=True)
+def test_graph_pans_under_tablet_header_but_fits_below_it(phone):
+    client, js, wait, state = phone
+    client.call('Emulation.setSafeAreaInsetsOverride', insets={'top': 24, 'topMax': 24})
+    controls(client, js)
+    graph(js, wait, state, 6)
+    wait("box('header').top===24 && box('#net').top===0")
+    js("""const n=testNetwork;
+        [...n.map.values()].forEach((g,i)=>{g.x=150;g.y=i*210});
+        OrreryNetworkCore.paint(n.map,n.elements,n.params.NSIZE);
+        n.userView=false;n.fit();
+        window.topRing=()=>Math.min(...[...document.querySelectorAll('#gsvg .ring')]
+            .map(r=>r.getBoundingClientRect().top))""")
+    assert js("topRing() >= box('header').bottom")
+    x = js("box('.mobile-brand').right+3")
+    assert js(f"!!document.elementFromPoint({x},54).closest('#gsvg')")
+    for kind, y in [('Start', 54), ('Move', 120), ('End', None)]:
+        points = [dict(x=x, y=y, id=1)] if y else []
+        client.call('Input.dispatchTouchEvent', type='touch'+kind, touchPoints=points)
+    wait("testNetwork.userView")
+    js("testNetwork.fit()")
+    assert js("topRing() >= box('header').bottom")
 
 
 @pytest.mark.parametrize("phone", [(1180,820)], indirect=True)

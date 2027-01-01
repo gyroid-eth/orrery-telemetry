@@ -126,6 +126,100 @@ def test_working_ring_is_visible_with_the_selection_ring(phone, mode):
     ]
 
 
+def test_activity_refresh_waits_for_pan_but_snapshot_does_not(phone):
+    _, js, wait, state = phone
+    graph(js, wait, state)
+    snapshot = state['snapshot']
+    snapshot['timeline']['states'] = [dict(name='Agent0', to='wait', observed_at=snapshot['observed_at'])]
+    js("""testNetwork.moveView({...testNetwork.view,vx:20},true);
+          window.dispatchEvent(new Event('online'))""")
+    wait("testNetwork.snapshot.timeline.states.length===1")
+    assert js("!!testNetwork.preview && !document.querySelector('#events .status-line')")
+    js("testNetwork.cancelPointers()")
+    wait("!!document.querySelector('#events .status-line .terminal-entry')")
+
+
+def test_preview_positions_approval_without_forcing_layout(phone):
+    _, js, wait, state = phone
+    graph(js, wait, state)
+    set_decode(js, act_state='ask')
+    wait("!!document.querySelector('.state-ask')")
+    assert js("""(async()=>{
+        const n=testNetwork,group=n.elements.node.get('Agent0').grp;
+        n.ios=true;
+        const ctm=SVGGraphicsElement.prototype.getCTM,style=window.getComputedStyle;
+        let reads=0;
+        SVGGraphicsElement.prototype.getCTM=function(){reads++;return ctm.call(this)};
+        window.getComputedStyle=(...args)=>{if(args[0].closest?.('.act-ask'))reads++;return style(...args)};
+        try{
+            for(const k of [1.32,.4,1.5]){
+                n.moveView({vx:10,vy:20,k},true);
+                await new Promise(requestAnimationFrame);
+                const m=group.getScreenCTM();
+                const anchor=n.net.querySelector('.state-ask').parentNode.getBoundingClientRect();
+                if(Math.hypot(m.e-anchor.x,m.f-anchor.y)>1)return 'misplaced';
+            }
+            return reads;
+        }finally{
+            SVGGraphicsElement.prototype.getCTM=ctm;window.getComputedStyle=style;n.applyView();
+        }
+    })()""") == 0
+    set_decode(js, act_state='wait')
+    wait("!document.querySelector('.state-ask')")
+
+
+def test_ios_split_preview_covers_the_panel_within_fullscreen_budget(phone):
+    client, js, wait, state = phone
+    client.call('Emulation.setDeviceMetricsOverride', width=1112, height=834, deviceScaleFactor=2, mobile=True)
+    graph(js, wait, state)
+    js("testNetwork.ios=true;OrreryMobileTerminal.open('Agent0')")
+    wait("!!document.querySelector('[data-id=question]')")
+    wait("testNetwork.dimensions().w<innerWidth*.7")
+    assert js("""(()=>{
+        const n=testNetwork,{w,h}=n.dimensions();
+        n.view={...n.view,k:1};n.applyView();
+        const start=n.view,box=n.svg.getAttribute('viewBox');
+        for(const [dx,dy,k] of [[.4,0,1],[.95,.8,1],[-.95,-.9,1],[0,0,.3]]){
+            const next={vx:start.vx-dx*w/k,vy:start.vy-dy*h/k,k};
+            n.moveView(next,true);
+            if(!n.preview||dx===.4&&n.svg.getAttribute('viewBox')!==box)return false;
+            const clip=getComputedStyle(n.svg).clipPath.match(/-?[.0-9]+/g).map(Number);
+            const mx=-clip[1]/100,my=-clip[0]/100;
+            if(w*(1+2*mx)*h*(1+2*my)>innerWidth*1.4*h*1.4)return false;
+            const m=new DOMMatrix(getComputedStyle(n.svg).transform);
+            if(m.e>w*mx*m.a||m.f>h*my*m.d||m.e+w*(1+mx)*m.a<w||m.f+h*(1+my)*m.d<h)return false;
+        }
+        const before=n.elements.node.get('Agent1').grp.getScreenCTM();
+        n.applyView();
+        const after=n.elements.node.get('Agent1').grp.getScreenCTM();
+        return !n.preview&&!n.svg.style.transform&&Math.hypot(before.e-after.e,before.f-after.f)<1;
+    })()""")
+
+
+def test_ios_clouds_share_the_desktop_raster_under_an_open_reader(phone):
+    from test_mobile_graph_no_redraw import peer_snapshot
+    client, js, wait, state = phone
+    state['peer_snapshot'] = peer_snapshot()
+    client.call('Page.addScriptToEvaluateOnNewDocument', source="""
+        const supports=CSS.supports.bind(CSS);
+        CSS.supports=(k,v)=>k==='-webkit-touch-callout'||supports(k,v);
+        let Network;
+        Object.defineProperty(window,'OrreryMobileNetwork',{get:()=>Network,
+          set:v=>Network=class extends v{constructor(...a){super(...a);window.testNetwork=this}}});
+    """)
+    client.call('Page.reload', ignoreCache=True)
+    wait("window.testNetwork?.agents.length===3")
+    js("""testNetwork.mode='all';testNetwork.update(testNetwork.snapshot);
+          OrreryMobileTerminal.open('SampleAgent')""")
+    wait("!!document.querySelector('[data-id=question]')")
+    wait("document.querySelectorAll('.peer-cloud image:not([display])').length===4")
+    assert js("""(()=>{
+        const n=testNetwork,images=[...n.svg.querySelectorAll('.peer-cloud image')];
+        n.moveView({...n.view,vx:n.view.vx+12},true);n.applyView();
+        return images.every(i=>i.isConnected&&i.previousElementSibling.getAttribute('display')==='none');
+    })()""")
+
+
 def test_ios_graph_composites_working_ring(phone):
     client,js,wait,state=phone
     client.call('Emulation.setEmulatedMedia', features=[dict(name='prefers-reduced-motion',value='no-preference')])

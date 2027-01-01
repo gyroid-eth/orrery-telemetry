@@ -179,7 +179,7 @@ class NetworkView{
   window.addEventListener('toggle',e=>{
    if(!e.target.matches?.('#terminal-sheet,.sticker-deck'))return;
    this.covered=!!document.querySelector('#terminal-sheet[open],.sticker-deck[open]');
-   if(this.covered)this.pause();
+   if(this.covered){this.pause();this.cacheClouds();}
    else if(this.hot)this.run();
   },true);
  }
@@ -187,7 +187,11 @@ class NetworkView{
   let rect=this.rect;
   if(!rect){
    const r=this.svg.getBoundingClientRect();
-   rect={w:r.width,h:r.height};
+   // The tablet canvas extends behind the header. Reserve that overlap
+   // only for layout and fitting, never for drawing or pointer coordinates.
+   const top=document.body.classList.contains('tablet-layout')
+    ?Math.max(0,-parseFloat(getComputedStyle(this.net).marginTop)):0;
+   rect={w:r.width,h:r.height,top};
    // A hidden panel measures 0×0. Remembering that would make the first
    // synchronous fit after it is shown use the 354×350 fallback.
    if(rect.w>0&&rect.h>0)this.rect=rect;
@@ -201,7 +205,7 @@ class NetworkView{
   const baseH=this.mode==='all'?850:480*scale;
   const r=this.measure();
   if(r.w>0&&r.h>0){
-   const ratio=Math.max(0.45,Math.min(2.2,r.h/r.w));
+   const ratio=Math.max(0.45,Math.min(2.2,(r.h-r.top)/r.w));
    // A desktop-sized simulation leaves small phone rosters far apart.
    // Grow the field with the roster rather than shrinking every portrait.
    const phone=document.body.classList.contains('phone-layout');
@@ -708,6 +712,13 @@ class NetworkView{
   this.comets.placeCaptions();
   this.syncFocusNames();
   this.scheduleRolePills();
+  if(this.ios)requestAnimationFrame(()=>this.cacheClouds());
+ }
+ // Reuse the desktop blur textures once physics or a zoom has settled.
+ // The split Reader can pause physics before its final frame.
+ cacheClouds(){
+  if(this.ios&&!this.raf&&!this.preview&&!this.viewTimer)
+   core.rasterizeClouds(this.elements,this.view.k);
  }
  syncMachineLegend(){
   const el=document.getElementById('peer-machines-legend');
@@ -798,7 +809,7 @@ class NetworkView{
    first=false;settled=!dragging&&move<.45?settled+1:0;this.hot--;
    if(!this.userView&&!dragging&&(this.hot%6===0||settled>=5))this.fit();
    if(dragging||this.hot>0&&settled<5)this.raf=requestAnimationFrame(frame);
-   else{this.raf=0;if(!this.userView&&!dragging)this.fit();}
+   else{this.raf=0;if(!this.userView&&!dragging)this.fit();this.cacheClouds();}
   };
   this.raf=requestAnimationFrame(frame);
  }
@@ -833,30 +844,38 @@ class NetworkView{
    ?{pad:this.portraitRadius(),insetX:this.crowdedFocus()?14:28,insetY:64,nsize:this.params.NSIZE,clouds:this.elements?.clouds}
    :{nsize:this.params.NSIZE,clouds:this.elements?.clouds};
   const phone=document.body.classList.contains('phone-layout');
+  const top=this.measure().top;
+  if(top){options.insetTop=top+(options.insetY||0);options.minK=.01;}
   const view=(phone&&this.fitPhone())||core.fit(this.map,this.dimensions(),options);
   if(view)this.view=view;
   this.applyView();
  }
- // Transform the already painted map and its rotating rings together. Rebase
- // before the visible rectangle runs out of the 20% margin on any side.
+ // Transform the map and rings together. In a narrow split, 2w still fits
+ // within the full-width 1.4x paint budget at any panel height.
  moveView(next,touch){
-  const base=this.preview||this.view;
+  let base=this.preview||this.view;
   this.view=next;this.userView=true;
   if(!touch||this.draggedNodes.size)return this.applyView();
-  const {w,h}=this.dimensions(),scale=next.k/base.k;
-  const x=(base.vx-next.vx)*next.k,y=(base.vy-next.vy)*next.k;
-  if(scale>2||x>w*.2*scale||y>h*.2*scale||x+w*1.2*scale<w||y+h*1.2*scale<h)return this.applyView();
-  this.preview=base;
+  const {w,h}=this.dimensions(),wide=this.ios&&w<=innerWidth*.7,mx=wide?.5:.2;
+  let scale=next.k/base.k,x=(base.vx-next.vx)*next.k,y=(base.vy-next.vy)*next.k;
+  if(scale>2||x>w*mx*scale||y>h*.2*scale||x+w*(1+mx)*scale<w||y+h*1.2*scale<h){
+   if(!this.ios)return this.applyView();
+   // Keep the preview layers alive across a rebase instead of painting twice.
+   this.applyView(true);base=next;scale=1;x=y=0;
+  }
+  if(!this.preview&&wide)this.net.classList.add('wide-preview');
+  this.preview=this.svg.previewView=base;
   this.net.classList.add('graph-preview');
   const transform=`translate3d(${x}px,${y}px,0) scale(${scale})`;
   this.svg.style.transform=transform;
   for(const layer of this.net.querySelectorAll('.state-layer'))layer.style.transform=transform;
  }
- applyView(){
-  if(this.preview){
-   this.preview=null;this.net.classList.remove('graph-preview');
+ applyView(rebase=false){
+  if(this.preview&&!rebase){
+   this.preview=this.svg.previewView=null;this.net.classList.remove('graph-preview','wide-preview');
    this.svg.style.transform='';
    for(const layer of this.net.querySelectorAll('.state-layer'))layer.style.removeProperty('transform');
+   if(this.afterPreview){requestAnimationFrame(this.afterPreview);this.afterPreview=null;}
   }
   const {w,h}=this.dimensions(),v=this.view;
   this.viewport={w,h};
@@ -865,7 +884,7 @@ class NetworkView{
    if(this.userView){
     if(!this.viewTimer)this.net.classList.add('view-moving');
     clearTimeout(this.viewTimer);
-    this.viewTimer=setTimeout(()=>{this.viewTimer=0;this.net.classList.remove('view-moving');},180);
+    this.viewTimer=setTimeout(()=>{this.viewTimer=0;this.net.classList.remove('view-moving');this.cacheClouds();},180);
    }
    this.svg.setAttribute('viewBox',box);
   }

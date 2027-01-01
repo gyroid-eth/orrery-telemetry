@@ -740,7 +740,8 @@ async function remoteMailLoad(mode='latest'){
   remoteMail.cursors=cursors;remoteMail.errors=errors;
   remoteMail.events=[...remoteMail.events,...fetched].sort((x,y)=>y.event_at-x.event_at);
   if(mode==='latest'){remoteMail.states=fetchedStates;remoteMail.statesTruncated=statesTruncated;}
-  $('#mail-page-error').textContent='';renderActivity();
+  $('#mail-page-error').textContent='';
+  if(mode==='latest')refreshActivityRows();else renderActivity();
  }catch(_){
   if(generation===remoteMail.generation)$('#mail-page-error').textContent='Mail from other machines unavailable. Local Mail is retained.';
  }finally{
@@ -778,6 +779,12 @@ function activityRow(e,merged,repeat,messages){
  return article;
 }
 let activityRows=new Map();
+// Coalesce background updates while moving the map. Filters, paging and
+// privacy changes still render immediately, using the latest snapshot.
+function refreshActivityRows(){
+ if(network?.preview){network.afterPreview=refreshActivityRows;return;}
+ renderActivity();
+}
 function renderActivity(){
  if(!snapshot)return;
  const merged=remoteMail.active;
@@ -1083,7 +1090,7 @@ function render(data){
  if(data.period?.activity_unknown){const n=data.period.activity_unknown;notices.push(n+(n===1?' agent has an unknown activity time':' agents have unknown activity times')+(data.period.seconds===null?'.':n===1?' and is excluded from this period.':' and are excluded from this period.'));}
  showNotices(notices,data);
  renderAttention(data,rosterObserved,rosterFresh);
- renderActivity();network.update(data);
+ refreshActivityRows();network.update(data);
  if(readingView==='activity'||tabletLayout)remoteMailLoad('latest');
  window.OrreryMobileWorkspace?.refresh();
  window.OrreryMobileConversation?.refreshProfiles?.();

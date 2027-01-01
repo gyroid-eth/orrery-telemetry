@@ -3,7 +3,7 @@ import os
 
 import pytest
 
-from mobile_reader_browser import serve_reader
+from mobile_reader_browser import serve_reader, wait_until
 
 
 PHONE = dict(width=402, height=874)
@@ -49,7 +49,8 @@ def open_reader(webkit, origin, *, size=PHONE, standalone=True, safe_area=34):
 
         page.route('**/mobile.css', with_safe_area)
     page.goto(origin)
-    page.wait_for_function("typeof OrreryMobileTerminal !== 'undefined'")
+    # Match the entry button: open() ignores calls before either check succeeds.
+    wait_until(page, "window.OrreryMobileTerminal?.available()")
     page.evaluate("OrreryMobileTerminal.open('SampleAgent')")
     page.locator('[data-id=question]').wait_for()
     page.locator('#terminal-text:enabled').wait_for()
