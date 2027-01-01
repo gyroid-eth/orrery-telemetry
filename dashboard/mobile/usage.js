@@ -259,9 +259,14 @@
       summary(grid);
     }
   }
+  document.fonts?.addEventListener('loadingdone', () => {
+    for (const grid of document.querySelectorAll('.provider-grid')) fitSummary(grid);
+  });
+  let layout;
   function render() {
     if (!snapshot?.providers.length) {
       const message = snapshot === undefined ? 'Loading usage…' : 'Usage unavailable';
+      if (readings.textContent === message) return;
       readings.textContent = message;
       readTime.hidden = true;
       details.replaceChildren(element('p', '', message));
@@ -274,6 +279,8 @@
     // Wall time also accounts for browsers where the monotonic clock sleeps.
     const elapsed = Math.max(Date.now() - receivedAt.wall, performance.now() - receivedAt.mono);
     const now = snapshot.server_time + elapsed / 1000;
+    const html = document.documentElement;
+    const layoutKey = [html.lang, html.dataset?.colorTheme, window.navigator?.language];
     const items = [], sections = [], labels = [];
     left.clear();
     let oldest = Infinity, stale = false;
@@ -303,6 +310,8 @@
       item.append(mark, element('b', '', value));
       item.style.setProperty('--usage-left', String(Number(clampPercent(percent ?? 0).toFixed(2))));
       applyState(item, main, percent, binding ? windowPacePct(binding, now, entry.provider) : null);
+      layoutKey.push(entry.provider, value, mark.dataset.dial, main.state, item.dataset.usageTier,
+        item.dataset.paceKnown, item.style.getPropertyValue('--usage-left'));
       items.push(item);
       labels.push(item.title);
       if (main.state !== 'unavailable') {
@@ -320,8 +329,23 @@
       readTime.dataset.state = stale ? 'stale' : 'available';
       readTime.textContent = observationLabel(readTime.dataset.state, oldest, now);
     }
-    readings.replaceChildren(...items);
-    cards();
+    const next = JSON.stringify(layoutKey);
+    // Age changes the tooltip and accessible name, but never the dial's width.
+    if (next === layout && items.length === readings.children.length) {
+      items.forEach((item, i) => {
+        if (readings.children[i].title === labels[i]) return;
+        readings.children[i].title = labels[i];
+        for (const cell of document.querySelectorAll('.provider-grid .provider-reading')) {
+          if (cell.dataset.provider !== item.dataset.provider) continue;
+          cell.title = labels[i];
+          cell.setAttribute('aria-label', labels[i]);
+        }
+      });
+    } else {
+      layout = next;
+      readings.replaceChildren(...items);
+      cards();
+    }
     details.replaceChildren(...sections);
     strip.setAttribute('aria-label', 'Provider usage. ' + labels.join('. '));
   }

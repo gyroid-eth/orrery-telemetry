@@ -6,6 +6,28 @@ import pytest
 from mobile_reader_browser import phone
 
 
+@pytest.mark.parametrize('phone', [(390, 844), (1112, 834)], indirect=True)
+def test_unchanged_usage_keeps_dials_and_grid(phone):
+    _, js, wait, state = phone
+    state['usage'] = quotas(time.time())
+    js("location.reload()")
+    wait("document.querySelectorAll('#usage-readings .usage-compact').length===5")
+    js("""OrreryUsage.open(document.querySelector('#usage-strip'));
+        document.querySelector('#usage-close').click();
+        window.stripFirst=document.querySelector('#usage-readings').firstChild;
+        window.grid=document.body.appendChild(document.createElement('div'));
+        grid.className='provider-grid';OrreryUsage.summary(grid);
+        window.cell=grid.firstChild;window.widthReads=0;
+        const width=Object.getOwnPropertyDescriptor(Element.prototype,'clientWidth').get;
+        Object.defineProperty(grid,'clientWidth',{get(){widthReads++;return width.call(this)}})""")
+    assert js("""widthReads=0;OrreryUsage.open(document.querySelector('#usage-strip'));
+        stripFirst===document.querySelector('#usage-readings').firstChild && cell===grid.firstChild && !widthReads""")
+    state['usage']['providers'][0]['windows'][0]['remaining_percent'] = 42
+    js("document.dispatchEvent(new Event('visibilitychange'))")
+    wait("grid.firstChild.querySelector('b').textContent==='42%'")
+    assert js("widthReads") > 0
+
+
 def quotas(now):
     return dict(server_time=now, fresh_seconds=300, providers=[
         dict(provider='claude', status='available', windows=[
