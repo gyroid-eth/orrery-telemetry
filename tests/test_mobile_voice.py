@@ -413,7 +413,7 @@ def test_converse_recovery(case):
                            timeout=10, check=True)
 
 
-@pytest.mark.parametrize('case', ['accepted', 'refused', 'queued', 'unknown', 'unsupported', 'expired', 'draft', 'null'])
+@pytest.mark.parametrize('case', ['accepted', 'refused', 'queued', 'unknown', 'unsupported', 'expired', 'dictation', 'draft', 'null'])
 def test_converse_while_working(case):
     if not shutil.which('node') or subprocess.call(['node', '-e', 'process.exit(typeof WebSocket==="function"?0:1)']):
         pytest.skip('Node with WebSocket required')
@@ -422,7 +422,7 @@ def test_converse_while_working(case):
         with serving(reader(upstream)) as port:
             subprocess.run(['node', str(Path(__file__).with_name('mobile_voice.mjs')), str(port), 'steer-' + case],
                            timeout=10, check=True)
-        assert gateway.frames.count('tts:say:Preston:Offline mode works.') == {'refused': 2, 'expired': 0}.get(case, 1)
+        assert gateway.frames.count('tts:say:Preston:Offline mode works.') == {'refused': 2, 'expired': 0, 'dictation': 0}.get(case, 1)
 
 
 @pytest.mark.parametrize('case,harness', [

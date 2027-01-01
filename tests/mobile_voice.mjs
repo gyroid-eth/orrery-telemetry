@@ -303,7 +303,7 @@ async function run(harness,peer,lang){
   },
   AGENTSTACK_DEMO:{portraitURL:()=>''},OrreryMobileConversation:history,
   OrreryMobileProfile:{face:()=>new Element(),target:()=>peer?remote:null},
-  OrreryMobileAgent:{forName:()=>({harness:['steer-unsupported','steer-expired'].includes(scenario)?'other':harness,
+  OrreryMobileAgent:{forName:()=>({harness:['steer-unsupported','steer-expired','steer-dictation'].includes(scenario)?'other':harness,
    running:true,state:state.working?'work':state.activity||'wait'})},
   fetch:async(url,options)=>{
    if(url.startsWith('/view/agent-identity'))return {ok:true,json:async()=>({ok:true,found:true,name,...context.fetchIdentity})};
@@ -843,15 +843,20 @@ async function run(harness,peer,lang){
    assert.deepEqual(modes(),[...before,'normal']);
    if(scenario==='steer-unsupported')assert.equal(calls.filter(c=>c.op==='prepare').at(-1).body.text.replace(VOICE_TAG,''),
     'Check offline mode Then check sync Check offline mode');
-  }else if(['steer-expired','steer-draft','steer-null'].includes(scenario)){
-   if(scenario==='steer-expired'){
+  }else if(['steer-expired','steer-dictation','steer-draft','steer-null'].includes(scenario)){
+   if(scenario==='steer-expired'||scenario==='steer-dictation'){
     await wait(()=>sheet.find(e=>e.textContent==='Waiting to send follow-up'));
     assert.ok(sheet.find(e=>e.className==='voice-caption'&&e.textContent==='Check offline mode'));
     state.elapsed=121000;
     await delay(450);
     const field=doc.querySelector('#terminal-text');
-    field.value='Manual draft';field.oninput();end();
+    field.value='Manual draft';field.oninput();
+    if(scenario==='steer-dictation'){
+     find('Dictation').onclick();
+     assert.ok(find('End dictation'));
+    }else end();
     assert.equal(field.value,'Manual draft Check offline mode');
+    if(scenario==='steer-dictation')end();
     assert.equal(commits(),1);
     return;
    }

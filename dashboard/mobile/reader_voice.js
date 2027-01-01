@@ -168,17 +168,19 @@
    const settingsButton=button('settings','Voice details',()=>{details=!details;paint()});
    settingsButton.setAttribute('aria-expanded',String(details));
    if(s.chat){
-    // The second press of a double press on Call lands here.
-    const end=button('end','End call',()=>{
-     if(session!==s||Date.now()-s.called<=500)return;
+    const keepWaiting=()=>{
      const words=s.outbox?.text;
      if(words&&reader.identity()===s.identity&&reader.target()===s.target&&!reader.asking?.())
       reader.draft(words);
-     close();
+    };
+    // The second press of a double press on Call lands here.
+    const end=button('end','End call',()=>{
+     if(session!==s||Date.now()-s.called<=500)return;
+     keepWaiting();close();
     });
     end.className+=' voice-end';
     line.append(faceButton(s),summary,...s.down?[]:[meter],
-     button('draft','Dictation',()=>mode(s,false)),settingsButton,end);
+     button('draft','Dictation',()=>{if(s.chat&&valid(s)){keepWaiting();mode(s,false)}}),settingsButton,end);
    }else line.append(summary,meter,settingsButton,button('call','Call',()=>mode(s,true)));
    dock.append(line);
    if(s.sounds&&!details){
