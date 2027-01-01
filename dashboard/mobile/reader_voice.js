@@ -241,7 +241,12 @@
     }
     dock.append(...rows);
    }else if(s.down?s.down.tap&&notice:notice||s.asked)dock.append(element('div','voice-note'+(s.asked&&!s.down?' voice-answer':''),notice||ANSWER));
-   else if(s.caption)dock.append(element('div','voice-caption',s.caption));
+   else if(s.caption&&!s.outbox?.waiting)dock.append(element('div','voice-caption',s.caption));
+   if(s.chat&&!s.down&&!details){
+    const demo=window.OrreryDemo,shown=value=>demo?.on?demo.mask?.(value)??'…':value;
+    if(s.outbox?.waiting)dock.append(element('div','voice-caption',shown(s.outbox.text)));
+    if(s.held)dock.append(element('div','voice-caption','Not sent · '+shown(s.held)));
+   }
   }
   function mount(panel,row){
    dock=element('div','voice-dock');mic=element('div','voice-mic');
@@ -283,10 +288,18 @@
    const source=s.source;s.source=null;
    if(source){source.onended=null;source.stop()}
   }
+  // Keep expired speech separate from the composer while the call is live:
+  // a populated composer would hold every later utterance as dictation.
+  function restoreSpeech(s){
+   const words=[s.held,s.outbox?.text].filter(Boolean).join(' ');
+   if(words&&reader.identity()===s.identity&&reader.target()===s.target&&!reader.asking?.())
+    reader.draft(words);
+  }
   // An end with a reason also leaves `why`, one fixed word, in the record. `target`:
   // speech has nowhere to go right now. `recipient`: it is another agent.
   function close(reason='',why=reason&&'startup'){
    const s=session;
+   if(s?.chat&&!why)restoreSpeech(s);
    // A call that stops by itself says so, also to someone who does not look.
    const failed=why!=='reader'&&!!reason&&!!s?.chat,cut=failed&&!!(s.since||s.talked);
    session=null;notice=why==='reader'?'':reason;details=false;ended=cut?'Call ended':failed?UNSTARTED:'';
@@ -446,7 +459,7 @@
    }
    if(s.target!==target){
     s.target=target;
-    if(s.chat)mode(s,false);
+    if(s.chat)mode(s,false,true);
     else if(s.ready)boundary(s,'barge_in','listen');
     status(s,s.ready?'Ready':'Starting','Recipient changed · Dictation');
     // A pending startup still has to acquire its stream and handle ready.
@@ -493,10 +506,12 @@
    boundary(s,'barge_in','listen');
    status(s,'Ready');
   }
-  function mode(s,chat){
+  function mode(s,chat,changedTarget=false){
    if(!valid(s))return;
    details=false;
    if(s.chat===chat){paint();return}
+   if(s.chat&&!changedTarget)restoreSpeech(s);
+   s.held='';
    if(s.speech)diagnostic(s,'mode_change');
    s.chat=chat;s.called=Date.now();s.since=s.talked=0;s.caption='';s.reply=null;s.outbox=null;s.guided=false;s.interrupted=false;s.headset=false;
    reader.playback(null);clearTimeout(s.poll);
@@ -534,6 +549,7 @@
    if(s.outbox){
     s.outbox.text+=(s.outbox.text?' ':'')+value;
     s.outbox.aside||=aside;
+    if(s.outbox.waiting)paint();
     return;
    }
    // A playback boundary advances the audio generation. It must not discard
@@ -553,7 +569,12 @@
      const deadline=Date.now()+120000;
      let followUp=!!s.reply||reader.working(),attempted=false,retries=0,draining=null;
      while(current()){
-      if(Date.now()>=deadline||box.aside&&!s.down&&reader.ready())return failed(reader.keep?.(box.text,box.aside)?.note);
+      if(Date.now()>=deadline){
+       s.held=[s.held,box.text].filter(Boolean).join(' ');
+       box.text='';box.waiting=false;
+       failed('Will add to draft when call ends');paint();return;
+      }
+      if(box.aside&&!s.down&&reader.ready())return failed(reader.keep?.(box.text,true)?.note);
       const working=reader.working();
       const wire=box.text+voiceTagSuffix(s,marker);
       const steer=working&&!attempted&&reader.canSteer(wire);
@@ -567,12 +588,13 @@
        draining.checked=false;
       }
       if(s.down||!reader.ready()||s.speech||!steer&&(working||s.reply&&!s.reply.checked)){
+       box.waiting=true;
        if(!s.speech&&!s.down)status(s,'Thinking','Waiting to send follow-up');
        await new Promise(resolve=>setTimeout(resolve,350));
        continue;
       }
       const body=box.text;
-      box.text='';s.caption=body;status(s,'Thinking');
+      box.waiting=false;box.text='';s.caption=body;status(s,'Thinking');
       const pending=await reader.send(body,current,wire,steer,followUp,()=>!s.speech&&Date.now()<deadline);
       if(!current())return;
       if(!pending||pending.note)return failed(pending?.note);

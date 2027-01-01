@@ -839,9 +839,10 @@ async function run(harness,peer,lang){
   }else if(['steer-expired','steer-draft','steer-null'].includes(scenario)){
    if(scenario==='steer-expired'){
     await wait(()=>sheet.find(e=>e.textContent==='Waiting to send follow-up'));
+    assert.ok(sheet.find(e=>e.className==='voice-caption'&&e.textContent==='Check offline mode'));
     state.elapsed=121000;
    }
-   const note=scenario==='steer-draft'?'Check terminal draft':scenario==='steer-null'?'Not sent · Added to your message':'Not sent · Check terminal';
+   const note=scenario==='steer-draft'?'Check terminal draft':scenario==='steer-null'?'Not sent · Added to your message':'Not sent · Check offline mode';
    await wait(()=>sheet.find(e=>e.textContent===note));
    await delay(450);
    assert.equal(commits(),scenario==='steer-draft'?2:1);
@@ -879,7 +880,12 @@ async function run(harness,peer,lang){
   }
   if(scenario==='steer-refused')assert.equal(wires[2],wires[1],'Retain the marker through fallback');
   if(scenario==='steer-queued')assert.deepEqual(calls.filter(c=>c.op==='queue'&&c.body.action==='queue').map(c=>c.body.text),[wires[1]]);
-  find('Interrupt playback').onclick();end();
+  find('Interrupt playback').onclick();
+  if(scenario==='steer-expired'){
+   const field=doc.querySelector('#terminal-text');
+   field.value='Manual draft';field.oninput();end();
+   assert.equal(field.value,'Manual draft Check offline mode');
+  }else end();
   return;
  }
  if(scenario==='prepare'){
