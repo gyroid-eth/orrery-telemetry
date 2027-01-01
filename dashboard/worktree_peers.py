@@ -127,7 +127,8 @@ def _event(row, child=False):
 
 
 def _repo(row):
-    return dict(**({"dag": _id(row["dag"])} if row.get("dag") else {}),
+    return dict(**({"choice": _id(row["choice"])} if row.get("choice") else {}),
+                **({"dag": _id(row["dag"])} if row.get("dag") else {}),
                 id=_id(row["id"]), repoKey=_key(row["repoKey"]) if row.get("repoKey") else None,
                 name=_text(row["name"]), tracking=_branch(row.get("tracking")),
                 tip=_key(row["tip"]) if row.get("tip") else None, history_available=row["history_available"] is True)
@@ -222,6 +223,130 @@ def project(data):
     return out
 
 
+def _suffix(kind, prefs):
+    return "?"+kind+"="+",".join(k+"."+("" if r.get("hidden") else r["folder"]) for k,r in prefs.items())
+
+
+def _project_picker(data):
+    if "folders" in data:
+        return dict(more=data["more"] is True, folders=[
+            dict(name=_text(r["name"]), folder=_string(r["folder"], r"[a-f0-9]{32,384}"),
+                 key=_id(r["key"]) if r["key"] else "", reason=_string(r["reason"], "folder|outside|"))
+            for r in _rows(data["folders"], 48) if _text(r["name"])])
+    return dict(rows=[dict(name=_text(r["name"]), id=_id(r["id"]), key=_id(r["key"]),
+                           manual=r["manual"] is True, count=int(r["count"]))
+                      for r in _rows(data["rows"], 12) if _text(r["name"])],
+                counts={_id(k):int(v) for k,v in data["counts"].items()})
+
+
+def picker_read(suffix, scope, read, export):
+    if not re.fullmatch(r"\?(menu|pick|folders)=[a-f0-9.,]{0,6144}", suffix):
+        raise ValueError
+    kind, value = suffix[1:].split("=")
+    if kind == "folders":
+        token, offset, query = value.split(".")
+        data = wt.browse(scope, token, int(offset), bytes.fromhex(query).decode())
+    else:
+        prefs = {}
+        for pair in filter(None, value.split(",")):
+            key, route = pair.split(".")
+            prefs[_id(key)] = dict(hidden=not route, folder=route)
+        status, data = read(prefs, kind == "menu")
+        if status != 200:
+            return status, {}
+        if kind == "pick":
+            return status, project(data)
+    return 200, _project_picker(data) if export else data
+
+
+_pick_lock = threading.Lock()
+
+
+def pick(body, runtime, scope, read, cfg, timed, relay):
+    """Use the title POST guard; even for a peer, only write local preferences."""
+    try:
+        machine = body.get("machine", "")
+        owner = "local"
+        if machine:
+            peer = (cfg or {}).get("peers", {}).get(machine)
+            if not peer:
+                return 409, dict(error="Unavailable")
+            if peer.get("mail_only") is not False:
+                return 403, {}
+            owner = _key(peer["cert_sha256"])
+
+        def query(suffix):
+            if not machine:
+                return picker_read(suffix, scope, read, False)
+            result = _fetch(cfg, machine, suffix, time.monotonic()+2, timed, relay)
+            if not isinstance(result, dict):
+                return 409, dict(error="Needs update" if result=="unsupported" else "Unavailable")
+            return 200, result
+
+        action = body["repos"]
+        if action not in ("list", "folders", "add", "hide", "restore"):
+            return 400, {}
+        if action == "folders":
+            folder = _string(body.get("folder",""), r"(?:[a-f0-9]{32}){0,11}")
+            offset = int(body.get("offset", 0))
+            if not 0 <= offset < 12000:
+                raise ValueError
+            return query(f"?folders={folder}.{offset}."+body.get("query","")[:128].encode().hex())
+        before = wt.preferences(runtime)
+        prefs = before.get(owner, {})
+        status, data = query(_suffix("menu", prefs))
+        if status != 200:
+            return status, data
+        rows = {r["key"]:r for r in data["rows"]}
+        hidden = {k:dict(key=k, name=r["name"], hidden=True, count=data["counts"].get(k, 0))
+                  for k,r in prefs.items() if r.get("hidden")}
+        if action == "list":
+            # Include full peers even when they have no visible repos yet.
+            machines = [name for name, p in (cfg or {}).get("peers", {}).items()
+                        if not machine and p.get("mail_only") is False and _text(name)]
+            return 200, dict(rows=[*rows.values(), *hidden.values()], machines=machines)
+        key = _id(body["key"])
+        changed = dict(prefs)
+        if action == "hide" and key in rows:
+            changed[key] = dict(prefs.get(key, {}), name=rows[key]["name"], hidden=True)
+        elif action in ("restore", "add"):
+            if key in rows:
+                return 409, dict(error="Already shown")
+            if len(rows) >= 12:
+                return 409, dict(error="12 repos · Hide one first")
+            if action == "restore" and key in hidden:
+                if prefs[key].get("folder"):
+                    changed[key] = dict(prefs[key], hidden=False)
+                else:
+                    del changed[key]
+            elif action == "add":
+                changed[key] = dict(folder=_string(body["folder"], r"(?:[a-f0-9]{32}){1,12}"))
+            else:
+                return 400, {}
+            status, check = query(_suffix("menu", changed))
+            row = next((r for r in check.get("rows", []) if r["key"] == key), None)
+            if status != 200:
+                return status, check
+            if not row and key in changed:
+                return 409, dict(error="Folder unavailable")
+            if key in changed:
+                changed[key]["name"] = row["name"]
+        else:
+            return 400, {}
+        if len(_suffix("pick", changed)) > 6100:
+            return 409, dict(error="Selection full")
+        with _pick_lock:
+            if before != wt.preferences(runtime):
+                return 409, {}
+            path = wt.Path(runtime)/"worktree-repos.json"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            before[owner] = changed
+            wt._store(path, before)
+        return 200, dict(ok=True, id=row["id"] if action == "add" else None)
+    except (KeyError, ValueError, TypeError, OSError, AttributeError, OverflowError):
+        return 400, {}
+
+
 def _fetch(cfg, name, suffix, deadline, timed, relay):
     timeout = min(3.0 if suffix.startswith('?repo=') else 1.5, deadline-time.monotonic())
     if timeout <= 0:
@@ -229,16 +354,20 @@ def _fetch(cfg, name, suffix, deadline, timed, relay):
     try:
         status, mime, raw, *_ = timed(timeout, lambda connected: relay(
             cfg, cfg["peers"][name], "GET", EXPORT+suffix, EXPORT, {}, None, timeout, connected=connected))
+        if status in (400, 404, 405, 503) and suffix.startswith(("?menu=", "?folders=")):
+            return "unsupported"
         if status != 200 or len(raw) > LIMIT or mime.partition(";")[0] != "application/json":
             return {403:"refused", 404:"unsupported", 409:"expired"}.get(status, "unavailable")
         data = json.loads(raw)
+        if suffix.startswith(("?folders=", "?menu=")):
+            return _project_picker(data) if "folders" in data or "rows" in data else "unsupported"
         if data.get("v") == 1:
             return "unsupported"
         if type(data.get("v")) is not int or data["v"] != 2 or project(data) != data:
             return "unavailable"
         if suffix == "/revision":
             return data if set(data) == {"v","revision"} else "unavailable"
-        if not suffix:
+        if not suffix or suffix.startswith("?pick="):
             if "repos" not in data or any(r["repo"] and r["repo"] not in {x["id"] for x in data["repos"]}
                                           for r in data["activities"]):
                 return "unavailable"
@@ -282,6 +411,9 @@ def _catalog(scope, answers):
             key = (r["repoKey"], r["tracking"]) if r["repoKey"] and r["tracking"] else (name, r["id"])
             group = groups.setdefault(key, dict(r, sources={}, graphs={}))
             group.pop("dag", None)
+            group.pop("choice", None)
+            if r.get("choice"):
+                group.setdefault("choices", {})[name] = r["choice"]
             if r.get("dag"):
                 group["graphs"][name] = (r["id"], "dag", r["dag"])
             group["history_available"] |= r["history_available"]
@@ -413,14 +545,15 @@ def _history(scope, repo, action, targets, answers, selected=(), states=None):
     return result
 
 
-def collect(path, config, scope, timed, relay):
+def collect(path, config, scope, timed, relay, runtime=None):
     version = path == PEERS+"/revision"
     query = re.fullmatch(PEERS+_PARAMS, PEERS if version else path)
     if not query:
         return 400, {}
     repo, action, token = query.groups()
     cfg = config()
-    generation = wt._id(scope, cfg)
+    choices = wt.preferences(runtime)
+    generation = wt._id(scope, cfg, choices) if choices else wt._id(scope, cfg)
     with _lock:
         for key, item in list(_refs.items()):
             if item[0] <= time.monotonic() or item[1] != generation:
@@ -439,6 +572,10 @@ def collect(path, config, scope, timed, relay):
     for name, source in targets.items():
         rid, _, cursor = source[:3]
         suffix = "?repo="+rid if rid else "/revision" if version else ""
+        if not rid and not version:
+            prefs = choices.get(cfg["peers"][name].get("cert_sha256"))
+            if prefs:
+                suffix = _suffix("pick", prefs)
         if action and cursor:
             suffix += "&"+action+"="+cursor
         if action == "page" and source[1] == "dag":

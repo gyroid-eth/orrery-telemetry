@@ -74,6 +74,24 @@ def test_full_peer_loopback(repos, request_card, tmp_path_factory, peer_dashboar
             assert read(path+"&page="+events["page"])["events"]
             assert read(path+"&entry="+events["events"][0]["id"])["summary_complete"]
             assert _request(src,dst,"GET","/v1/relay"+peers.EXPORT+"?repo="+RID+"&page="+RID)[0] == 409
+            from test_worktrees import post, repository
+            repository(repos[0], "extra")
+            machine = catalog["repos"][0]["machines"][0]
+
+            def pick(action, **kw):
+                code, _, raw = post(port, json.dumps(dict(repos=action, machine=machine, **kw)), **{wt.HEADER:"1"})
+                assert code == 200, (code, raw)
+                return json.loads(raw)
+
+            code, _, raw = post(port, '{"repos":"list"}', **{wt.HEADER:"1"})
+            assert code == 200 and machine in json.loads(raw)["machines"]
+            extra = pick("folders", query="extra")["folders"][0]
+            pick("add", folder=extra["folder"], key=extra["key"])
+            assert "extra" in [r["name"] for r in read("")["repos"]]
+            pick("hide", key=extra["key"])
+            assert "extra" not in [r["name"] for r in read("")["repos"]]
+            pick("restore", key=extra["key"])
+            assert "extra" in [r["name"] for r in read("")["repos"]]
             _set(dst,"mail")
             assert _request(src,dst,"GET","/v1/relay"+peers.EXPORT)[0] == 403
 

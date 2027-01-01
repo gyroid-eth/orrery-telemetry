@@ -1492,3 +1492,11 @@ API 64 では、Resume 対応の Cockpit に接続した Phone Reader の `GET /
 対応する Telemetry は `GET /api/version` に `resume_target_proof: true` を返します。Cockpit は desktop と同じ `POST /api/jump` に `open: false` と `resume_expected: {program, category, history_session_id, session_action_revision}` を渡します。起動の照合値は端末が残る `finished` ではハッシュ、端末がない `gone` と `retired` では `null` です。Telemetry は現在の会話と起動を照合し、確認済みの端末に限り置き換えます。照合情報は Cockpit と Telemetry の間で扱います。
 
 Phone access のファイル preview は、cockpit が発行した文書参照を relay の `document` ID に置き換えます。cockpit は起点の Markdown を含む最寄りの Obsidian vault、Git リポジトリ、ファイルのあるフォルダの順で閲覧範囲を決めます。リンク先にも同じ範囲が適用され、Markdown、PNG、JPEG、GIF、WebP、PDF、対応動画を開けます。本人認証と History を通った `POST /view/conversation/document` は `name` と `document` に加え、`links` の解決、`target` の閲覧、または `target/wiki/media` の添付指定を受け付けます。`links` には Wiki 形式の宛先を文字列で、通常の相対リンクの宛先を `{"target":"../guide.md"}` の形で入れます。相対リンクを開くときは `target` に `"wiki":false` を添えます。relay は Wiki 形式と相対リンクの解決を別々に問い合わせるので、旧版の cockpit でも Wiki リンクを使えます。ノートと PNG の返却には既存 preview の上限を使います。PDF・動画には agent に紐づく `media_ref` が付き、`GET /view/conversation/document-media?name=…&ref=…` が HEAD と単一 Range を中継します。文書 ID と media ID は relay の上限256件の表で保持し、600秒で失効します。cockpit が元の会話の紐付けを照合し、配信前に添付が発行時と同じファイルかを確認します。
+
+## Worktrees の表示対象
+
+`POST /api/worktrees/title` はタイトル保存と同じ同一オリジン・`X-Orrery-Worktrees: 1`・JSON（最大4096バイト）で表示設定も扱います。モバイルの `/view/worktrees/title` では Reader と送信許可が必要です。設定は接続先の利用者の runtime に保存され、同じダッシュボードを開いた端末で共有します。
+
+- `{"repos":"list"}` の `rows` は非表示も含みます。`machine` を省くとローカル、指定時は接続済みのフルアクセス peer を照会します。
+- `{"repos":"folders","query":"app"}` は許可範囲内の候補を最大48件返します。`query` は任意の部分一致、階層移動には返された `folder`、続きには `offset` を使います。
+- `repos` が `add` なら候補の `folder` と `key`、`hide` と `restore` なら一覧の `key` を渡します。所有機で Git 共通先まで確認し、12件の上限や未対応の相手では 409 を返します。非表示は Git や稼働中のエージェントを変更しません。
