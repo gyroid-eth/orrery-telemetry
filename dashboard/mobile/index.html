@@ -309,11 +309,6 @@
   </header>
   <p id="spawn-notice" role="status" hidden></p>
   <form id="spawn-editor" class="spawn-body" hidden>
-    <div class="spawn-input">
-      <textarea id="spawn-task" rows="2" maxlength="4000" aria-label="Agent task" placeholder="What should this agent do?"></textarea>
-      <button class="icon-button" id="spawn-mic" type="button" title="Dictate task" aria-label="Dictate task" aria-pressed="false"><svg class="mobile-icon" aria-hidden="true"><use href="#icon-mic"/></svg></button>
-    </div>
-    <div id="spawn-voice-warning" role="alert" hidden></div>
     <div class="spawn-folder-area">
       <div class="spawn-context">
         <button class="spawn-model-chip" id="spawn-model-chip" type="button" aria-controls="spawn-settings" aria-expanded="false" aria-haspopup="dialog" aria-label="Model settings">
@@ -339,28 +334,40 @@
           </div>
         </div>
       </div>
-      <section id="spawn-folder-picker" class="spawn-folder-picker" aria-label="Browse launch folders" inert>
-        <div class="spawn-folder-clip">
-          <div class="spawn-folder-inner">
-            <div id="spawn-folder-quick" class="spawn-folder-quick" role="group" aria-label="Quick folders" hidden></div>
-            <div class="spawn-folder-trail" id="spawn-folder-trail">
-              <button id="spawn-folder-locations" class="icon-button" type="button" aria-label="Switch root folders" title="Switch root folders" aria-controls="spawn-folder-roots" aria-expanded="false">
-                <svg class="mobile-icon" aria-hidden="true"><use href="#icon-launch-roots"/></svg>
-              </button>
-              <nav id="spawn-folder-crumbs" class="spawn-folder-crumbs" aria-label="Current folder"></nav>
-            </div>
-            <div id="spawn-folder-roots" class="spawn-folder-list" role="group" aria-label="Root folders" hidden></div>
-            <label class="spawn-folder-search" id="spawn-folder-search-field">
-              <svg class="mobile-icon" aria-hidden="true"><use href="#icon-search"/></svg>
-              <input id="spawn-folder-search" type="search" placeholder="Search this folder" aria-label="Search this folder" aria-controls="spawn-folder-list" maxlength="255" autocomplete="off" spellcheck="false">
-            </label>
-            <div id="spawn-folder-list" class="spawn-folder-list" role="group" aria-label="Folders" hidden></div>
-            <p id="spawn-folder-status" class="spawn-folder-status" role="status"></p>
-            <button id="spawn-folder-retry" class="spawn-secondary" type="button" hidden>Retry</button>
-          </div>
-        </div>
-      </section>
+      <div id="spawn-worktree-toggle" class="spawn-worktree-toggle" role="group" aria-label="Worktree launch mode" hidden>
+        <button type="button" id="spawn-worktree-new" aria-pressed="false">New worktree</button>
+        <button type="button" id="spawn-worktree-join" aria-pressed="false">Join</button>
+      </div>
+      <p id="spawn-worktree-create-reason" class="spawn-worktree-note" role="status" hidden></p>
+      <p id="spawn-worktree-note" class="spawn-worktree-note" role="status" hidden></p>
     </div>
+    <div class="spawn-input">
+      <textarea id="spawn-task" rows="2" maxlength="4000" aria-label="Agent task" placeholder="What should this agent do?"></textarea>
+      <button class="icon-button" id="spawn-mic" type="button" title="Dictate task" aria-label="Dictate task" aria-pressed="false"><svg class="mobile-icon" aria-hidden="true"><use href="#icon-mic"/></svg></button>
+    </div>
+    <div id="spawn-voice-warning" role="alert" hidden></div>
+    <section id="spawn-folder-picker" class="spawn-folder-picker" aria-label="Browse launch folders" inert>
+      <div class="spawn-folder-clip">
+        <div class="spawn-folder-inner">
+          <div id="spawn-folder-quick" class="spawn-folder-quick" role="group" aria-label="Quick folders" hidden></div>
+          <div class="spawn-folder-trail" id="spawn-folder-trail">
+            <button id="spawn-folder-locations" class="icon-button" type="button" aria-label="Switch root folders" title="Switch root folders" aria-controls="spawn-folder-roots" aria-expanded="false">
+              <svg class="mobile-icon" aria-hidden="true"><use href="#icon-launch-roots"/></svg>
+            </button>
+            <nav id="spawn-folder-crumbs" class="spawn-folder-crumbs" aria-label="Current folder"></nav>
+          </div>
+          <div id="spawn-worktree-panel" class="spawn-worktree-panel" hidden></div>
+          <div id="spawn-folder-roots" class="spawn-folder-list" role="group" aria-label="Root folders" hidden></div>
+          <label class="spawn-folder-search" id="spawn-folder-search-field">
+            <svg class="mobile-icon" aria-hidden="true"><use href="#icon-search"/></svg>
+            <input id="spawn-folder-search" type="search" placeholder="Search this folder" aria-label="Search this folder" aria-controls="spawn-folder-list" maxlength="255" autocomplete="off" spellcheck="false">
+          </label>
+          <div id="spawn-folder-list" class="spawn-folder-list" role="group" aria-label="Folders" hidden></div>
+          <p id="spawn-folder-status" class="spawn-folder-status" role="status"></p>
+          <button id="spawn-folder-retry" class="spawn-secondary" type="button" hidden>Retry</button>
+        </div>
+      </div>
+    </section>
     <p id="spawn-browser-note" class="spawn-browser-note" role="status" hidden></p>
     <p id="spawn-ego-reason" class="spawn-ego-reason" role="status" hidden></p>
     <div class="spawn-actions">
