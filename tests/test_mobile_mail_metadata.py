@@ -36,6 +36,15 @@ def mail():
     con.close()
 
 
+@pytest.mark.parametrize('body, expected', [
+    ('- **WSL の live**: master `a1b3b4e9`', 'WSL の live: master a1b3b4e9'),
+    ('> 1. [**See this**](https://example.org/a_(b)) and `a_b * c`', 'See this and a_b * c'),
+    ('\n>\n> * A_B x*y **done**\nprivate', 'A_B x*y done'),
+])
+def test_activity_preview_plain_text(body, expected):
+    assert graph_data._preview_line(body) == expected
+
+
 def test_activity_preview_is_bounded_and_scoped(mail):
     con, now = mail
     con.execute("UPDATE messages SET subject=?,body_md=? WHERE id=1",

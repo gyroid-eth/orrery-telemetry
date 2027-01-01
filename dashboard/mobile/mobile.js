@@ -1524,7 +1524,7 @@ function mailButton(event,period,stamp=null,relay=''){
   if(!masked&&tint)el.querySelector('.name').style.setProperty('color',String(tint));
   const button=window.OrreryMobileTerminal.mail(target,{mail_instance_id:event.mail_instance_id,mail_agent_id:id});
   button.append(el);
-  if(el===to)path.append(node('span','mail-arrow',recipient==='Cc'?'Cc':'→'));
+  if(el===to)path.append(recipient==='Cc'?node('span','mail-arrow mail-cc','Cc'):node('span','mail-arrow','→'));
   path.append(button);
  }
  const clock=stamp||node('time','',time(event.event_at));

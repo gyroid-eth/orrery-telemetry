@@ -1,6 +1,7 @@
 import json
 import hashlib
 import math
+import re
 import secrets
 import threading
 from collections import OrderedDict
@@ -485,6 +486,18 @@ def _mobile_event(pid,row):
             'source':source,'target':target,'kind':kind,'event_at':stamp,'count':1}
 
 
+def _preview_line(body):
+    for line in body.splitlines():
+        line = re.sub(r'^(?:>\s*|(?:[-*]|\d+\.)\s+|#+\s*)+', '', line.strip())
+        if not line or line.startswith(('```', '~~~')):
+            continue
+        line = re.sub(r'!?\[([^\]]+)\]\((?:[^()]|\([^()]*\))*\)', r'\1', line)
+        line = re.sub(r'\*\*(.+?)\*\*', r'\1', line).replace('`', '').strip()
+        if line:
+            return line[:120]
+    return ''
+
+
 def _page_previews(con,pid,rows):
     # Only admitted recipient rows, and at most the one shadow allowed by message().
     if not rows:return {}
@@ -500,9 +513,7 @@ def _page_previews(con,pid,rows):
           AND (({local_sender}) OR ({local_target}))"""
     previews={}
     for mid,rid,title,body in con.execute(query,[v for row in rows for v in row[:2]]+[pid]):
-        lines=(s.strip().lstrip('#').strip() for s in body.splitlines())
-        first=next((s for s in lines if s and not s.startswith(('```','~~~'))),'')
-        previews[mid,rid]=(title,first[:120])
+        previews[mid,rid]=(title,_preview_line(body))
     return previews
 
 
