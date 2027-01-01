@@ -18,6 +18,14 @@
   const clock = new Intl.DateTimeFormat([], {hour: '2-digit', minute: '2-digit', hourCycle: 'h23'});
   const date = new Intl.DateTimeFormat([], {month: 'short', day: 'numeric'});
   const usd = new Intl.NumberFormat('en-US', {style: 'currency', currency: 'USD'});
+  function dialBalance(amount) {
+    if (amount < 0) return '<$0';
+    if (amount > 0 && amount < 1) return '<$1';
+    // Older WebViews ignore Intl roundingMode. Never round a balance up.
+    let unit = 0;
+    while (amount >= 1000 && unit < 3) { amount /= 1000; unit++; }
+    return '$' + Math.floor(amount) + ['', 'k', 'm', 'b'][unit];
+  }
   const pollInterval = 60_000;
   let snapshot, receivedAt, request, retryTimer, nextRead = 0;
 
@@ -200,10 +208,7 @@
     return section;
   }
 
-  const previousTier = new Map();
   let origin = strip;
-  const info = document.querySelector('[data-home=info]');
-  function acknowledge() { info?.removeAttribute('data-low'); }
   function summary(grid) {
     if (!grid) return;
     if (!readings.children.length) {
@@ -252,7 +257,6 @@
   function cards() {
     for (const grid of document.querySelectorAll('.provider-grid')) {
       summary(grid);
-      if (grid.offsetWidth) acknowledge();
     }
   }
   function render() {
@@ -291,18 +295,14 @@
         : label + '. ' + observationLabel(main.state, main.observed_at, now);
       if (entry.balance_available === false) item.title += '. Account unavailable';
       const mark = element('span', 'usage-mark');
+      // Only the tablet dial is abbreviated. Keep the exact value for speech and details.
+      mark.dataset.dial = entry.updating ? '…' : main.state === 'unavailable' ? '–'
+        : percent !== null ? String(Math.round(percent)) : dialBalance(Number(entry.balance_usd));
+      mark.style.setProperty('--digits', String(mark.dataset.dial.length));
       mark.append(ring(), logo(asset));
       item.append(mark, element('b', '', value));
       item.style.setProperty('--usage-left', String(Number(clampPercent(percent ?? 0).toFixed(2))));
       applyState(item, main, percent, binding ? windowPacePct(binding, now, entry.provider) : null);
-      if (percent !== null && !entry.updating) {
-        if (main.state === 'available') {
-          const low = item.dataset.usageTier === 'low';
-          if (low && previousTier.get(entry.provider) === false && !sheet.open)
-            info?.setAttribute('data-low','');
-          previousTier.set(entry.provider, low);
-        }
-      }
       items.push(item);
       labels.push(item.title);
       if (main.state !== 'unavailable') {
@@ -366,12 +366,11 @@
     request = null;
   }
 
-  window.OrreryUsage = {summary, acknowledge, open};
+  window.OrreryUsage = {summary, open};
   strip.addEventListener('click', () => open(strip));
   function open(button) {
     origin = button;
     render();
-    acknowledge();
     sheet.showModal();
     strip.setAttribute('aria-expanded', 'true');
   }

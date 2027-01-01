@@ -1685,6 +1685,7 @@ class Handler(BaseHTTPRequestHandler):
             if not mobile_input.request_fields(operation,payload,steer=2 if steer==['2'] else bool(steer),instance_identity=bool(instance_identity)):raise ValueError('input_json_invalid')
         except (ValueError,OSError):
             self._send(400,{'error':'input_request_invalid'});return
+        started=time.monotonic()
         try:
             options={}
             if steer:options['steer']=2 if steer==['2'] else True
@@ -1705,6 +1706,16 @@ class Handler(BaseHTTPRequestHandler):
             if isinstance(error,mobile_input.InputUnavailable) and mobile_input.key_error(operation,str(error)):
                 self._send(403,{'error':str(error),'state':'refused'});return
             reason=str(error) if isinstance(error,mobile_input.InputUnavailable) and mobile_input.attachment_error(operation,str(error)) else 'input_unavailable'
+            if operation in ('preview','image','file'):
+                code=(error.code or str(error)) if isinstance(error,mobile_input.InputUnavailable) else 'relay_error'
+                if code not in ('input_choice_unavailable','input_epoch_changed','input_response_invalid','input_capacity',
+                                'input_request_denied','input_target_changed','preview_busy','image_folder_full','file_folder_full','relay_error'):
+                    code='upstream_denied' if getattr(error,'status',None)==403 else 'input_unavailable'
+                key,now=(operation,code),time.monotonic()
+                with self.server._input_log_lock:
+                    if now>=self.server._input_log_after.get(key,0):
+                        self.server._input_log_after[key]=now+60
+                        log_cockpit_read(operation,started,code)
             self._send(503,{'error':reason,'state':'unknown' if operation in {'commit','queue'} else 'unavailable'})
 
     def _document_media_get(self, parts):
@@ -2256,6 +2267,8 @@ class ReaderServer(ThreadingHTTPServer):
     def __init__(self, server_address, handler_class, bind_and_activate=True):
         super().__init__(server_address, handler_class, bind_and_activate)
         self._peer_names_lock = threading.Lock()
+        self._input_log_lock = threading.Lock()
+        self._input_log_after = {}
         self._peer_names = set()
         self._warm_lock = threading.Lock()
         self._warmed_at = {}

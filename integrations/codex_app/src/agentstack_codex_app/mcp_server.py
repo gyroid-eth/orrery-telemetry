@@ -1482,7 +1482,9 @@ TOOL_DEFINITIONS = [
     {
         "name": "reserve_files",
         "description": (
-            "Reserve files for this bound agent. Managed workspace-v1 sessions "
+            "Reserve files for this bound agent. First reservation reason: Task: "
+            "<short goal in user's language>. Shared with peers. No paths or secrets. "
+            "Managed workspace-v1 sessions "
             "must supply physical absolute paths (resolve symlinks first). "
             "Legacy relative paths and glob patterns are accepted unchanged; "
             "no cwd or project-key conversion is performed."

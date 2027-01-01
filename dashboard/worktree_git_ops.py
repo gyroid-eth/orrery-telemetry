@@ -80,6 +80,7 @@ def identity(runtime):
             break
         parent, started = _output("ps", "-p", str(child), "-o", "ppid=", "-o", "lstart=").strip().split(None, 1)
         if child == int(pid):
+            binding["created"] = int(created)
             return binding, started
         child = int(parent)
     raise ValueError
@@ -202,6 +203,20 @@ def record(runtime, binding, before, after, op, updates):
                          program=binding["program"], model=binding["model"],
                          provider=binding["provider"], locality=binding["locality"]))
     if old == after["head_sha"] and rows:
+        # Bind the goal only to a verified ref transaction starting at the
+        # reserved HEAD, in this actor generation and physical checkout.
+        try:
+            _, observations = actors.observations(runtime)
+            titles = {r["task"] for r in observations if r.get("task") and r["kind"] == "reserved"
+                      and r["actor"] == binding["actor"] and r["agent"] == binding["agent"]
+                      and binding["created"] <= r["first_ts"] <= now
+                      and now - r["first_ts"] <= 86400
+                      and all(r[k] == before[k] for k in ("repo", "place", "branch", "head_sha"))
+                      and r.get("end_sha", before["head_sha"]) == before["head_sha"]}
+            if len(titles) == 1:
+                rows[-1]["task"] = titles.pop()
+        except Exception:
+            pass  # A damaged optional reservation must not drop a verified operation.
         save(runtime, rows)
 
 

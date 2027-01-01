@@ -1489,3 +1489,8 @@ Phone access replaces a cockpit document grant with a relay-issued `document` ID
 - `{"repos":"list"}` returns `rows` including hidden repositories and a `machines` list of eligible peers for local requests. Omit `machine` for local requests or specify a connected full-access peer.
 - `{"repos":"folders","query":"app"}` returns up to 48 allowed candidates. Use an optional substring `query`, a returned `folder` to descend and `offset` for pagination.
 - Send `repos` equal to `add` with the candidate's `folder` and `key`, or `hide` or `restore` with a listed `key`. The owner checks the Git common directory against its allowed roots. The 12-repository limit and unsupported peers return 409. Hiding leaves Git and running agents alone.
+
+### Worktrees titles and pending replies
+
+Use `Task: short goal` as the first file reservation's `reason` (up to 72 characters in the user's language, no newlines, secrets or paths). Matching managed Git updates retain this title. Manual titles take precedence. Git subjects stay unchanged. Other reasons are ignored.
+Authenticated Worktrees exports include optional `task`, manual precedence flag `manual` and per-sender pending count `waiting` (null when unavailable) only for clients requesting `X-Orrery-Worktree-Tasks: 1`. No question body is exported.

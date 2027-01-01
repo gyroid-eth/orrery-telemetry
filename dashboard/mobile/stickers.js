@@ -307,7 +307,13 @@ function retryStale(){
 }
 window.addEventListener('online',retryStale);
 document.addEventListener('visibilitychange',retryStale);
+let taskVersion;
 function badge(){
+ const version=JSON.stringify([...sources.values()].map(s=>[s.name,s.rev,s.count,s.stale,s.rows[0]?.uid]));
+ if(taskVersion!==version){
+  taskVersion=version;
+  window.dispatchEvent?.(new Event('orrery-sticker-count'));
+ }
  if(deck.open&&!document.hidden&&!retryTimer&&Array.from(sources.values()).some(s=>s.stale))
   retryTimer=setTimeout(()=>{retryTimer=null;retryStale();},3000);
  pill.hidden=deck.open||(!total()&&!previous);mount();
@@ -421,8 +427,8 @@ function peers(machines){
  }
  badge();if(removed&&deck.open)refreshDeck();
 }
-async function open(){
- selected=fresh?.uid;fresh=null;listing=false;notice='';loading=!rows().length;
+async function open(uid,showList=false){
+ selected=typeof uid==='string'?uid:fresh?.uid;fresh=null;listing=showList;notice='';loading=!rows().length;
  if(!deck.open)deck.showModal();
  badge();render();source('');
  await Promise.all(Array.from(sources.values(),async s=>{
@@ -508,6 +514,7 @@ function parcel(r,frozen,changed){
     line.append(mark,label,drop);list.append(line);
    }
    p.busy?.rows(list);
+   if(p.busy?.jobs.some(job=>job.error))box.append(make('p','sticker-notice','Retry or tap × on the failed item to reply without it.'));
   }
   if(p.open&&!frozen){
    const from=make('div','reader-attachment-sources');from.setAttribute('role','group');from.setAttribute('aria-label','Choose an attachment source');
@@ -1005,7 +1012,13 @@ function fromPush(){
  if(location.hash==='#stickers'){history.replaceState(history.state,'',location.pathname);open();}
 }
 window.addEventListener('hashchange',fromPush);
-window.OrreryStickers={observe,peers,avoidComment,avoidDraft,mount};
+window.OrreryStickers={observe,peers,avoidComment,avoidDraft,mount,
+ tasks(){
+  const r=rows().find(r=>!r.closed&&!r.source.stale&&r.source.count);
+  return {count:pendingCount(),stale:stale(),name:r?.name,machine:r?.source.name,
+   question:r?.question,open:()=>open(r?.uid),list:()=>open(null,true)};
+ }
+};
 window.OrreryStickers.previewing=()=>!!document.querySelector('dialog.sticker-preview[open]');
 window.OrreryStickers.pending=()=>sending.size>0||[...drafts.values()].some(v=>v?.trim())||[...picked.values()].some(s=>s?.size)||[...parcels.values()].some(p=>p?.items?.length||p?.busy)||operations.size>0;
 fromPush();

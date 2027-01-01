@@ -987,7 +987,6 @@ function showNotices(notices,data,label){
   notice.classList.toggle('has-warning',Boolean(notices.length));
  }
  const healthLabel=$('#health-label'),warning=notices.length?label:'';
- homeAction('info').title=notices.join(' ');
  extras.classList.toggle('has-warning',!!notices.length);
  if(healthLabel.textContent!==warning)healthLabel.textContent=warning;
  for(const id of ['health','activity-health']){
@@ -1914,7 +1913,7 @@ function renderHomeNotice(needs){
   if(!button){
    button=node('button','home-needs');
    button.onclick=()=>{closeHome();showView('activity',false);};
-   const anchor=container === more ? homeAction('info') : (container.querySelector('#orbit-main .ticks')||container.querySelector('#orbit-main')||container);
+   const anchor=container === more ? homeAction('new') : (container.querySelector('#orbit-main .ticks')||container.querySelector('#orbit-main')||container);
    anchor?.after?.(button);
   }
   button.textContent='Needs attention · '+needs.length;
@@ -1952,7 +1951,9 @@ function tabletDivider(){
   const {length,min,max,y,reading}=layout;
   const pane=Math.round(Math.max(min,Math.min(max,value)));
   body.style.setProperty('--split-pane',pane+'px');
-  body.classList.toggle('tablet-narrow',!y&&!edge&&length-pane<564);
+  // Keep the Orbit controls together below the title and usage when space runs out.
+  const room=edge===1?layout.width-112:y?layout.width:length-pane;
+  body.classList.toggle('tablet-narrow',room<(reading&&!edge?564:712));
   body.classList.toggle('tablet-short-name',reading&&!y&&!edge&&pane<485);
   grip.setAttribute('aria-valuenow',Math.round(100*(length-pane)/length));
   return pane;
@@ -1988,6 +1989,7 @@ function tabletDivider(){
  function cancel(){
   cancelAnimationFrame(frame);frame=0;
   const id=drag?.id;drag=null;
+  grip.classList.remove('dragging');
   if(id!=null&&grip.hasPointerCapture(id))grip.releasePointerCapture(id);
   hint.hidden=true;
  }
@@ -1995,10 +1997,10 @@ function tabletDivider(){
   const reading=reader.open&&reader.classList.contains('reader-fullscreen');
   const enabled=body.classList.contains('tablet-layout')&&(!reader.open||reading);
   const y=stacked.matches,host=reading?reader:body;
-  const length=y?main.clientHeight:main.clientWidth;
+  const width=main.clientWidth,length=y?main.clientHeight:width;
   const key=(y?'y':'x')+(reading?'reader':'list');
   if(!enabled&&!layout)return;
-  if(enabled&&layout?.key===key&&layout.length===length&&layout.keyboard===!!keyboard()&&grip.parentNode===host)return;
+  if(enabled&&layout?.key===key&&layout.length===length&&layout.width===width&&layout.keyboard===!!keyboard()&&grip.parentNode===host)return;
   cancel();
   body.classList.remove('tablet-snapping');
   if(!enabled){layout=null;paint(0);return;}
@@ -2007,7 +2009,7 @@ function tabletDivider(){
   const initial=y?(reading?innerHeight*.6:Math.min(420,innerHeight*.36)):
    reading?Math.min(640,innerWidth*.52):Math.min(400,innerWidth*.3);
   const same=layout?.reading===reading;
-  layout={key,y,reading,length,keyboard:!!keyboard(),min:y?270:354,max:length-(y?265:340),
+  layout={key,y,reading,width,length,keyboard:!!keyboard(),min:y?270:354,max:length-(y?265:340),
    saved:ratios.has(key)?length*ratios.get(key):initial};
   grip.setAttribute('aria-orientation',y?'horizontal':'vertical');
   // A rebuilt Reader can detach the controls while keeping the same conversation.
@@ -2037,6 +2039,7 @@ function tabletDivider(){
   const rect=(layout.reading?reader:$('.mobile-sidebar')).getBoundingClientRect();
   drag={id:e.pointerId,pos,end,offset:(y?rect.height:rect.width)-(end-pos),limit:Math.min(100,end*.085),edge:0};
   grip.setPointerCapture(e.pointerId);
+  grip.classList.add('dragging');
  };
  grip.onpointermove=e=>{
   if(drag?.id!==e.pointerId)return;
@@ -2179,7 +2182,7 @@ function showOrbit(list=null,opener=null){
  controls.hidden=false;orbit.setAttribute('aria-expanded','true');
  directRoster=list!==null;
  if(directRoster)roster(list);
- else{panelPage();window.OrreryUsage?.acknowledge();}
+ else panelPage();
  fitPanel();$('#orbit-done').focus({preventScroll:true});
  updateWorkspaceOrbitSummary();
  if(workspace&&!reducedMotion.matches&&typeof controls.animate==='function'){
@@ -2297,7 +2300,6 @@ $('#orbit-adjust').onclick=()=>{
 extras.onclick=()=>{
  origin=extras;updateEntry();more.scrollTop=0;
  more.hidden=$('#home-shade').hidden=false;extras.setAttribute('aria-expanded','true');
- window.OrreryUsage?.acknowledge();
  syncTheme();
  syncPenSound();
  syncComputer();
@@ -2363,10 +2365,6 @@ more.onclick=e=>{
   morePage('Computer');detail.append(node('p','home-address'));syncComputer();return;
  }
 
- if(key==='info'){
-  closeHome(false);window.OrreryUsage.open(extras);
-  return;
- }
  closeHome();
  if(key==='find'){
   const tab=readingView==='activity'?'activity':network.worktrees?'trees':'';
@@ -2689,7 +2687,9 @@ function syncPastedImages(){
    const id=sessionIdentity();
    if(!id||relayPrefix||!enabled||!sheet.open||!target||!previewOK||!identityVerified()||!attachmentRecipient().matches||
       window.OrreryMobileAgent?.forName(name)?.running===false)return;
-   return {name,target:{pasted:1,...ref(id)},binding:JSON.stringify([name,id,capability.epoch,target.choice])};
+   // The room follows the registered agent and pane, not the short-lived choice.
+   const paneKey=paneIdentity(target)||[target.epoch,target.choice,target.revision];
+   return {name,target:{pasted:1,...ref(id)},binding:JSON.stringify([name,ref(id),ref(target),paneKey])};
   },
   refresh:refreshAttachments,warn(reason){message=reason;refreshAttachments();},
   close:()=>conversation()?.closePreview(),preview:(p,data)=>conversation()?.pastedPreview(p,data),
@@ -2706,6 +2706,9 @@ function attachmentRecipient(){
  return {name,epoch:capability.epoch,target,matches,identity:identity&&identity.mail_instance_id+':'+identity.mail_agent_id,
   record:JSON.stringify(conversation()?.voiceRecord?.())};
 }
+function paneIdentity(t){
+ return /^[a-f0-9]{64}$/.test(t?.revision)?t.revision.slice(0,32):null;
+}
 function sameAttachmentRecipient(held,next=target){
  const old=held?.target;
  if(!old||!next||held.name!==name||held.epoch!==capability.epoch)return false;
@@ -2714,8 +2717,7 @@ function sameAttachmentRecipient(held,next=target){
     old.mail_instance_id!==next.mail_instance_id||old.mail_agent_id!==next.mail_agent_id)return false;
  // Cockpit hashes pane/process identity into the first half, geometry into the second.
  // Upload and send still use the entire fresh revision.
- return old.choice===next.choice||!!now.identity&&/^[a-f0-9]{64}$/.test(old.revision)&&
-  /^[a-f0-9]{64}$/.test(next.revision)&&old.revision.slice(0,32)===next.revision.slice(0,32);
+ return old.choice===next.choice||!!now.identity&&!!paneIdentity(old)&&paneIdentity(old)===paneIdentity(next);
 }
 function pickCommentAttachment(onAdded,onError,remaining=MAX_ATTACHMENTS,progress){
  if((checkingView||attachmentProbeController)&&(!previewOK||(!attachmentAccess.image&&!attachmentAccess.file))){
@@ -3685,11 +3687,16 @@ async function poll(reconnect=false,keepMessage=false){
   if(typeof data.history==='boolean'){pagingSupported=true;historyPossible=data.history===true;}
   else{pagingSupported=false;historyPossible=false;}
   const resized=target&&data.target.revision!==target.revision;
-  if(resized){
+  const pasted=target&&attachments.some(a=>a.paste);
+  if(resized||pasted){
    // A picker may outlive both the choice and the original window size.
    const picking=activePicker?.held||pendingAttachmentSelection?.held;
    const samePicker=picking&&['editing','accepted','refused'].includes(phase)&&sameAttachmentRecipient(picking,data.target);
-   if(!voice?.active()&&receipt&&['sending','unknown'].includes(phase)||target.epoch!==data.epoch||(target.choice!==data.target.choice&&!samePicker)||
+   const renewed=target.epoch!==data.epoch||target.choice!==data.target.choice;
+   const changed=pasted
+    ? (renewed||resized)&&(!paneIdentity(target)||paneIdentity(target)!==paneIdentity(data.target))
+    : target.epoch!==data.epoch||renewed&&!samePicker;
+   if(resized&&!voice?.active()&&receipt&&['sending','unknown'].includes(phase)||changed||
       target.mail_instance_id!==data.target.mail_instance_id||
       target.mail_agent_id!==data.target.mail_agent_id){
     invalidate('Pane changed. Refresh panes and try again.');return;
@@ -4122,7 +4129,19 @@ async function storeAttachment(file,type,where,controller,prefix=relayPrefix){
 }
 // A sticker has no open Reader to refresh its 30-second pane choice.
 async function store(agent,prefix,controller,files,source,held,added,recipient={}){
- const ask=(operation,body,turn=controller)=>request(operation,body,turn,operation==='image'||operation==='file'?21000:10000,false,prefix);
+ // A Reader polling this pane can temporarily occupy its preview. Repeat only
+ // a read-only check on the same choice, never the upload or a new lookup.
+ async function ask(operation,body,turn=controller){
+  const read=()=>request(operation,body,turn,operation==='image'||operation==='file'?21000:10000,false,prefix);
+  try{return await read();}
+  catch(error){
+   if(operation!=='preview'&&body?.[operation]!==null)throw error;
+   if(turn!==controller||turn.signal.aborted||error.status!==503)throw error;
+   await new Promise(resolve=>setTimeout(resolve,350));
+   if(turn.signal.aborted)throw error;
+   return read();
+  }
+ }
  const {epoch}=await ask('',null);
  const {targets}=await ask('targets',{epoch,name:agent});
  if(targets.length!==1)throw Error('Recipient changed.');
@@ -5400,7 +5419,6 @@ function readerBar(){
   tools.ontoggle=()=>{
    if(tablet&&tools.matches(':popover-open')){
     owner.OrreryUsage?.summary(tools.querySelector('.provider-grid'));
-    owner.OrreryUsage?.acknowledge();
    }
    if(sound)try{sound.checked=localStorage.getItem('orrery.pen.sound')!=='0';}catch{}
    window.OrreryMobileBack?.sync();

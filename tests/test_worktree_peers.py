@@ -58,6 +58,12 @@ def test_origin_identity():
 
 
 def test_full_peer_loopback(repos, request_card, tmp_path_factory, peer_dashboards, monkeypatch):
+    roster = server._roster_response_body
+    def with_question(*args):
+        body = json.loads(roster(*args))
+        body["agents"][0]["open_stickers"] = {"count": 2}
+        return json.dumps(body).encode()
+    monkeypatch.setattr(server, "_roster_response_body", with_question)
     with serving(dashboard_http_fixture(server)) as port:
         services = (peer_dashboards[0], (f"http://127.0.0.1:{port}", []))
         with contextmanager(_start_pair)(tmp_path_factory, services) as (src, dst):
@@ -69,6 +75,7 @@ def test_full_peer_loopback(repos, request_card, tmp_path_factory, peer_dashboar
             catalog = read("")
             assert read("/revision")["revision"] == catalog["revision"]
             assert not catalog["status"] and len(catalog["activities"]) == 2
+            assert any(a.get("waiting") == 2 for t in catalog["activities"] for a in t["agents"])
             path = "?repo="+catalog["repos"][0]["id"]
             events = read(path)
             assert read(path+"&page="+events["page"])["events"]
@@ -118,12 +125,14 @@ def test_live_grants(repos, world, request_card):
         raw = str(path/"file")
         db.execute("INSERT INTO file_reservations(id,agent_id,project_id,path_pattern,created_ts) VALUES (?,1,1,?,?)",
                    (i,raw,now))
-        worktree_actors.reservations(runtime,(root,),None,server.PROJECT_KEY,1,"One","codex","",[(i, raw)])
+        worktree_actors.reservations(runtime,(root,),None,server.PROJECT_KEY,1,"One","codex","",[(i, raw)], reason="Task: 描画を確認")
     def locations():
         listing = worktree_api(request_card)
         return {r["name"]: (t["branch"],a.get("reservation")) for r in listing["repos"]
                 for t in r["trees"] for a in t["agents"] if a["name"]=="One"}
     assert locations() == {"launch": ("main",1), "other": ("main",2)}
+    assert any(a.get("task") == "描画を確認" for r in worktree_api(request_card)["repos"]
+               for t in r["trees"] for a in t["agents"])
     commit(repo, "advance")
     assert locations()["launch"] == ("main",1)
     db.execute("UPDATE file_reservations SET released_ts=created_ts WHERE id>1")
@@ -277,7 +286,7 @@ def test_fanout_and_references(monkeypatch):
     called = []
     def relay(cfg, peer, method, path, target, headers, body, timeout, **kwargs):
         assert (1.5 < timeout <= 3 if "?repo=" in path else timeout <= 1.5)
-        assert target == peers.EXPORT and not headers and not body
+        assert target == peers.EXPORT and headers == {"X-Orrery-Worktree-Tasks": "1"} and not body
         name = next(k for k,v in cfg["peers"].items() if v is peer)
         called.append(name)
         assert name != "mail"
@@ -649,3 +658,15 @@ def test_picker_temporary_outage():
     for status, expected in [(503, "unavailable"), (404, "unsupported")]:
         assert peers._fetch({"peers":{"test":{}}}, "test", "?menu=", float("inf"),
                             lambda *_: (status, "", b""), None) == expected
+
+
+def test_task_negotiation():
+    page = dict(page=RID, base="main", root="a"*40, dag=[
+        dict(oid="a"*40, parents=[], title="Original", task="目的", at=100)])
+    assert "task" not in peers.project(page)["dag"][0]
+    wire = peers.project(page, tasks=True)
+    assert wire["dag"][0]["task"] == "目的"
+    assert peers.project(wire, tasks=True) == wire
+    current = dict(repos=[], unassigned=[dict(name="River", state="wait", waiting=2, revision=RID, role="")])
+    assert not peers.project(current)["activities"]
+    assert peers.project(current, tasks=True)["activities"][0]["agents"][0]["waiting"] == 2

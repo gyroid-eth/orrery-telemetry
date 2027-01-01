@@ -1443,6 +1443,13 @@ def test_pending_launch_is_not_a_conversation(roster_world, http, monkeypatch, p
         assert live()[name]["history_binding"] == "bound"
 
 
+def test_worktrees_mail_capability_without_agents(roster_world, http):
+    roster_world(0, running=0)
+    live = http("/api/agents?scope=live")
+    assert live["agents"] == [] and live["worktrees_mail_v1"] is True
+    assert "worktrees_mail_v1" not in http("/api/agents")
+
+
 def test_live_formats_only_visible_models_and_preserves_response_bytes(roster_world):
     from unittest.mock import patch
 

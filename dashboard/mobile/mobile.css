@@ -1912,6 +1912,9 @@ html:not(.graph-fullscreen):not([data-reader-pane]) .mobile.phone-layout:not(:ha
 .mobile .auto-slot :is(.sticker-summary,[title="Collapse"]){
  position:absolute;top:100%;height:44px;background:var(--paper);line-height:44px;right:0}
 .mobile .auto-slot .sticker-summary{right:44px;width:min(48vw,210px);padding-inline:10px}
+.tablet-layout #terminal-sheet .auto-slot :is(.sticker-summary,[title="Collapse"]){top:calc(100% + 10px)}
+.tablet-layout #terminal-sheet .auto-slot .sticker-summary{border-radius:22px 0 0 22px;padding-left:16px}
+.tablet-layout #terminal-sheet .auto-slot [title="Collapse"]{border-radius:0 22px 22px 0}
 .mobile.phone-layout .activity-head .auto-slot .sticker-summary{left:0;right:auto}
 .mobile.phone-layout .activity-head .auto-slot [title="Collapse"]{left:min(48vw,210px);right:auto}
 .mobile .sticker-pill .sticker-stale{position:absolute;top:calc(100% - 4px);font:10px var(--mono);color:var(--number);background:var(--paper)}
@@ -2135,41 +2138,44 @@ html[data-color-theme=light] :is(.phone-layout,.tablet-layout,.workspace-mode){-
 .mobile.phone-layout #mobile-main>.workspace-divider.workspace-home-divider,
 .phone-layout #mobile-main[data-mobile-view=graph]>.mobile-sidebar{display:none}
 .phone-layout #mobile-main[data-mobile-view=activity] .mobile-sidebar{padding:calc(var(--top) + 52px) 8px calc(var(--bottom) + 86px)}
-.phone-layout .wt-view{top:calc(var(--top) + 60px);bottom:calc(var(--bottom) + 86px)}
+.mobile:has(.wt-view:not([hidden]) .wt-turn) .sticker-pill.auto-slot :is(.sticker-summary,[title="Collapse"]){display:none}
+.mobile.phone-layout:has(.wt-view:not([hidden]) .wt-turn)>.sticker-pill.auto-slot{top:calc(var(--top) + 8px)!important}
+/* The Worktrees search control occupies the second row. Keep the sticker
+   beside the dials, with an 8px gap between their hit targets. */
+.phone-layout:has(.wt-view:not([hidden]) .wt-turn):has(>.sticker-pill.auto-slot:not([hidden]))>header{
+ padding-right:calc(var(--side) + 52px + 8px);--dial-gap-min:2px}
+.phone-layout .wt-small .wt-current{grid-template-rows:20px 24px;padding-block:0}
+.phone-layout .wt-small .wt-current .wt-pick{min-height:20px;font:13.5px/18px system-ui}
+.phone-layout .wt-view{top:calc(var(--top) + 52px);bottom:calc(var(--bottom) + 78px);padding-top:0}
 .phone-layout #net .edge-count{opacity:0}
 .phone-layout #net.focus .edge-count.hl{opacity:.86;font-size:10px;stroke-width:1.5px;pointer-events:none}
 .phone-layout>header{position:fixed;inset:var(--top) 0 auto;z-index:5;pointer-events:none;flex-wrap:nowrap;min-height:56px;padding:0 var(--side)}
-.phone-layout>header:before{content:"";position:absolute;inset:0 0 auto;height:60px;z-index:-1;background:var(--glass);backdrop-filter:blur(18px);mask-image:linear-gradient(transparent,black 12px,black 44px,transparent)}
 .phone-layout .mobile-brand{gap:6px}
 .phone-layout .mobile-brand strong{font-size:15px;line-height:22px;letter-spacing:.015em;color:var(--home-sub)}
 .mobile.phone-layout>header .mobile-brand img{display:block;width:28px;height:28px;mix-blend-mode:screen}
 html[data-color-theme=light] .phone-layout>header .mobile-brand img{mix-blend-mode:multiply}
-.mobile.phone-layout #usage-strip{flex:1 1 auto;min-width:0;width:auto;margin-left:0;color:var(--home-text);pointer-events:auto}
-.phone-layout #usage-readings{width:100%;justify-content:space-between;column-gap:4px}
-.phone-layout #usage-strip .usage-mark{width:19px;height:19px}
-.phone-layout #usage-strip .usage-mark .usage-logo{width:9.5px;height:9.5px}
-.phone-layout #usage-strip .usage-compact{gap:2px;flex:none}
-.phone-layout #usage-strip .usage-compact b{font:600 10.5px/18px system-ui;font-variant-numeric:tabular-nums}
-.phone-layout #usage-strip .usage-compact.low b{color:var(--warn)}
-.phone-layout #usage-strip .usage-compact.low{--usage-value:var(--warn)}
+.mobile.phone-layout #usage-strip{flex:1 1 auto;width:auto;margin-left:0;pointer-events:auto}
+.phone-layout #usage-readings{justify-content:flex-end;column-gap:clamp(var(--dial-gap-min,4px),20% - 24px,14px);height:44px}
+.phone-layout #usage-strip .usage-compact{flex:none}
+.phone-layout #usage-strip .usage-compact b{display:none}
+.phone-layout #usage-strip .usage-mark{width:20px;height:20px}
+.phone-layout #usage-strip .usage-logo{width:10px;height:10px}
+.phone-layout #usage-strip .usage-ring{transform:scale(1.1)}
+.phone-layout #usage-strip .usage-ring-track{stroke:var(--usage-value,currentColor);stroke-opacity:.28}
+.phone-layout #usage-strip [data-usage-tier=low] .usage-ring-track{stroke-opacity:.55}
+.phone-layout #usage-strip :not([data-usage-tier])>.usage-mark .usage-ring-fill{display:none}
+.phone-layout #usage-strip [data-provider=dsh] .usage-ring-track{stroke-width:1.4}
+.phone-layout #usage-strip [data-state=unavailable] .usage-ring-track{stroke-dasharray:2 4;stroke-opacity:.75}
+.phone-layout #usage-strip [data-state=unavailable] .usage-logo{opacity:.45}
 @media(max-width:390px){
  .phone-layout>header{gap:6px}
  .phone-layout .mobile-brand{gap:5px}
  .phone-layout .mobile-brand strong{font-size:14px;letter-spacing:.005em}
- .phone-layout #usage-strip .usage-mark{width:18px;height:18px}
- .phone-layout #usage-strip .usage-mark .usage-logo{width:9px;height:9px}
- .phone-layout #usage-strip .usage-compact b{font-size:10px}
- .phone-layout #usage-readings{column-gap:2px}
 }
 @media(max-width:375px){
  .phone-layout>header{gap:4px}
  .phone-layout .mobile-brand strong{font-size:13px;letter-spacing:0}
  .phone-layout .mobile-brand{gap:4px}
- .phone-layout #usage-strip .usage-mark{width:16px;height:16px}
- .phone-layout #usage-strip .usage-mark .usage-logo{width:8px;height:8px}
- .phone-layout #usage-strip .usage-compact{gap:1px}
- .phone-layout #usage-strip .usage-compact b{font-size:10px}
- .phone-layout #usage-readings{column-gap:1.5px}
 }
 .phone-layout #graph-search{position:absolute;top:calc(var(--top) + 60px);inset-inline:12px;z-index:5;background:var(--panel)}
 #phone-home{position:fixed;inset:var(--top) 0 var(--bottom);pointer-events:none;z-index:7;color:var(--home-text);font:500 15px/20px system-ui;font-variant-numeric:tabular-nums}
@@ -2228,7 +2234,7 @@ html[data-color-theme=light] #phone-home #home-menu{--home-menu-plate:#f4ece0;--
 #orbit-detail .face{width:26px;height:26px}
 @media(prefers-reduced-motion:no-preference){.home-sheet{animation:home-rise .18s ease-out}}
 @keyframes home-rise{from{translate:0 24px;opacity:0}}
-.phone-saturn,.mobile.phone-layout>header:before,
+.phone-saturn,
 .mobile.phone-layout>header .mobile-brand img{display:none!important}
 .phone-layout .mobile-brand .phone-saturn{display:block!important;color:var(--gold)}
 #orbit-entry{position:absolute;inset:auto var(--side) 83px;pointer-events:auto;isolation:isolate;
@@ -2258,11 +2264,8 @@ html[data-color-theme=light] #phone-home #home-menu{--home-menu-plate:#f4ece0;--
 #orbit-main .ticks{display:none}
 #orbit-main #orbit-range{height:44px}
 #orbit-main>.pair,#orbit-adjust{margin:0}
-#phone-home #home-menu button.usage-card,.mobile .reader-tools button.usage-card{
+.mobile .reader-tools button.usage-card{
  display:grid;grid-template-columns:1fr auto;align-content:center;width:100%;min-height:88px;text-align:left;gap:10px;padding-block:10px;align-items:baseline;font:500 15px/20px system-ui}
-#home-menu button[data-home=info]:after{display:none}
-#home-menu [data-low] span:first-child:after{content:" Low";color:var(--warn)}
-#phone-home .usage-card small{font:400 12px/16px system-ui}
 .provider-grid{grid-column:1/-1;width:100%;display:grid;grid-template-columns:repeat(var(--columns,1),minmax(0,1fr));gap:12px}
 .provider-grid .provider-reading{display:flex;position:relative;flex-direction:column;align-items:center;gap:4px}
 .provider-grid .usage-mark{display:contents}
@@ -2369,25 +2372,28 @@ html[data-split-reader] #close-pane svg{width:19px;height:19px;stroke-width:1.65
 .tablet-layout.tablet-folded #tablet-tabs button[id^="tablet-"]:not(#tablet-fold),
 .tablet-layout .mobile-sidebar:has(.wt-view:not([hidden])) :is(.sidebar-head,#attention,#activity){display:none}
 .mobile.tablet-layout>header{position:fixed;inset:var(--top) auto auto var(--side);flex-wrap:nowrap;gap:10px;max-width:max(0px,calc(100vw - var(--reserve) - var(--tools) - 374px - var(--side)));padding:0;min-height:60px;pointer-events:none;z-index:5}
-.tablet-layout:has(#terminal-sheet[open].reader-fullscreen)>header{max-width:min(410px,calc(50vw - var(--side)))}
-.tablet-layout .mobile-brand{flex:none;gap:7px}
-.tablet-layout .mobile-brand strong{font:600 18px/22px Fraunces,serif;letter-spacing:.04em;color:var(--home-sub)}
-.tablet-layout .mobile-brand .phone-saturn{display:block!important;color:var(--gold)}
-.tablet-layout #usage-strip{flex:0 1 auto;min-width:0;margin-left:0;color:var(--home-text);pointer-events:auto}
-.tablet-layout #usage-readings{column-gap:4px;justify-content:flex-start}
-.tablet-layout #usage-strip .usage-mark{width:22px;height:22px}
-.tablet-layout #usage-strip .usage-mark .usage-logo{width:11px;height:11px}
-.tablet-layout #usage-strip .usage-compact{gap:2px;flex:none}
-.tablet-layout #usage-strip .usage-compact b{font:600 11px/18px system-ui;font-variant-numeric:tabular-nums}
-@media(max-width:1100px){
- .tablet-layout .mobile-brand{gap:6px}
- .tablet-layout .mobile-brand strong{font-size:14px;letter-spacing:.01em}
- .tablet-layout #usage-strip .usage-mark{width:16px;height:16px}
- .tablet-layout #usage-strip .usage-mark .usage-logo{width:8px;height:8px}
- .tablet-layout #usage-strip .usage-compact{gap:1px}
- .tablet-layout #usage-strip .usage-compact b{font-size:10px}
- .tablet-layout #usage-readings{column-gap:1.5px}
-}
+.tablet-layout:has(#terminal-sheet[open].reader-fullscreen):not(.tablet-folded)>header,
+.mobile.tablet-layout.tablet-narrow>header{max-width:calc(100vw - var(--reserve) - 2 * var(--side))}
+.tablet-layout .mobile-brand{flex:none;gap:2px;margin-left:-6px}
+.tablet-layout .mobile-brand strong{font:600 20px/22px Fraunces,serif;letter-spacing:0;color:var(--home-sub)}
+.tablet-layout .mobile-brand .phone-saturn{display:block!important;width:46px;height:46px;color:var(--gold)}
+html[data-demo=on] .tablet-layout .mobile-brand::after{top:-4px}
+.tablet-layout #usage-strip{flex:0 1 auto;margin-left:0;pointer-events:auto}
+/* Spend the gaps before shrinking the dials. Leave room for the corner badges. */
+.tablet-layout #usage-readings{height:44px;padding-right:4px;column-gap:12px}
+.tablet-layout #usage-readings:has(>:nth-child(5)){width:222px;column-gap:5px}
+.tablet-layout #usage-readings:has(>:nth-child(6)){width:268px}
+.tablet-layout #usage-strip .usage-compact{width:34px;container-type:inline-size}
+.tablet-layout #usage-strip .usage-compact b{display:none}
+.tablet-layout #usage-strip .usage-mark{width:100%;height:auto;aspect-ratio:1}
+.tablet-layout #usage-strip .usage-mark::before{content:attr(data-dial);font:600 min(36cqi,calc(90cqi / var(--digits)))/1 system-ui;font-variant-numeric:tabular-nums;color:var(--usage-value,var(--ink))}
+.tablet-layout #usage-strip .usage-mark::after,.tablet-layout #usage-strip .usage-logo{position:absolute;right:-4px;bottom:-3px;width:45%;height:45%}
+.tablet-layout #usage-strip .usage-mark::after{content:"";border-radius:50%;background:var(--bg);box-shadow:0 0 0 1px var(--hair)}
+.tablet-layout #usage-strip .usage-logo{z-index:1;padding:6%;box-sizing:border-box}
+.tablet-layout #usage-strip .usage-ring{transform:scale(1.1)}
+.tablet-layout #usage-strip .usage-ring-track{stroke:var(--usage-value,currentColor);stroke-opacity:.24}
+.tablet-layout #usage-strip [data-dial="–"] .usage-ring-track{stroke-dasharray:1.5 2.5;stroke-opacity:.62}
+.tablet-layout #usage-strip :is([data-dial="–"],[data-dial="…"],[data-dial*="$"],[data-dial="0"]) .usage-ring-fill{display:none}
 .tablet-layout #phone-home #home-more{top:8px;bottom:auto;right:calc(var(--reserve) + var(--tools) + 8px);width:44px;height:44px}
 .tablet-layout #phone-home #orbit-entry{inset:8px calc(var(--reserve) + var(--tools) + 56px) auto auto;width:310px}
 .tablet-layout #phone-home .home-sheet{inset:8px var(--side) auto auto;width:360px}
@@ -2432,7 +2438,8 @@ html[data-split-reader] #close-pane svg{width:19px;height:19px;stroke-width:1.65
  .tablet-layout.tablet-panel-only .mobile-sidebar{padding-left:44px}
 }
 .tablet-layout.tablet-folded #terminal-sheet .tablet-restore{visibility:visible}
-.tablet-narrow #phone-home #orbit-entry{top:56px;left:var(--side);right:auto;width:min(310px,calc(100vw - var(--rail) - 2 * var(--side)))}
+.tablet-narrow #phone-home #orbit-entry{top:56px;left:var(--side);right:auto;width:min(310px,calc(100vw - var(--reserve) - 2 * var(--side) - 56px))}
+.tablet-narrow:not(.tablet-folded) #phone-home #home-more{top:56px}
 .tablet-narrow #graph-panel{padding-top:106px}
 .tablet-short-name .reader-bar .reader-model{display:none}
 .tablet-layout :is(.tablet-grip,.tablet-restore,.tablet-snap){
@@ -2449,12 +2456,18 @@ html[data-split-reader] #close-pane svg{width:19px;height:19px;stroke-width:1.65
 .tablet-layout :is(.tablet-grip,.tablet-restore):focus{outline:none}
 .tablet-layout :is(.tablet-grip,.tablet-restore):focus-visible::before,
 .tablet-layout .tablet-grip:active::before{box-shadow:0 0 0 6px var(--sel),0 0 0 7px var(--gold)}
+.tablet-layout .tablet-grip:not(:focus-visible)::before{
+ width:3px;height:48px;background:color-mix(in srgb,var(--ink) 36%,transparent);box-shadow:none}
+.tablet-layout .tablet-grip.dragging:not(:focus-visible)::before{
+ width:5px;height:60px;background:var(--gold);box-shadow:0 0 0 4px var(--sel)}
 .tablet-layout .tablet-snap{left:50%;transform:translate(-50%,-50%);pointer-events:none;
  padding:12px 20px;border:1px solid var(--rim);border-radius:24px;background:var(--glass);font:18px var(--serif)}
 body:not(.tablet-layout) :is(.tablet-grip,.tablet-restore,.tablet-snap){display:none}
 @media(orientation:portrait),(max-width:915px){
  .tablet-layout :is(.tablet-grip,.tablet-restore){width:136px;height:44px;left:50%;right:auto;top:auto;transform:translateX(-50%)}
  .tablet-layout :is(.tablet-grip,.tablet-restore)::before{width:66px;height:6px}
+ .tablet-layout .tablet-grip:not(:focus-visible)::before{width:48px;height:3px}
+ .tablet-layout .tablet-grip.dragging:not(:focus-visible)::before{width:60px;height:5px}
  .tablet-layout .tablet-grip{bottom:calc(var(--rail) + var(--bottom) - 22px);cursor:row-resize}
  .tablet-layout #terminal-sheet .tablet-grip{bottom:calc(var(--reader) - 22px);right:auto}
  .tablet-layout .tablet-restore{bottom:var(--bottom)}

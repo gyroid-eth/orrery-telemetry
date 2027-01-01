@@ -38,8 +38,7 @@ GEOMETRY = """(() => {
         const b = el.querySelector('b'), r = box(el);
         return {provider: el.dataset.provider, text: b.textContent, left: r.left, right: r.right,
           top: r.top, bottom: r.bottom, width: r.width, height: r.height,
-          scrollWidth: el.scrollWidth, clientWidth: el.clientWidth,
-          valueScrollWidth: b.scrollWidth, valueClientWidth: b.clientWidth};
+          logo: box(el.querySelector('.usage-logo')), valueVisible: !!b.offsetWidth};
       }),
       rings: items.map(el => ({
         svg: !!el.querySelector('.usage-ring'),
@@ -55,7 +54,7 @@ GEOMETRY = """(() => {
 })()"""
 
 
-@pytest.mark.parametrize("phone", [(390, 844), (360, 740), (1180, 820)], indirect=True)
+@pytest.mark.parametrize("phone", [(320, 640), (360, 740), (390, 844), (430, 932), (1112, 834), (834, 1112)], indirect=True)
 @pytest.mark.parametrize("theme", ["dark", "light"])
 def test_topbar_ring_usage_fits_and_opens_sheet(phone, theme):
     _, js, wait, state = phone
@@ -97,9 +96,8 @@ def test_topbar_ring_usage_fits_and_opens_sheet(phone, theme):
     assert data['overflow'] <= 0
     first = data['items'][0]
     assert all(abs(item['top'] - first['top']) <= 1 for item in data['items']), data['items']
-    assert all(item['scrollWidth'] <= item['clientWidth'] + 1
-               and item['valueScrollWidth'] <= item['valueClientWidth'] + 1
-               for item in data['items']), data['items']
+    assert data['strip']['height'] >= 44
+    assert 'DeepSeek $12.40' in js("q('#usage-strip').getAttribute('aria-label')")
     assert data['readings']['left'] >= data['strip']['left'] - .5
     assert data['readings']['right'] <= data['strip']['right'] + .5
     for left, right in zip(data['items'], data['items'][1:]):
@@ -125,15 +123,22 @@ def test_topbar_ring_usage_fits_and_opens_sheet(phone, theme):
     assert 'DEMO' in demo['demo']
     assert demo['brand']['right'] <= demo['strip']['left'] + .5
     assert demo['overflow'] <= 0
-    assert all(item['scrollWidth'] <= item['clientWidth'] + 1
-               and item['valueScrollWidth'] <= item['valueClientWidth'] + 1
-               for item in demo['items']), demo['items']
 
     # A sixth provider stays contained by the strip instead of widening the page.
     js("const extra=q('#usage-readings .usage-compact').cloneNode(true);"
        "extra.dataset.provider='extra';q('#usage-readings').append(extra)")
     assert js("document.documentElement.scrollWidth - document.documentElement.clientWidth") <= 0
-    assert js("q('#usage-readings').scrollWidth > q('#usage-readings').clientWidth")
+    if data['layout'] == 'phone':
+        for items in (data['items'], demo['items'], js(GEOMETRY)['items']):
+            assert all(not i['valueVisible'] and i['width'] == i['height'] == 20
+                       and i['logo']['width'] == i['logo']['height'] == 10 for i in items)
+            assert items[0]['left'] >= data['strip']['left']
+            assert items[-1]['right'] == data['strip']['right']
+            assert all(b['left'] - a['right'] == 14 for a, b in zip(items, items[1:]))
+    else:
+        assert not any(i['valueVisible'] for i in data['items'])
+        assert js("getComputedStyle(q('.usage-mark'),'::before').content") == '"22"'
+        assert js("q('#usage-readings').scrollWidth <= q('#usage-readings').clientWidth")
     js("q('#usage-readings .usage-compact:last-child').remove()")
 
     # A pending sticker auto-slot stays clear of the topbar Usage strip.
@@ -157,11 +162,63 @@ def test_topbar_ring_usage_fits_and_opens_sheet(phone, theme):
         assert sticker['top'] >= sticker['stripBottom'] - .5, sticker
 
     if data['layout'] == 'tablet':
-        # Opening the Reader pane keeps the topbar clear of the right pane.
+        # The Reader is alongside Orbit in landscape and below it in portrait.
         js("OrreryMobileTerminal.open('SampleAgent')")
         wait("q('#terminal-sheet').open")
         wait("q('#usage-strip').offsetWidth>0")
         pane = js(GEOMETRY)
-        assert pane['strip']['right'] <= pane['pane']['left'] + .5
+        assert (pane['strip']['right'] <= pane['pane']['left'] + .5 or
+                pane['strip']['bottom'] <= pane['pane']['top'] + .5)
         js("OrreryMobileTerminal.close()")
         wait("!q('#terminal-sheet').open")
+
+
+@pytest.mark.parametrize('phone', [(1112, 834), (834, 1112)], indirect=True)
+def test_tablet_dials_through_split_resize(phone):
+    _, js, wait, state = phone
+    state['usage'] = quotas(int(time.time()))
+    providers = state['usage']['providers']
+    providers[0]['windows'][0]['remaining_percent'] = 100
+    providers[1].update(status='unavailable', windows=[])
+    providers[-1]['balance_usd'] = '1999.00'
+    js('location.reload()')
+    wait("document.querySelectorAll('#usage-readings .usage-mark').length===5")
+    js("""window.q=s=>document.querySelector(s);
+        window.key=k=>q('.tablet-grip').dispatchEvent(new KeyboardEvent('keydown',{key:k}));
+        document.documentElement.dataset.demo='on';
+        q('#usage-readings').append(q('.usage-compact').cloneNode(true))""")
+    assert '$1,999.00' in js("q('#usage-strip').getAttribute('aria-label')")
+
+    def check():
+        wait("!document.body.classList.contains('tablet-snapping')")
+        assert js("""(()=>{
+          const strip=q('#usage-strip').getBoundingClientRect();
+          const marks=[...document.querySelectorAll('#usage-readings .usage-mark')];
+          if(marks.map(m=>m.dataset.dial).join()!=='100,–,4,68,$1k,100')return false;
+          for(const m of marks){
+            const r=m.getBoundingClientRect(), logo=m.querySelector('img').getBoundingClientRect();
+            const width=parseFloat(getComputedStyle(m,'::before').width);
+            if(r.width<27 || !(width>0 && width<r.width*.8) || logo.right>strip.right+.1)return false;
+          }
+          return ['#orbit-entry','#home-more','#terminal-sheet','.mobile-sidebar'].every(s=>{
+            const e=q(s), r=e.getBoundingClientRect();
+            return !r.width || getComputedStyle(e).visibility==='hidden' || r.top>=strip.bottom || r.left>=strip.right-.1;
+          });
+        })()""")
+
+    for reader in (False, True):
+        if reader:
+            js("OrreryMobileTerminal.open('SampleAgent')")
+            wait("q('#terminal-sheet').open")
+        else:
+            js("q('#tablet-trees').click()")
+        check()
+        js("for(let i=0;i<32;i++)key(innerWidth>innerHeight?'ArrowLeft':'ArrowUp')")
+        check()
+        js("key('End')")
+        check()
+        js("q('.tablet-restore').click()")
+        check()
+    js("key('Home')")
+    wait("document.body.classList.contains('tablet-panel-only')")
+    assert js("getComputedStyle(q('#usage-strip')).visibility==='hidden'")

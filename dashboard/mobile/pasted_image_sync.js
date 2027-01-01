@@ -163,6 +163,9 @@ function create(ui){
   if(p.sha&&m.sha256!==p.sha)throw Error('version_conflict');
   if(p.dirty&&p.rev&&m.rev>p.rev){
    if(JSON.stringify(m.notes)!==JSON.stringify(p.sending)){p.error='version conflict';return;}
+   // A reconnect can observe our completed push before its reply arrives.
+   p.syncedNotes=p.sending;
+   if(p.notes===p.sending)p.dirty=false;
   }
   p.rev=m.rev;p.sha=m.sha256;p.state=m.state;p.error='';
   if(!p.dirty&&JSON.stringify(p.notes)!==JSON.stringify(m.notes)){
@@ -317,11 +320,16 @@ function create(ui){
   p.removing=true;
   try{
    if(!p.local&&(p.attempted||p.rev)){
+    if(live?.binding===p.binding)await live.join;
     if(!live?.room||live.binding!==p.binding)throw Error();
     await request(live,'remove',{...expected,confirmed});
    }
    if(!p.removed)drop(a);
-  }catch{p.error='check image version';}
+  }catch{
+   if(!p.removed&&!closed&&window.confirm('Could not remove the shared image. Remove from this draft only?')){
+    pending.add(p.id);drop(a);
+   }
+  }
   finally{p.removing=false;ui.refresh();}
  }
  async function open(a){

@@ -160,6 +160,8 @@ def _catalog(src, refs, checkouts, entries, snapshot, observations, deadline, ro
         by_oid[sha].append(dict(id=uid, branch=branch, dirty=dirty, agents=agents,
                                 title=fields["title"] if fields["source"] in ("manual","pr") else "",
                                 revision=fields["revision"]))
+        if fields["source"] == "manual":
+            by_oid[sha][-1]["manual"] = True
     while len(_checks) > 4096:
         _checks.popitem(last=False)
     return by_oid
@@ -219,7 +221,30 @@ def _people(rows, src):
     return people
 
 
-def _actors(nodes, evidence, src):
+def _reservation_task(node, records, operations):
+    # A reservation describes a task, not authorship. Require one exact
+    # parent -> released HEAD transition, never a tip or time-only match.
+    if len(node["parents"]) != 1:
+        return None
+    matches = [r for r in records if r["kind"] == "reserved" and r.get("branch")
+               and r.get("end_sha") == node["oid"] and r["head_sha"] == node["parents"][0]
+               and r["first_ts"] <= node["at"] <= r["last_ts"]]
+    if len({(r["actor"], r["place"], r["branch"]) for r in matches}) != 1:
+        return None
+    if any((r["actor"], r.get("place")) != (matches[0]["actor"], matches[0]["place"])
+           for r in operations):
+        return None
+    # The first reservation carries the task. Tied, conflicting titles
+    # cannot be ordered reliably at second resolution.
+    dated = [(r["first_ts"], r["task"]) for r in matches if r.get("task")]
+    if dated:
+        first = min(dated)[0]
+        titles = {title for at, title in dated if at == first}
+        if len(titles) == 1:
+            return titles.pop()
+
+
+def _actors(nodes, evidence, src, operations):
     """Keep direct observations separate from merged branch observations."""
     by_sha = defaultdict(list)
     for row in evidence:
@@ -230,6 +255,8 @@ def _actors(nodes, evidence, src):
         matches = by_sha.get(n["oid"], ())
         if matches:
             n["actors"] = _people(matches, src)
+            if task := _reservation_task(n, matches, operations.get(n["oid"], ())):
+                n["task"] = task
 
 
 _differences = OrderedDict()
@@ -297,12 +324,17 @@ def read(src, token, entries, runtime, deadline):
     snapshot = wt.prs.lookup(src.key) if src.key else None
     evidence = history._observations(runtime, src.common)[2] if runtime else []
     # Keep the peer schema unchanged: legacy projections reject new kinds.
-    if runtime and not src.export:
+    by_commit = defaultdict(list)
+    if runtime:
         if __package__:
             from . import worktree_git_ops
         else:
             import worktree_git_ops
-        evidence = worktree_git_ops.read(runtime, src.common) + evidence
+        operations = worktree_git_ops.read(runtime, src.common)
+        for op in operations:
+            by_commit[op["head_sha"]].append(op)
+        if not src.export:
+            evidence = operations + evidence
     if src.inspect:
         return 200, dict(v=2, page=token, dag=[_inspect(src, evidence, deadline, stamp)],
                          root=None, base="HEAD", older=None, more=None)
@@ -391,7 +423,7 @@ def read(src, token, entries, runtime, deadline):
         nodes = [n for n in nodes if n["oid"] in keep]
 
     if evidence:
-        _actors(nodes, evidence, src)
+        _actors(nodes, evidence, src, by_commit)
     if titles is None:
         titles = _pr_titles(src.place, deadline, nodes)
     costs = 0
@@ -417,6 +449,11 @@ def read(src, token, entries, runtime, deadline):
         matched = (snapshot or ({},))[0].get(oid, [])
         if len(matched) == 1 and len(matched[0]) == 3 and matched[0][2]:
             n.update(pr=matched[0][2], state=matched[0][0], title=matched[0][1])
+        goals = {op["task"] for op in by_commit.get(oid, ()) if op.get("task")}
+        if goals:
+            n.pop("task", None)
+            if len(goals) == 1:
+                n["task"] = goals.pop()
         if len(n["parents"]) > 1:
             n["inspect"] = _grant(replace(src, inspect=(oid, tuple(n["parents"]), n["at"])))
         size = len(json.dumps(n)) + 2

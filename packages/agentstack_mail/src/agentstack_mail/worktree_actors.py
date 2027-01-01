@@ -163,9 +163,26 @@ def _row(location, project, agent_id, name, kind, ts, program, model, provider="
                 provider=token(provider), locality="local" if locality == "local" else "")
 
 
+def task_title(reason):
+    """Only an explicit display label, never a free-form reason or launch prompt."""
+    if not isinstance(reason, str):
+        return ""
+    match = re.fullmatch(r"Task: ([^\r\n]{1,72})", reason)
+    if not match:
+        return ""
+    text = match[1].strip()
+    if not text.isprintable() or re.search(
+            r"[/\\@=]|[a-z]:|(?:key|token|secret|password|authorization|bearer)\b|"
+            r"gh[pousr]_|github_pat_|\bsk-|[a-z0-9_+.-]{32,}", text, re.I):
+        return ""
+    return text
+
+
 def _valid(row):
     return (isinstance(row, dict) and row.get("kind") in ("reserved", "visited")
-            and set(row) - {"end_sha"} == {"repo", "place", "branch", "head_sha", "actor", "agent",
+            and ("task" not in row or (isinstance(row["task"], str) and row["task"]
+                                      and task_title("Task: "+row["task"]) == row["task"]))
+            and set(row) - {"end_sha", "task"} == {"repo", "place", "branch", "head_sha", "actor", "agent",
                                          "kind", "first_ts", "last_ts", "program", "model", "provider", "locality"}
             and all(isinstance(row[k], str) and re.fullmatch("[0-9a-f]{64}", row[k])
                     for k in ("repo", "place", "actor"))
@@ -277,6 +294,7 @@ def _append(rows, row, duplicate=False):
     for prior in reversed(rows):
         if all(prior[k] == row[k] for k in ("actor", "kind", "place")):
             if (prior["first_ts"] // DAY == row["first_ts"] // DAY and
+                    prior.get("task") == row.get("task") and
                     all(prior[k] == v for k, v in row.items() if k not in ("first_ts", "last_ts"))):
                 if not duplicate:
                     prior["last_ts"] = max(prior["last_ts"], row["last_ts"])
@@ -290,7 +308,7 @@ def _identity(row):
     return tuple(row[k] for k in ("actor", "place", "branch", "head_sha", "first_ts", "program", "model"))
 
 
-def reservations(runtime, roots, managed, project, agent_id, name, program, model, entries, release=False):
+def reservations(runtime, roots, managed, project, agent_id, name, program, model, entries, release=False, reason=""):
     """Only actual grants can start an observation. Release joins by process-local ID."""
     try:
         now = int(time.time())
@@ -317,6 +335,8 @@ def reservations(runtime, roots, managed, project, agent_id, name, program, mode
                             if loc["head_sha"]:
                                 saved["end_sha"] = loc["head_sha"]
                 else:
+                    if title := task_title(reason):
+                        row["task"] = title
                     saved = _append(rows, row, duplicate=all(k in _grants for k in keys))
                     updates.update(dict.fromkeys(keys, _identity(saved)))
 

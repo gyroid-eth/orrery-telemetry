@@ -8974,7 +8974,7 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
         await ctx.info(f"Fetched {len(items)} stored summaries for project '{project.human_key}'.")
         return items
 
-    async def observe_reservations(project, agent, entries, *, release=False):
+    async def observe_reservations(project, agent, entries, *, release=False, reason=""):
         try:
             settings = get_settings()
             if not settings.actor_runtime or not settings.actor_roots:
@@ -8984,7 +8984,7 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
             await asyncio.to_thread(
                 worktree_actors.reservations, settings.actor_runtime, settings.actor_roots,
                 settings.actor_worktrees, project.human_key, agent.id, agent.name,
-                agent.program, agent.model, list(entries), release,
+                agent.program, agent.model, list(entries), release, reason,
             )
         except Exception:
             # Recording is optional. Cancellation still propagates.
@@ -9005,6 +9005,7 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
     ) -> dict[str, Any]:
         """
         Request advisory file reservations (leases) on project-relative paths/globs.
+        First reservation reason: Task: <short goal in user's language>. Shared with peers. No paths or secrets.
 
         Semantics
         ---------
@@ -9246,7 +9247,7 @@ def build_mcp_server(peer_mail_runtime: PeerMailRuntime | None = None) -> FastMC
                         grant["id"] = payload["id"] = row.id
                 await write_file_reservation_records(archive, payloads)
         if granted:
-            await observe_reservations(project, agent, ((g["id"], g["path_pattern"]) for g in granted))
+            await observe_reservations(project, agent, ((g["id"], g["path_pattern"]) for g in granted), reason=reason)
         await ctx.info(f"Issued {len(granted)} file_reservations for '{agent.name}'. Conflicts: {len(conflicts)}")
         return {"granted": granted, "conflicts": conflicts}
 

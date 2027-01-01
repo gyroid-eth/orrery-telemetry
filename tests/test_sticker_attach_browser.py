@@ -113,6 +113,37 @@ def test_a_sender_that_cannot_take_files_says_so(phone):  # noqa: F811
     deck.wait('window.sent.length===1')
 
 
+@pytest.mark.parametrize('phone,recovery', [
+    ((390, 844), 'auto'), ((390, 844), 'retry'), ((390, 844), 'remove'), ((1180, 820), 'auto'),
+], indirect=['phone'])
+def test_second_sticker_photo_preview_busy(phone, recovery):  # noqa: F811
+    second = IMAGE.replace('a'*32, 'b'*32)
+    phone[3]['image_paths'] = [marker.split("'")[1] for marker in (IMAGE, second)]
+    deck = start(phone, count=1, detail='Pick one: Merge | Wait')
+    deck.write('note')
+    deck.js("""(()=>{
+      const request=window.fetch;
+      window.failures=%d;
+      window.fetch=async(url,...args)=>{
+        if(String(url).endsWith('/terminal/preview')&&document.querySelector('.sticker-parcel .reader-image-thumb')
+           &&window.failures-- > 0)return new Response('{"error":"input_unavailable"}',{status:503});
+        return request(url,...args);
+      };
+    })()""" % (1 if recovery == 'auto' else 2))
+    choose(deck, 'photo', 'one.png', 'two.png')
+    if recovery != 'auto':
+        deck.wait(CARD + ".querySelector('.sticker-parcel .sticker-notice')?.textContent.includes('reply without')")
+        assert uploads(phone) == ['image']
+        assert deck.js('window.sent.length') == 0
+        deck.tap('.upload-retry' if recovery == 'retry' else '.upload-row .reader-image-remove')
+    expected = [IMAGE] if recovery == 'remove' else [IMAGE, second]
+    attached(deck, len(expected))
+    deck.tap('.sticker-choice')
+    deck.wait('window.sent.length===1')
+    assert deck.js('window.sent[0].text') == 'Merge\n\nnote\n\n' + ' '.join(expected)
+    assert uploads(phone) == ['image'] * len(expected)
+
+
 def test_a_failed_upload_keeps_what_was_stored(phone):  # noqa: F811
     phone[3].update(image_error='image_folder_full', image_error_at=2)
     deck = start(phone, count=1)
