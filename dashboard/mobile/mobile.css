@@ -370,18 +370,15 @@ html[data-color-theme=light] .machine-badge-shape{color:color-mix(in srgb,var(--
 }
 .attention-count{display:flex;align-items:center;gap:8px;padding-left:3px;color:var(--ink-dim);font:600 13px/1 system-ui,sans-serif}
 .attention-count .mobile-icon{color:var(--alert)}
-#attention{flex:none;max-height:35dvh;overflow:auto;overscroll-behavior:contain;padding:0 10px}
-#attention:empty{display:none}
-#attention .terminal-attention{border:0}
-#attention .terminal-attention+.terminal-attention,#attention .attention-more{border-top:1px solid var(--hair-2)}
-.mobile .attention-row {
-  display:flex;align-items:center;gap:10px;width:100%;min-height:48px;
-  padding:5px 0;border:0;background:none;text-align:left;
-}
-.attention-row .name{min-width:0;flex:1}
-.attention-status,.event-state{display:grid;place-items:center;flex:none;width:29px;height:29px;color:var(--ink-dim)}
-.attention-row.review .attention-status,.status-line.review .event-state{color:var(--alert)}
-.attention-status .mobile-icon,.event-state .mobile-icon{width:17px;height:17px}
+#attention{flex:none;max-height:min(35dvh,134px);overflow:auto;overscroll-behavior:contain;padding:0 10px}
+#attention:empty,#attention:not(:has(.attention-row:not([hidden]))){display:none}
+#attention .attention-row{display:flex;align-items:center;gap:8px;border-bottom:1px solid var(--hair-2)}
+#attention .activity-person{flex:1;min-height:44px;padding:0}
+#attention .person-role{display:none}
+#attention .person-line strong{font:500 13px system-ui}
+#attention .event-state,.mobile .summary-state button.event-state{background:none;border:none;padding:0;min-height:44px;font:12px system-ui;color:var(--amber)}
+.mobile button.event-state:after{content:' ›'}
+.event-state{flex:none;color:var(--ink-dim)}
 .attention-more{display:block;padding:5px 0;color:var(--ink-dim);font-size:11px}
 .face{display:inline-block;position:relative;flex:none;width:34px;height:34px}
 .face>img{width:100%;height:100%;border-radius:50%;object-fit:cover;filter:grayscale(1) contrast(1.06);border:1px solid var(--hair)}
@@ -413,6 +410,9 @@ html[data-color-theme=light] .machine-badge-shape{color:color-mix(in srgb,var(--
 .summary-state:not(.summary-state+.summary-state){margin-top:9px;border-radius:12px 12px 0 0}
 .summary-state:not(:has(+.summary-state)){border-radius:0 0 12px 12px;margin-bottom:6px}
 .mobile .state-count{color:var(--ink-dim);font:12px var(--mono);border:none;background:none;min-height:44px;min-width:44px}
+.mobile .more-states{display:block;width:100%;min-height:44px;border:0;border-radius:0 0 12px 12px;background:var(--panel-2);color:var(--amber);font:500 13px system-ui;margin-bottom:6px}
+.summary-state:has(+.more-states){margin-bottom:0;border-radius:0}
+.more-states[aria-expanded=true]+.summary-state{margin-top:0}
 .state-count:after{content:'⌄';margin-left:3px}
 .state-count[aria-expanded=true]:after{content:'⌃'}
 .state-history{grid-column:1/-1;padding:0 0 8px 34px;color:var(--ink-dim);font:12px/2 system-ui}
@@ -1028,7 +1028,7 @@ html.graph-fullscreen #settings{z-index:40}
 .mobile .terminal-entry{border:1px solid var(--hair);border-radius:6px;padding:7px 10px;background:var(--panel);color:var(--ink-dim);font:11px var(--mono);min-height:36px;white-space:nowrap}
 .mobile .terminal-graph-entry{display:flex;align-items:center;justify-content:space-between;width:100%;margin:2px 0 15px;padding:10px 13px;color:var(--ink);min-height:44px}
 .terminal-graph-entry span{color:var(--ink-dim);font:11px var(--mono)}
-.terminal-attention{display:flex;align-items:center;gap:3px}.terminal-attention .attention-row{flex:1;min-width:0}.status-line .terminal-entry{margin-right:auto;flex:0 1 auto}
+.status-line .terminal-entry{margin-right:auto;flex:0 1 auto}
 .mobile .terminal-entry.icon-button{border:0;padding:0;background:none;color:var(--ink-dim)}
 
 .mobile dialog.terminal-sheet{position:fixed;inset:auto 0 0;width:100%;max-width:520px;height:min(1040px,calc(100dvh - 12px));max-height:calc(100dvh - 12px);margin:0 auto;padding:0 18px 16px;border:1px solid var(--hair);border-radius:19px 19px 0 0;overflow:hidden;background:var(--panel);color:var(--ink);box-shadow:0 -18px 60px color-mix(in srgb,var(--shade) 35%,transparent)}

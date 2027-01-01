@@ -1045,6 +1045,7 @@ for (const file of [
   root.querySelectorAll('[data-view]').find(b => b.dataset.view === 'activity').click();
   for (let i = 0; i < 30; i++) await Promise.resolve();
   const activityFetches = fetchedUrls.slice(urlsBeforeActivity).map(x => x.url);
+  root.querySelector('#events .more-states').click();
   const allEventArticles = root.querySelectorAll('#events .event');
   const orderedKinds = allEventArticles.map(art => {
     const mailBtn = art.querySelector('.mail-route');

@@ -801,7 +801,9 @@ function activityRow(e,merged,messages){
   const targetName=e._targetName||e.name;
   markRef(row,targetName===e.name?e:{...e,name:targetName});
   const status=messages[e.to]||'Status changed',who=findAgentEntry(targetName)?.agent||snapshot.agents.find(a=>a.name===targetName)||{name:displayName,qualified_name:targetName};
-  const state=node('span','event-state',status);state.title=status;
+  const review=e.changes&&Object.hasOwn(attentionReasons,e.to);
+  const state=review?attentionFilter(targetName,status):node('span','event-state',status);
+  state.title=status;
   const nameEl=node('span','name',displayName);
   if(!masked&&e._machineColor)nameEl.style.setProperty('color',String(e._machineColor));
   if(!masked&&e._machineName){
@@ -832,14 +834,14 @@ function activityRow(e,merged,messages){
  }
  return article;
 }
-let activityRows=new Map();
+let activityRows=new Map(),allStatesExpanded=false;
 // Coalesce background updates while moving the map. Filters, paging and
 // privacy changes still render immediately, using the latest snapshot.
 function refreshActivityRows(){
  if(network?.preview){network.afterPreview=refreshActivityRows;return;}
  renderActivity();
 }
-function renderActivity(){
+function renderActivity(keepPosition=true){
  if(!snapshot)return;
  const merged=remoteMail.active;
  const mail=merged?remoteMail.events:(mailPage?.events||snapshot.timeline.mail.map(e=>{
@@ -858,7 +860,7 @@ function renderActivity(){
    if(!groups.has(id))groups.set(id,[]);
    groups.get(id).push(state);
   }
-  const priority=e=>Number(e.to==='ask'||e.to==='question');
+  const priority=e=>Number(Object.hasOwn(attentionReasons,e.to));
   states=Array.from(groups.values(),changes=>({...changes[0],changes})).sort((a,b)=>priority(b)-priority(a));
  }
  const events=[...states,...mail.map(x=>({...x,type:'mail',sort:x.event_at})).sort((a,b)=>b.sort-a.sort)];
@@ -879,7 +881,8 @@ function renderActivity(){
  const base=JSON.stringify([OrreryPeople.masked(),snapshot.window,kind,agentFilter]);
  // The roster can drop a past agent while its Mail filter is still active.
  const exactMail=agentFilter&&mailParty(agentFilter);
- const rows=[],seenKeys=new Set();
+ const rows=[],seenKeys=new Set(),shownReviews=new Map();
+ let visibleStates=0,extraStates=0,expandAt=0;
  if(mergedNote)rows.push({key:'note',sig:mergedNote,build:()=>node('p','empty',mergedNote)});
  for(const e of events){
   if(kind!=='all'&&e.type!==kind)continue;
@@ -889,6 +892,17 @@ function renderActivity(){
    const baseName=agentFilter.split('@')[0];
    if(![e._from,e._to,e.source,e.target,e._agentName,e._targetName,e.name].filter(Boolean).some(n=>n===agentFilter||n.split('@')[0]===baseName))continue;
   }
+  // Count after filtering. Review requests are sorted first and never folded.
+  if(kind==='all'&&e.type==='state'){
+   const review=Object.hasOwn(attentionReasons,e.to);
+   if(review&&(!e._source||e._source==='local'))shownReviews.set(e.name,e);
+   visibleStates++;
+   if(visibleStates>3&&!review){
+    if(!extraStates)expandAt=rows.length;
+    extraStates++;
+    if(!allStatesExpanded)continue;
+   }
+  }
   const sig=base+'|'+(e.type==='mail'
    ?[e.key,e.sort,e.source,e.target,e.kind,e.subject,e.excerpt,e.mail_instance_id,e.source_agent_id,e.target_agent_id,e._from||'',e._to||'',e._fromMachine||'',e._toMachine||'',e._fromColor||'',e._toColor||'',visual(e._parties?.[0]||e.source),visual(e._parties?.[1]||e.target)].join('\u0000')
    :[e.sort,e.changes?.length,e.mail_instance_id,e.mail_agent_id,e._source||'',e._targetName||e.name||'',e.to||'',e._machineName||'',e._machineColor||'',visual(e._targetName||e.name)].join('\u0000'));
@@ -896,6 +910,18 @@ function renderActivity(){
   if(seenKeys.has(key)){let n=2;while(seenKeys.has(key+'#'+n))n++;key+='#'+n;}
   seenKeys.add(key);
   rows.push({key,sig,build:()=>activityRow(e,merged,messages)});
+ }
+ if(extraStates){
+  rows.splice(expandAt,0,{key:'more-states',sig:[extraStates,allStatesExpanded].join(':'),build:()=>{
+   const more=node('button','more-states',allStatesExpanded?'Show fewer':'+'+extraStates+' more');
+   more.type='button';more.setAttribute('aria-expanded',String(allStatesExpanded));
+   more.onclick=()=>{
+    allStatesExpanded=!allStatesExpanded;
+    renderActivity(false);
+    activityRows.get('more-states')?.focus({preventScroll:true});
+   };
+   return more;
+  }});
  }
  if(!rows.length&&!openRoute?.closest?.('#events'))rows.push({key:'empty',sig:base+snapshot.sources.mail.status,
   build:()=>node('p','empty',snapshot.sources.mail.status==='unavailable'?'Mail observations unavailable':'No matching events observed')});
@@ -921,7 +947,14 @@ function renderActivity(){
  }
  while(container.children.length>index)container.lastElementChild.remove();
  activityRows=next;
- if(reading)$('#activity').scrollTop+=reading.getBoundingClientRect().top-anchor;
+ // A current request can predate the selected period or be absent from the history.
+ for(const row of $('#attention').querySelectorAll('.attention-row')){
+  const event=shownReviews.get(row._agent.name);
+  const current=mailRef(row._agent),recorded=mailRef(event);
+  row.hidden=!!event&&event.to===row._agent.act_state&&(!current||!recorded||
+   current.mail_instance_id===recorded.mail_instance_id&&current.mail_agent_id===recorded.mail_agent_id);
+ }
+ if(reading&&keepPosition)$('#activity').scrollTop+=reading.getBoundingClientRect().top-anchor;
  const notes=['Mail shows to/cc recipient events. Status changes were observed after this reader started.'];
  if(merged)notes.push('Mail from connected machines is sorted by time. Each machine shows up to 200 per page.');
  else if(snapshot.timeline.events_truncated||mailPage)notes.push('Up to 200 Mail recipient events per page. Older/Newer replaces this page.');
@@ -1170,6 +1203,12 @@ function render(data){
  for(const box of document.querySelectorAll('.reader-summary[data-agent]'))paintRuntime(box);
  $('#snapshot-note').textContent='Snapshot observed '+time(data.observed_at)+'. Graph arcs show agent context remaining.';
 }
+function attentionFilter(name,reason){
+ const button=node('button','event-state',reason);button.type='button';
+ button.setAttribute('aria-label',reason+' · Filter activity for '+(OrreryPeople.masked()?'Agent':name));
+ button.onclick=()=>showAgentActivity(name,mailOnly(findAgentEntry(name)?.agent)?'mail':'all');
+ return button;
+}
 function renderAttention(data,rosterObserved,rosterFresh){
  const attention=$('#attention');attention.replaceChildren();
  const needs=data.agents.filter(a=>needsReview(a)||a.state==='unknown');
@@ -1178,23 +1217,15 @@ function renderAttention(data,rosterObserved,rosterFresh){
  attentionCount.querySelector('b').textContent=rosterObserved?String(needs.length):'–';
  attentionCount.title=rosterObserved?'Needs attention: '+(rosterFresh?'':'last known ')+needs.length:'Attention count unavailable';
  attentionCount.querySelector('.sr-only').textContent=attentionCount.title;
- for(const a of needs.slice(0,3)){
+ for(const a of needs){
   const review=needsReview(a);
-  const row=node('button','attention-row '+(review?'review':'unknown'));row.type='button';
-  markRef(row,a);
+  const row=node('div','attention-row '+(review?'review':'unknown'));
+  row._agent=a;
   const reason=review?attentionReasons[a.act_state]:a.last_active?'Unknown · last active '+time(a.last_active):'Observation unavailable';
-  row.title=reason;row.setAttribute('aria-label',OrreryPeople.describe(a).label+' · '+reason);
-  const status=node('span','attention-status');status.append(icon(review?'review':'unknown'));
-  OrreryPeople.draw(row,a,'',reason);row.append(status);
-  row.onclick=()=>{
-   showAgentActivity(a.name,mailOnly(a)?'mail':'all');
-  };
+  const person=window.OrreryMobileTerminal.mail(a.name,a);
+  OrreryPeople.draw(person,a);
+  row.append(person,attentionFilter(a.name,reason));
   attention.append(row);
- }
- if(needs.length>3){
-  const more=node('span','attention-more','+'+(needs.length-3));
-  more.title=(needs.length-3)+' more agents need attention';
-  attention.append(more);
  }
 }
 function syncFilters(){
@@ -1566,6 +1597,7 @@ $('#message-close').onclick=event=>{event?.stopPropagation?.();clearDetail();};
 $('#message-sheet').addEventListener('close',()=>{if(!$('#message-sheet').open)clearDetail(false);});
 function cancelMail(){mailGeneration++;mailController?.abort();mailController=null;}
 function resetMail(){
+ allStatesExpanded=false;
  localPreview?.controller.abort();localPreview=null;
  cancelMail();mailPage=null;mailPositions=[null];mailPosition=0;$('#mail-page-error').textContent='';
  remoteMail.generation++;remoteMail.controller?.abort();remoteMail.controller=null;remoteMail.loading=false;
@@ -2356,9 +2388,9 @@ OrreryPeople.onDemoChange(()=>{
  clearDetail();clearPair();
  syncComputer();
  if(!snapshot)return;
- renderActivity();
  renderGraphCounts(snapshot,lastRosterObserved,lastRosterFresh);
  renderAttention(snapshot,lastRosterObserved,lastRosterFresh);
+ renderActivity();
  if(activeRoster!==null)roster(activeRoster);
 });
 function returnToMore(){
@@ -2779,7 +2811,6 @@ const noTerminal=()=>window.OrreryMobileProfile?.agent?.(name)?.terminal===false
 const canSubmit=()=>phase==='editing'||phase==='refused';
 const hasPanePicker=()=>choices.length>1;
 const ref=value=>value&&typeof value.mail_instance_id==='string'&&/^(?:[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/.test(value.mail_instance_id)&&Number.isSafeInteger(value.mail_agent_id)&&value.mail_agent_id>0?{mail_instance_id:value.mail_instance_id.replaceAll('-',''),mail_agent_id:value.mail_agent_id}:null;
-const rowRef=row=>ref({mail_instance_id:row.dataset.mailInstanceId,mail_agent_id:Number(row.dataset.mailAgentId)});
 let generation=0,previewController=null,operationController=null,pollTimer=0,expiryTimer=0,receiptTimer=0,failures=0,prepared=null,receipt=null,previousFocus=null,afterClose=null;
 let historyView=false,historyPossible=false,olderController=null;
 let pagingSupported=true,historySnapshot=null,historyOffset=0,historyAtTop=true,historyClipped=false,historyText='',historyPreview=null,forceTail=false;
@@ -3566,8 +3597,6 @@ function entry(n,cls='',identity=null){
 }
 function entries(){
  if(pane)return;
- q('#attention').querySelectorAll(':scope > .attention-row').forEach(row=>{const n=OrreryPeople.target(row);if(!n)return;const wrap=make('div','terminal-attention');row.replaceWith(wrap);wrap.append(row,entry(n,'',rowRef(row)));});
-
  document.querySelectorAll('.terminal-entry:not(#terminal-graph-entry)').forEach(updateEntry);
  restoreSavedView();
 }

@@ -61,6 +61,44 @@ def test_inline_activity_refresh_and_grouping(phone):
     assert len([url for url in state['get_calls'] if url.startswith('/view/message?') and 'mode=subject' not in url]) == 1
 
 
+@pytest.mark.parametrize('phone', [(360,800)], indirect=True)
+def test_all_limits_people_without_hiding_reviews_or_mail(phone):
+    _, js, wait, state = phone
+    page(phone)
+    snap = state['snapshot']
+    names = ['Person'+str(i) for i in range(25)]
+    changes = snap['timeline']['states'] = [
+        dict(name=name, observed_at=time.time()-i, to='work') for i,name in enumerate(names)]
+    changes[-2]['to'], changes[-1]['to'] = 'ask', 'question'
+    snap['agents'] = [dict(snap['agents'][0],name=e['name'],act_state=e['to']) for e in changes]
+    state['mail_page'] = [dict(e,subject='Long subject '*5,excerpt='First line') for e in snap['timeline']['mail']]
+    js("q('#home-activity').click();window.polling=OrreryMobileAgents.refresh()")
+    wait("!!q('.more-states') && !!q('.mail-title')")
+    assert js("[...document.querySelectorAll('.status-line .name')].map(n=>n.textContent)") == names[-2:]+names[:1]
+    assert js("q('.more-states').textContent.startsWith('+22') && document.querySelectorAll('.activity-mail')[2].getBoundingClientRect().bottom<=q('#activity').getBoundingClientRect().bottom")
+    assert js("!q('#attention').offsetHeight")
+    js("q('[data-kind=mail]').click()")
+    assert js("q('#attention .activity-person').offsetWidth>0 && !q('#attention .icon-button') && document.querySelectorAll('.activity-mail')[3].getBoundingClientRect().bottom<=q('#activity').getBoundingClientRect().bottom")
+    js("q('[data-kind=all]').click();q('.more-states').click()")
+    changes[0]['to']='wait'
+    js("window.polling=OrreryMobileAgents.refresh()")
+    wait("q('.status-line:not(.review) .event-state').textContent==='Now waiting'")
+    assert js("document.querySelectorAll('.status-line').length===25 && q('.more-states').ariaExpanded==='true'")
+    js("q('.more-states').click()")
+    changes[0]['to']=changes[1]['to']='ask'
+    js("window.polling=OrreryMobileAgents.refresh()")
+    wait("document.querySelectorAll('.status-line.review').length===4")
+    js("q('[data-kind=state]').click()")
+    assert js("document.querySelectorAll('.status-line').length===25 && !q('.more-states') && q('#attention').offsetHeight")
+    # One request predates the period and the other changed since the last observation.
+    changes.pop()
+    changes[-1]['to']='question'
+    js("q('[data-kind=all]').click();window.polling=OrreryMobileAgents.refresh()")
+    wait("document.querySelectorAll('#attention .attention-row:not([hidden])').length===2")
+    js("q('#attention .event-state').click()")
+    assert js("q('#agent-filter').textContent.startsWith('Person23') && q('#attention').offsetHeight>0")
+
+
 def test_legacy_preview_rejection_is_cached(phone):
     _, js, wait, state = phone
     page(phone)
