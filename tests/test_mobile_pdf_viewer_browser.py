@@ -348,8 +348,12 @@ def _new_page(browser, url: str, *, width=390, height=844, theme='dark', dpr=2, 
     page.goto(url, wait_until='domcontentloaded')
     wait_until(page, "!!window.OrreryMobileTerminal && !!window.OrreryMobileConversation")
     if theme == 'light':
-        page.click('#mobile-theme')
+        page.click('#home-more')
+        page.click('[data-home=settings]')
+        page.click('[data-page=display]')
+        page.click('[data-choice=light]')
         wait_until(page, "document.documentElement.dataset.colorTheme==='light'")
+        page.mouse.click(4, 4)
     return context, page, errors, csp_errors
 
 
@@ -866,8 +870,8 @@ def assert_link_on_drawn_box(page):
     """The link is where the reader sees its box, so the page is whole and in scale."""
     page.evaluate("document.querySelector('.pdf-link-hit').scrollIntoView({block: 'center'})")
     dpr = page.evaluate('devicePixelRatio')
-    red, green, _ = Image.open(io.BytesIO(page.screenshot())).convert('RGB').split()
-    box = ImageChops.subtract(green, red).point(lambda v: 255 if v > 90 else 0).getbbox()
+    red, green, blue = Image.open(io.BytesIO(page.screenshot())).convert('RGB').split()
+    box = ImageChops.subtract(green, ImageChops.lighter(red, blue)).point(lambda v: 255 if v > 90 else 0).getbbox()
     assert box, 'the box under the link is not on the screen'
     link = page.evaluate("""() => {
       const r = document.querySelector('.pdf-link-hit').getBoundingClientRect();
@@ -927,7 +931,9 @@ def test_pdf_left_open_while_the_phone_turns_is_drawn_again(pdf_browser, first):
     (LANDSCAPE, 1, 'late page', 12, 8, 0.6),
     (LANDSCAPE, 1, '', 12, 12, 0.6),
     (LANDSCAPE, 1, '', 5, 5, 0.2),
-], ids=['portrait', 'landscape', 'zoomed', 'scroll-during-turn', 'scroll-before-late-page', 'near-end', 'mixed-sizes'])
+    ((844, 844), 1, '', 12, 12, 0.6),
+], ids=['portrait', 'landscape', 'zoomed', 'scroll-during-turn', 'scroll-before-late-page', 'near-end', 'mixed-sizes',
+        'split-full-split'])
 def test_pdf_keeps_reading_position_on_rotation(pdf_browser, start, zoom, scroll, pages, number, down):
     landscape = range(2, 6) if pages == 5 else [7] if scroll == 'late page' else []
     state = _make_state(make_text_pdf(pages, landscape=landscape), label='turn.pdf')
@@ -989,19 +995,29 @@ def test_pdf_keeps_reading_position_on_rotation(pdf_browser, start, zoom, scroll
                     view.scrollBy(0, -100);
                   }).observe(view);
                 }""")
-            turn(LANDSCAPE if start == PORTRAIT else PORTRAIT)
+            if start == (844, 844):
+                turn(LANDSCAPE)
+                assert page.locator('#terminal-sheet:modal').count() == 1
+                assert position() == pytest.approx(expected, abs=0.004)
+                turn(start)
+                assert page.locator('#terminal-sheet:modal').count() == 0
+            else:
+                turn(LANDSCAPE if start == PORTRAIT else PORTRAIT)
             if scroll == 'late page':
                 expected[1] -= 100 / sheet.bounding_box()['height']
                 page.locator('.pdf-page[data-page="7"] canvas').wait_for()
                 page.evaluate('record()')
-            if number == pages:
+            if number == pages and start == LANDSCAPE:
                 if pages == 5:
                     # Earlier pages get their actual heights as they come into view.
                     page.locator('.pdf-page[data-page="2"] canvas').wait_for()
-                # The last paragraph cannot reach the top until the height settles on the return turn.
+                # Portrait runs out of scroll. The shorter split pane may already fit the target.
                 assert position()[1] < expected[1]
                 turn((LANDSCAPE[0], PORTRAIT[1]))
-                assert position()[1] < expected[1]
+                if pages == 5:
+                    assert position()[1] < expected[1]
+                else:
+                    assert position() == pytest.approx(expected, abs=0.004)
                 turn(LANDSCAPE)
             assert position() == pytest.approx(expected, abs=0.004)
             if zoom > 1:

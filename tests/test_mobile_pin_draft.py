@@ -439,6 +439,7 @@ def touch_button(client, js, wait, selector):
     *(mode+'-'+h for mode in ('queue','steer') for h in ('claude','codex','dsh','hermes','antigravity'))])
 def test_one_composer(phone,case):
     from mobile_reader_browser import READY_APPROVAL
+    from test_mobile_pasted_image import ROOM_SCRIPT
     from test_mobile_input_question import mixed_question
     from test_mobile_multiple_images import select
     case,_,harness=case.partition('-')
@@ -446,6 +447,8 @@ def test_one_composer(phone,case):
     client.call('Emulation.setTouchEmulationEnabled',enabled=True)
     identity=dict(mail_instance_id='c'*32,mail_agent_id=42)
     state.update(live_identity=identity,native_queue=True)
+    if case in ('photo', 'failure', 'unknown', 'slash', 'reopen'):
+        js(ROOM_SCRIPT)
     if case=='failure':
         state['commit_state']='refused'
     if case=='unknown':state['commit_state']='unknown'
@@ -660,10 +663,12 @@ def test_one_composer(phone,case):
 @pytest.mark.parametrize('phone', [(412,915),(360,780)], indirect=True)
 def test_folded_pins_leave_stop_and_plain_send_available(phone):
     from test_mobile_multiple_images import select
+    from test_mobile_pasted_image import ROOM_SCRIPT
     client, js, wait, state = phone
     client.call('Emulation.setTouchEmulationEnabled', enabled=True)
     identity = dict(mail_instance_id='c'*32, mail_agent_id=42)
     state.update(live_identity=identity, images=True)
+    js(ROOM_SCRIPT)
     def reopen():
         js("OrreryMobileTerminal.close();OrreryMobileTerminal.open('SampleAgent',"+json.dumps(identity)+")")
         wait("document.querySelector('#terminal-image-add')?.disabled===false")

@@ -149,6 +149,21 @@ def test_current_framed_interrupt_control_is_work_even_between_spinner_frames(wa
     assert server._runtime_activity(_narrow_frame(footer=footer), unknown=None) == ("work", "")
 
 
+@pytest.mark.parametrize("width,warning", [(47, "     ⚠ 2 · f2"), (80, ""), (80, "     ⚠ 2 warnings · f2 to view")])
+@pytest.mark.parametrize("control", ["tab to queue message", "← for agents"])
+def test_streaming_control_below_composer(width, warning, control):
+    rule = "─" * width
+    draft = "Draft text\n  continued" if control.startswith("tab") else "Ask Codex to do anything"
+    frame = f"{rule}\n› {draft}\n{rule}\n  Status\n"
+    live = f"  {control} · esc to interrupt{warning}"
+    assert server._parse_runtime(frame + live)["act_state"] == "work"
+    assert server._runtime_activity("› Draft\n" + live, unknown=None)[0] != "work"
+    assert server._runtime_activity("This is a quote:\n```\n" + frame + live + "\n```")[0] != "work"
+    idle = frame + "  ← for agents · ? for shortcuts"
+    for screen in (idle, live + "\n" + idle, frame + live + " later", frame + live + "\n  Done"):
+        assert server._runtime_activity(screen)[0] == "wait"
+
+
 def test_unframed_interrupt_prose_is_not_work():
     footer = _NARROW_FOOTER.replace("? for shortcuts", "esc to interrupt")
     assert server._runtime_activity("» Ask Codex to do anything\n" + footer, unknown=None)[0] != "work"

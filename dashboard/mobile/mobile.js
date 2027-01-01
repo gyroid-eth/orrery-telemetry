@@ -364,7 +364,7 @@ window.addEventListener('toggle',e=>{
 },true);
 window.OrreryMobileGraph={
  agents:()=>[...(snapshot?.agents||[]),...(network?.agents||[]).filter(a=>a.isRemote)],
- show(){treesView?.orbit();graphFullscreen?.exit();setGraphSearch(false);if(!$('#settings').hidden)settings(false);showView('graph',false);},
+ show(){treesView?.orbit();graphFullscreen?.exit();setGraphSearch(false);if(!$('#settings').hidden)settings(false);showView('graph');},
  pickWith(callback){network.pickNode=callback;},
  resize(){if(network.svg.clientHeight&&network.svg.clientWidth){if(network.userView)network.applyView();else network.fit();}},
 };
@@ -591,125 +591,7 @@ function person(name,party){
  e.append(face(agent||{name}),node('span','name',name));
  return e;
 }
-let deferredSnapshot,deferredActivity;
-// Keep the graph at its home size. Only the grip and the existing sidebar
-// translate; neither list contents nor the network depend on drag progress.
-const activitySlide=(()=>{
- const main=$('#mobile-main'),bar=$('.mobile-sidebar'),head=$('.sidebar-head');
- const grip=node('button','workspace-divider workspace-home-divider');
- grip.type='button';grip.dataset.axis='y';grip.setAttribute('aria-controls','activity');
- bar.before(grip);
- const parts=[grip,bar],reduced=matchMedia('(prefers-reduced-motion: reduce)');
- let drag,animations=[],travel=0,y=0,skipClick=false;
- const translate=value=>'translateY('+value+'px)';
- function position(value){
-  y=Math.max(0,Math.min(travel,value));
-  for(const part of parts)part.style.transform=translate(y);
- }
- function stop(){
-  for(const a of animations)a.cancel();
-  animations=[];
- }
- function finish(animate=false){
-  stop();drag=null;
-  const end=readingView==='graph'?travel:0;
-  if(animate&&main.classList.contains('view-sliding')&&!reduced.matches&&grip.offsetHeight&&Math.abs(y-end)>=1){
-   animations=parts.map(part=>part.animate([{transform:translate(y)},{transform:translate(end)}],
-    {duration:240,easing:'cubic-bezier(.2,.75,.25,1)',fill:'forwards'}));
-   animations[0].onfinish=animations[0].oncancel=e=>{if(e.target===animations[0])finish();};
-   return;
-  }
-  main.classList.remove('view-sliding');
-  main.style.removeProperty('--home-foot');
-  for(const part of parts)part.style.removeProperty('transform');
-  const data=deferredSnapshot;deferredSnapshot=null;
-  if(data?.window===desiredWindow)render(data);
-  else if(deferredActivity)renderActivity();
-  deferredActivity=false;
- }
- function start(){
-  if(animations.length){
-   const current=grip.getBoundingClientRect().top-main.getBoundingClientRect().top;
-   stop();position(current);return;
-  }
-  if(main.classList.contains('view-sliding'))return;
-  const foot=grip.offsetHeight+head.offsetHeight+$('#attention').offsetHeight+2;
-  travel=Math.max(0,main.clientHeight-parseFloat(getComputedStyle(main).paddingBottom)-foot);
-  y=readingView==='graph'?travel:0;
-  if(reduced.matches)return;
-  main.style.setProperty('--home-foot',foot+'px');
-  main.classList.add('view-sliding');
-  position(y);
- }
- const reset=()=>finish();
- function sync(){
-  const open=readingView==='activity';
-  grip.setAttribute('aria-expanded',String(open));
-  grip.setAttribute('aria-label',$('[data-view="'+(open?'graph':'activity')+'"]').getAttribute('aria-label'));
- }
- const toggle=()=>showView(readingView==='graph'?'activity':'graph');
- grip.onclick=toggle;
- grip.onkeydown=e=>{
-  if(!['ArrowUp','ArrowDown','Home','End'].includes(e.key))return;
-  e.preventDefault();showView(['ArrowUp','Home'].includes(e.key)?'activity':'graph');
- };
- for(const zone of [grip,head]){
-  // Chromium can consume the next tap to stop a native fling, even after rotation.
-  zone.addEventListener('touchmove',e=>{if(drag?.base!==undefined&&e.cancelable)e.preventDefault();},{passive:false});
-  zone.addEventListener('click',e=>{
-   if(skipClick&&e.detail){skipClick=false;e.preventDefault();e.stopImmediatePropagation();}
-  },true);
-  zone.onpointerdown=e=>{
-   if(!e.isPrimary||e.button!==0)return;
-   skipClick=false;
-   if(!grip.offsetHeight)return;
-   // Keep taps on a stationary button free of layout changes until click.
-   if(animations.length)start();
-   const owner=e.target.closest('button')||zone;
-   drag={id:e.pointerId,owner,origin:e.clientY,last:e.clientY,time:e.timeStamp,speed:0,peak:0};
-   try{owner.setPointerCapture(e.pointerId);}catch{reset();}
-  };
-  zone.onpointermove=e=>{
-   if(drag?.id!==e.pointerId)return;
-   if(!e.buttons)return reset();
-   const delta=e.clientY-drag.origin;
-   if(drag.base===undefined){
-    if(Math.abs(delta)<(drag.owner.matches('[data-view]')?12:6))return;
-    start();drag.base=y;
-   }
-   const dt=e.timeStamp-drag.time;
-   if(dt>0)drag.speed=(e.clientY-drag.last)/dt;
-   drag.last=e.clientY;drag.time=e.timeStamp;
-   drag.peak=Math.max(drag.peak,readingView==='graph'?-delta:delta);
-   if(!reduced.matches)position(drag.base+delta);
-  };
-  zone.onpointerup=e=>{
-   if(drag?.id!==e.pointerId)return;
-   const d=drag;
-   if(d.base===undefined)return finish(true);
-   skipClick=true;
-   // A deliberate pull still counts after a pause. Allow small release jitter.
-   const sign=readingView==='graph'?-1:1, distance=(e.clientY-d.origin)*sign;
-   const flick=distance>24&&e.timeStamp-d.time<160&&sign*d.speed>.55;
-   const change=flick||(distance>=Math.min(112,travel*.2)&&d.peak-distance<24);
-   if(change)toggle();else finish(true);
-  };
-  zone.onlostpointercapture=zone.onpointercancel=e=>{
-   if(drag?.id!==e.pointerId||e.type==='lostpointercapture'&&e.target!==drag.owner)return;
-   reset();
-  };
- }
- window.addEventListener('resize',reset);
- window.addEventListener('blur',reset);
- window.addEventListener('pagehide',reset);
- document.addEventListener('visibilitychange',()=>{if(document.hidden)reset();});
- reduced.addEventListener('change',reset);
- return {sync,reset,start,finish,dragging:()=>drag?.base!==undefined,
-  enabled:()=>grip.offsetHeight>0&&!reduced.matches};
-})();
 function syncView(){
- if(tabletLayout!==tabletView.matches)activitySlide.reset();
- activitySlide.sync();
  const graphPanel=$('#graph-panel'),wasHidden=graphPanel.hidden;
  const split=tabletView.matches,showGraph=split||readingView==='graph';
  tabletLayout=split;
@@ -741,23 +623,20 @@ function syncView(){
   network.applyView();network.hot=Math.max(network.hot,120);network.run();
  }
 }
-function showView(view,animate=true){
+function showView(view){
  clearDetail();clearPair();
  if(view==='activity'&&document.body.classList.contains('tablet-layout')){
   if(document.body.classList.contains('tablet-folded'))fold.click();
   treesView?.orbit();
  }
- const move=animate&&activitySlide.enabled()&&(view!==readingView||$('#mobile-main').classList.contains('view-sliding'));
- if(move)activitySlide.start();
  readingView=view;syncView();
- activitySlide.finish(move);
  if(view==='activity')remoteMailLoad('latest');
 }
 let searchOrigin='';
 function dismissSearch(){
  const tab=searchOrigin;
  setGraphSearch(false);
- if(tab==='activity')showView('activity',false);
+ if(tab==='activity')showView('activity');
  if(tab==='trees')treesView.switchTo(true);
  graphToolFocus();
 }
@@ -899,8 +778,7 @@ function activityRow(e,merged,repeat,messages){
  return article;
 }
 let activityRows=new Map();
-function renderActivity(privacyChange=false){
- if(!privacyChange&&activitySlide.dragging()){deferredActivity=true;return;}
+function renderActivity(){
  if(!snapshot)return;
  const merged=remoteMail.active;
  const mail=merged?remoteMail.events:(mailPage?.events||snapshot.timeline.mail);
@@ -1179,8 +1057,6 @@ function renderGraphCounts(data,observed,fresh){
  updateWorkspaceOrbitSummary();
 }
 function render(data){
- if(activitySlide.dragging()){deferredSnapshot=data;return;}
- deferredSnapshot=null;
  settleLoading();
  if(snapshot?.timeline.scope&&snapshot.timeline.scope!==data.timeline.scope){clearDetail();clearPair();resetMail();}
  snapshot=data;receivedAt=performance.now();applySwitched(data.agents);
@@ -1784,7 +1660,6 @@ function initGraphFullscreen(){
  }
  function enter(){
   if(active)return;active=true;nativeOwned=false;const g=++generation;
-  activitySlide.reset();
   size=network.dimensions();scroll={x:scrollX,y:scrollY};
   oldRestoration=history.scrollRestoration;entry=++sequence;
   // Mode only: no agent, target proof, draft, preview or intent in history/URL.
@@ -1933,7 +1808,7 @@ function renderHomeNotice(needs){
   if(!first){button?.remove();continue;}
   if(!button){
    button=node('button','home-needs');
-   button.onclick=()=>{closeHome();showView('activity',false);};
+   button.onclick=()=>{closeHome();showView('activity');};
    const anchor=container === more ? homeAction('new') : (container.querySelector('#orbit-main .ticks')||container.querySelector('#orbit-main')||container);
    anchor?.after?.(button);
   }
@@ -1949,7 +1824,7 @@ function renderHomeNotice(needs){
  notice.append(row);
  if(needs.length>1){
   const count=node('button','','+'+(needs.length-1));
-  count.onclick=()=>showView('activity',false);notice.append(count);
+  count.onclick=()=>showView('activity');notice.append(count);
  }
 }
 const fold=$('#tablet-fold');
@@ -2225,7 +2100,7 @@ function showOrbit(list=null,opener=null){
 }
 function homeTab(trees){
  setGraphSearch(false);
- if(readingView!=='graph')showView('graph',false);
+ if(readingView!=='graph')showView('graph');
  if(network.worktrees!==trees)treesView?.switchTo(trees);
 }
 orbit.onclick=()=>{
@@ -2233,7 +2108,7 @@ orbit.onclick=()=>{
  else if(controls.hidden)showOrbit();else closeHome();
 };
 $('#home-trees').onclick=()=>homeTab(true);
-$('#home-activity').onclick=()=>{if(readingView!=='activity')showView('activity',false);};
+$('#home-activity').onclick=()=>{if(readingView!=='activity')showView('activity');};
 $('#orbit-back').onclick=homeBack;
 $('#orbit-done').onclick=$('#home-shade').onclick=()=>closeHome();
 network.onEmptyTap=()=>{
@@ -2365,7 +2240,7 @@ function syncComputer(){
 OrreryPeople.onDemoChange(()=>{
  syncComputer();
  if(!snapshot)return;
- renderActivity(true);
+ renderActivity();
  renderGraphCounts(snapshot,lastRosterObserved,lastRosterFresh);
  renderAttention(snapshot,lastRosterObserved,lastRosterFresh);
  if(activeRoster!==null)roster(activeRoster);
@@ -3475,9 +3350,9 @@ async function request(operation,payload,controller,timeout=8000,steer=false,rel
   throw Object.assign(Error(check?'Could not check this session.':'Result unknown. Check the session before trying again.'),{session:true,unknown:!check});
  }finally{clearTimeout(timer);}
 }
-async function readCapability(controller){
- const value=await request('',null,controller,8000,true);
- if(relayPrefix&&value.enabled===false)throw Object.assign(Error('peer_input_disabled'),{peerDisabled:true});
+async function readCapability(controller,relay=relayPrefix){
+ const value=await request('',null,controller,8000,true,relay);
+ if(relay&&value.enabled===false)throw Object.assign(Error('peer_input_disabled'),{peerDisabled:true});
  if(value.api!==31||value.supported!=='legacy-managed-pane'||
     value.enabled!==true||value.ack!=='tmux-command-accepted'||typeof value.epoch!=='string'||!value.epoch)throw Error('unavailable');
  return Object.freeze({...value});
@@ -3510,7 +3385,12 @@ function presentReader(){
  if(sheet.open&&next===alongside)return;
  const focus=sheet.contains?.(document.activeElement)?document.activeElement:null;
  // Changing modality requires closing the native dialog, not the session.
- if(sheet.open)sheet.close();
+ if(sheet.open){
+  // The dialog forces layout before the viewport resize handler can run.
+  // Apply the new height first so the old height cannot clamp scrollTop.
+  resizeSheet();
+  sheet.close();
+ }
  alongside=next;
  if(alongside)sheet.show();else sheet.showModal();
  focus?.focus({preventScroll:true});
@@ -3593,6 +3473,16 @@ function livePeerKey(peer){
  const id=ref({mail_instance_id:a.mail_instance_id,mail_agent_id:Number(a.agent_id)});
  return id&&JSON.stringify([id,a.created]);
 }
+// A terminal can be in use before the history check finishes.
+let keepTerminal=false;
+for(const type of ['pointerdown','wheel','keydown'])sheet.addEventListener(type,()=>{
+ if(!history)keepTerminal=true;
+},{passive:true});
+function mountHistory(){
+ if(!pane&&!backEntry)backEntry=window.OrreryMobileBack?.enter({orreryConversation:true})||{};
+ tab=enabled&&!noTerminal()&&(keepTerminal||hasDraft()||busy()||historyView)?'terminal':'conversation';
+ conversation().mount(name,{baseName,relayPrefix,machine:remoteMachine});
+}
 async function open(n,identity=null,initialTab=null,onClose=null,verifyIdentity=null){
  if(busy()||sheet.open&&phase==='unknown'||document.hidden)return;
  const profile=window.OrreryMobileProfile,resolved=profile?.target?.(n)||null;
@@ -3630,8 +3520,10 @@ async function open(n,identity=null,initialTab=null,onClose=null,verifyIdentity=
  // Consume only after the Reader accepts the target, before adding its Back
  // entry so Back cannot resurrect the same notification link.
  if(/^#notify=/.test(window.location?.hash||''))consumeNotification();
- if(opening&&history&&!pane)backEntry=window.OrreryMobileBack?.enter({orreryConversation:true})||{};
- if(history){tab=initialTab==='terminal'&&enabled&&!noTerminal()?'terminal':'conversation';conversation().mount(n,{baseName,relayPrefix,machine:remoteMachine});}
+ keepTerminal=initialTab==='terminal';
+ if(history)mountHistory();
+ else historyChecked=historyChecked.then(()=>{if(!history&&sheet.open&&name===n)return checkHistory();});
+ if(!enabled)terminalChecked=terminalChecked.then(retry=>retry&&sheet.open&&name===n?checkTerminal():retry);
  syncPastedImages();
  if(pendingSavedIdentity){phase='loading';message='Verifying agent identity…';render();verifyPendingIdentity();return;}
  if(!enabled){phase='history-only';render();return;}
@@ -6180,10 +6072,33 @@ window.OrreryMobileTerminal={keepGraphReader,bindView,restoringPeer:()=>!documen
   voice.finishDictation();return true;
  },
  flushAttachmentSelection,stopVoice:()=>voice?.close(),canLeave:()=>!busy()&&phase!=='unknown'&&!attachmentController&&!pendingAttachmentSelection};entries();
-const historyChecked=window.OrreryMobileConversation?window.OrreryMobileConversation.enabled():Promise.resolve(false);
-historyChecked.then(value=>{if(value!==true)return;history=true;const mode=document.querySelector('body>header>span');if(mode)mode.textContent=enabled?'History · Terminal':'History enabled';entries();});
-const terminalChecked=readCapability(new AbortController()).then(value=>{localCapability=value;if(!relayPrefix)capability=value;enabled=true;const mode=document.querySelector('body>header>span');if(mode)mode.textContent=history?'History · Terminal':'Terminal enabled';entries();}).catch(()=>{});
-Promise.all([historyChecked,terminalChecked]).then(()=>{
+async function checkHistory(){
+ if(await conversation()?.enabled()!==true||history)return;
+ history=true;
+ if(sheet.open&&name){presentReader();mountHistory();render();}
+ const mode=document.querySelector('body>header>span');if(mode)mode.textContent=enabled?'History · Terminal':'History enabled';
+ entries();
+}
+async function checkTerminal(){
+ let value;
+ try{value=await readCapability(new AbortController(),'');}
+ catch(error){
+  // Retry transport failures, malformed responses and temporary server errors on open.
+  return error instanceof TypeError||error.name==='AbortError'||error.status===200||error.status>=500;
+ }
+ localCapability=value;if(!relayPrefix)capability=value;enabled=true;
+ if(sheet.open&&phase==='history-only'&&!noTerminal())void list();
+ const mode=document.querySelector('body>header>span');if(mode)mode.textContent=history?'History · Terminal':'Terminal enabled';
+ entries();
+}
+let historyChecked=checkHistory(),terminalChecked=checkTerminal();
+Promise.all([historyChecked,terminalChecked]).then(async ([,retryTerminal])=>{
+ // Without either entry, opening a Reader cannot trigger the usual retry.
+ if(!history&&!enabled){
+  historyChecked=checkHistory(); // Definitive answers are cached.
+  if(retryTerminal)terminalChecked=checkTerminal();
+  await Promise.all([historyChecked,terminalChecked]);
+ }
  startupReady=true;document.dispatchEvent?.(new Event('orrery-mobile-input-ready'));
  if(pane){if(enabled||history)startPane();else pane.unavailable();}
  else restoreSavedView();

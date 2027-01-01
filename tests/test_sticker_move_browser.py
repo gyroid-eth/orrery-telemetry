@@ -128,7 +128,11 @@ def test_preview_pill(size):
             view.settle()
         preview()
         before = view.box()
-        assert before['top'] < 180 and before['bottom']-before['top'] >= 44
+        # Portrait tablets show the Reader below the graph.
+        head = view.box('.conversation-preview-head')
+        assert head['top'] <= (before['top'] + before['bottom']) / 2 <= head['bottom']
+        assert before['bottom'] <= view.box('.conversation-preview-body')['top']
+        assert before['bottom']-before['top'] >= 44
         assert view.js("""()=>{const head=document.querySelector('.conversation-preview-head');
           const buttons=[...head.querySelectorAll('button')].filter(b=>b.offsetWidth);
           return head.offsetHeight<=100 && buttons.every(b=>{

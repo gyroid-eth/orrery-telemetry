@@ -722,7 +722,8 @@ def test_drawer_close_without_reduced_motion(phone):
         js("row('Private base').click()")
         wait("q('.wd-drawer')?.getAnimations().length===0")
         if js("innerWidth===390"):
-            assert js("q('.wd-drawer').getBoundingClientRect().bottom<=innerHeight-86")
+            assert js("q('#home-tabs').offsetHeight>0 && "
+                      "q('.wd-drawer').getBoundingClientRect().bottom<=q('#home-tabs').getBoundingClientRect().top")
         if suppress:
             js("q('.wd-drawer').addEventListener('animationend',e=>e.stopImmediatePropagation(),true)")
         click_face(client, js, ".wd-close")

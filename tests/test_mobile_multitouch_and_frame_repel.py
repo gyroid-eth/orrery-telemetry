@@ -505,6 +505,25 @@ def test_mobile_multitouch_simultaneous_node_drag_and_background_pinch(tmp_path:
                   if (!allowed(button) || !allowed(button,document.body) || allowed(button,elA))
                     throw Error('wrong scope for browser zoom');
                   const home = document.getElementById('home-more');
+                  for (const pinch of [false,true]) {
+                    const boxes=new MutationObserver(()=>{});
+                    boxes.observe(svg,{attributeFilter:['viewBox']});
+                    fire(svg,'pointerdown',7,pA.x,pA.y);
+                    if (pinch) fire(svg,'pointerdown',8,pB.x,pB.y);
+                    for (const dx of [12,24,36])
+                      fire(svg,'pointermove',pinch?8:7,(pinch?pB:pA).x+dx,pA.y+dx/2);
+                    const preview=pt('Agent1');
+                    if (boxes.takeRecords().length || !svg.style.transform)
+                      throw Error('viewBox changed during touch');
+                    if (pinch) fire(svg,'pointerup',8,pB.x+36,pB.y+18);
+                    fire(svg,'pointerup',7,pA.x,pA.y);
+                    const end=pt('Agent1');
+                    if (boxes.takeRecords().length!==1 || svg.style.transform ||
+                        Math.hypot(end.x-preview.x,end.y-preview.y)>1)
+                      throw Error('expected one viewBox commit without a jump');
+                    boxes.disconnect();
+                    testNetwork.view={...beforeView};testNetwork.applyView();
+                  }
                   if (CSS.supports('-webkit-touch-callout','none')) {
                     const box=svg.getAttribute('viewBox');
                     fire(elA,'pointerdown',7,pA.x,pA.y);

@@ -437,6 +437,13 @@ def _runtime_activity(text: str, *, unknown="wait") -> tuple[str | None, str]:
         # in arbitrary output. This is display evidence, not compact readiness.
         interrupted = False
         end = next((i for i in range(len(rows) - 1, -1, -1) if rows[i].strip()), None)
+        if frame_width and end is not None:
+            # A draft replaces the agent shortcut. Narrow panes also shorten
+            # the warning count. Normalize only the final framed control row.
+            rows[end] = re.sub(r"^  tab to queue message · esc to interrupt(?= |$)",
+                               "  ← for agents · esc to interrupt", rows[end])
+            if rows[end].startswith("  ← for agents · esc to interrupt"):
+                rows[end] = re.sub(r"(⚠ \d+) · f2 *$", r"\1 warnings · f2 to view", rows[end])
         if end is not None and rows[end].startswith("  ← for agents · esc to interrupt"):
             shortcut = rows[end].replace("esc to interrupt", "? for shortcuts", 1)
             interrupted = _CODEX_DISPLAY_SHORTCUT_RE.fullmatch(shortcut.strip()) is not None

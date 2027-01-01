@@ -28,6 +28,9 @@ def prepared(state):
 @pytest.mark.parametrize('preparing', [False, True])
 def test_a_resize_keeps_the_draft_and_images_but_cancels_pending_preparation(phone, preparing):  # noqa: F811
     _, js, wait, state = phone
+    # The bridge keeps the first 32 hex digits (pane identity) across resizes.
+    state['targets'] = [dict(SAME, revision='a' * 64)]
+    resized = 'a' * 32 + 'b' * 32
     start(js, wait, state)
     select(js, 1)
     wait("document.querySelector('.reader-image-thumb')!==null&&!document.querySelector('#terminal-review').disabled")
@@ -40,7 +43,7 @@ def test_a_resize_keeps_the_draft_and_images_but_cancels_pending_preparation(pho
         js("""Object.defineProperty(document,'hidden',{configurable:true,value:true});
               document.dispatchEvent(new Event('visibilitychange'));releasePrepare();delete document.hidden;
               document.dispatchEvent(new Event('visibilitychange'))""")
-    state['targets'] = [dict(SAME, revision='resized')]
+    state['targets'] = [dict(SAME, revision=resized)]
     seen = previews(state)
     wait(f"{FIELD}?.value==='Compare these'&&document.querySelector('.reader-review')===null", 8)
     deadline = time.monotonic() + 15
@@ -53,7 +56,7 @@ def test_a_resize_keeps_the_draft_and_images_but_cancels_pending_preparation(pho
     assert not any(op == 'commit' for op, _ in state['calls'])
     js("document.querySelector('#terminal-review').click()")
     wait("!!document.querySelector('.reader-receipt.accepted')")
-    assert prepared(state)[-1]['revision'] == 'resized'
+    assert prepared(state)[-1]['revision'] == resized
 
 
 @pytest.mark.parametrize('owner', ['same', 'another', 'late-roster', 'unknown'])

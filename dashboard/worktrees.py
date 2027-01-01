@@ -413,12 +413,27 @@ def _active(place, common, active, deadline, scope, watched):
     url = optional("config", "--get-all", "remote.origin.url")
     repo_key, slug = prs.repository_key(url), prs.repository(url)
     key = (scope, common, slug, base) if slug and remote else None
+    # Batch only occupied branch refs. Detached HEADs retain the individual check.
+    occupied = [(item, _checkout(item)) for owner, item in active if owner == common]
+    refs = [head[5:] for _, head in occupied if head and head.startswith("ref: refs/heads/")
+            and not re.search(r"[\s*?\[\x00]", head[5:])]
+    tips_by_ref = {}
+    if len(refs) > 1:
+        try:
+            # Keep each ancestry result tied to the OID returned by that same call.
+            fmt = "--format=%(refname) %(objectname) %(committerdate:unix)"
+            for merged in ((True, False) if remote else (False,)):
+                option = "--merged=" if merged else "--no-merged="
+                lines = git("for-each-ref", fmt, *([option + remote] if remote else []), *refs)
+                for line in lines.splitlines():
+                    name, oid, date = line.split(b" ", 2)
+                    if date.isdigit():
+                        tips_by_ref[name] = (oid.decode(), date.decode(), merged)
+        except _errors:
+            tips_by_ref.clear()
     rows = {}
-    for owner, item in active:
-        if owner != common:
-            continue
+    for item, checkout in occupied:
         watched.add(item.git_dir / "HEAD")
-        checkout = _checkout(item)
         if not checkout:
             continue
         branch = checkout.removeprefix("ref: refs/heads/") if checkout.startswith("ref: refs/heads/") else None
@@ -426,15 +441,19 @@ def _active(place, common, active, deadline, scope, watched):
             if branch.startswith("/") or ".." in branch.split("/"):
                 continue
             watched.add(common / "refs/heads" / branch)
-        try:
-            tip = work._git_reader(item, deadline)("log", "-1", "--no-show-signature", "--format=%H:%ct", "HEAD")
-            head, _, stamp = tip.decode().strip().partition(":")
-        except subprocess.CalledProcessError:
-            continue
+        batched = tips_by_ref.get(checkout[5:].encode()) if branch else None
+        if batched:
+            head, stamp, ancestor = batched
+        else:
+            try:
+                tip = work._git_reader(item, deadline)("log", "-1", "--no-show-signature", "--format=%H:%ct", "HEAD")
+                head, _, stamp = tip.decode().strip().partition(":")
+                ancestor = head == remote
+            except subprocess.CalledProcessError:
+                continue
         if not prs._oid.fullmatch(head) or not branch and checkout != head:
             continue
-        ancestor = head == remote
-        if remote and not ancestor:
+        if remote and not ancestor and not batched:
             try:
                 git("merge-base", "--is-ancestor", head, remote)
                 ancestor = True

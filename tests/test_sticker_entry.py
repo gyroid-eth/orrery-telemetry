@@ -7,7 +7,7 @@ from test_mobile_home import start
 
 @pytest.mark.parametrize('phone', [(360, 800), (390, 867), (834, 1112), (1112, 834)], indirect=True)
 def test_sticker_entry(phone):
-    client, js, wait, _ = phone
+    client, js, wait, state = phone
     if js("innerWidth<740"):
         start(js, wait)
     else:
@@ -23,7 +23,22 @@ def test_sticker_entry(phone):
         assert js("entry.querySelector('.sticker-count').textContent") == ('99+' if value > 99 else str(value))
         assert js("rect().width===52 && rect().height===44 && rect().right<=innerWidth-8")
     if js("innerWidth>=740"):
-        assert js("!!entry.closest('.activity-head')")
+        assert js("entry.parentNode===document.querySelector('#tablet-tabs')")
+        item = dict(key='1'*32, revision=501, created=1797900000, name='SampleAgent',
+                    color='gold', detail='', question='Ready?', origin_instance='f'*32)
+        state['sticker_transport'] = lambda path: (200, dict(
+            revision=501, count=1, items=[item], before=None, writable=True, origin_instance='f'*32))
+        client.call('Emulation.setTouchEmulationEnabled', enabled=True)
+        def tap(selector):
+            x, y = js(f"""(()=>{{const r=document.querySelector('{selector}').getBoundingClientRect();
+                return [r.x+r.width/2,r.y+r.height/2]}})()""")
+            client.call('Input.dispatchTouchEvent', type='touchStart', touchPoints=[dict(x=x, y=y)])
+            client.call('Input.dispatchTouchEvent', type='touchEnd', touchPoints=[])
+
+        tap('.sticker-pill [title="Open stickers"]')
+        wait("document.querySelector('.sticker-deck[open] h3')?.textContent==='Ready?'")
+        tap('.sticker-deck [title="Back to Reader"]')
+        wait("!document.querySelector('.sticker-deck').open && rect().width===52")
         js("document.documentElement.classList.add('graph-fullscreen')")
         wait("entry.parentNode===document.body && rect().right===innerWidth-18")
         return
