@@ -199,7 +199,13 @@ def test_service_worker_only_notifies_and_clicks_same_origin(tmp_path):
     const handlers={},shown=[],opened=[],navigation=[];
     const self={location:{origin:'https://fixture.example.ts.net:9443'},addEventListener:(n,h)=>handlers[n]=h,
       registration:{showNotification:async(t,o)=>shown.push([t,o])},clients:{matchAll:async()=>[],openWindow:async u=>opened.push(u)}};
-    vm.runInNewContext(fs.readFileSync(process.argv[2],'utf8'),{self,URL,crypto,TextEncoder,btoa});
+    const context=vm.createContext(Object.assign(self,{self,URL,importScripts(url){
+      assert.equal(url,'/demo-mask.js');
+      if(process.env.ORRERY_DEMO_BRIDGE_ROOT)
+        vm.runInContext(fs.readFileSync(process.env.ORRERY_DEMO_BRIDGE_ROOT+'/demo_mask.js','utf8'),context);
+      else self.OrreryDemoMask={create:({words})=>({mask:s=>words.includes(s)?'*'.repeat(s.length):s})};
+    }}));
+    vm.runInContext(fs.readFileSync(process.argv[2],'utf8'),context);
     (async()=>{let pending;handlers.push({data:{json:()=>({title:'Agent — Reply needed',body:'Question',tag:'a'.repeat(32),agent:'SampleAgent',url:'https://evil.test'})},waitUntil:p=>pending=p});await pending;
       assert.equal(shown.length,1);handlers.notificationclick({notification:{data:shown[0][1].data,close(){}},waitUntil:p=>pending=p});await pending;
       assert.equal(opened[0],'https://fixture.example.ts.net:9443/#notify=SampleAgent');
@@ -222,7 +228,7 @@ def test_service_worker_only_notifies_and_clicks_same_origin(tmp_path):
       self.clients.matchAll=async()=>[];
       handlers.notificationclick({notification:{data,close(){}},waitUntil:p=>pending=p});await pending;
       assert.equal(opened.pop(),'https://fixture.example.ts.net:9443/');
-      const rules=[];
+      const rules={hosts:[],words:[]};
       self.caches={has:async key=>key==='orrery.mobile.demo-on',match:async()=>({json:async()=>rules})};
       async function notify(extra,title,body){
         handlers.push({data:{json:()=>({title:'SampleAgent — Reply needed',body:'Private text',agent:'SampleAgent',tag:'e'.repeat(32),...extra})},waitUntil:p=>pending=p});
@@ -231,11 +237,14 @@ def test_service_worker_only_notifies_and_clicks_same_origin(tmp_path):
         assert.equal(opts.data.agent,'SampleAgent'+(extra.machine?'@'+extra.machine:''));
       }
       await notify({},'SampleAgent — Reply needed','Question');
-      await notify({approval:true},'SampleAgent — Reply needed','Approval requested');
+      await notify({body:'Approval requested'},'SampleAgent — Reply needed','Approval requested');
       await notify({machine:'lab',kind:'sticker',title:'SampleAgent@lab — Work finished'},'SampleAgent@*** — Work finished','Work finished');
       await notify({title:'SampleAgent — Work finished'},'SampleAgent — Work finished','');
-      rules.push([11,'word',require('crypto').createHash('sha256').update('sampleagent').digest('base64')]);
+      await notify({title:'******Agent — Reply needed'},'******Agent — Reply needed','Question');
+      rules.words.push('SampleAgent');
       await notify({},'*********** — Reply needed','Question');
+      vm.runInContext('self.OrreryDemoMask=undefined',context);
+      await notify({},'ORRERY','New notification');
       self.caches.has=async()=>false;
       await notify({},'SampleAgent — Reply needed','Private text');
       console.log('worker delivery and same-origin click PASS');

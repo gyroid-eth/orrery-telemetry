@@ -1,37 +1,20 @@
 /* Notification delivery only: deliberately no fetch handler or offline cache. */
 'use strict';
-// Match demo_name's boundaries without persisting host names or mask words.
-async function maskedAgent(name,rules){
- const chars=[...name],groups=new Map();
- for(const [length,kind,hash] of rules){
-  if(!Number.isInteger(length)||length<2||length>96)throw Error('Invalid Demo rule');
-  const key=length+kind;
-  if(!groups.has(key))groups.set(key,{length,kind,hashes:new Set()});
-  groups.get(key).hashes.add(hash);
- }
- for(const {length,kind,hashes} of groups.values()){
-  const boundary=kind==='host'?/[A-Za-z0-9-]/:kind==='word'?/[A-Za-z0-9_]/:null;
-  for(let i=0;i+length<=name.length;i++){
-   if(boundary&&(boundary.test(name[i-1]||'')||boundary.test(name[i+length]||'')))continue;
-   const part=name.slice(i,i+length).toLowerCase();
-   const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(part));
-   if(hashes.has(btoa(String.fromCharCode(...new Uint8Array(bytes)))))chars.fill('*',i,i+length);
-  }
- }
- return chars.join('');
-}
+// Classic workers must import dependencies during installation.
+try{importScripts('/demo-mask.js');}catch(_){/* Demo delivery falls back to a generic alert. */}
 async function display(value,machine,sticker,model){
  const key='orrery.mobile.demo-on';
  if(model||!await self.caches.has(key))return value;
  if(sticker)return {title:'ORRERY',body:'Reply needed'};
- const rules=await self.caches.match('/demo-push-rules',{cacheName:key});
+ const rules=await (await self.caches.match('/demo-push-rules',{cacheName:key})).json();
+ if(!Array.isArray(rules.hosts)||!Array.isArray(rules.words))throw Error('Demo settings unavailable');
  const reply=value.title.endsWith(' — Reply needed');
- const approval=value.approval??(value.body==='Approval requested');
+ const approval=value.body==='Approval requested';
  const body=reply?(approval?'Approval requested':'Question'):machine?'Work finished':'';
  // Preserve the server's existing mask; never rebuild a title from a raw route.
  const name=value.title.split(' — ')[0].split('@')[0];
- const local=rules?await maskedAgent(value.agent,await rules.json()):null;
- const label=local&&local.length===name.length?[...name].map((c,i)=>local[i]==='*'?'*':c).join(''):'Agent';
+ const local=self.OrreryDemoMask.create(rules).mask(value.agent);
+ const label=local.length===name.length?[...name].map((c,i)=>local[i]==='*'?'*':c).join(''):'Agent';
  return {title:label+(machine?'@'+'*'.repeat(machine.length):'')+(reply?' — Reply needed':' — Work finished'),body};
 }
 self.addEventListener('push',event=>{

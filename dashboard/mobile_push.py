@@ -907,8 +907,6 @@ class PushService:
                     payload={'title':name+(' — Reply needed' if slot[2]=='reply' else ' — Work finished'),
                              'body':event['body'] if demo is not None and not demo['on'] and device['previews'] and event['body'] else fallback,
                              'tag':digest([event['agent'],slot[2]])[:32],'agent':event['name']}
-                    if payload['body']!=fallback and slot[2]=='reply':
-                        payload['approval']=event['expected']=='ask'
                     if event['machine']:
                         # Older clients ignore machine and would open a local namesake.
                         # Their sticker deck is the only safe non-agent destination.

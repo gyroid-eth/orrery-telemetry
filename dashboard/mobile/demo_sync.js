@@ -15,8 +15,7 @@
   function readLocal(){
     try{local=JSON.parse(localStorage.getItem(prefKey)||'{}')||{};}catch(_){local={};}
   }
-  // Push can arrive with no window open. Share only match lengths and
-  // fingerprints of terms that can occur in an ASCII agent name.
+  // Use the screen masker even when no window is open.
   let retryWorker=false,writing=Promise.resolve();
   function notifyWorker(){
     if(!window.caches)return;
@@ -24,16 +23,9 @@
     retryWorker=false;
     writing=writing.then(async()=>{
       if(!local.on){await caches.delete(key);return;}
-      const cache=await caches.open(key),rules=[];
-      if(!desktop?.identity&&!identity)return;
-      for(const [list,kind] of [[desktop?.identity?.hosts||identity?.hosts||[],'host'],[local.words||[],'word']]){
-        for(const term of list){
-          const word=term.trim().toLowerCase();
-          if(!/^[a-z0-9_-]{2,96}$/.test(word))continue;
-          const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(word));
-          rules.push([word.length,kind==='word'&&word.startsWith('-')?'any':kind,btoa(String.fromCharCode(...new Uint8Array(bytes)))]);
-        }
-      }
+      const cache=await caches.open(key),source=desktop?.identity||identity;
+      // Canonical agent names contain no paths or user@ prefixes.
+      const rules=source?{hosts:source.hosts||[],words:local.words||[]}:null;
       await cache.put('/demo-push-rules',new Response(JSON.stringify(rules)));
     }).catch(()=>{retryWorker=true;});
   }
