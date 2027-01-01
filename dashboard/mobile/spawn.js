@@ -919,8 +919,10 @@
   }
 
   let treeView, treeSelectedRequest, treeDraftRequest, pendingTree, launchTree, treeData, treeDraftData;
+  let treeInitialChoice = null;
   let worktreeIntent = 'direct';
   const treeCache = new Map();
+  const treeRepoNames = new Map();
   const treeDemo = () => window.OrreryDemo?.on || document.documentElement.dataset.demo === 'on';
   function treeDataReady(data) {
     return Boolean(data?.choices?.length);
@@ -929,8 +931,11 @@
     return treeDataReady(treeData) ? treeData : null;
   }
   function treeRepoName(data) {
+    const repo = data?.repo;
     const source = data?.source || '';
     const leaf = source.replace(/\/+$/,'').split('/').filter(Boolean).at(-1);
+    if (repo && leaf && !treeRepoNames.has(repo)) treeRepoNames.set(repo, leaf);
+    if (repo && treeRepoNames.has(repo)) return treeRepoNames.get(repo);
     if (leaf) return leaf;
     const current = chosenFolder();
     return current ? folderLabel(current, true) : 'Repo';
@@ -948,10 +953,23 @@
     return repo + ' · ' + branch + ' · ' + mode;
   }
   function setFolderUseLabel() {
-    const label = !pendingTree ? (activeTreeData() && treeDraftData ? 'Use this directory' : 'Use this folder')
+    const label = !pendingTree
+      ? (folderOpen() && worktreeIntent === 'join' ? 'Choose a worktree'
+        : folderOpen() && worktreeIntent === 'create' ? 'Create worktree'
+          : activeTreeData() && treeDraftData ? 'Use this directory' : 'Use this folder')
       : pendingTree.checkout.mode === 'create' ? 'Create worktree'
         : pendingTree.checkout.owners?.length ? 'Join' : 'Use worktree';
     if (folderUse?.lastChild?.nodeType === 3) folderUse.lastChild.nodeValue = label;
+  }
+  function folderUseBlocked() {
+    return folderOpen() && Boolean(activeTreeData() || treeDraftData) && catalog?.worktree_picker === true
+      && !pendingTree && worktreeIntent !== 'direct';
+  }
+  function updateFolderUseButton() {
+    if (!folderUse) return;
+    const crumbs = folderBrowse?.breadcrumbs || [];
+    folderUse.disabled = !crumbs.length || folderRootsOpen || Boolean(folderRequest) || folderUseBlocked();
+    setFolderUseLabel();
   }
   function paintWorktreeToggle() {
     if (!worktreeToggle) return;
@@ -971,9 +989,10 @@
     treeDraftData = null;
     if (worktreePanel) worktreePanel.hidden = true;
   }
-  function resetTreeView() {
+  function resetTreeView({clearInitial = true} = {}) {
     clearDraftTrees();
     pendingTree = null;
+    if (clearInitial) treeInitialChoice = null;
     setFolderUseLabel();
     paintWorktreeToggle();
   }
@@ -983,6 +1002,7 @@
     resetTreeView();
     treeData = null;
     treeCache.clear();
+    treeRepoNames.clear();
     worktreeIntent = 'direct';
     paintWorktreeToggle();
   }
@@ -993,6 +1013,7 @@
     const params = new URLSearchParams({catalog:catalog.catalog,directory:folder.index,worktrees:1});
     const data = await request(machinePrefix(machineSlug)+'/dirs?'+params, signal ? {signal} : {});
     const value = treeDataReady(data) ? data : null;
+    if (value) treeRepoName(value);
     treeCache.set(key, value);
     return value;
   }
@@ -1009,6 +1030,7 @@
     const key = folder.path || String(folder.index);
     if (!force && treeCache.has(key)) {
       treeData = treeCache.get(key);
+      if (treeData) treeRepoName(treeData);
       paintWorktreeToggle();
       paintFolderSelection();
       return;
@@ -1041,7 +1063,8 @@
       treeView?.remove();
       treeView = null;
       worktreePanel.hidden = true;
-      setFolderUseLabel();
+      updateFolderUseButton();
+      paintWorktreeToggle();
       return;
     }
     worktreePanel.hidden = false;
@@ -1049,23 +1072,29 @@
       if (!window.OrrerySpawnWorktrees?.mountCompact) await import('/spawn_worktrees.js');
     } catch (_) {
       worktreePanel.hidden = true;
-      setFolderUseLabel();
+      updateFolderUseButton();
+      paintWorktreeToggle();
       return;
     }
     if (!folderOpen() || !treeDataReady(treeDraftData) || !window.OrrerySpawnWorktrees?.mountCompact) return;
+    treeRepoName(treeDraftData);
     treeView?.remove();
+    const initialChoice = pendingTree || treeInitialChoice;
+    const initialMode = worktreeIntent;
+    treeInitialChoice = null;
     treeView = window.OrrerySpawnWorktrees.mountCompact(worktreePanel, treeDraftData, {
       machine: machineName(machineSlug)||machineSlug||'This PC', demo: treeDemo,
       portrait: name=>machinePrefix(machineSlug).replace(/spawn$/, 'portrait?window=24&name=')+encodeURIComponent(name),
+      initialChoice, initialMode,
       select: choice => {
         pendingTree = choice;
         worktreeIntent = treeModeFor(choice);
-        setFolderUseLabel();
+        updateFolderUseButton();
         paintWorktreeToggle();
       },
     });
     if (worktreeIntent === 'create' || worktreeIntent === 'join') treeView?.focusMode?.(worktreeIntent);
-    setFolderUseLabel();
+    updateFolderUseButton();
     paintWorktreeToggle();
   }
   async function loadPickerTrees(folder) {
@@ -1263,7 +1292,7 @@
     folderSearchField.hidden = !catalog.folder_picker || folderRootsOpen;
     folderList.hidden = folderRootsOpen || !folderList.childElementCount;
     folderSearch.disabled = !crumbs.length;
-    folderUse.disabled = !crumbs.length || folderRootsOpen || Boolean(folderRequest);
+    updateFolderUseButton();
   }
 
   function folderStatusMessage(message, retry = null) {
@@ -1311,11 +1340,11 @@
       if (searching) folderMatches = data;
       else {
         folderBrowse = data;
-        resetTreeView();
+        resetTreeView({clearInitial: false});
         if (data.breadcrumbs?.length) loadPickerTrees(data.breadcrumbs.at(-1));
       }
       paintFolderBrowser();
-      setFolderUseLabel();
+      updateFolderUseButton();
       const empty = searching ? 'No matching folders.' : data.breadcrumbs.length
         ? 'No subfolders.' : data.roots.length ? 'Choose a root folder.' : 'No launch roots available.';
       folderStatusMessage(data.truncated ? 'Only some folders are shown. Try narrowing the folder or search.'
@@ -1340,8 +1369,8 @@
     }
   }
 
-  function browseFolders(index) {
-    resetTreeView();
+  function browseFolders(index, {preserveInitial = false} = {}) {
+    resetTreeView({clearInitial: !preserveInitial});
     const focusTrail = folderPicker.contains(document.activeElement);
     stopFolderRequest();
     folderSearch.value = '';
@@ -1373,13 +1402,24 @@
     dismissToolHelp();
     folderBrowse = null;
     folderRootsOpen = false;
-    worktreeIntent = mode || treeModeFor(launchTree);
-    pendingTree = null;
+    const launchMode = treeModeFor(launchTree);
+    if (mode === 'create' && activeTreeData()?.create !== true) mode = 'direct';
+    if (mode === 'create') {
+      worktreeIntent = 'create';
+      treeInitialChoice = launchMode === 'create' ? launchTree : null;
+    } else if (mode === 'join') {
+      worktreeIntent = 'join';
+      treeInitialChoice = launchMode === 'join' ? launchTree : null;
+    } else {
+      worktreeIntent = launchMode;
+      treeInitialChoice = launchTree || null;
+    }
+    pendingTree = treeInitialChoice;
     setFolderUseLabel();
     setFolderOpen(true);
     paintWorktreeToggle();
     if (catalog.folder_picker) {
-      browseFolders(chosenFolder()?.index);
+      browseFolders(chosenFolder()?.index, {preserveInitial:true});
     } else {
       folderSearch.value = '';
       folderStatusMessage('');
@@ -1986,20 +2026,45 @@
   };
   function toggleWorktreeMode(mode) {
     if (!activeTreeData()) return;
-    if (folderOpen()) {
-      if (worktreeIntent === mode && !pendingTree) {
-        closeFolderPicker();
-        folderChip.focus?.({preventScroll:true});
+    if (mode === 'create' && activeTreeData().create !== true) return;
+    if (!folderOpen()) {
+      openFolderPicker(mode);
+      return;
+    }
+    if (mode === 'create') {
+      worktreeIntent = 'create';
+      if (pendingTree?.checkout?.mode === 'create') {
+        setFolderUseLabel();
+        paintWorktreeToggle();
+        updateFolderUseButton();
+        treeView?.focusMode?.('create');
         return;
       }
-      worktreeIntent = mode;
       pendingTree = null;
       setFolderUseLabel();
       paintWorktreeToggle();
-      treeView?.focusMode?.(mode);
+      updateFolderUseButton();
+      if (treeView?.enterCreateMode) treeView.enterCreateMode();
+      worktreeIntent = 'create';
+      treeView?.focusMode?.('create');
       return;
     }
-    openFolderPicker(mode);
+    worktreeIntent = 'join';
+    if (pendingTree?.checkout?.mode === 'use') {
+      setFolderUseLabel();
+      paintWorktreeToggle();
+      updateFolderUseButton();
+      treeView?.focusMode?.('join');
+      return;
+    }
+    pendingTree = null;
+    if (treeView?.enterJoinMode) treeView.enterJoinMode();
+    worktreeIntent = 'join';
+    pendingTree = null;
+    setFolderUseLabel();
+    paintWorktreeToggle();
+    updateFolderUseButton();
+    treeView?.focusMode?.('join');
   }
   worktreeNew.onclick = () => toggleWorktreeMode('create');
   worktreeJoin.onclick = () => toggleWorktreeMode('join');

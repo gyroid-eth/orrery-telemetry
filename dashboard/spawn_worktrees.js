@@ -45,7 +45,6 @@
     .launch-trees.compact .tree-action {flex:none;color:var(--amber);font-size:13px;font-weight:600}
     .launch-trees.compact .tree-occupants {display:flex;flex-direction:column;align-items:flex-end;gap:1px;
       flex:none;max-width:34%;overflow-wrap:anywhere;text-align:right}
-    .launch-trees.compact .tree-in-use {font-size:12px;color:var(--amber);font-weight:600;white-space:nowrap}
     .launch-trees.compact .tree-occupants small {font-size:11px;line-height:1.2}
     .launch-trees.compact .tree-direct {display:flex;align-items:center;gap:10px;min-height:48px;width:100%;
       padding:7px 9px;border:1px solid var(--hair);border-radius:10px;background:transparent;text-align:left;cursor:pointer}
@@ -184,7 +183,7 @@
       if (!panel.hidden) paint();
     }};
   }
-  function mountCompact(host, data, {machine, portrait, select, resize, demo}) {
+  function mountCompact(host, data, {machine, portrait, select, resize, demo, initialChoice, initialMode}) {
     if (!styles.isConnected && typeof document.head?.append === 'function') document.head.append(styles);
     host?.replaceChildren?.();
     const root = node('section');
@@ -195,6 +194,7 @@
     const initial = rows.filter(r => (r.people||[]).length || (!r.merged && r.updated >= data.now-72*3600));
     const aliases = new Map(rows.map((row,i)=>[row,'Workspace '+(i+1)]));
     let lastDemo = Boolean(demo());
+    let mode = initialMode === 'create' || initialMode === 'join' ? initialMode : 'direct';
     let picked = null, pickedCreate = false;
     const head = node('div'), title = node('strong','Switch worktree');
     const count = node('small', rows.length + (rows.length === 1 ? ' worktree' : ' worktrees'));
@@ -245,7 +245,10 @@
         baseSelect.setAttribute('aria-label','Base branch');
         label.htmlFor = 'spawn-tree-base';
         baseSelect.id = 'spawn-tree-base';
-        baseSelect.onchange = paintBase;
+        baseSelect.onchange = () => {
+          paintBase();
+          if (pickedCreate) pick(bases[Math.max(0, baseSelect.selectedIndex)], true);
+        };
         creating.onclick = () => pick(bases[Math.max(0,baseSelect.selectedIndex)], true);
         section.append(label, baseSelect, creating, node('p','Only committed changes are included.'));
         root.append(head, direct, searchLabel, list, section);
@@ -254,6 +257,7 @@
     function pick(row, create = false) {
       picked = row;
       pickedCreate = Boolean(row && create);
+      mode = !row ? 'direct' : create ? 'create' : 'join';
       const checkout = row && {repo:data.repo, mode:create?'create':'use', sha:row.sha, branch:row.branch,
         owners:create?[]:(row.people||[]).map(a => a.name+':'+a.revision)};
       select(row && {path:row.path,index:row.index,checkout,
@@ -263,7 +267,7 @@
     direct.onclick = () => pick(null);
     function paintDirect() {
       const masked = demo();
-      direct.setAttribute('aria-pressed', String(picked === null));
+      direct.setAttribute('aria-pressed', String(picked === null && mode === 'direct'));
       directText.replaceChildren(node('strong', masked ? 'Workspace' : 'Use this directory'),
         node('small', masked ? 'Direct' : 'Direct · launch in this repo folder'));
     }
@@ -275,7 +279,6 @@
       paintBase();
       creating.setAttribute('aria-pressed', String(pickedCreate));
       list.replaceChildren();
-      if (creating.hidden && q) { /* Create is unavailable; search still filters worktrees. */ }
       for (const r of matches) {
         const b = node('button'), main = node('span'), action = node('span');
         b.type = 'button';
@@ -304,7 +307,35 @@
     }
     search.oninput = paint;
     host?.append?.(root);
-    paint();
+    paintBase();
+    if (initialChoice) {
+      let matched = false;
+      const checkout = initialChoice.checkout || {};
+      if (checkout.mode === 'create') {
+        const index = bases.findIndex(row => row.branch === checkout.branch && row.sha === checkout.sha);
+        if (index >= 0 && baseSelect) {
+          baseSelect.selectedIndex = index;
+          picked = bases[index];
+          pickedCreate = true;
+          mode = 'create';
+          matched = true;
+        }
+      } else if (checkout.mode === 'use') {
+        const row = rows.find(item => item.path === initialChoice.path)
+          || rows.find(item => item.branch === checkout.branch && item.sha === checkout.sha);
+        if (row) {
+          picked = row;
+          pickedCreate = false;
+          mode = 'join';
+          matched = true;
+        }
+      }
+      if (matched) pick(picked, pickedCreate);
+      else pick(null);
+    } else if (mode === 'create' && data.create && bases.length && baseSelect) {
+      baseSelect.selectedIndex = 0;
+      pick(bases[0], true);
+    } else paint();
     resize?.();
     return {
       remove: () => { host?.replaceChildren?.(); root.remove?.(); },
@@ -315,10 +346,34 @@
         }
         paint();
       },
-      focusMode: mode => {
-        if (mode === 'create') (baseSelect || creating)?.focus?.({preventScroll:true});
-        else if (mode === 'join') search.focus?.({preventScroll:true});
+      focusMode: target => {
+        if (target === 'create') (baseSelect || creating)?.focus?.({preventScroll:true});
+        else if (target === 'join') search.focus?.({preventScroll:true});
         else direct.focus?.({preventScroll:true});
+      },
+      enterCreateMode: () => {
+        if (!data.create || !bases.length) return false;
+        if (picked && pickedCreate) {
+          mode = 'create';
+          paint();
+          return true;
+        }
+        if (baseSelect) baseSelect.selectedIndex = 0;
+        pick(bases[0], true);
+        return true;
+      },
+      enterJoinMode: () => {
+        if (picked && !pickedCreate) {
+          mode = 'join';
+          paint();
+          return true;
+        }
+        picked = null;
+        pickedCreate = false;
+        mode = 'join';
+        select(null);
+        paint();
+        return true;
       },
       search,
     };

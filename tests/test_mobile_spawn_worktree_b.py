@@ -100,8 +100,8 @@ def configure(state, *, non_git=False):
     else:
         state['spawn_dirs'] = {
             0: GIT_LISTING,
-            2: dict(GIT_LISTING, breadcrumbs=[GIT_ROOT, ACTIVE]),
-            3: dict(GIT_LISTING, breadcrumbs=[GIT_ROOT, FREE]),
+            2: dict(GIT_LISTING, breadcrumbs=[GIT_ROOT, ACTIVE], source=ACTIVE['path']),
+            3: dict(GIT_LISTING, breadcrumbs=[GIT_ROOT, FREE], source=FREE['path']),
         }
     state['visual_assets'] = {'/spawn_worktrees.js': (ROOT / 'dashboard/spawn_worktrees.js').read_bytes()}
     state['spawn_receipt'] = dict(state='ready', name='FixtureCurie')
@@ -156,6 +156,10 @@ def fill_task(page):
 
 def chip_text(page):
     return ' '.join(page.locator('#spawn-folder-name').inner_text().split())
+
+
+def commit_label(page):
+    return ' '.join(page.locator('#spawn-folder-use').inner_text().split())
 
 
 def open_picker(page, *, git=True):
@@ -272,6 +276,170 @@ def test_git_repo_join_in_use_worktree_requires_confirmation(browser, size, them
         assert posted['directory'] == 2
         assert posted['checkout'] == dict(repo='b'*32, mode='use', sha='a'*40,
                                           branch='feature', owners=['FixtureAgent:r1'])
+
+
+def test_base_change_after_picking_new_worktree_updates_launch_payload(browser):
+    with spawn_page(browser, (390, 844), 'dark') as (page, state):
+        wait_until(page, "!document.getElementById('spawn-worktree-toggle').hidden")
+        page.locator('#spawn-worktree-new').click()
+        wait_until(page, "!!document.querySelector('#spawn-worktree-panel .launch-trees.compact') && "
+                         "!document.getElementById('spawn-worktree-panel').hidden")
+        create = page.locator('#spawn-worktree-panel .tree-create-button')
+        create.click()
+        page.locator('#spawn-tree-base').select_option(label='feature · aaaaaaaa')
+        assert create.inner_text().startswith('New from feature')
+        assert create.get_attribute('aria-pressed') == 'true'
+        assert commit_label(page) == 'Create worktree'
+        commit_picker(page)
+        assert chip_text(page) == REPO_NAME + ' feature · New worktree'
+        fill_task(page)
+        posted = launch_and_read(page, state)
+        assert posted['directory'] == 2
+        assert posted['checkout'] == dict(repo='b'*32, mode='create', sha='a'*40,
+                                          branch='feature', owners=[])
+
+
+def test_join_chip_keeps_original_repo_name_when_source_is_the_viewed_worktree(browser):
+    with spawn_page(browser, (390, 844), 'dark') as (page, state):
+        wait_until(page, "!document.getElementById('spawn-worktree-toggle').hidden")
+        assert chip_text(page) == REPO_NAME + ' direct'
+        page.locator('#spawn-worktree-join').click()
+        wait_until(page, "!!document.querySelector('#spawn-worktree-panel .launch-trees.compact') && "
+                         "!document.getElementById('spawn-worktree-panel').hidden")
+        page.locator('#spawn-worktree-panel .tree-row').filter(has_text='Active work').click()
+        commit_picker(page)
+        wait_calls(state, 'directory=2&worktrees=1')
+        page.wait_for_timeout(250)
+        settle(page)
+        assert chip_text(page) == REPO_NAME + ' feature · Join'
+
+
+def test_new_worktree_toggle_without_row_picks_default_create(browser):
+    with spawn_page(browser, (390, 844), 'dark') as (page, state):
+        wait_until(page, "!document.getElementById('spawn-worktree-toggle').hidden")
+        page.locator('#spawn-worktree-new').click()
+        wait_until(page, "!!document.querySelector('#spawn-worktree-panel .launch-trees.compact') && "
+                         "!document.getElementById('spawn-worktree-panel').hidden")
+        assert page.locator('#spawn-worktree-new').get_attribute('aria-pressed') == 'true'
+        assert page.locator('#spawn-worktree-join').get_attribute('aria-pressed') == 'false'
+        assert page.locator('#spawn-worktree-panel .tree-direct').get_attribute('aria-pressed') == 'false'
+        assert commit_label(page) == 'Create worktree'
+        assert page.locator('#spawn-folder-use').is_enabled()
+        commit_picker(page)
+        assert chip_text(page) == REPO_NAME + ' main · New worktree'
+        fill_task(page)
+        posted = launch_and_read(page, state)
+        assert posted['directory'] == 0
+        assert posted['checkout'] == dict(repo='b'*32, mode='create', sha='d'*40,
+                                          branch='main', owners=[])
+
+
+def test_join_toggle_without_row_blocks_direct_commit_until_a_worktree_is_chosen(browser):
+    with spawn_page(browser, (390, 844), 'dark') as (page, state):
+        wait_until(page, "!document.getElementById('spawn-worktree-toggle').hidden")
+        page.locator('#spawn-worktree-join').click()
+        wait_until(page, "!!document.querySelector('#spawn-worktree-panel .launch-trees.compact') && "
+                         "!document.getElementById('spawn-worktree-panel').hidden")
+        assert page.locator('#spawn-worktree-join').get_attribute('aria-pressed') == 'true'
+        assert page.locator('#spawn-worktree-new').get_attribute('aria-pressed') == 'false'
+        assert page.locator('#spawn-worktree-panel .tree-direct').get_attribute('aria-pressed') == 'false'
+        assert commit_label(page) == 'Choose a worktree'
+        assert page.locator('#spawn-folder-use').is_disabled()
+        active = page.locator('#spawn-worktree-panel .tree-row').filter(has_text='Active work')
+        active.click()
+        wait_until(page, "document.getElementById('spawn-folder-use').textContent.includes('Join') && "
+                         "!document.getElementById('spawn-folder-use').disabled")
+        assert page.locator('#spawn-worktree-join').get_attribute('aria-pressed') == 'true'
+        assert page.locator('#spawn-worktree-panel .tree-direct').get_attribute('aria-pressed') == 'false'
+        assert commit_label(page) == 'Join'
+        commit_picker(page)
+        assert chip_text(page) == REPO_NAME + ' feature · Join'
+        fill_task(page)
+        posted = launch_and_read(page, state)
+        assert posted['directory'] == 2
+        assert posted['checkout'] == dict(repo='b'*32, mode='use', sha='a'*40,
+                                          branch='feature', owners=['FixtureAgent:r1'])
+
+
+@pytest.mark.parametrize('mode', ['create', 'join'])
+def test_reopening_after_commit_keeps_highlight_commit_label_and_payload_in_sync(browser, mode):
+    with spawn_page(browser, (390, 844), 'dark') as (page, state):
+        wait_until(page, "!document.getElementById('spawn-worktree-toggle').hidden")
+        if mode == 'create':
+            page.locator('#spawn-worktree-new').click()
+            wait_until(page, "!!document.querySelector('#spawn-worktree-panel .launch-trees.compact') && "
+                             "!document.getElementById('spawn-worktree-panel').hidden")
+            expected_label = 'Create worktree'
+            expected_chip = REPO_NAME + ' main · New worktree'
+            expected_checkout = dict(repo='b'*32, mode='create', sha='d'*40,
+                                     branch='main', owners=[])
+            expected_directory = 0
+        else:
+            page.locator('#spawn-worktree-join').click()
+            wait_until(page, "!!document.querySelector('#spawn-worktree-panel .launch-trees.compact') && "
+                             "!document.getElementById('spawn-worktree-panel').hidden")
+            page.locator('#spawn-worktree-panel .tree-row').filter(has_text='Active work').click()
+            expected_label = 'Join'
+            expected_chip = REPO_NAME + ' feature · Join'
+            expected_checkout = dict(repo='b'*32, mode='use', sha='a'*40,
+                                     branch='feature', owners=['FixtureAgent:r1'])
+            expected_directory = 2
+        commit_picker(page)
+        assert chip_text(page) == expected_chip
+        open_picker(page)
+        assert page.locator('#spawn-worktree-new').get_attribute('aria-pressed') == ('true' if mode == 'create' else 'false')
+        assert page.locator('#spawn-worktree-join').get_attribute('aria-pressed') == ('true' if mode == 'join' else 'false')
+        assert page.locator('#spawn-worktree-panel .tree-direct').get_attribute('aria-pressed') == 'false'
+        assert commit_label(page) == expected_label
+        assert page.locator('#spawn-folder-use').is_enabled()
+        commit_picker(page)
+        assert chip_text(page) == expected_chip
+        fill_task(page)
+        posted = launch_and_read(page, state)
+        assert posted['directory'] == expected_directory
+        assert posted['checkout'] == expected_checkout
+
+
+@pytest.mark.parametrize('size, theme', SURFACES)
+def test_git_repo_launch_direct_without_opening_picker(browser, size, theme):
+    with spawn_page(browser, size, theme) as (page, state):
+        wait_until(page, "!document.getElementById('spawn-worktree-toggle').hidden")
+        assert page.locator('#spawn-worktree-new').get_attribute('aria-pressed') == 'false'
+        assert page.locator('#spawn-worktree-join').get_attribute('aria-pressed') == 'false'
+        assert chip_text(page) == REPO_NAME + ' direct'
+        fill_task(page)
+        posted = launch_and_read(page, state)
+        assert posted['directory'] == 0
+        assert 'checkout' not in posted
+
+
+@pytest.mark.parametrize('mode', ['new', 'join'])
+def test_switching_back_to_direct_after_choosing_a_worktree_launches_without_checkout(browser, mode):
+    with spawn_page(browser, (390, 844), 'dark') as (page, state):
+        wait_until(page, "!document.getElementById('spawn-worktree-toggle').hidden")
+        if mode == 'new':
+            page.locator('#spawn-worktree-new').click()
+            wait_until(page, "!!document.querySelector('#spawn-worktree-panel .launch-trees.compact') && "
+                             "!document.getElementById('spawn-worktree-panel').hidden")
+            page.locator('#spawn-worktree-panel .tree-create-button').click()
+            assert commit_label(page) == 'Create worktree'
+        else:
+            page.locator('#spawn-worktree-join').click()
+            wait_until(page, "!!document.querySelector('#spawn-worktree-panel .launch-trees.compact') && "
+                             "!document.getElementById('spawn-worktree-panel').hidden")
+            page.locator('#spawn-worktree-panel .tree-row').filter(has_text='Active work').click()
+            assert commit_label(page) == 'Join'
+        page.locator('#spawn-worktree-panel .tree-direct').click()
+        wait_until(page, "document.getElementById('spawn-folder-use').textContent.includes('Use this directory')")
+        assert page.locator('#spawn-worktree-panel .tree-direct').get_attribute('aria-pressed') == 'true'
+        assert page.locator('#spawn-worktree-new').get_attribute('aria-pressed') == 'false'
+        assert page.locator('#spawn-worktree-join').get_attribute('aria-pressed') == 'false'
+        commit_picker(page)
+        assert chip_text(page) == REPO_NAME + ' direct'
+        fill_task(page)
+        posted = launch_and_read(page, state)
+        assert posted['directory'] == 0
+        assert 'checkout' not in posted
 
 
 def test_git_picker_escape_closes_picker_before_sheet(browser):

@@ -858,7 +858,7 @@ def test_worktree_folder(phone, create):
     listing = dict(roots=[root], breadcrumbs=[root], directories=[], truncated=False,
                    choices=[old, active], source=root['path'], repo='a'*32, create=True,
                    tip='b'*40, base='main', now=500000)
-    state['spawn_dirs'] = {0:listing, 2:dict(listing, breadcrumbs=[root, active])}
+    state['spawn_dirs'] = {0:listing, 2:dict(listing, breadcrumbs=[root, active], source=active['path'])}
     state['visual_assets'] = {'/spawn_worktrees.js': (
         Path(__file__).parents[1]/'dashboard/spawn_worktrees.js').read_bytes()}
     state['spawn_receipt'] = dict(state='ready', name='FixtureAgent')
