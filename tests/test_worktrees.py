@@ -982,13 +982,21 @@ def test_repo_picker_phone_mask_and_back(phone):
     js("""OrreryMobileTerminal.close(); OrreryMobileGraph.show();
       const q=s=>document.querySelector(s), orig=window.fetch;
       const item={key:"a".repeat(32),id:"r",name:"Secret",folder:"b".repeat(32)};
+      window.folderQueries=[];
       window.fetch=async (url,opts)=>{
         if(!url.startsWith('/view/worktrees'))return orig(url,opts);
         if(url.endsWith('/title')){
           const action=JSON.parse(opts.body).repos;
           if(action==='hide')item.hidden=true;
           if(action==='restore')item.hidden=false;
-          return Response.json({rows:[item],folders:[item,{...item,name:'Extra',key:'c'.repeat(32)}]});
+          if(action==='folders'){
+            const {query,offset}=JSON.parse(opts.body);
+            folderQueries.push(query);
+            const extra={...item,name:'Extra',key:'c'.repeat(32)};
+            return Response.json({more:offset===0,folders:offset===0?
+              [item,...Array.from({length:47},(_,i)=>({...extra,name:'Folder '+i}))]:[extra]});
+          }
+          return Response.json({rows:[item]});
         }
         return Response.json({v:2,can_edit:true,revision:"1",repos:[],activities:[]});
       };
@@ -1007,8 +1015,11 @@ def test_repo_picker_phone_mask_and_back(phone):
     wait("!!q('.wr-items button[title^=Add]')")
     js("q('.wr-search input').value='Secret';q('.wr-search input').oninput()")
     wait("q('.wr-items button[title^=Already]') && !q('.wr-items button[title^=Add]')")
+    js("q('.wr-search input').value='Extra';q('.wr-search input').oninput()")
+    wait("!!q('.wr-items button[title=\"Add Extra\"]')")
+    assert js("folderQueries.every(q=>q==='') && !q('.wr-more')")
     js("q('.wr-search input').value='';q('.wr-search input').oninput()")
-    wait("!!q('.wr-items button[title^=Add]')")
+    wait("q('.wr-items .wr-more') && document.querySelectorAll('.wr-items .wr-row').length===48")
     assert js("!q('.wr-tabs') && q('.wr-items button[title^=Already]').disabled && !!q('.wr-search svg')")
     wait("Math.abs(q('.wr-menu').getBoundingClientRect().top-q('.wh-filter').getBoundingClientRect().bottom-6)<1")
     assert js("!q('.wr-menu').outerHTML.includes('Secret') && q('.wr-menu').scrollWidth<=innerWidth")

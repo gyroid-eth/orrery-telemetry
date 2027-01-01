@@ -923,6 +923,7 @@ window.OrreryWorktrees = (() => {
             const result=await api('folders',machine,{folder:path.at(-1)||'',query:masked===plain?query:'',offset});
             if(stale(n))return;
             if(!offset)items.replaceChildren();
+            const before=items.childElementCount;
             for(const f of result.folders){
               const name=masked(f.name);
               if(masked!==plain&&!name.toLowerCase().includes(query.toLowerCase()))continue;
@@ -934,6 +935,7 @@ window.OrreryWorktrees = (() => {
                 ()=>{path.push(f.folder);browse();},action,f.key?'▣':'□');
             }
             if(result.more){
+              if(masked!==plain&&query&&items.childElementCount===before)return load(offset+48);
               const more=button('wr-more','…',e=>{e.currentTarget.remove();load(offset+48);});
               more.setAttribute('aria-label','More folders');items.append(more);
             }
