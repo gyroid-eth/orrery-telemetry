@@ -35,6 +35,8 @@ const TIMEOUT_MSG='The request timed out. Try again.';
 const explain=code=>({device_limit:'This computer already has eight phones. Remove an unused phone before adding this one.',agent_limit:'Too many agents selected. Turn off an unused agent first.',agent_unavailable:'This agent is no longer available.',subscription_invalid:'This browser subscription is out of date. Disable it on this phone and enable again.',roster_timeout:BUSY_MSG,roster_unavailable:BUSY_MSG,request_timeout:TIMEOUT_MSG}[code]||'Could not update notifications. Check the connection and try again.');
 function draw(){
  if(!panel)return;panel.replaceChildren();
+ const picker=panel.agentPicker;
+ if(picker)picker.disabled=busy;
  if(panel.tagName==="DIALOG"){
  const handle=make('div','push-handle'),head=make('div','push-head'),title=make('h2','','Agent notifications'),done=make('button','icon-button');
  done.title='Close notifications';done.setAttribute('aria-label',done.title);
@@ -46,17 +48,21 @@ function draw(){
  if(!current.enabled){
   const enable=make('button','push-enable','Enable on this phone');enable.type='button';enable.disabled=busy||!available;enable.onclick=enablePhone;panel.append(enable);
  }else panel.append(make('p','push-enabled','✓ Enabled on this phone'));
- for(const [key,label,description]of[['reply_needed','Reply needed','All agents · Questions and approvals'],['finished','Work finished','This agent · End of a turn'],['previews','Message previews','Show a short part of questions and replies']]){
+ const rows=[['reply_needed','Reply needed','All agents · Questions and approvals'],
+  ['previews','Message previews','Show a short part of questions and replies']];
+ rows.splice(picker?2:1,0,['finished','Work finished',picker?'For the selected agent':'This agent · End of a turn']);
+ for(const [key,label,description]of rows){
   const hidden=key==='previews'&&demo();  // The server leaves the text out. The choice stays free.
   const row=make('label','push-row'),copy=make('span','push-copy'),input=make('input');input.type='checkbox';input.checked=current[key];input.disabled=busy||!current.enabled;input.dataset.setting=key;
   copy.append(make('strong','',label),make('small','',hidden?'Not shown while Demo is on.':description));row.append(copy,input,make('span','push-switch'));input.onchange=()=>change(key,input.checked);panel.append(row);
  }
+ if(picker)panel.append(picker);
  panel.append(make('p','push-footnote','Previews are off by default. Notifications pause while this computer sleeps.'));
  if(sub){const off=make('button','push-disable','Disable on this phone');off.type='button';off.disabled=busy;off.onclick=disablePhone;panel.append(off);}
 }
-async function open(name,host){
+async function open(name,host,picker){
  close();agent=name;current=states.get(name)||defaults();sub=null;available=false;busy=true;message='Checking this phone…';
- if(host){panel=make('div','push-inline');host.append(panel);draw();}
+ if(host){panel=make('div','push-inline');panel.agentPicker=picker;host.append(panel);draw();}
  else{panel=make('dialog','push-sheet');panel.setAttribute('aria-label','Agent notifications');document.body.append(panel);panel.addEventListener('cancel',e=>{e.preventDefault();close();});draw();panel.showModal();}
  const own=panel;
  try{

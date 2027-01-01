@@ -2236,6 +2236,7 @@ html[data-color-theme=light] #phone-home #home-menu{--home-menu-plate:#f4ece0;--
 #phone-home #home-menu button[data-home]{width:100%;min-height:50px;justify-content:space-between;white-space:nowrap}
 #phone-home #home-actions button[data-home]:not([data-home=new]){padding-left:38px}
 #home-settings .home-row{justify-content:center}
+#phone-home #home-settings-back:not(.keyboard-focus):focus-visible{outline:none}
 #phone-home #home-settings-back{position:absolute;left:8px;padding-inline:10px}
 #home-menu .home-menu-plate{position:absolute;left:0;top:50%;display:grid;place-items:center;width:26px;height:26px;margin-top:-13px;border-radius:50%;background:var(--home-menu-plate);box-shadow:inset 0 0 0 .75px var(--home-menu-plate-rim)}
 #home-menu .home-menu-icon{width:24px;height:24px;fill:none;stroke:var(--home-menu-ink);stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round;overflow:visible}
@@ -2263,7 +2264,13 @@ html[data-color-theme=light] #phone-home #home-menu{--home-menu-plate:#f4ece0;--
 #preferences .push-row input{height:44px;width:44px}
 #phone-home #preferences .push-inline button{width:100%;color:var(--gold)}
 #preferences .push-inline{font:13px/1.35 system-ui}
-#home-menu [data-home=sound] small{background:var(--sel);color:var(--gold);border-radius:20px;padding:5px 12px}
+#preferences .push-inline :is(.push-copy strong,.push-enabled,.push-enable,.push-disable){font:500 15px/1.3 system-ui}
+#preferences .push-inline :is(.push-message,.push-footnote){font:13px/1.4 system-ui;color:var(--home-sub)}
+#preferences .push-inline .push-enable{margin:0}
+#preferences .push-inline .push-row:has([data-setting=finished]){border:0;padding-bottom:0}
+#preferences .push-inline select{margin:0 0 6px}
+#preferences .push-inline .push-row:has(input:disabled){opacity:.75}
+#preferences .push-inline .push-footnote{padding:8px 0}
 #orbit-controls{height:auto;max-height:55%;padding-bottom:10px}
 #phone-home #orbit-done{margin-left:auto}
 .home-row{height:48px;display:flex;align-items:center;justify-content:space-between}

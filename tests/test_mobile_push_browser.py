@@ -199,7 +199,7 @@ def test_service_worker_only_notifies_and_clicks_same_origin(tmp_path):
     const handlers={},shown=[],opened=[],navigation=[];
     const self={location:{origin:'https://fixture.example.ts.net:9443'},addEventListener:(n,h)=>handlers[n]=h,
       registration:{showNotification:async(t,o)=>shown.push([t,o])},clients:{matchAll:async()=>[],openWindow:async u=>opened.push(u)}};
-    vm.runInNewContext(fs.readFileSync(process.argv[2],'utf8'),{self,URL});
+    vm.runInNewContext(fs.readFileSync(process.argv[2],'utf8'),{self,URL,crypto,TextEncoder,btoa});
     (async()=>{let pending;handlers.push({data:{json:()=>({title:'Agent — Reply needed',body:'Question',tag:'a'.repeat(32),agent:'SampleAgent',url:'https://evil.test'})},waitUntil:p=>pending=p});await pending;
       assert.equal(shown.length,1);handlers.notificationclick({notification:{data:shown[0][1].data,close(){}},waitUntil:p=>pending=p});await pending;
       assert.equal(opened[0],'https://fixture.example.ts.net:9443/#notify=SampleAgent');
@@ -222,10 +222,22 @@ def test_service_worker_only_notifies_and_clicks_same_origin(tmp_path):
       self.clients.matchAll=async()=>[];
       handlers.notificationclick({notification:{data,close(){}},waitUntil:p=>pending=p});await pending;
       assert.equal(opened.pop(),'https://fixture.example.ts.net:9443/');
-      self.caches={has:async key=>key==='orrery.mobile.demo-on'};
-      handlers.push({data:{json:()=>({title:'Agent',body:'Question',agent:'SampleAgent',tag:'e'.repeat(32)})},waitUntil:p=>pending=p});await pending;
-      const [title,opts]=shown.pop();assert.equal(title,'ORRERY');assert.equal(opts.body,'New notification');
-      assert.equal(opts.data.agent,'SampleAgent');
+      const rules=[];
+      self.caches={has:async key=>key==='orrery.mobile.demo-on',match:async()=>({json:async()=>rules})};
+      async function notify(extra,title,body){
+        handlers.push({data:{json:()=>({title:'SampleAgent — Reply needed',body:'Private text',agent:'SampleAgent',tag:'e'.repeat(32),...extra})},waitUntil:p=>pending=p});
+        await pending;
+        const [heading,opts]=shown.pop();assert.equal(heading,title);assert.equal(opts.body,body);
+        assert.equal(opts.data.agent,'SampleAgent'+(extra.machine?'@'+extra.machine:''));
+      }
+      await notify({},'SampleAgent — Reply needed','Question');
+      await notify({approval:true},'SampleAgent — Reply needed','Approval requested');
+      await notify({machine:'lab',kind:'sticker',title:'SampleAgent@lab — Work finished'},'SampleAgent@*** — Work finished','Work finished');
+      await notify({title:'SampleAgent — Work finished'},'SampleAgent — Work finished','');
+      rules.push([11,'word',require('crypto').createHash('sha256').update('sampleagent').digest('base64')]);
+      await notify({},'*********** — Reply needed','Question');
+      self.caches.has=async()=>false;
+      await notify({},'SampleAgent — Reply needed','Private text');
       console.log('worker delivery and same-origin click PASS');
     })().catch(e=>{console.error(e);process.exit(1)});
     """
@@ -368,8 +380,14 @@ def test_settings_notifications_share_reader_subscription(phone_push):
     assert js("q('#preferences select').value")=='SampleAgent'
     click('.push-enable')
     wait("q('.push-enabled')!==null")
+    assert js("[...q('.push-inline').querySelectorAll('input,select')].map(x=>x.dataset.setting||'agent')")==[
+        'reply_needed','previews','finished','agent']
+    js("""window.oldFetch=fetch;window.fetch=(url,...args)=>url==='/view/push/save'?
+        new Promise(resolve=>window.finishSave=()=>resolve(oldFetch(url,...args))):oldFetch(url,...args)""")
     click('[data-setting=finished]')
-    wait("q('.push-message').textContent==='Saved for this phone.'")
+    assert js("q('#preferences select').disabled")
+    js('finishSave();window.fetch=oldFetch')
+    wait("!q('#preferences select').disabled&&q('.push-message').textContent==='Saved for this phone.'")
     js("q('#home-settings-back').click();q('#home-shade').click();OrreryMobileTerminal.open('SampleAgent')")
     wait("q('.reader-push-bell')?.ariaPressed==='true'")
     assert calls.count('save')==2

@@ -15,12 +15,27 @@
   function readLocal(){
     try{local=JSON.parse(localStorage.getItem(prefKey)||'{}')||{};}catch(_){local={};}
   }
-  // A service worker cannot read localStorage. Share one boolean by the
-  // presence of an empty cache, never the words, identity or any payload.
+  // Push can arrive with no window open. Share only match lengths and
+  // fingerprints of terms that can occur in an ASCII agent name.
+  let retryWorker=false,writing=Promise.resolve();
   function notifyWorker(){
     if(!window.caches)return;
     const key='orrery.mobile.demo-on';
-    (local.on?caches.open(key):caches.delete(key)).catch(()=>{});
+    retryWorker=false;
+    writing=writing.then(async()=>{
+      if(!local.on){await caches.delete(key);return;}
+      const cache=await caches.open(key),rules=[];
+      if(!desktop?.identity&&!identity)return;
+      for(const [list,kind] of [[desktop?.identity?.hosts||identity?.hosts||[],'host'],[local.words||[],'word']]){
+        for(const term of list){
+          const word=term.trim().toLowerCase();
+          if(!/^[a-z0-9_-]{2,96}$/.test(word))continue;
+          const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(word));
+          rules.push([word.length,kind==='word'&&word.startsWith('-')?'any':kind,btoa(String.fromCharCode(...new Uint8Array(bytes)))]);
+        }
+      }
+      await cache.put('/demo-push-rules',new Response(JSON.stringify(rules)));
+    }).catch(()=>{retryWorker=true;});
   }
   readLocal();
   if(local.on)notifyWorker();
@@ -89,6 +104,7 @@
     if(on&&(!state.identity||!['users','hosts'].some(k=>state.identity[k]?.length)))throw new Error('Demo identity unavailable');
     clearTimeout(graceTimer);graceTimer=null;
     const key=JSON.stringify(state);
+    if(retryWorker||local.on&&key!==last)notifyWorker();
     if(key===last){setSync('ready');document.querySelector('.mobile-demo-status')?.remove();return;}
     setSync('pending');
     // A paired desktop may still serve the older per-text-node masker.

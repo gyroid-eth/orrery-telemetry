@@ -241,13 +241,15 @@ def test_phone_demo_independent_and_fail_closed(phone):
     wait("OrreryDemo.on&&!probe.textContent.includes('mira')")
     js("OrreryMobileDemo.change({words:['Orchid'],locations:true})")
     wait("!probe.textContent.includes('Orchid')&&!probe.textContent.includes('example.org')")
+    js("q('[data-page=demo]').click()")
+    assert js("q('#preferences [role=switch]').ariaChecked==='true'")
     state['demo_error']=True
     js('OrreryMobileDemo.refresh()')
     assert js("OrreryDemo.on&&!probe.textContent.includes('mira')")
     state['demo_error']=False
     state['demo']=ON
     js('OrreryMobileDemo.change({on:false})')
-    wait("q('.pref-demo button[role=switch]').disabled&&OrreryDemo.on")
+    wait("q('#preferences [role=switch]').disabled&&OrreryDemo.on")
     state['demo']=OFF
     js('OrreryMobileDemo.refresh()')
     wait("!OrreryDemo.on&&probe.textContent.includes('mira-node Orchid')")
