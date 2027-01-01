@@ -559,7 +559,8 @@
   function closePane(frame) {
     const card = frame.closest('.workspace-card');
     const name = OrreryPeople.target(card);
-    if (!card || cards.get(name) !== card || !canRemove(name)) return;
+    if (!card || cards.get(name) !== card) return;
+    if (!canRemove(name)) return false;
     removeCard(name);
     opened = opened.filter(item => item !== name);
     active = opened.length > 0;

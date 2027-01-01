@@ -65,6 +65,11 @@ def test_split_close_keeps_other_reader(phone):
         field.dispatchEvent(new Event('input',{bubbles:true}));
         window.list=doc.querySelector('.conversation-list');list.scrollTop=0""")
     wait("list.scrollTop===0")
+    js("""window.peer=reader('Peer').contentWindow;
+        window.leave=peer.OrreryMobileTerminal.canLeave;
+        peer.OrreryMobileTerminal.canLeave=()=>false;closeButton(peer.document).click()""")
+    assert js("peer.document.querySelector('.reader-toast.on')?.offsetWidth>0 && !doc.querySelector('.reader-toast.on')")
+    js("peer.OrreryMobileTerminal.canLeave=leave")
     js("closeButton(reader('Peer').contentDocument).click()")
     wait("!reader('Peer') && !doc.documentElement.hasAttribute('data-split-reader')")
     assert js("reader('SampleAgent')===kept && field.value==='123' && list.scrollTop===0")

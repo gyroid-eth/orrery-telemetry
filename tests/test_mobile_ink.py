@@ -27,6 +27,15 @@ def test_wheel_sound_setting_and_reading(phone):
         soundButton.click();document.querySelector('#home-shade').click();moreButton.click()""")
     assert js("window.penValue")=='0'
     assert js("soundValue()")==['Off','0']
+    js("""window.getStored=Storage.prototype.getItem;
+        Storage.prototype.getItem=function(key){
+          if(key==='orrery.pen.sound')throw new Error('unavailable');
+          return getStored.call(this,key);
+        };
+        document.querySelector('#home-shade').click();moreButton.click()""")
+    assert js("soundButton.disabled")
+    js("Storage.prototype.getItem=getStored;document.querySelector('#home-shade').click();moreButton.click()")
+    assert js("!soundButton.disabled && soundValue()[0]==='Off'")
     js("soundButton.click()")
     assert js("soundValue()")==['On','1']
     js("document.querySelector('#home-shade').click();OrreryMobileTerminal.open('SampleAgent')")

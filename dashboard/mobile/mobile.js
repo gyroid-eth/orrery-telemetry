@@ -2319,6 +2319,7 @@ function syncPenSound(toggle=false){
  let on=false;
  try{
   on=localStorage.getItem('orrery.pen.sound')!=='0';
+  button.disabled=false;
   if(toggle){
    const newValue=on?'0':'1';
    localStorage.setItem('orrery.pen.sound',newValue);
@@ -3353,7 +3354,14 @@ document.addEventListener('keydown',event=>{
  if(!dismissLayer())close();
 });
 function close(fromBack=false,keepView=false){
- if(pane&&fromBack!==true){pane.close();return;}
+ if(pane&&fromBack!==true){
+  if(pane.close()===false){
+   settingsWarning(phase==='unknown'?'Check the send status before closing.':
+    busy()?'Wait for sending to finish before closing.':'Finish or cancel the attachment before closing.');
+   readerToast._hide=setTimeout(()=>readerToast.classList.remove('on'),3500);
+  }
+  return;
+ }
  if(!keepView){restoreView=null;forgetView();}
  const entry=backEntry,remove=entry&&window.history.state?.orreryConversation===true,closedName=name,finished=afterClose,restore=previousFocus;
  backEntry=null;previousFocus=afterClose=null;clear();if(sheet.open)sheet.close();
