@@ -2169,9 +2169,9 @@ html[data-color-theme=light] #phone-home #home-menu{--home-menu-plate:#f4ece0;--
 #home-menu .home-menu-plate{position:absolute;left:0;top:50%;display:grid;place-items:center;width:26px;height:26px;margin-top:-13px;border-radius:50%;background:var(--home-menu-plate);box-shadow:inset 0 0 0 .75px var(--home-menu-plate-rim)}
 #home-menu .home-menu-icon{width:24px;height:24px;fill:none;stroke:var(--home-menu-ink);stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round;overflow:visible}
 #phone-home #home-menu button[data-home=new]{color:var(--gold);font:600 18px var(--serif);min-height:56px}
-#home-menu button[data-home]:not([data-home=theme],[data-home=new]):after,#orbit-adjust:after{content:"›";font-size:21px}
+#home-menu button[data-home]:not([data-home=theme],[data-home=sound],[data-home=new]):after,#orbit-adjust:after{content:"›";font-size:21px}
 #home-menu small{margin-left:auto;color:var(--home-sub);max-width:58%;overflow:hidden;text-overflow:ellipsis}
-#home-menu [data-home=theme] small{background:var(--sel);color:var(--gold);border-radius:20px;padding:5px 12px}
+#home-menu :is([data-home=theme],[data-home=sound]) small{background:var(--sel);color:var(--gold);border-radius:20px;padding:5px 12px}
 #orbit-controls{height:auto;max-height:55%;padding-bottom:10px}
 #phone-home #orbit-done{margin-left:auto}
 .home-row{height:48px;display:flex;align-items:center;justify-content:space-between}
@@ -2265,6 +2265,7 @@ html:not([data-workspace-compose-overlay]) .reader-bar[data-compact]>.reader-sum
 .reader-bar[data-compact] .reader-tools .provider-grid{width:100%}
 html[data-single-sticker] .reader-bar[data-compact] .reader-add{margin-left:68px}
 html[data-split-reader] .reader-bar[data-compact] .reader-add{display:none}
+html[data-reader-pane]:not([data-split-reader]) .reader-bar[data-compact] .reader-tools label:has(#penWheelSound){display:none}
 html[data-reader-pane] .reader-bar[data-compact] .terminal-close svg{width:18px}
 #phone-home #orbit-entry button{font-variant-numeric:tabular-nums}
 #phone-home #orbit-entry input:focus:not(:focus-visible){outline:none}

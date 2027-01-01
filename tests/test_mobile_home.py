@@ -22,7 +22,7 @@ def test_dock_and_more(phone):
     js("tap('#home-orbit');tap('#home-more')")
     assert js("q('.wt-view').hidden&&panel.hidden")
     assert js("[...document.querySelectorAll('#home-menu [data-home]')].map(b=>b.firstChild.textContent.trim())")==[
-        '+ New agent', 'Usage', 'Find agent', 'Split view', 'Machine resources', 'Computer', 'Theme']
+        '+ New agent', 'Usage', 'Find agent', 'Split view', 'Machine resources', 'Computer', 'Theme', 'Pen wheel sound']
     js("window.was=document.documentElement.dataset.colorTheme;tap('[data-home=theme]')")
     wait("document.documentElement.dataset.colorTheme!==was")
     assert js("!q('#home-menu').hidden")
@@ -140,10 +140,24 @@ def test_phone_reader_one_line_and_alerts(phone):
     js("q('.reader-name h2').click()")
     wait("!!q('.reader-detail[data-open]')")
     js("q('.reader-detail-close').click();q('.reader-more').click()")
-    assert js("q('#reader-tools .usage-card').offsetWidth>0 && q('#home-menu').hidden")
+    assert js("q('.reader-bar .workspace-add-agent').offsetWidth>0 && q('#home-menu').hidden")
+    assert js("q('#reader-tools').innerText.split('\\n')")==['Find in conversation','Terminal','Notifications']
     js("""q('#reader-tools').hidePopover();q('.reader-state').dataset.state='ask';
         q('.terminal-message').textContent='Connection lost'""")
     assert js("q('.reader-state').offsetWidth>=10 && q('.terminal-message').getBoundingClientRect().top>=48")
+    js("q('[data-tab=terminal]').click()")
+    wait("!!q('[data-tab=terminal][aria-pressed=true]')")
+    js("q('.reader-more').click()")
+    assert js("q('#reader-tools').innerText.split('\\n')")==['Conversation','Terminal','Notifications']
+
+
+@pytest.mark.parametrize('phone', [(1180, 820)], indirect=True)
+def test_tablet_reader_keeps_settings(phone):
+    _, js, wait, _ = phone
+    js("document.querySelector('.reader-more').click()")
+    wait("document.querySelector('#reader-tools .usage-card')?.offsetWidth")
+    labels = js("document.querySelector('#reader-tools').innerText.split('\\n')")
+    assert {'Usage', 'Machine resources', 'Theme', 'Pen wheel sound'} <= set(labels)
 
 
 def test_orbit_controls(phone):
@@ -464,8 +478,11 @@ def test_single_pane_first_frame_and_unavailable(phone):
     assert js("q('.workspace-card iframe')!==first && !!q('.workspace-loading')")
     wait("!q('.workspace-loading') && !!q('.workspace-card iframe').contentDocument.querySelector('.reader-bar')")
     assert js("q('#mobile-main').hasAttribute('data-single') && !q('.workspace-options').offsetWidth")
-    js("""window.child=q('.workspace-card iframe').contentDocument;
-       window.paper=child.createElement('div');paper.className='conversation-preview';
+    js("window.child=q('.workspace-card iframe').contentDocument;child.querySelector('.reader-more').click()")
+    assert js("child.querySelector('#reader-tools').innerText.split('\\n')")==[
+        'Find in conversation','Terminal','Notifications','Graph and agent panes']
+    js("child.querySelector('#reader-tools').hidePopover()")
+    js("""window.paper=child.createElement('div');paper.className='conversation-preview';
        child.querySelector('.conversation').append(paper);paper.classList.add('inking')""")
     wait("getComputedStyle(q('.sticker-pill')).visibility==='hidden'")
     js("paper.remove()")

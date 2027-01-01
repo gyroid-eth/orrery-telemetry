@@ -254,10 +254,6 @@
       summary(grid);
       if (grid.offsetWidth) acknowledge();
     }
-    for(const frame of document.querySelectorAll('.workspace-reader-frame')){
-      const grid = frame.contentDocument?.querySelector('.reader-tools .provider-grid');
-      if (grid?.offsetWidth) { summary(grid); acknowledge(); }
-    }
   }
   function render() {
     if (!snapshot?.providers.length) {

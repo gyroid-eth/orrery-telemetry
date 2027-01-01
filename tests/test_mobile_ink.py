@@ -17,19 +17,21 @@ from test_mobile_show_files_browser import shown
 
 def test_wheel_sound_setting_and_reading(phone):
     _, js, wait, _ = phone
-    wait("document.querySelector('.reader-more')?.offsetWidth")
-    js("document.querySelector('.reader-more').click()")
-    wait("document.querySelector('#penWheelSound')?.offsetWidth")
-    assert js("[penWheelSound.checked,localStorage.getItem('orrery.pen.sound')]")==[True,None]
-    js("penWheelSound.click()")
-    assert js("localStorage.getItem('orrery.pen.sound')")=='0'
-    js("document.querySelector('#reader-tools').hidePopover()")
-    wait("!penWheelSound.offsetWidth")
-    js("document.querySelector('.reader-more').click()")
-    wait("penWheelSound.offsetWidth && !penWheelSound.checked")
-    js("document.querySelector('#penWheelSound').click()")
-    assert js("localStorage.getItem('orrery.pen.sound')==='1'")
-    js("""document.querySelector('#reader-tools').hidePopover();
+    js("""OrreryMobileTerminal.close();window.moreButton=document.querySelector('#home-more');
+        window.soundButton=document.querySelector('[data-home=sound]');
+        window.soundValue=()=>[soundButton.querySelector('small').textContent,localStorage.getItem('orrery.pen.sound')];
+        moreButton.click()""")
+    wait("soundButton.offsetWidth>0")
+    assert js("soundValue()")==['On',None]
+    js("""window.addEventListener('storage',e=>{if(e.key==='orrery.pen.sound')window.penValue=e.newValue});
+        soundButton.click();document.querySelector('#home-shade').click();moreButton.click()""")
+    assert js("window.penValue")=='0'
+    assert js("soundValue()")==['Off','0']
+    js("soundButton.click()")
+    assert js("soundValue()")==['On','1']
+    js("document.querySelector('#home-shade').click();OrreryMobileTerminal.open('SampleAgent')")
+    wait("!!document.querySelector('[data-id=question] .conversation-text')")
+    js("""
         getSelection().selectAllChildren(document.querySelector('[data-id=question] .conversation-text'))""")
     wait("!!document.querySelector('.read-selection')")
     js("""window.OrreryPdfSpeech={
