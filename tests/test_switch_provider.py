@@ -91,7 +91,73 @@ def closed(request, monkeypatch, tmp_path):
         (runtime / "child-agents" / f"{NAME}.agy-status.json").write_text("{}")
         return dict(world.answer)
     monkeypatch.setattr(server, "do_spawn", spawn)
+    world.fake_spawn = spawn
     return world
+
+
+def _recorded_remote_parent_switch(closed, monkeypatch, tmp_path):
+    """Use the real dry-run launch path for a stopped agent whose parent is on a peer."""
+    closed.state["parent_agent"] = "ParentAgent@peer-b"
+    for path in (closed.runtime / "child-agents" / f"{NAME}.json", closed.runtime / "session_index" / "73.json"):
+        child_resume._atomic_json(path, {**closed.state, "file": path.name})
+    monkeypatch.setattr(server, "_permission_resume_material", lambda *_a, **_k: (
+        None, None, closed.state, None, {"base": "default", "tools": {"mcp": ["fixture"]}}, str(tmp_path)))
+    monkeypatch.setattr(server, "_project_key", lambda: "/p")
+    monkeypatch.setattr(server, "_PEER_SNAPSHOT_CACHE", {})
+    monkeypatch.setattr(server, "_load_peer_snapshot_config", lambda: {"peers": {"peer-b": {"label": "peer-b"}}})
+    script = tmp_path / "launcher"
+    script.write_text("#!/bin/sh\n")
+
+    def spawn(payload):
+        if payload.get("dry_run"):
+            request, error = server._spawn_request(payload)
+            assert error is None
+            spec = server.SpawnLaunchSpec(payload["provider"], "codex-cli", payload["model"], str(script))
+            return server._spawn_launch(payload, request, spec, {"transferred": True}, lambda: None)
+        return closed.fake_spawn(payload)
+    monkeypatch.setattr(server, "do_spawn", spawn)
+
+
+@pytest.mark.parametrize("closed", PROGRAMS, indirect=True)
+def test_offline_remote_parent_switch_uses_its_record_end_to_end(closed, monkeypatch, tmp_path):
+    _recorded_remote_parent_switch(closed, monkeypatch, tmp_path)
+    timeouts = []
+
+    def offline(_cfg, _peer, timeout, *_args, **_kwargs):
+        timeouts.append(timeout)
+        raise TimeoutError("peer is offline")
+    monkeypatch.setattr(server, "_mtls_get_peer_agents", offline)
+    monkeypatch.setattr(server, "_mtls_get_peer_recipient",
+                        lambda *_a, **_k: pytest.fail("recipient lookup reached an offline peer"))
+    result = closed.switch("codex", check_only=True)
+    assert result["ok"], result
+    assert len(timeouts) == 1 and timeouts[0] <= server._PEER_SNAPSHOT_TIMEOUT
+    timeouts.clear()
+    result = closed.switch("codex")
+    assert result["ok"], result
+    launch, = closed.spawned
+    assert launch["parent"] == "ParentAgent@peer-b" and launch["switch"].token == TOKEN
+    assert len(timeouts) == 1 and timeouts[0] <= server._PEER_SNAPSHOT_TIMEOUT
+
+
+@pytest.mark.parametrize("answer", ["missing", "retired", "http"])
+def test_remote_parent_switch_keeps_what_a_reachable_peer_answers(closed, monkeypatch, tmp_path, answer):
+    _recorded_remote_parent_switch(closed, monkeypatch, tmp_path)
+
+    def agents(*_a, **_k):
+        if answer == "http":
+            raise server._PeerSnapshotError(500, "HTTP 500")
+        return {"machine_label": "peer-b", "roster_observed": True, "roster_stale": False,
+                "agents": [] if answer == "missing" else [{"name": "ParentAgent", "id": "ParentAgent"}]}
+    monkeypatch.setattr(server, "_mtls_get_peer_agents", agents)
+
+    def recipient(*_a, **_k):
+        raise server._PeerSnapshotError(404, answer, code="AGENT_RETIRED")
+    monkeypatch.setattr(server, "_mtls_get_peer_recipient", recipient)
+    result = closed.switch("codex", check_only=True)
+    assert not result["ok"]
+    assert {"missing": "was not found", "retired": "not an active Mail recipient", "http": "roster unavailable"}[answer] in result["error"]
+    assert closed.spawned == []
 
 
 @pytest.mark.parametrize("target", TARGETS)
