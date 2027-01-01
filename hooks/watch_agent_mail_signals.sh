@@ -299,6 +299,7 @@ PY
 state_should_attempt() {
     # One argument starts a recovery scan (first path, then find -print0 on fd 4).
     # Two or three arguments check one delivery against the latest state.
+    AGY_SCAN="${AGY_SCAN:-}" AGY_MIN="${NOTIFY_MIN_IMPORTANCE:-low}" AGY_INTERVAL="${SCAN_INTERVAL:-2}" \
     python3 - "$STATE_FILE" "$RETRY_COOLDOWN" "${NOTIFICATION_KEY_HELPER:-}" "$@" <<'PY'
 import json, os, re, stat, sys, time
 from pathlib import Path
@@ -313,12 +314,17 @@ except Exception:
 message_id = re.compile(r"[1-9][0-9]{0,18}")
 
 
+def agy_waiting(entry):
+    return (entry.get("last_result") in ("gemini_not_ready", "gemini_queued")
+            and not entry.get("terminal") and not entry.get("editor_submit_attempted"))
+
+
 def should_attempt(agent, msg_key, signal_file=""):
     entry = data.get(f"{agent}:{msg_key}") or {}
     if entry.get("last_result") == "success" or entry.get("terminal") is True:
         return False
     now = int(time.time())
-    if now - int(entry.get("last_attempt_epoch", 0) or 0) < cooldown:
+    if now - int(entry.get("last_attempt_epoch", 0) or 0) < (2 if agy_waiting(entry) else cooldown):
         return False
 
     # The oldest notice with a queued Codex paste or a verified draft probes
@@ -356,7 +362,7 @@ def should_attempt(agent, msg_key, signal_file=""):
     return True
 
 
-if len(args) != 1:
+if len(args) in (2, 3):
     sys.exit(0 if should_attempt(*args) else 1)
 
 for directory in ((Path(helper).parent if helper else None),
@@ -365,6 +371,40 @@ for directory in ((Path(helper).parent if helper else None),
         sys.path.insert(0, str(directory))
         break
 from notification_key import notification_key, read_signal
+
+
+# Only an unsent, deliverable notice can hold the queue. A failed submission
+# keeps its normal retry/reporting path without blocking younger notices.
+heads = {}
+
+
+def older_pending(signal, agent):
+    if signal.parent.parent.name != "agents" or not message_id.fullmatch(signal.stem):
+        return False
+    folder = signal.parent
+    if folder not in heads:
+        heads[folder] = float("inf")
+        rank = {"low": 0, "high": 2, "urgent": 3}
+        minimum = rank.get(os.environ["AGY_MIN"].lower(), 1)
+        for item in folder.glob("*.signal"):
+            if not message_id.fullmatch(item.stem) or int(item.stem) >= heads[folder]:
+                continue
+            try:
+                if not stat.S_ISREG(item.lstat().st_mode):
+                    continue
+                msg, info = read_signal(item)
+            except (OSError, ValueError):
+                continue
+            if rank.get(str(msg.get("importance", "normal")).lower(), 1) < minimum:
+                continue
+            prior = data.get(f"{agent}:{notification_key(msg, info)}")
+            if not prior or agy_waiting(prior):
+                heads[folder] = int(item.stem)
+    return heads[folder] < int(signal.stem)
+
+
+if len(args) == 4:  # Fresh event, after the worker identified Antigravity.
+    sys.exit(int(older_pending(Path(args[2]), args[0])))
 
 
 def paths(first):
@@ -376,14 +416,27 @@ def paths(first):
             yield from complete
 
 
+fast = os.environ["AGY_SCAN"] == "1"
+recipients = {key.split(":", 1)[0] for key, row in data.items()
+              if isinstance(row, dict) and agy_waiting(row)} if fast else None
+retry = False
 for raw in paths(args[0]):
     signal = Path(os.fsdecode(raw))
     agent = signal.name[:-7] if signal.parent.name == "agents" else signal.parent.name
     try:
         due = False
-        if agent and signal.is_file():
+        if agent and (not fast or agent in recipients) and signal.is_file():
             message, info = read_signal(signal)
-            due = should_attempt(agent, notification_key(message, info), signal)
+            key = notification_key(message, info)
+            queued = agy_waiting(data.get(f"{agent}:{key}", {}))
+            retry |= queued
+            due = (queued or not fast) and should_attempt(agent, key, signal)
+            if due and queued:
+                # Cached activity can skip work, never authorize input.
+                status = Path(path).parent / "child-agents" / f"{agent}.agy-status.json"
+                due = not older_pending(signal, agent)
+                if due and status.is_file() and not status.is_symlink():
+                    due = json.loads(status.read_bytes()).get("activity") not in ("work", "ask")
     except Exception:
         # Missing or half-written signals are reconsidered on the next scan.
         due = False
@@ -391,6 +444,8 @@ for raw in paths(args[0]):
     # a worker can replace the signal or update state while the scan is running.
     sys.stdout.buffer.write((raw if due else b"") + b"\0")
     sys.stdout.buffer.flush()
+if retry and int(os.environ["AGY_INTERVAL"]) > 2:
+    Path(path + ".agy-retry").mkdir(mode=0o700, exist_ok=True)
 PY
 }
 
@@ -616,6 +671,8 @@ try:
     tmp = p.with_suffix(p.suffix + ".tmp")
     tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
     tmp.replace(p)  # atomic swap so a reader never sees a half-written file
+    if result in ("gemini_not_ready", "gemini_queued") and int(scan) > 2 and not entry.get("editor_submit_attempted"):
+        Path(path + ".agy-retry").mkdir(mode=0o700, exist_ok=True)
     if waiting:
         print(waiting)
 finally:
@@ -1075,9 +1132,8 @@ deliver_worker() {
     fi
     if [[ "$gemini_interactive" == "AGENTSTACK_GEMINI_INTERACTIVE=1" ]]; then
         gemini_identity="$observed_session|$session_id|$session_created|$server_pid"
-        if ! AGENTSTACK_RUNTIME_DIR="$STATE_DIR" run_to "$TMUX_TIMEOUT" \
-            "${AGENTSTACK_PYTHON:-python3}" "$GEMINI_INTERACTIVE_HELPER" wake-ready "$agent_name" "$gemini_identity"; then
-            state_mark_result "$agent_name" "$msg_key" "gemini_not_ready" "watcher"
+        if ! state_should_attempt "$agent_name" "$msg_key" "$signal_file" agy; then
+            state_mark_result "$agent_name" "$msg_key" gemini_queued watcher
             release_delivery_lease "$agent_name" "$msg_key" "$lease_owner"
             return 0
         fi
@@ -1197,6 +1253,16 @@ deliver_worker() {
     # Keep the same delivery lease during the short retries. They may resume
     # a matching draft but must never paste again, even if the editor is empty.
     for (( retry=0; retry<=3; retry++ )); do
+        # Check after capture, immediately before submission. Never reclassify
+        # a possible paste as an unsent wake.
+        if [[ -n "$gemini_identity" ]] && ! AGENTSTACK_RUNTIME_DIR="$STATE_DIR" run_to "$TMUX_TIMEOUT" \
+            "${AGENTSTACK_PYTHON:-python3}" "$GEMINI_INTERACTIVE_HELPER" wake-ready "$agent_name" "$gemini_identity"; then
+            if (( retry )); then break; fi
+            rm -f "$paste_file"
+            state_mark_result "$agent_name" "$msg_key" gemini_not_ready watcher
+            release_delivery_lease "$agent_name" "$msg_key" "$lease_owner"
+            return 0
+        fi
         submit_rc=0 submit_reason="" pane_owner=""
         paste_stage=not_reached submit_stage=not_reached confirm_stage=not_reached
         diagnostic_file=$(mktemp "${TMPDIR:-/tmp}/agentstack-notify-reason.XXXXXX") || diagnostic_file=""
@@ -1329,6 +1395,7 @@ if [[ -n "$watch_backend" ]]; then
     # Periodic scans recover missed events and retry signals after cooldown.
     exec 3<>"$WATCH_FIFO"
     last_scan=$(date +%s)
+    last_agy_scan=$last_scan
     while true; do
         write_heartbeat
         if read "${read_args[@]}" -t 1 filepath <&3; then
@@ -1340,6 +1407,11 @@ if [[ -n "$watch_backend" ]]; then
         if (( now - last_scan >= SCAN_INTERVAL )); then
             process_existing_signals
             last_scan=$now
+            last_agy_scan=$now
+        elif (( now - last_agy_scan >= 2 )) && [[ -d "$STATE_FILE.agy-retry" ]] &&
+             rmdir "$STATE_FILE.agy-retry" 2>/dev/null; then
+            AGY_SCAN=1 process_existing_signals
+            last_agy_scan=$now
         fi
     done
 else
