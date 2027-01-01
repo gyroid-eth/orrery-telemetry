@@ -398,3 +398,54 @@ def test_claude_missing_credentials_also_keeps_recovery_guidance_reachable():
     popover = _render_popover([provider])
     assert "claude auth status" in popover["html"]
     assert "sign in only if" in popover["html"]
+
+
+def test_usage_tick_skips_dom_rewrite_when_rendered_values_are_unchanged():
+    html = INDEX.read_text(encoding="utf-8")
+    start = html.index("const USAGE_WARN=")
+    end = html.index("\nusageTick();", start)
+    block = html[start:end]
+    initial = [_provider("ok")]
+    updated = [dict(_provider("ok"), buckets=[dict(_provider("ok")["buckets"][0], remaining_percent=42.0)])]
+    script = f"""
+      const writes={{pill:0,popover:0,kick:0,settings:0}};
+      const boxCb={{checked:true,dataset:{{provider:'claude'}},setAttribute(){{}},addEventListener(_,fn){{this.onChange=fn;}}}};
+      const makeEl=key=>{{
+        let h='', t='';
+        return {{
+          get innerHTML(){{return h;}},
+          set innerHTML(v){{writes[key]++;h=v;}},
+          get textContent(){{return t;}},
+          set textContent(v){{writes[key]++;t=v;}},
+          querySelectorAll:()=>[boxCb],
+        }};
+      }};
+      const elements={{'usage-pill-list':makeEl('pill'),'usage-pill':{{hidden:true,title:''}},
+        'usage-body':makeEl('popover'),'usage-kick':makeEl('kick'),'usage-provider-rows':makeEl('settings')}};
+      const document={{hidden:false,getElementById:id=>elements[id]||null}};
+      const localStorage={{getItem:()=>null,setItem(){{}}}};
+      const window={{AGENTSTACK_DSH_ENABLED:false}};
+      const esc=s=>String(s);
+      const assetURL=name=>`assets/${{name}}.svg`;
+      {block}
+      const answers=[{json.dumps({'providers': initial})},{json.dumps({'providers': initial})},{json.dumps({'providers': initial})},{json.dumps({'providers': updated})}];
+      global.fetch=async()=>({{ok:true,json:async()=>answers.shift()}});
+      (async()=>{{
+        await usageTick();
+        const after1={{...writes}};
+        await usageTick();
+        const after2={{...writes}};
+        boxCb.checked=false; boxCb.onChange();
+        await usageTick();
+        const after3={{...writes}};
+        boxCb.checked=true; boxCb.onChange();
+        await usageTick();
+        const after4={{...writes}};
+        console.log(JSON.stringify({{after1,after2,after3,after4}}));
+      }})();
+    """
+    result = json.loads(subprocess.check_output(["node", "-e", script], text=True))
+    assert result["after1"] == {"pill": 1, "popover": 1, "kick": 1, "settings": 1}
+    assert result["after2"] == result["after1"]
+    assert result["after3"]["settings"] == 1 and result["after3"]["pill"] == 2
+    assert result["after4"]["settings"] == 1 and result["after4"]["pill"] == 4 and result["after4"]["popover"] == 4

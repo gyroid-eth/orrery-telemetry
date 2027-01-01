@@ -7489,8 +7489,7 @@ function usageSaveHidden(){
 function renderUsageSettings(providers){
   const box=document.getElementById('usage-provider-rows');
   if(!box) return;
-  if(!providers.length){ box.innerHTML='<p class="st-note">NO PROVIDER ANSWERED</p>'; return; }
-  box.innerHTML=providers.map((pv,index)=>{
+  const markup=()=>!providers.length?'<p class="st-note">NO PROVIDER ANSWERED</p>':providers.map((pv,index)=>{
     const id='usage-show-'+index;
     const on=usageShown(pv);
     const hint=pv.measurement_kind==='balance'?usageBalanceState(pv).text:
@@ -7501,10 +7500,15 @@ function renderUsageSettings(providers){
       <input type="checkbox" id="${id}" data-provider="${esc(pv.provider)}" role="switch" aria-checked="${on?'true':'false'}"${on?' checked':''}>
       <span class="st-switch-track" aria-hidden="true"></span></label>`;
   }).join('');
+  const next=markup();
+  if(box._usageHtml===next) return;
+  box._usageHtml=next;
+  box.innerHTML=next;
   box.querySelectorAll('input[data-provider]').forEach(cb=>{
     cb.addEventListener('change',()=>{
       if(cb.checked) usageHidden.delete(cb.dataset.provider); else usageHidden.add(cb.dataset.provider);
       cb.setAttribute('aria-checked',cb.checked?'true':'false');
+      box._usageHtml=markup();
       usageSaveHidden();
       if(usageLast) usageDraw(usageLast);
     });
@@ -7700,9 +7704,12 @@ function renderUsagePill(providers){
     tips.push(`${usageName(pv.provider)} ${b.label} ${p}% left${stale?' (stale)':''}`
       +(degraded?` (${partial?'partial':'degraded'} · last read ${usageClock(b.observed_at||pv.observed_at)}${pv.reason?' · '+usageReason(pv.reason):''})`:''));
   }
-  list.innerHTML=parts.join('');
-  pill.hidden=!parts.length;
-  pill.title=(tips.length?tips.join(' · ')+' · ':'')+'click for every window';
+  const html=parts.join('');
+  const hidden=!parts.length;
+  const title=(tips.length?tips.join(' · ')+' · ':'')+'click for every window';
+  if(list._usageHtml!==html){ list._usageHtml=html; list.innerHTML=html; }
+  if(pill.hidden!==hidden) pill.hidden=hidden;
+  if(pill.title!==title) pill.title=title;
 }
 function renderUsagePopover(data){
   const body=document.getElementById('usage-body');
@@ -7710,9 +7717,9 @@ function renderUsagePopover(data){
   if(!body||!kick) return;
   const providers=data.providers||[];
   const observed=providers.map(p=>p.last_observed_at||p.observed_at).filter(Boolean);
-  kick.textContent=(observed.length?'last read '+usageClock(Math.max(...observed))+' · ':'')+
+  const kickText=(observed.length?'last read '+usageClock(Math.max(...observed))+' · ':'')+
     (providers.some(p=>p.measurement_kind==='balance')?'numbers are % left; balances in dollars':'numbers are % left');
-  body.innerHTML=providers.map(pv=>{
+  const html=providers.map(pv=>{
     const head=`<b>${usageLogo(pv.provider)}${esc(usageName(pv.provider))}</b>`;
     if(pv.measurement_kind==='balance'){
       const b=usageBalanceState(pv);
@@ -7766,6 +7773,8 @@ function renderUsagePopover(data){
     }
     return html+'</div>';
   }).join('');
+  if(kick.textContent!==kickText) kick.textContent=kickText;
+  if(body._usageHtml!==html){ body._usageHtml=html; body.innerHTML=html; }
 }
 function usageFetchFailed(){
   // HTTP/JSONの失敗は通常に起こる。前の残高・利用可を現在値として残さない。

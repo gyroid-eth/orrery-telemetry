@@ -36,13 +36,13 @@ def controls(row, existing, available):
                 value = {'danger-full-access':'full', 'workspace-write':'normal',
                          'auto-review':'auto-review'}.get(row.get('approval_mode'))
                 if not row.get('running'):
-                    why = 'Change access while running'
+                    why = why or 'Change access while running'
             else:
                 modes = ('normal', 'full')
         elif not item.get('can_change'):
             why = why or 'Unavailable'
         if value not in modes:
-            why = 'Current setting unavailable'
+            why = why or 'Current setting unavailable'
         options = [v for v in item.get('options', modes) if v in modes and v not in item.get('unavailable', {})]
         result[key] = dict(value=value, options=[] if why else options, can_change=not why, change_reason=why)
     return dict(enabled=not reason, reason=reason, controls=result)

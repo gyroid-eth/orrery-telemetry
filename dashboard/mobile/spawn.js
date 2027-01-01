@@ -1859,7 +1859,11 @@
     const box = context.box = document.createElement('section');
     box.className = 'restart-options';
     switchFoot.before(box);
-    if (!cap.enabled) { box.textContent = cap.reason; return; }
+    if (!cap.enabled) {
+      const why = cap.reason || 'Unavailable';
+      box.textContent = (context.stopped ? 'Resume with new settings: ' : 'Permissions here: ') + why;
+      return;
+    }
     context.cap = cap;
     context.changes = {};
     if (context.stopped) {

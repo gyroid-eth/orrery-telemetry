@@ -306,6 +306,39 @@ def test_launch_journal(tmp_path,program,commit):
 def test_legacy_and_peer_are_disabled():
     for row in (dict(peer=True),dict(parent_state="child"),dict(permission_managed_launch=True),{}):
         assert not reconfigure.controls(row,{},True)["enabled"]
+    dsh_child = dict(harness_kind="dsh", approval_mode="workspace-write", parent_state="child",
+                     history_binding="bound", history_session_id="sid", running=False, permission_resume_supported=True)
+    result = reconfigure.controls(dsh_child, {"browser_use": {"value": None, "mode": None, "can_change": False}}, True)
+    assert result["reason"] == "Requires a managed standalone conversation"
+    assert all(ctrl["change_reason"] == result["reason"] for ctrl in result["controls"].values())
+    dsh_stopped = dict(dsh_child, parent_state="top")
+    stopped_res = reconfigure.controls(dsh_stopped, {"browser_use": {"value": None, "mode": None, "can_change": True}}, True)
+    assert stopped_res["enabled"] is True
+    assert stopped_res["controls"]["access"]["change_reason"] == "Change access while running"
+    assert stopped_res["controls"]["browser_mode"]["change_reason"] == "Current setting unavailable"
+
+
+@pytest.mark.parametrize("stopped", [False, True])
+@pytest.mark.parametrize("phone", [{"session": True, "block_quota": True}], indirect=True)
+def test_mobile_disabled_reconfigure_reason_is_scoped(phone, stopped):
+    from test_mobile_model_switch import MobileSpawn, _multi_provider_catalog
+    _, js, wait, state = phone
+    state["spawn_catalog"] = MobileSpawn(_multi_provider_catalog, None, None).catalog("fixture", configurable=True)
+    wait("!!window.OrreryMobileModelPicker")
+    js(f"""window.chosen=[];
+        OrreryMobileModelPicker.open({{family:'claude',model:'claude-opus-5-5',effort:'high',harness:'claude',
+          stopped:{'true' if stopped else 'false'},
+          permissions:async()=>({{enabled:false,reason:'Requires a managed standalone conversation'}}),
+          choose:v=>chosen.push(v)}})""")
+    wait("!!document.querySelector('.restart-options') && !!document.querySelector('#spawn-model-list input:checked')")
+    expected = ("Resume with new settings: " if stopped else "Permissions here: ") + "Requires a managed standalone conversation"
+    assert js("document.querySelector('.restart-options').textContent") == expected
+    if stopped:
+        assert js("document.querySelector('#spawn-switch-use').disabled") is True
+    else:
+        assert js("document.querySelector('#spawn-switch-use').disabled") is False
+        js("document.querySelector('#spawn-switch-use').click()")
+        assert js("chosen.length") == 1
 
 
 def test_mobile_relay_contract():
