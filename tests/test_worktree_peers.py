@@ -45,6 +45,30 @@ def test_lightweight_catalog(repos, request_card, monkeypatch):
         assert not peer_mail.validate_relay_target("GET",peers.EXPORT+suffix)
 
 
+def test_catalog_batches_occupied_branches(repos, monkeypatch):
+    root, main, feature = repos
+    git(main, "update-ref", "refs/remotes/origin/master", "HEAD")
+    git(main, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/master")
+    places = [wt._locate(str(path), (root,)) for path in (main, feature)]
+    common = places[0][1]
+    calls = []
+    reader = wt.work._git_reader
+    def counted(*args):
+        run = reader(*args)
+        def record(*cmd):
+            calls.append(cmd)
+            return run(*cmd)
+        return record
+    monkeypatch.setattr(wt.work, "_git_reader", counted)
+    def scan(items):
+        return wt._active(places[0][0], common, [(c, p) for p, c in items],
+                          time.monotonic()+5, ((root,), None), set())[2]
+    rows = scan(places)
+    assert not any(cmd[0] in ("log", "merge-base") for cmd in calls)
+    assert {row[3]["ancestor"] for row in rows.values()} == {True, False}
+    assert rows == {key: row for item in places for key, row in scan([item]).items()}
+
+
 def test_origin_identity():
     urls = ["https://github.com/Team/Repo.git/", "git@github.com:team/repo", "ssh://git@github.com/team/Repo"]
     assert len({prs.repository_key(u) for u in urls}) == 1
