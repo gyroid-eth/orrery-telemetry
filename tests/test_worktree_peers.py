@@ -584,8 +584,6 @@ def test_peer_does_not_delay_local_or_expose_actions(phone):
     assert js("!q('.wt-detail button') && q('.wt-detail').textContent.includes('Desk')")
     wait("document.querySelectorAll('.wh-row .wt-face').length===2")
     assert js("document.querySelectorAll('.wh-row').length") == 1
-    js("document.documentElement.dataset.demo='pending'")
-    wait("!q('.wt-view').innerHTML.includes('Desk')")
     assert js("calls.filter(url=>url.includes('id=checkout')).length") == 0
 
 
@@ -704,12 +702,6 @@ def test_shared_checkout_uses_each_agents_own_role(phone, remote, case, second, 
       const input=document.querySelector('.wt-search');
       input.value='Search';input.dispatchEvent(new Event('input'))""")
     assert js("picks().length") == 1
-    js("""window.OrreryDemo={on:true,mask:t=>t.replace(/Search|Notebook/g,'***')};
-      document.documentElement.dataset.demo='on'""")
-    wait("picks()[0]?.textContent==='***'")
-    assert js("""(()=>{const list=document.querySelector('.wt-list').cloneNode(true);
-      list.querySelectorAll('.wt-find,.wt-search-toggle').forEach(e=>e.remove());
-      return !list.innerHTML.match(/Search|Notebook/) && !document.querySelector('.wt-search').value;})()""")
 
 
 def test_alternate_only_history_link_opens(phone):

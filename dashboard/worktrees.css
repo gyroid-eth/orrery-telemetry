@@ -85,7 +85,6 @@ html[data-color-theme=light] .wt-repo{--wt-accent:var(--working,#225c78);--wt-se
 .wt-view .wt-face:is(.wt-work,.wt-ask){border-width:2px}
 .wt-face>img:not(.badge){width:100%;height:100%;min-height:0;min-width:0;object-fit:cover;border:0;border-radius:50%}
 .wt-view .wt-face .initials{font-size:11px;border:0}
-.wt-masked .initials{visibility:hidden}
 #net .wt-face>.badge,.wt-view .wt-face>.badge{position:absolute;inset:auto -4px -4px auto;
   width:var(--wt-mark);height:var(--wt-mark);border-radius:50%;background:var(--wt-seat);box-shadow:0 0 0 1.5px var(--wt-seat);pointer-events:none;overflow:visible}
 .wt-view .wt-face>img.badge{border-radius:50%;background:var(--wt-seat);box-sizing:border-box;

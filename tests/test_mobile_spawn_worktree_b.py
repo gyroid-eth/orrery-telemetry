@@ -1621,7 +1621,7 @@ def test_direct_after_join_uses_the_viewed_worktree_folder_name_and_shows_occupa
         assert 'checkout' not in posted
 
 
-def test_direct_row_occupant_names_are_hidden_in_demo_mode(browser):
+def test_direct_row_ignores_raw_demo_attribute_without_shared_masker(browser):
     with spawn_page(browser, (390, 844), 'dark') as (page, _):
         wait_until(page, "!document.getElementById('spawn-worktree-toggle').hidden")
         page.locator('#spawn-worktree-join').click()
@@ -1633,8 +1633,8 @@ def test_direct_row_occupant_names_are_hidden_in_demo_mode(browser):
         direct_row = page.locator('#spawn-worktree-panel .tree-direct')
         assert 'FixtureAgent' in direct_row.inner_text()
         page.evaluate("document.documentElement.dataset.demo='on'")
-        wait_until(page, "!document.querySelector('#spawn-worktree-panel .tree-direct').innerText.includes('FixtureAgent') && "
-                         "!document.querySelector('#spawn-worktree-panel .tree-direct').innerText.includes('In use')")
+        # Masking is handled by the shared demo_mode.js layer, not spawn_worktrees.js.
+        wait_until(page, "document.querySelector('#spawn-worktree-panel .tree-direct').innerText.includes('FixtureAgent')")
         page.evaluate("document.documentElement.dataset.demo='off'")
         wait_until(page, "document.querySelector('#spawn-worktree-panel .tree-direct').innerText.includes('FixtureAgent')")
 
