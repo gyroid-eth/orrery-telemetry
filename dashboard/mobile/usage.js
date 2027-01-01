@@ -18,6 +18,14 @@
   const clock = new Intl.DateTimeFormat([], {hour: '2-digit', minute: '2-digit', hourCycle: 'h23'});
   const date = new Intl.DateTimeFormat([], {month: 'short', day: 'numeric'});
   const usd = new Intl.NumberFormat('en-US', {style: 'currency', currency: 'USD'});
+  function dialBalance(amount) {
+    if (amount < 0) return '<$0';
+    if (amount > 0 && amount < 1) return '<$1';
+    // Older WebViews ignore Intl roundingMode. Never round a balance up.
+    let unit = 0;
+    while (amount >= 1000 && unit < 3) { amount /= 1000; unit++; }
+    return '$' + Math.floor(amount) + ['', 'k', 'm', 'b'][unit];
+  }
   const pollInterval = 60_000;
   let snapshot, receivedAt, request, retryTimer, nextRead = 0;
 
@@ -291,6 +299,10 @@
         : label + '. ' + observationLabel(main.state, main.observed_at, now);
       if (entry.balance_available === false) item.title += '. Account unavailable';
       const mark = element('span', 'usage-mark');
+      // Only the tablet dial is abbreviated. Keep the exact value for speech and details.
+      mark.dataset.dial = entry.updating ? '…' : main.state === 'unavailable' ? '–'
+        : percent !== null ? String(Math.round(percent)) : dialBalance(Number(entry.balance_usd));
+      mark.style.setProperty('--digits', String(mark.dataset.dial.length));
       mark.append(ring(), logo(asset));
       item.append(mark, element('b', '', value));
       item.style.setProperty('--usage-left', String(Number(clampPercent(percent ?? 0).toFixed(2))));

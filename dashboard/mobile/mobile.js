@@ -1952,7 +1952,9 @@ function tabletDivider(){
   const {length,min,max,y,reading}=layout;
   const pane=Math.round(Math.max(min,Math.min(max,value)));
   body.style.setProperty('--split-pane',pane+'px');
-  body.classList.toggle('tablet-narrow',!y&&!edge&&length-pane<564);
+  // Keep the Orbit controls together below the title and usage when space runs out.
+  const room=edge===1?layout.width-112:y?layout.width:length-pane;
+  body.classList.toggle('tablet-narrow',room<(reading&&!edge?564:712));
   body.classList.toggle('tablet-short-name',reading&&!y&&!edge&&pane<485);
   grip.setAttribute('aria-valuenow',Math.round(100*(length-pane)/length));
   return pane;
@@ -1995,10 +1997,10 @@ function tabletDivider(){
   const reading=reader.open&&reader.classList.contains('reader-fullscreen');
   const enabled=body.classList.contains('tablet-layout')&&(!reader.open||reading);
   const y=stacked.matches,host=reading?reader:body;
-  const length=y?main.clientHeight:main.clientWidth;
+  const width=main.clientWidth,length=y?main.clientHeight:width;
   const key=(y?'y':'x')+(reading?'reader':'list');
   if(!enabled&&!layout)return;
-  if(enabled&&layout?.key===key&&layout.length===length&&layout.keyboard===!!keyboard()&&grip.parentNode===host)return;
+  if(enabled&&layout?.key===key&&layout.length===length&&layout.width===width&&layout.keyboard===!!keyboard()&&grip.parentNode===host)return;
   cancel();
   body.classList.remove('tablet-snapping');
   if(!enabled){layout=null;paint(0);return;}
@@ -2007,7 +2009,7 @@ function tabletDivider(){
   const initial=y?(reading?innerHeight*.6:Math.min(420,innerHeight*.36)):
    reading?Math.min(640,innerWidth*.52):Math.min(400,innerWidth*.3);
   const same=layout?.reading===reading;
-  layout={key,y,reading,length,keyboard:!!keyboard(),min:y?270:354,max:length-(y?265:340),
+  layout={key,y,reading,width,length,keyboard:!!keyboard(),min:y?270:354,max:length-(y?265:340),
    saved:ratios.has(key)?length*ratios.get(key):initial};
   grip.setAttribute('aria-orientation',y?'horizontal':'vertical');
   // A rebuilt Reader can detach the controls while keeping the same conversation.
