@@ -3350,9 +3350,9 @@ async function request(operation,payload,controller,timeout=8000,steer=false,rel
   throw Object.assign(Error(check?'Could not check this session.':'Result unknown. Check the session before trying again.'),{session:true,unknown:!check});
  }finally{clearTimeout(timer);}
 }
-async function readCapability(controller){
- const value=await request('',null,controller,8000,true);
- if(relayPrefix&&value.enabled===false)throw Object.assign(Error('peer_input_disabled'),{peerDisabled:true});
+async function readCapability(controller,relay=relayPrefix){
+ const value=await request('',null,controller,8000,true,relay);
+ if(relay&&value.enabled===false)throw Object.assign(Error('peer_input_disabled'),{peerDisabled:true});
  if(value.api!==31||value.supported!=='legacy-managed-pane'||
     value.enabled!==true||value.ack!=='tmux-command-accepted'||typeof value.epoch!=='string'||!value.epoch)throw Error('unavailable');
  return Object.freeze({...value});
@@ -3522,6 +3522,8 @@ async function open(n,identity=null,initialTab=null,onClose=null,verifyIdentity=
  if(/^#notify=/.test(window.location?.hash||''))consumeNotification();
  keepTerminal=initialTab==='terminal';
  if(history)mountHistory();
+ else historyChecked=historyChecked.then(()=>{if(!history&&sheet.open&&name===n)return checkHistory();});
+ if(!enabled)terminalChecked=terminalChecked.then(retry=>retry&&sheet.open&&name===n?checkTerminal():retry);
  syncPastedImages();
  if(pendingSavedIdentity){phase='loading';message='Verifying agent identity…';render();verifyPendingIdentity();return;}
  if(!enabled){phase='history-only';render();return;}
@@ -6070,20 +6072,26 @@ window.OrreryMobileTerminal={keepGraphReader,bindView,restoringPeer:()=>!documen
   voice.finishDictation();return true;
  },
  flushAttachmentSelection,stopVoice:()=>voice?.close(),canLeave:()=>!busy()&&phase!=='unknown'&&!attachmentController&&!pendingAttachmentSelection};entries();
-const historyChecked=window.OrreryMobileConversation?window.OrreryMobileConversation.enabled():Promise.resolve(false);
-historyChecked.then(value=>{
- if(value!==true||history)return;
+async function checkHistory(){
+ if(await conversation()?.enabled()!==true||history)return;
  history=true;
  if(sheet.open&&name){presentReader();mountHistory();render();}
  const mode=document.querySelector('body>header>span');if(mode)mode.textContent=enabled?'History · Terminal':'History enabled';
  entries();
-});
-const terminalChecked=readCapability(new AbortController()).then(value=>{
+}
+async function checkTerminal(){
+ let value;
+ try{value=await readCapability(new AbortController(),'');}
+ catch(error){
+  // Retry transport failures, malformed responses and temporary server errors on open.
+  return error instanceof TypeError||error.name==='AbortError'||error.status===200||error.status>=500;
+ }
  localCapability=value;if(!relayPrefix)capability=value;enabled=true;
  if(sheet.open&&phase==='history-only'&&!noTerminal())void list();
  const mode=document.querySelector('body>header>span');if(mode)mode.textContent=history?'History · Terminal':'Terminal enabled';
  entries();
-}).catch(()=>{});
+}
+let historyChecked=checkHistory(),terminalChecked=checkTerminal();
 Promise.all([historyChecked,terminalChecked]).then(()=>{
  startupReady=true;document.dispatchEvent?.(new Event('orrery-mobile-input-ready'));
  if(pane){if(enabled||history)startPane();else pane.unavailable();}

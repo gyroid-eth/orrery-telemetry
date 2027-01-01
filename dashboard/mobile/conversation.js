@@ -505,10 +505,13 @@ async function enabled(prefix=''){
  if(!prefix&&capability!==null)return capability;
  try{
   const r=await fetch((prefix||'')+'/view/history',{credentials:'same-origin',cache:'no-store',referrerPolicy:'no-referrer'});
-  const v=r.ok?await r.json():null;const ok=!!(v&&v.enabled===true);
+  if(!r.ok&&![401,403,404,405,410].includes(r.status))return false;
+  const v=r.ok?await r.json():null;
+  if(r.ok&&typeof v?.enabled!=='boolean')return false;
+  const ok=v?.enabled===true;
   if(!prefix)capability=ok;
   return ok;
- }catch(_){if(!prefix)capability=false;return false;}
+ }catch(_){return false;}
 }
 const source=()=>record||{prefix:relayPrefix,key:baseName};
 async function fetch(url,options){
