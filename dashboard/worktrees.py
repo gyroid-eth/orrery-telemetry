@@ -593,8 +593,10 @@ def _discover(scope, sources, patterns, deadline):
             continue
 
 
-def _list(scope, sources, active, deadline, entries, roster, export, inventory, runtime):
+def _list(scope, sources, active, deadline, entries, roster, export, inventory, runtime, picking=False):
     watched = {Path(runtime) / p for p in ("worktree-titles.json","worktree-actors.json")} if runtime else set()
+    if runtime and not export:
+        watched.add(Path(runtime)/"worktree-repos.json")
     table = _cache if inventory else {} if export else _live
     if not inventory and not export:
         table.clear()
@@ -625,9 +627,16 @@ def _list(scope, sources, active, deadline, entries, roster, export, inventory, 
     keys = {scan[3] for _, _, scan in scans if scan[3]}
     snapshots = {k: prs.lookup(k) for k in keys} if not inventory else prs.snapshots(keys)
     issued = {}
+    # A default peer catalog uses scoped export IDs. Reuse them only for selection.
+    if export and not picking:
+        _export_ids.clear()
     for place, common, (repo, (_, base), rows, pr_key) in scans:
         if export:
+            if picking:
+                repo = dict(repo, choice=repo["id"])
             repo = dict(repo, id=_id("export", scope, common, repo["repoKey"], repo["tracking"], repo["tip"]))
+            if not picking:
+                _export_ids[scope, common] = repo["id"]
         key = scope, common
         snapshot = snapshots.get(pr_key)
         items = []
@@ -815,7 +824,135 @@ def _dag():
     return worktree_dag
 
 
-def read(path, allowed_roots, agents, *, managed=None, history=None, runtime=None, export=False):
+# Only the viewing dashboard stores preferences. Owner queries contain opaque
+# directory components, never a path supplied by the browser or another PC.
+def _tag(path):
+    return hashlib.blake2s(os.fsencode(path), digest_size=16).hexdigest()
+
+
+def _children(scope, parent):
+    roots, managed = scope
+    if parent is None:
+        return list(roots)
+    if (parent.resolve(strict=True) != parent or not work._boundary(parent, roots)
+            or managed and parent.is_relative_to(managed)):
+        raise ValueError
+    with os.scandir(parent) as entries:
+        return sorted((Path(e.path) for e in entries if not e.name.startswith(".")
+                       and e.name.isprintable() and e.is_dir(follow_symlinks=False)
+                       and (not managed or not Path(e.path).is_relative_to(managed))),
+                      key=lambda p: p.name.casefold())
+
+
+_routes = OrderedDict()
+
+
+def _folder(scope, token, cache):
+    # Cache spelling only. Both browsing and addition revalidate physical boundaries.
+    cached = _routes.get((scope, token))
+    if cached:
+        return cached
+    parent = None
+    if not re.fullmatch(r"(?:[0-9a-f]{32}){0,12}", token):
+        raise ValueError
+    for i in range(0, len(token), 32):
+        if parent not in cache:
+            cache[parent] = {_tag(p): p for p in _children(scope, parent)}
+        if token[i:i+32] not in cache[parent]:
+            raise ValueError
+        parent = cache[parent][token[i:i+32]]
+    if parent:
+        _routes[scope, token] = parent
+        if len(_routes) > 256:
+            _routes.popitem(last=False)
+    return parent
+
+
+def _candidate(scope, folder):
+    place, common = _locate(folder, scope[0])
+    if not place or not common or place.folder != folder or not _source(place, common, scope[1]):
+        return None, None
+    if not (common/"objects").is_dir() or not (place.git_dir/"HEAD").is_file() or (place.git_dir/"HEAD").is_symlink():
+        return None, None
+    return place, common
+
+
+def browse(scope, token, offset, query):
+    parent = _folder(scope, token, {})
+    if parent:
+        prefixes = dict.fromkeys(_children(scope, parent), token)
+    else:
+        # One level across all roots. Keep root repositories selectable too.
+        prefixes = {}
+        for root in scope[0]:
+            try:
+                children = _children(scope, root)
+            except (OSError, ValueError):
+                continue
+            if os.path.lexists(root/".git"):
+                prefixes[root] = ""
+            prefixes.update(dict.fromkeys(children, _tag(root)))
+    needle = query.casefold()
+    # Group before pagination. Prefer the main checkout even if a linked one sorts first.
+    repos, folders = {}, []
+    for p in prefixes:
+        if needle not in p.name.casefold():
+            continue
+        marker = p/".git"
+        if not os.path.lexists(marker):
+            folders.append((p, "", "folder"))
+            continue
+        _, common = _candidate(scope, p)
+        if not common:
+            folders.append((p, "", "outside"))
+        elif common not in repos or marker == common:
+            repos[common] = (p, _tag(common), "")
+    items = sorted(repos.values(), key=lambda row: row[0].name.casefold()) + folders
+    rows = [dict(name="~" if p == Path.home() else p.name, folder=prefixes[p]+_tag(p), key=key, reason=reason)
+            for p, key, reason in items[offset:offset+48]]
+    return dict(folders=rows, more=len(items)>offset+48)
+
+
+def preferences(runtime):
+    path = Path(runtime)/"worktree-repos.json" if runtime else None
+    if not path or not path.exists():
+        return {}
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as f:
+        return json.loads(f.read(_MAX_BYTES+1))["entries"]
+
+
+_export_ids = {}
+
+
+def _selected(scope, sources, active, prefs, menu, export):
+    cache, rows, added = {}, [], {}
+    for key, row in prefs.items():
+        if row.get("folder") and not row.get("hidden"):
+            try:
+                place, common = _candidate(scope, _folder(scope, row["folder"], cache))
+                if common and _tag(common) == key:
+                    added[common] = place
+            except (KeyError, OSError, ValueError):
+                continue
+    for common, place in list(sources.items()):
+        if prefs.get(_tag(common), {}).get("hidden"):
+            del sources[common]
+    if added:
+        ordered = {**added, **sources}
+        sources.clear()
+        sources.update(list(ordered.items())[:_MAX_REPOS])
+    if menu:
+        for common in sources:
+            key = _tag(common)
+            uid = _export_ids.get((scope, common)) if export and not prefs else None
+            rows.append(dict(key=key, id=uid or _id(common), name=common.parent.name, manual=common in added,
+                             count=sum(len(v) for (c, _), v in active.items() if c == common)))
+        return dict(rows=rows, counts={k:sum(len(v) for (c, _), v in active.items() if _tag(c)==k)
+                                      for k, r in prefs.items() if r.get("hidden")})
+
+
+def read(path, allowed_roots, agents, *, managed=None, history=None, runtime=None, export=False,
+         picks=None, menu=False):
     if export and path == "/api/worktrees/inventory":
         return 400, {}
     page = re.fullmatch(r"/api/worktrees/history\?repo=([0-9a-f]{32})&page=([0-9a-f]{32})", path)
@@ -868,8 +1005,15 @@ def read(path, allowed_roots, agents, *, managed=None, history=None, runtime=Non
             sources, active = _occupied(roots, roster, deadline, managed)
             if history and len(sources) < _MAX_REPOS:
                 _discover(scope, sources, history(deadline), deadline)
+            prefs = picks
+            if prefs is None and not export:
+                prefs = preferences(runtime).get("local", {})
+            if prefs or menu:
+                listing = _selected(scope, sources, active, prefs or {}, menu, export)
+                if menu:
+                    return 200, listing
             result = _list(scope, sources, active, deadline, entries, roster, export,
-                           path.endswith("/inventory"), runtime)
+                           path.endswith("/inventory"), runtime, bool(picks))
             return 200, result
         finally:
             _lock.release()

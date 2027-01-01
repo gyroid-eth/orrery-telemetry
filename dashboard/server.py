@@ -21652,6 +21652,19 @@ class Handler(BaseHTTPRequestHandler):
             return False
         return True
 
+    def _repo_picker(self, request, export=False):
+        roots, managed = _spawn_roots(), _worktree_root()
+        scope = worktrees._scope(roots, managed)
+
+        def read(prefs, menu):
+            return worktrees.read("/api/worktrees", roots, _worktree_agents, managed=managed,
+                                  history=_worktree_history, runtime=RUNTIME_DIR, export=export,
+                                  picks=prefs, menu=menu)
+        if export:
+            return worktree_peers.picker_read(request, scope, read, True)
+        return worktree_peers.pick(request, RUNTIME_DIR, scope, read, _load_peer_snapshot_config(),
+                                   _with_peer_relay_deadline, _mtls_peer_relay)
+
     def _worktrees(self):
         path = self.path.partition("?")[0]
         exporting = path in (worktree_peers.EXPORT, worktree_peers.EXPORT+"/revision")
@@ -21664,7 +21677,9 @@ class Handler(BaseHTTPRequestHandler):
             if path in (worktree_peers.PEERS, worktree_peers.PEERS+"/revision"):
                 code, payload = worktree_peers.collect(self.path, _load_peer_snapshot_config,
                     (_project_key(), worktrees._scope(_spawn_roots(), _worktree_root())),
-                    _with_peer_relay_deadline, _mtls_peer_relay)
+                    _with_peer_relay_deadline, _mtls_peer_relay, RUNTIME_DIR)
+            elif exporting and self.path.startswith(tuple(path+"?"+k+"=" for k in ("menu","pick","folders"))):
+                code, payload = self._repo_picker(self.path[len(path):], True)
             else:
                 target = worktree_peers.local_path(self.path) if exporting else self.path
                 if not target:
@@ -22336,7 +22351,14 @@ class Handler(BaseHTTPRequestHandler):
             body = self.rfile.read(int(lengths[0]))
             if len(body) != int(lengths[0]):
                 return self._send(400, b'{}', "application/json")
-            code, result = worktrees.save(body, _spawn_roots(), _worktree_root(), RUNTIME_DIR)
+            try:
+                fields = json.loads(body.decode(), object_pairs_hook=worktrees._unique)
+            except (ValueError, RecursionError):
+                return self._send(400, b'{}', "application/json")
+            if isinstance(fields, dict) and "repos" in fields:
+                code, result = self._repo_picker(fields)
+            else:
+                code, result = worktrees.save(body, _spawn_roots(), _worktree_root(), RUNTIME_DIR)
             return self._send(code, json.dumps(result).encode(), "application/json")
         if path == "/api/mobile-stickers":
             try:

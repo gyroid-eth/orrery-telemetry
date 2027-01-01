@@ -275,14 +275,17 @@ html[data-color-theme=light] .wt-view .wt-work{color:#196096}
 .wt-small .wd-enabled .wh-header{gap:5px}
 .wt-small .wd-enabled .wh-header>.wh-pill{padding:3px 7px}
 .wt-small .wd-enabled .wh-header>.wh-pill~.wh-pill{display:none}
+
 .wt-small .wd-enabled .wh-header small:empty{display:none}
 [data-phone-shell] .wt-small .wh-header{
   display:grid;grid-template-columns:auto auto fit-content(32%) minmax(0,1fr) auto;gap:0 5px}
 [data-phone-shell] .wt-small .wh-filter-wrap{max-width:100%}
 [data-phone-shell] .wt-small .wh-header>.wh-pill{display:block;justify-self:start;box-sizing:border-box}
-[data-phone-shell] .wt-small .wh-actions{display:contents}
-[data-phone-shell] .wt-small .wh-actions small{grid-column:1/-1;grid-row:2;white-space:normal;overflow-wrap:anywhere}
-[data-phone-shell] .wt-small .wt-search-toggle{grid-column:5;grid-row:1}
+.wt-small .wh-header.wh-selected{display:grid;grid-template-columns:auto auto minmax(0,max-content) minmax(12px,1fr) auto}
+.wt-small .wd-enabled .wh-header.wh-selected>.wh-pill{justify-self:start;padding:0;border:none;background:none}
+:is([data-phone-shell] .wt-small,.wt-small .wh-selected) .wh-actions{display:contents}
+:is([data-phone-shell] .wt-small,.wt-small .wh-selected) .wh-actions small{grid-column:1/-1;grid-row:2;white-space:normal;overflow-wrap:anywhere}
+:is([data-phone-shell] .wt-small,.wt-small .wh-selected) .wt-search-toggle{grid-column:5;grid-row:1}
 @media(min-width:731px) and (max-width:1050px){
  .wt-view .wd-enabled:not(.wt-small) .wd-row{grid-template-columns:80px 172px 84px minmax(0,1fr) 132px 56px}
 }
@@ -326,3 +329,41 @@ html[data-color-theme=light] .wt-view .wt-work{color:#196096}
 @keyframes wd-fade{from{opacity:0}to{opacity:1}}
 
 @media(max-width:600px){.wt-view .wt-find .wt-search{font-size:16px}}
+
+.wr-menu{position:fixed;inset:auto;box-sizing:border-box;margin:0;padding:8px 12px;
+  max-height:min(72dvh,610px);background:var(--panel,var(--bg));color:var(--ink);
+  border:1px solid var(--hair);border-radius:18px;box-shadow:0 10px 36px #0002;
+  font:14px/1.4 system-ui;overscroll-behavior:contain}
+.wr-menu::backdrop{background:#0001}
+.wr-menu button{min-height:44px;border-radius:10px}
+.wr-menu button:hover:enabled,.wr-menu.wr-keyboard button:focus-visible:enabled{background:color-mix(in srgb,var(--ink) 6%,transparent)}
+.wr-menu .wr-all,.wr-menu .wr-add,.wr-menu .wr-more{width:100%;text-align:left;padding:0 10px}
+.wr-menu .wr-add{border-top:1px solid var(--hair);border-radius:0;color:var(--amber)}
+.wr-menu .wr-all{border-bottom:1px solid var(--hair);border-radius:10px}
+.wr-row,.wr-head,.wr-menu .wr-label,.wr-tabs{display:flex;align-items:center}
+.wr-head{justify-content:space-between;font:19px Georgia,serif}
+.wr-menu .wr-label{flex:1;min-width:0;gap:10px;text-align:left;padding:6px}
+.wr-label span:last-child{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wr-symbol{flex:none;color:var(--ink-dim)}
+.wr-menu small{display:block;color:var(--ink-dim);font:12px/1.4 system-ui}
+.wr-menu div>small{padding:10px 6px 3px}
+.wr-menu .wr-icon{display:grid;place-items:center;flex:0 0 44px;color:var(--ink-dim)}
+.wr-tabs,.wr-menu input{border:0;border-radius:11px;background:color-mix(in srgb,var(--ink) 7%,transparent)}
+.wr-tabs{padding:3px;overflow:auto}
+.wr-tabs button{flex:1;font-size:13px;white-space:nowrap}
+.wr-tabs button[aria-pressed=true]{background:var(--bg);box-shadow:0 1px 3px #0001}
+.wr-menu input{width:100%;box-sizing:border-box;font:16px system-ui;padding:0 12px;height:44px;margin:10px 0;color:inherit}
+.wr-notice:not(:empty){color:var(--amber);padding:4px 8px}
+@media(prefers-reduced-motion:no-preference){
+  .wr-menu[open],.wr-row{animation:wr-open 180ms ease-out backwards}
+  @keyframes wr-open{from{opacity:0;transform:translateY(-6px)}}
+}
+.wt-view .wr-menu button:focus{outline:none}
+.wt-view .wr-menu.wr-keyboard button:focus-visible{outline:2px solid var(--amber);outline-offset:-2px}
+.wr-search{position:relative}
+.wr-search svg{position:absolute;left:12px;top:23px;color:var(--ink-dim);pointer-events:none}
+.wr-menu .wr-search input{padding-left:38px;background:color-mix(in srgb,var(--ink) 10%,var(--bg))}
+.wr-search input::placeholder{color:var(--ink-dim);opacity:1}
+.wh-filter-wrap:has([aria-haspopup=dialog]){cursor:pointer}
+.wr-items .wr-label small{color:var(--amber)}
+.wr-menu .wr-notice button{min-width:44px}

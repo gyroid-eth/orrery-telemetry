@@ -198,7 +198,7 @@ def validate_relay_target(method: str, raw_target: str) -> tuple[str, str] | Non
         return path, raw_target
     if path == "/api/worktrees/export":
         if method != "GET" or (sep and not re.fullmatch(
-                r"repo=[0-9a-f]{32}(?:&(?:before|page|entry)=[0-9a-f]{32})?", query)):
+                r"repo=[0-9a-f]{32}(?:&(?:before|page|entry)=[0-9a-f]{32})?|(?:menu|pick|folders)=[a-f0-9.,]{0,6144}", query)):
             return None
         return path, raw_target
     if path == "/view/stickers" and (method_upper != "GET" or
