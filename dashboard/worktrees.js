@@ -1526,7 +1526,20 @@ window.OrreryWorktrees = (() => {
       const people=new Map(n.people);
       records.removeAttribute('aria-busy');
       records.replaceChildren();
-      for(const a of displayPeople(people))records.append(personCard(a,signal,git));
+      const shown=new Set();
+      records.bindings=[];
+      function appendPerson(a){
+        // Always emit Git facts. Only collapse controls for the same live roster target.
+        const card=personCard(a,signal,git);
+        if(card.bindingChanged)records.bindings.push(card.bindingChanged);
+        if(!phone&&roster&&liveTarget(currentPerson(a),true)){
+          const key=keyOf({name:a.name,machine:a.remote?a.machine:''});
+          if(shown.has(key))return;
+          shown.add(key);
+        }
+        records.append(card);
+      }
+      for(const a of displayPeople(people))appendPerson(a);
       if(!people.size)records.append(node('p','wd-meta','No agent record'));
       if(!n.merge||masked!==plain||fictional)return;
       records.setAttribute('aria-busy','true');
@@ -1548,7 +1561,7 @@ window.OrreryWorktrees = (() => {
             records.removeAttribute('aria-busy');
             const existing=new Set(n.people.keys());
             if(people.size)records.querySelector('p.wd-meta')?.remove();
-            for(const [key,a] of people)if(!existing.has(key))records.append(personCard(a,signal,git));
+            for(const [key,a] of people)if(!existing.has(key))appendPerson(a);
           }});
       }
     }
@@ -1686,7 +1699,7 @@ window.OrreryWorktrees = (() => {
         updateLines(drawer.git,git,drawer.facts);
         const peopleKey=JSON.stringify([Array.from(n.people,([key,a])=>[key,a,liveTarget(a,true)]),
           n.inspections.map(({source,token})=>[source.key,token])]);
-        if(drawer.peopleKey!==peopleKey||[...drawer.records.children].some(c=>c.bindingChanged?.())){
+        if(drawer.peopleKey!==peopleKey||drawer.records.bindings.some(changed=>changed())){
           drawerJob?.abort();
           drawer.peopleKey=peopleKey;
           drawer.facts.replaceChildren();

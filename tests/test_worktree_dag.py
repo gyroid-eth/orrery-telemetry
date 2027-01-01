@@ -1194,6 +1194,29 @@ def test_desktop_commit_actor_opens_current_roster_generation(phone, machine):
     js("view.dispose()")
 
 
+def test_desktop_live_person_combines_controls_not_evidence(phone):
+    _, js, wait, _ = phone
+    setup_graph(phone, """graph.dag[0].actors=[
+      {name:'River',id:'one',kind:'committed',observed:now,reader:'archive1'},
+      {name:'River',id:'two',kind:'reserved',observed:now,reader:'archive2'}];""")
+    js("""q('.wt-switch button:first-child').click();
+      const mobileFetch=window.fetch,host=document.body.appendChild(document.createElement('div'));
+      window.fetch=(u,o)=>mobileFetch(u.replace('/api/worktrees','/view/worktrees'),o);
+      const view=OrreryWorktrees.mount({host,toolbar:host.appendChild(document.createElement('nav')),
+        rail:true,change:()=>{},jump:()=>{}});
+      host.querySelector('.wt-view').style.cssText='position:fixed;inset:0;width:300px;height:520px';
+      view.roster([{name:'River',machine:'',state:'work',role:'Review'}],1);view.switchTo(true)""")
+    wait("!!host.querySelector('.wd-select')")
+    js("host.querySelector('.wd-select').click()")
+    wait("!!host.querySelector('button.wd-person')")
+    assert js("""const git=host.querySelector('.wd-git');git.open=true;
+      host.querySelectorAll('.wd-record').length===1 && git.innerText.includes('Committed') &&
+      git.innerText.includes('Reservation recorded')""")
+    js("view.roster([],2)")
+    assert js("host.querySelectorAll('button.wd-person[title^=\"Read conversation\"]').length") == 2
+    js("view.dispose()")
+
+
 def test_desktop_archived_person_reads_full_width(phone):
     _, js, wait, _ = phone
     setup_graph(phone, """graph.dag[0].actors=[
