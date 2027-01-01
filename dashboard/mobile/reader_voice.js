@@ -169,7 +169,13 @@
    settingsButton.setAttribute('aria-expanded',String(details));
    if(s.chat){
     // The second press of a double press on Call lands here.
-    const end=button('end','End call',()=>{if(Date.now()-s.called>500)close()});
+    const end=button('end','End call',()=>{
+     if(session!==s||Date.now()-s.called<=500)return;
+     const words=s.outbox?.text;
+     if(words&&reader.identity()===s.identity&&reader.target()===s.target&&!reader.asking?.())
+      reader.draft(words);
+     close();
+    });
     end.className+=' voice-end';
     line.append(faceButton(s),summary,...s.down?[]:[meter],
      button('draft','Dictation',()=>mode(s,false)),settingsButton,end);
@@ -245,7 +251,6 @@
    if(s.chat&&!s.down&&!details){
     const demo=window.OrreryDemo,shown=value=>demo?.on?demo.mask?.(value)??'…':value;
     if(s.outbox?.waiting)dock.append(element('div','voice-caption',shown(s.outbox.text)));
-    if(s.held)dock.append(element('div','voice-caption','Not sent · '+shown(s.held)));
    }
   }
   function mount(panel,row){
@@ -288,18 +293,10 @@
    const source=s.source;s.source=null;
    if(source){source.onended=null;source.stop()}
   }
-  // Keep expired speech separate from the composer while the call is live:
-  // a populated composer would hold every later utterance as dictation.
-  function restoreSpeech(s){
-   const words=[s.held,s.outbox?.text].filter(Boolean).join(' ');
-   if(words&&reader.identity()===s.identity&&reader.target()===s.target&&!reader.asking?.())
-    reader.draft(words);
-  }
   // An end with a reason also leaves `why`, one fixed word, in the record. `target`:
   // speech has nowhere to go right now. `recipient`: it is another agent.
   function close(reason='',why=reason&&'startup'){
    const s=session;
-   if(s?.chat&&!why)restoreSpeech(s);
    // A call that stops by itself says so, also to someone who does not look.
    const failed=why!=='reader'&&!!reason&&!!s?.chat,cut=failed&&!!(s.since||s.talked);
    session=null;notice=why==='reader'?'':reason;details=false;ended=cut?'Call ended':failed?UNSTARTED:'';
@@ -459,7 +456,7 @@
    }
    if(s.target!==target){
     s.target=target;
-    if(s.chat)mode(s,false,true);
+    if(s.chat)mode(s,false);
     else if(s.ready)boundary(s,'barge_in','listen');
     status(s,s.ready?'Ready':'Starting','Recipient changed · Dictation');
     // A pending startup still has to acquire its stream and handle ready.
@@ -506,12 +503,10 @@
    boundary(s,'barge_in','listen');
    status(s,'Ready');
   }
-  function mode(s,chat,changedTarget=false){
+  function mode(s,chat){
    if(!valid(s))return;
    details=false;
    if(s.chat===chat){paint();return}
-   if(s.chat&&!changedTarget)restoreSpeech(s);
-   s.held='';
    if(s.speech)diagnostic(s,'mode_change');
    s.chat=chat;s.called=Date.now();s.since=s.talked=0;s.caption='';s.reply=null;s.outbox=null;s.guided=false;s.interrupted=false;s.headset=false;
    reader.playback(null);clearTimeout(s.poll);
@@ -566,14 +561,8 @@
     while(current()&&box.text){
      // Keep one marker through a refused steer and its deferred retry.
      const marker='[Voice '+crypto.randomUUID().slice(0,8);
-     const deadline=Date.now()+120000;
      let followUp=!!s.reply||reader.working(),attempted=false,retries=0,draining=null;
      while(current()){
-      if(Date.now()>=deadline){
-       s.held=[s.held,box.text].filter(Boolean).join(' ');
-       box.text='';box.waiting=false;
-       failed('Will add to draft when call ends');paint();return;
-      }
       if(box.aside&&!s.down&&reader.ready())return failed(reader.keep?.(box.text,true)?.note);
       const working=reader.working();
       const wire=box.text+voiceTagSuffix(s,marker);
@@ -595,7 +584,7 @@
       }
       const body=box.text;
       box.waiting=false;box.text='';s.caption=body;status(s,'Thinking');
-      const pending=await reader.send(body,current,wire,steer,followUp,()=>!s.speech&&Date.now()<deadline);
+      const pending=await reader.send(body,current,wire,steer,followUp,()=>!s.speech);
       if(!current())return;
       if(!pending||pending.note)return failed(pending?.note);
       if(!pending.retry){

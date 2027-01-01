@@ -815,6 +815,13 @@ async function run(harness,peer,lang){
    const before=scenario==='steer-refused'?['normal','steer']:['normal'];
    assert.deepEqual(modes(),before);
    assert.equal(commits(),before.length);
+   if(scenario==='steer-unsupported'){
+    state.elapsed=121000;
+    await delay(450);
+    await state.ws.onmessage({data:JSON.stringify({generation:state.mode.generation,text:'Then check sync'})});
+    assert.ok(sheet.find(e=>e.textContent==='Check offline mode Then check sync'));
+    assert.equal(commits(),before.length);
+   }
    state.working=false;
    if(scenario==='steer-unsupported'){
     state.activity='unknown';
@@ -835,14 +842,20 @@ async function run(harness,peer,lang){
    await wait(()=>state.plays===(scenario==='steer-refused'?4:1));
    assert.deepEqual(modes(),[...before,'normal']);
    if(scenario==='steer-unsupported')assert.equal(calls.filter(c=>c.op==='prepare').at(-1).body.text.replace(VOICE_TAG,''),
-    'Check offline mode Check offline mode');
+    'Check offline mode Then check sync Check offline mode');
   }else if(['steer-expired','steer-draft','steer-null'].includes(scenario)){
    if(scenario==='steer-expired'){
     await wait(()=>sheet.find(e=>e.textContent==='Waiting to send follow-up'));
     assert.ok(sheet.find(e=>e.className==='voice-caption'&&e.textContent==='Check offline mode'));
     state.elapsed=121000;
+    await delay(450);
+    const field=doc.querySelector('#terminal-text');
+    field.value='Manual draft';field.oninput();end();
+    assert.equal(field.value,'Manual draft Check offline mode');
+    assert.equal(commits(),1);
+    return;
    }
-   const note=scenario==='steer-draft'?'Check terminal draft':scenario==='steer-null'?'Not sent · Added to your message':'Not sent · Check offline mode';
+   const note=scenario==='steer-draft'?'Check terminal draft':'Not sent · Added to your message';
    await wait(()=>sheet.find(e=>e.textContent===note));
    await delay(450);
    assert.equal(commits(),scenario==='steer-draft'?2:1);
@@ -881,11 +894,7 @@ async function run(harness,peer,lang){
   if(scenario==='steer-refused')assert.equal(wires[2],wires[1],'Retain the marker through fallback');
   if(scenario==='steer-queued')assert.deepEqual(calls.filter(c=>c.op==='queue'&&c.body.action==='queue').map(c=>c.body.text),[wires[1]]);
   find('Interrupt playback').onclick();
-  if(scenario==='steer-expired'){
-   const field=doc.querySelector('#terminal-text');
-   field.value='Manual draft';field.oninput();end();
-   assert.equal(field.value,'Manual draft Check offline mode');
-  }else end();
+  end();
   return;
  }
  if(scenario==='prepare'){
