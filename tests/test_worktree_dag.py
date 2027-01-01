@@ -246,6 +246,74 @@ def setup_graph(phone, script):
     return js, wait
 
 
+@pytest.mark.parametrize("phone", [(390,844),(1060,844),(280,844)], indirect=True)
+def test_hidden_parent_links_and_navigation(phone):
+    js, wait = setup_graph(phone, """
+      if(innerWidth===280)document.documentElement.classList.add('wt-rail');
+      graph.dag=[
+        point('menu',['middle'],{at:now-1}),
+        point('rings',['middle'],{at:now-2,checkouts:[{id,agents:[{name:'River',state:'work'}]}]}),
+        point('middle',['base'],{at:now-50}),
+        point('base',['old','feature'],{pr:42,title:'Release',at:now-60}),
+        point('feature',['old'],{at:now-70}),
+        point('old',[],{at:now-80})];
+      for(let i=0;i<8;i++)graph.dag.push(point('extra'+i,['base'],{at:now-10-i}));
+    """)
+    if js("innerWidth===1060"):
+        js("q('.wt-view').style.cssText='width:1000px!important;max-width:none!important'")
+        wait("!q('.wt-view').classList.contains('wt-small')")
+    assert js("!row('Private middle') && !!row('Private rings')")
+    assert js("""(()=>{
+      const pos=r=>r.offsetTop+r.offsetHeight/2;
+      const a=pos(row('Private rings')), b=pos(row('Release'));
+      return all('.wd-edge').some(e=>{
+        const y=e.getPointAtLength(0).y, z=e.getPointAtLength(e.getTotalLength()).y;
+        return Math.min(y,z)===a && Math.max(y,z)===b;
+      });
+    })()""")
+    js("row('Private rings').click()")
+    assert js("all('.wd-origin').map(e=>e.textContent)") == ['From · Private middle ›','Earlier · Release ›']
+    js("q('.wd-origin').click()")
+    wait("row('Private middle')?.querySelector('.wd-select').ariaExpanded==='true'")
+    js("q('.wd-origin').click()")
+    assert js("all('.wd-origin').map(e=>e.textContent)") == ['From · Private old ›','Merged in · Private feature ›']
+    js("all('.wd-origin')[1].click()")
+    wait("row('Private feature')?.querySelector('.wd-select').ariaExpanded==='true'")
+
+
+def test_dirty_link_skips_folded_day_without_following_merge_side(phone):
+    js, _ = setup_graph(phone, """
+      graph.dag=[point('base',[],{at:now-172800}),
+        point('side',[],{at:now-172801}),
+        point('head',['base','side'],{pr:7,at:now-86400,checkouts:[
+          {id,dirty:true,branch:'Draft',agents:[]} ]})];
+    """)
+    js("all('.wd-fold')[1].click()")
+    assert js("all('.wd-edge').length===1 && q('.wd-edge').getAttribute('stroke-dasharray')==='3 3'")
+    js("q('.wd-row').click()")
+    assert js("all('.wd-origin').map(e=>e.textContent)") == ['Based on · Private head ›','Earlier · Private base ›']
+    js("q('.wd-origin').click()")
+    assert js("row('Private head').querySelector('.wd-select').ariaExpanded==='true'")
+
+
+def test_hidden_dirty_head_and_unloaded_parent(phone):
+    js, _ = setup_graph(phone, """
+      graph.shallow=true;
+      graph.dag=[point('base',['missing']),point('head',['base'],{checkouts:[
+        {id,dirty:true,branch:'Draft',agents:[]} ]})];
+      remote.repos=[{...repo,repoKey:'b'.repeat(64),graphs:{peer:id}}];
+      peer={...graph,root:'missing',dag:[point('missing',[])]};
+    """)
+    js("q('.wt-search-toggle').click();q('.wt-search').value='Uncommitted';q('.wt-search').dispatchEvent(new Event('input'))")
+    assert js("!q('.wd-edge') && !!q('.wd-point.wd-dirty')")
+    js("row('Draft').click()")
+    assert js("q('.wd-origin').textContent==='Based on · Private head ›'")
+    js("q('.wd-origin').click()")
+    assert js("!!q('.wd-edge[stroke-dasharray=\"3 3\"]')")
+    js("q('.wd-origin').click()")
+    assert js("!q('.wd-origin') && q('.wd-drawer').innerText.includes('From · missing')")
+
+
 def test_uncommitted_ring_and_missing_parent(phone):
     js, _ = setup_graph(phone, """
       graph.dag=[

@@ -248,6 +248,7 @@ html[data-color-theme=light] .wt-view .wt-work{color:#196096}
 .wd-label{font:15px/21px system-ui}
 .wd-meta,.wd-when,.wd-machine,.wd-status{font:13px/18px system-ui}
 .wd-meta,.wd-when,.wd-machine{color:var(--ink-dim)}
+.wt-view .wd-origin{display:block;max-width:100%;min-height:44px;padding:4px 0;text-align:left;color:var(--ink);font:500 14px/1.4 system-ui;text-decoration:underline;text-underline-offset:3px;overflow-wrap:anywhere}
 .wd-machine{text-align:right}
 .wd-copy .wd-meta,.wd-person{display:flex;align-items:center;gap:8px}
 .wd-ref{flex:1}

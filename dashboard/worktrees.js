@@ -1313,7 +1313,7 @@ window.OrreryWorktrees = (() => {
         const gap=n.bases.some(b=>b.gap&&!b.seen.has(n.oid));
         const tip=!reached.length&&!gap&&!n.children.length;
         const stage=n.refs.size||n.boxes.length||n.children.length!==1||n.spine||merge||tip;
-        if(!stage&&!query)continue;
+        if(!stage&&!query&&n.key!==picked)continue;
         n.tip=tip;n.merge=merge;
         if(merge&&!n.spine){
           // A side merge has its own first parent, independent of main.
@@ -1535,6 +1535,36 @@ window.OrreryWorktrees = (() => {
       const git=node('details','wd-git');
       git.append(node('summary','','Git details'));
       el.append(node('div','wd-meta',[n.status,masked(n.branch)].filter(Boolean).join(' · ')));
+      if(interactive){
+        const origin=(label,p,oid)=>{
+          const name=p?.label||p?.title||p?.branch||oid.slice(0,8);
+          const text=label+' · '+masked(name);
+          if(!p||edit){
+            el.append(node('div','wd-meta',p?text:text+' · Not in this view'));
+            return;
+          }
+          el.append(button('wd-origin',text+' ›',()=>{
+            if(edit||masker()!==masked)return;
+            expanded.delete('fold:'+localDay(new Date(p.at*1000)));
+            picked=p.key;
+            if(p.index===undefined&&search.value.trim()){
+              if(!graphFilter)graphFilter=p.group.key;
+              closeSearch();
+            }else render();
+            const target=history.querySelector('.wd-select[aria-expanded=true]');
+            target?.scrollIntoView({block:'center'});
+            target?.focus({preventScroll:true});
+          }));
+        };
+        if(n.conflictingParents)el.append(node('div','wd-meta','Parent history differs across machines'));
+        else if(!n.parents.length&&n.uncertain)el.append(node('div','wd-meta','Earlier history unavailable'));
+        else n.parents.forEach((oid,i)=>{
+          const parent=n.group.points.get(oid);
+          origin(i?'Merged in':n.dirty?'Based on':'From',parent,oid);
+          const via=n.links[i];
+          if(via&&!n.parents.includes(via.oid)&&n.links.indexOf(via)===i)origin('Earlier',via,via.oid);
+        });
+      }
       if(n.title&&n.title!==n.label)el.append(node('p','',masked(n.title)));
       for(const b of n.bases){
         const state=b.seen.has(n.oid)?'On ':b.gap?'Incomplete history · ':'Off ';
@@ -1593,6 +1623,27 @@ window.OrreryWorktrees = (() => {
         }
       }
       for(const n of order)if(n.group===g&&n.dirty)n.x=n.edges[0]?.x??center;
+    }
+    // Resolve each merge arm separately. Never cross an unknown parent,
+    // switch repositories or take a hidden merge's side branch.
+    function visibleLinks(nodes){
+      const visible=new Set(nodes),cache=new Map();
+      function nearest(p){
+        const path=new Set();
+        while(p&&!visible.has(p)&&!cache.has(p)){
+          if(p.conflictingParents||path.has(p))return;
+          path.add(p);
+          p=p.group.points.get(p.parents[0]);
+        }
+        const target=cache.has(p)?cache.get(p):p;
+        for(const step of path)cache.set(step,target);
+        return target;
+      }
+      for(const n of nodes)n.links=n.parents.map(oid=>{
+        if(n.conflictingParents)return;
+        const p=nearest(n.group.points.get(oid));
+        return p?.index>n.index?p:undefined;
+      });
     }
     let hoverTimer;
     function hideGraphCard(){clearTimeout(hoverTimer);popover?.remove();popover=null;}
@@ -1661,6 +1712,8 @@ window.OrreryWorktrees = (() => {
       const selected=graphFilter?groups.filter(g=>g.key===graphFilter):groups.filter(g=>g.jobs.length).slice(0,2);
       const single=selected.length===1;
       const order=graphOrder(selected.flatMap(g=>g.jobs));
+      const selectedRow=order.find(n=>n.key===picked);
+      if(selectedRow)graphLimit=Math.max(graphLimit,selectedRow.index+1);
       selected.forEach((g,i)=>{
         g.gold=i===1;
         graphLanes(g,order,single);
@@ -1682,6 +1735,7 @@ window.OrreryWorktrees = (() => {
         if(n.crowded)overflow.set(n.day,(overflow.get(n.day)||0)+1);
         else daily.get(n.day).push(n);
       }
+      visibleLinks([...daily].flatMap(([day,rows])=>expanded.has('fold:'+day)?[]:rows));
       const extra=node('div','wd-extra'),people=new Set(),ids=new Set();
       for(const nodes of daily.values())for(const n of nodes)for(const t of n.boxes){
         if(!t.remote)ids.add(t.id);
@@ -1716,7 +1770,7 @@ window.OrreryWorktrees = (() => {
       const paths=[];
       function trace(n){
         const family=new Set();
-        for(let p=n;p&&!family.has(p);p=p.edges[p.parentSlots.indexOf(p.merge&&p===n?1:0)]){
+        for(let p=n;p&&!family.has(p);p=p.links[p.merge&&p===n?1:0]){
           family.add(p);
           if(p!==n&&(p.spine||p.children.length>1))break;
         }
@@ -1807,15 +1861,18 @@ window.OrreryWorktrees = (() => {
       }
       for(const n of shown){
         const {x,y}=n;
-        for(const [i,p] of n.edges.entries()){
-          if(!p.row)continue;
+        const connected=new Set();
+        for(const [slot,p] of n.links.entries()){
+          if(!p)continue;
+          const i=n.parentSlots.indexOf(slot);
+          const b=n.arcs[i]?.x;
+          if(connected.has(p)&&b===undefined)continue;
+          connected.add(p);
           const u=p.x,h=p.y;
-          if(n.arcs[i]){
-            const b=n.arcs[i].x;
-            if(b===undefined)continue;
+          if(b!==undefined){
             line(n,p,`M${u} ${h} C${u} ${h-12} ${b} ${h-8} ${b} ${h-20} V${y+20} C${b} ${y+8} ${x} ${y+12} ${x} ${y}`);
           }else if(x===u)line(n,p,'M'+x+' '+y+' V'+h);
-          else if(!n.parentSlots[i])line(n,p,'M'+u+' '+h+' C'+u+' '+(h-12)+' '+x+' '+(h-8)+' '+x+' '+(h-20)+' V'+y);
+          else if(!slot)line(n,p,'M'+u+' '+h+' C'+u+' '+(h-12)+' '+x+' '+(h-8)+' '+x+' '+(h-20)+' V'+y);
           else line(n,p,'M'+x+' '+y+' C'+x+' '+(y+12)+' '+u+' '+(y+8)+' '+u+' '+(y+20)+' V'+h);
         }
       }
