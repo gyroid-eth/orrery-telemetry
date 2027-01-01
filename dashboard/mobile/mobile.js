@@ -2117,6 +2117,7 @@ function closeHome(restore=true,immediate=false){
  const finish=()=>{
   if(sheetAnimation){sheetAnimation.cancel?.();sheetAnimation=null;}
   controls.hidden=more.hidden=$('#home-shade').hidden=true;
+  $('#home-actions').hidden=false;$('#home-settings').hidden=true;
   controls.classList.remove('workspace-sheet');
   if(wasWorkspace){
    workspaceSheetOpen=false;
@@ -2300,8 +2301,6 @@ $('#orbit-adjust').onclick=()=>{
 extras.onclick=()=>{
  origin=extras;updateEntry();more.scrollTop=0;
  more.hidden=$('#home-shade').hidden=false;extras.setAttribute('aria-expanded','true');
- syncTheme();
- syncPenSound();
  syncComputer();
  for(const [key,selector] of Object.entries({new:'#mobile-new-agent',split:'.workspace-tools button',resources:'#model-open'})){
   const target=$(selector);homeAction(key).disabled=!target||target.hidden||target.disabled;
@@ -2355,9 +2354,17 @@ function morePage(title,parents=[returnToMore]){
  panelPage(title,parents);
  $('#orbit-back').focus({preventScroll:true});
 }
+function menuSettings(show){
+ $('#home-actions').hidden=show;$('#home-settings').hidden=!show;
+ homeParents=show?[()=>menuSettings(false)]:[];
+ if(show){syncTheme();syncPenSound();}
+ (show?$('#home-settings-back'):homeAction('settings')).focus();
+}
+$('#home-settings-back').onclick=homeBack;
 more.onclick=e=>{
  const key=e.target.closest('button')?.dataset.home;
  if(!key)return;
+ if(key==='settings'){menuSettings(true);return;}
  if(key==='theme'){$('#mobile-theme').click();syncTheme();return;}
  if(key==='sound'){syncPenSound(true);return;}
  if(key==='computer'&&$('#switch-computer')){$('#switch-computer').click();closeHome();return;}
