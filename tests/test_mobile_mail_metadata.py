@@ -110,6 +110,7 @@ def test_real_dashboard_metadata_route_refuses_unavailable_and_global(mail,tmp_p
     monkeypatch.setitem(sys.modules,'graph_data',graph_data)
     monkeypatch.setattr(graph_data,'PROJECT_HUMAN_KEY','')
     monkeypatch.setattr(graph_data,'PROJECT_ID',1)
+    monkeypatch.setattr(server,'_INSTANCE_SCOPE',None)
     monkeypatch.setattr(server,'DB_PATH',str(path))
     httpd=dashboard_http_fixture(server);worker=threading.Thread(target=httpd.serve_forever,daemon=True);worker.start()
     def get(query=''):
@@ -317,6 +318,7 @@ def test_real_loopback_content_page_and_batch_routes_keep_global_fail_closed(mai
     with sqlite3.connect(path) as copied:con.backup(copied)
     monkeypatch.setitem(sys.modules,'graph_data',graph_data)
     monkeypatch.setattr(graph_data,'PROJECT_HUMAN_KEY','');monkeypatch.setattr(graph_data,'PROJECT_ID',1)
+    monkeypatch.setattr(server,'_INSTANCE_SCOPE',None)
     monkeypatch.setattr(server,'DB_PATH',str(path))
     event=graph_data.mobile_mail_metadata(con,1,'all',now=now)['events'][0]
     httpd=dashboard_http_fixture(server);worker=threading.Thread(target=httpd.serve_forever,daemon=True);worker.start()

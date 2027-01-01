@@ -649,7 +649,7 @@ class NetworkView{
   for(const e of this.edges){this.map.get(e.source).deg++;this.map.get(e.target).deg++;}
   this.net.classList.toggle('all-scope',this.mode==='all');this.net.classList.toggle('dense',this.map.size>300);
   this.drawElements();this.hot=150;this.run();
-  if(!this.map.size)this.fit();
+  if(!this.map.size||(!this.userView&&!this.worktrees&&!document.getElementById('graph-panel').hidden))this.fit();
  }
  renderNode(name,g){
     const label=g.displayName||name;

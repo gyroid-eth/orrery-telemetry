@@ -124,6 +124,10 @@ def test_activity_tabs_and_scroll(phone):
 
     tap('#home-activity')
     wait("settled('activity')")
+    # Re-apply the same viewport override after navigation so Chromium 149 on
+    # macOS routes touch scroll gestures to overflow containers.
+    width, height, scale = js("[innerWidth, innerHeight, devicePixelRatio]")
+    client.call('Emulation.setDeviceMetricsOverride', width=width, height=height, deviceScaleFactor=scale, mobile=True)
     start = time.time()
     touch('Start', 610, at=start)
     touch('Move', 510, at=start+.3)
