@@ -167,11 +167,22 @@ def test_animated_graph_does_not_measure_layout_on_every_frame(phone):
     # but not how often the opening animation may measure.
     js("testNetwork.pause();testNetwork.mode='all';testNetwork.userView=false;testNetwork.map.clear();"
        "testNetwork.layoutKey='';testNetwork.renderKey='';bboxCalls=rectCalls=views=0;"
-       "testNetwork.update(testNetwork.snapshot)")
+       "testNetwork.update(testNetwork.snapshot);window.framesDrawn=0;"
+       "requestAnimationFrame(function count(){framesDrawn++;if(testNetwork.raf)requestAnimationFrame(count)})")
     wait("testNetwork.raf===0", 20)  # at most 150 frames
+    # Automatic fitting runs only every sixth frame. Count animation frames
+    # directly, then check that fitting stops when the layout settles.
+    assert js("framesDrawn") > 10
+    views = js("views")
+    assert views > 1
     js(FLUSH)
+    assert js("views") == views
+    assert js("""(()=>{
+      const nodes=[...testNetwork.map.values()];
+      return nodes.length===8 && nodes.every((p,i)=>nodes.slice(i+1).every(q=>
+        Math.hypot(p.x-q.x,p.y-q.y)>=2*testNetwork.params.NSIZE));
+    })()""")
     assert js("!testNetwork.net.classList.contains('overview')&&document.querySelectorAll('text.annot-lab').length===8")
-    assert js("views") > 10
     assert js("bboxCalls") <= 2 * 8 + 3, js("bboxCalls")  # each label when drawn and when shown, and the clouds
     assert js("rectCalls") <= 4
 

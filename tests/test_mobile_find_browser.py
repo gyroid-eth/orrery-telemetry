@@ -61,12 +61,20 @@ def talk(phone):
     return client, js, wait
 
 
+def open_find(client, js, wait):
+    tap(client, js, '.reader-more')
+    wait("!!document.querySelector('#reader-tools:popover-open [data-tab=conversation]')?.offsetWidth")
+    tap(client, js, '.reader-icon[data-tab=conversation]')
+    wait("!document.querySelector('#reader-tools:popover-open') && document.activeElement===field()")
+    js("new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)))")
+    assert js("document.activeElement===field() && !field().disabled && !field().readOnly")
+
+
 def test_find_twentieth_sent_note(talk):
     client, js, wait = talk
     js("""record[10].text=Array.from({length:20},(_,i)=>
         'Note '+(i+1)+': File: "draft.md" | Quote: "Paragraph" | Instruction: "amendment'+(i+1)+'"').join(' | ')""")
-    tap(client, js, '.reader-icon[data-tab=conversation]')
-    wait("document.activeElement===field()")
+    open_find(client, js, wait)
     js("type('amendment20')")
     wait("hits().length===1")
     js("hits()[0].click()")
@@ -80,8 +88,7 @@ def test_twentieth_note_in_another_record_does_not_expand_the_same_id_here(talk)
     js("""old[340]={...record[340],role:'user',text:Array.from({length:20},(_,i)=>
         'Note '+(i+1)+': File: "draft.md" | Quote: "Paragraph" | Instruction: "amendment'+(i+1)+'"').join(' | ')};
         record.length=341;record[340]={...old[340]};""")
-    tap(client, js, '.reader-icon[data-tab=conversation]')
-    wait("document.activeElement===field()")
+    open_find(client, js, wait)
     js("type('amendment20')")
     wait("hits().length===1")
     js("found().querySelector('.conversation-find-more:last-child').click()")
@@ -98,8 +105,7 @@ def test_the_magnifier_folds_opens_an_old_message_steps_and_goes_back(talk):
     js("rows().scrollTop-=700")
     time.sleep(.1)
     before = js("(()=>{const r=[...rows().querySelectorAll('[data-id]')].find(e=>e.getBoundingClientRect().top>120);return [r.dataset.id,top_(r.dataset.id)]})()")
-    tap(client, js, '.reader-icon[data-tab=conversation]')
-    wait("document.activeElement===field()")
+    open_find(client, js, wait)
     client.call('Input.insertText', text='余白')
     wait("hits().length===5")
     # The names line up, and the person can still stop the agent and write.
@@ -164,8 +170,7 @@ def test_all_agents_and_computers_are_searched_and_an_ended_one_is_read_in_place
     client, js, wait = talk
     js("""OrreryMobileProfile.machines=()=>[{prefix:'/view/peer-relay/laptop',machine:'Laptop'},{prefix:'/view/peer-relay/studio',machine:'Studio'},{prefix:'/view/peer-relay/desk',machine:'Desk',offline:true}];
       """)
-    tap(client, js, '.reader-icon[data-tab=conversation]')
-    wait("document.activeElement===field()")
+    open_find(client, js, wait)
     client.call('Input.insertText', text='余白')
     wait("hits().length===5")
     js("rows().dataset.before='1';window.more=()=>[...found().querySelectorAll('.conversation-find-more')].at(-1);found().scrollTop=1e6")
@@ -237,8 +242,7 @@ def test_other_record_allows_reading_aloud_but_never_the_original_draft(talk, re
     wait("!!document.querySelector('.pin-card')")
     if remote:
         js("OrreryMobileProfile.machines=()=>[{prefix:'/view/peer-relay/laptop',machine:'Laptop'}]")
-    tap(client, js, '.reader-icon[data-tab=conversation]')
-    wait("document.activeElement===field()")
+    open_find(client, js, wait)
     client.call('Input.insertText', text='余白')
     wait("hits().length===5")
     js("found().scrollTop=1e6")
@@ -280,8 +284,7 @@ def test_demo_masks_before_clipping_search_results_here_and_on_a_peer(talk):
         +' Orchid Flower '+'文'.repeat(247)+'…';
         record[850].text=old[340].text=old[190].text=sample;
         OrreryMobileProfile.machines=()=>[{prefix:'/view/peer-relay/laptop',machine:'Laptop'}]""")
-    tap(client, js, '.reader-icon[data-tab=conversation]')
-    wait("document.activeElement===field()")
+    open_find(client, js, wait)
     client.call('Input.insertText', text='余白')
     wait("hits().length===5")
     js("found().scrollTop=1e6")
@@ -414,8 +417,7 @@ def test_local_live_hit_keeps_the_original_message_and_photo(talk, phone):
     select(js, 1)
     wait("!!document.querySelector('.reader-image-thumb')?.offsetHeight")
     original = js("document.querySelector('.reader-image-thumb').src")
-    tap(client, js, '.reader-icon[data-tab=conversation]')
-    wait("document.activeElement===field()")
+    open_find(client, js, wait)
     client.call('Input.insertText', text='余白')
     wait("hits().length===5")
     js("found().scrollTop=1e6")
