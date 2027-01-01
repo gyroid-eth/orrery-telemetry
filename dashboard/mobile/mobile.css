@@ -504,6 +504,7 @@ html[data-color-theme=light] .machine-badge-shape{color:color-mix(in srgb,var(--
 .mobile #net.graph-preview :is(#gsvg,.state-layer){
   transform-origin:0 0;overflow:visible;clip-path:inset(-20%);
 }
+.mobile #net.graph-preview.wide-preview :is(#gsvg,.state-layer){clip-path:inset(-20% -50%)}
 /* WebKit allocates a transparency group for each translucent line. Keep
    highlighted and firing lines on the original, brighter marker. */
 .mobile #net.ios-graph .edge:not(.spawn,.hl,.hot,.firing,.edge-hit:hover + .edge){

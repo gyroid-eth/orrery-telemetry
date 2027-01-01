@@ -126,6 +126,34 @@ def test_working_ring_is_visible_with_the_selection_ring(phone, mode):
     ]
 
 
+def test_ios_split_preview_covers_the_panel_within_fullscreen_budget(phone):
+    client, js, wait, state = phone
+    client.call('Emulation.setDeviceMetricsOverride', width=1112, height=834, deviceScaleFactor=2, mobile=True)
+    graph(js, wait, state)
+    js("testNetwork.ios=true;OrreryMobileTerminal.open('Agent0')")
+    wait("!!document.querySelector('[data-id=question]')")
+    wait("testNetwork.dimensions().w<innerWidth*.7")
+    assert js("""(()=>{
+        const n=testNetwork,{w,h}=n.dimensions();
+        n.view={...n.view,k:1};n.applyView();
+        const start=n.view,box=n.svg.getAttribute('viewBox');
+        for(const [dx,dy,k] of [[.4,0,1],[.95,.8,1],[-.95,-.9,1],[0,0,.3]]){
+            const next={vx:start.vx-dx*w/k,vy:start.vy-dy*h/k,k};
+            n.moveView(next,true);
+            if(!n.preview||dx===.4&&n.svg.getAttribute('viewBox')!==box)return false;
+            const clip=getComputedStyle(n.svg).clipPath.match(/-?[.0-9]+/g).map(Number);
+            const mx=-clip[1]/100,my=-clip[0]/100;
+            if(w*(1+2*mx)*h*(1+2*my)>innerWidth*1.4*h*1.4)return false;
+            const m=new DOMMatrix(getComputedStyle(n.svg).transform);
+            if(m.e>w*mx*m.a||m.f>h*my*m.d||m.e+w*(1+mx)*m.a<w||m.f+h*(1+my)*m.d<h)return false;
+        }
+        const before=n.elements.node.get('Agent1').grp.getScreenCTM();
+        n.applyView();
+        const after=n.elements.node.get('Agent1').grp.getScreenCTM();
+        return !n.preview&&!n.svg.style.transform&&Math.hypot(before.e-after.e,before.f-after.f)<1;
+    })()""")
+
+
 def test_ios_clouds_share_the_desktop_raster_under_an_open_reader(phone):
     from test_mobile_graph_no_redraw import peer_snapshot
     client, js, wait, state = phone

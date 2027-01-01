@@ -844,24 +844,29 @@ class NetworkView{
   if(view)this.view=view;
   this.applyView();
  }
- // Transform the already painted map and its rotating rings together. Rebase
- // before the visible rectangle runs out of the 20% margin on any side.
+ // Transform the map and rings together. In a narrow split, 2w still fits
+ // within the full-width 1.4x paint budget at any panel height.
  moveView(next,touch){
-  const base=this.preview||this.view;
+  let base=this.preview||this.view;
   this.view=next;this.userView=true;
   if(!touch||this.draggedNodes.size)return this.applyView();
-  const {w,h}=this.dimensions(),scale=next.k/base.k;
-  const x=(base.vx-next.vx)*next.k,y=(base.vy-next.vy)*next.k;
-  if(scale>2||x>w*.2*scale||y>h*.2*scale||x+w*1.2*scale<w||y+h*1.2*scale<h)return this.applyView();
+  const {w,h}=this.dimensions(),wide=this.ios&&w<=innerWidth*.7,mx=wide?.5:.2;
+  let scale=next.k/base.k,x=(base.vx-next.vx)*next.k,y=(base.vy-next.vy)*next.k;
+  if(scale>2||x>w*mx*scale||y>h*.2*scale||x+w*(1+mx)*scale<w||y+h*1.2*scale<h){
+   if(!this.ios)return this.applyView();
+   // Keep the preview layers alive across a rebase instead of painting twice.
+   this.applyView(true);base=next;scale=1;x=y=0;
+  }
+  if(!this.preview&&wide)this.net.classList.add('wide-preview');
   this.preview=base;
   this.net.classList.add('graph-preview');
   const transform=`translate3d(${x}px,${y}px,0) scale(${scale})`;
   this.svg.style.transform=transform;
   for(const layer of this.net.querySelectorAll('.state-layer'))layer.style.transform=transform;
  }
- applyView(){
-  if(this.preview){
-   this.preview=null;this.net.classList.remove('graph-preview');
+ applyView(rebase=false){
+  if(this.preview&&!rebase){
+   this.preview=null;this.net.classList.remove('graph-preview','wide-preview');
    this.svg.style.transform='';
    for(const layer of this.net.querySelectorAll('.state-layer'))layer.style.removeProperty('transform');
   }
