@@ -417,7 +417,7 @@ def test_new_agent_top_edge_opens_form(phone):
     assert not state.get('spawn_requests')
 
 
-@pytest.mark.parametrize('phone', [(390, 867)], indirect=True)
+@pytest.mark.parametrize('phone', [(320, 720), (360, 800), (390, 867)], indirect=True)
 def test_home_picker_and_selected_tab_clearance(phone):
     client, js, wait, _ = phone
     start(js, wait)
@@ -425,15 +425,18 @@ def test_home_picker_and_selected_tab_clearance(phone):
         window.pill=()=>q('.sticker-pill');
         OrreryStickers.observe({revision:41,count:12,origin_instance:'f'.repeat(32)})""")
     wait("pill()?.offsetWidth===52")
+    assert js("!q('#home-tabs svg')")
+    positions = js("[...q('#home-tabs').children].map(b=>rect(b).left)")
     for tab in ('trees', 'activity', 'orbit'):
         js(f"tap('#home-{tab}')")
         wait(f"q('#home-{tab}').getAttribute('aria-pressed')==='true'")
         gaps = js("""(()=>{
           const b=q('#home-tabs [aria-pressed=true]'), r=document.createRange();
           r.selectNodeContents(b.lastChild);
-          const box=rect(b), text=rect(r), icon=rect(b.querySelector('svg'));
-          return [Math.min(icon.width?icon.left:text.left,text.left)-box.left-2,box.right-text.right-2]
+          const box=rect(b), text=rect(r);
+          return [text.left-box.left-2,box.right-text.right-2]
         })()""")
+        assert js("[...q('#home-tabs').children].map(b=>rect(b).left)") == positions
         assert min(gaps) >= 4 and abs(gaps[0]-gaps[1]) < 2, gaps
         assert js("""q('#usage-strip').offsetWidth && (pill().closest('.activity-head')
             ? rect(pill()).right+8<=rect(q('.activity-head nav')).left

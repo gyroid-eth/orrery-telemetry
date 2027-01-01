@@ -1881,9 +1881,6 @@ function homeBack(){
  const parent=homeParents.at(-1);
  if(parent)parent();else closeHome();
 }
-for(const tab of $('#home-tabs').children){
- tab.insertAdjacentHTML('afterbegin','<svg aria-hidden="true" viewBox="0 0 16 12"><ellipse cx="8" cy="6" rx="7" ry="3.2" transform="rotate(-24 8 6)" fill="none" stroke="currentColor"/><circle cx="13" cy="2.4" r="1.5" fill="currentColor"/></svg>');
-}
 new MutationObserver(()=>{
  const items=[...$('#usage-readings').children];
  const low=items.filter(e=>e.textContent.includes('%')).sort((a,b)=>parseFloat(a.textContent)-parseFloat(b.textContent))[0];
