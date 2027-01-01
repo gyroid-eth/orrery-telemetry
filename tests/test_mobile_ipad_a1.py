@@ -33,7 +33,8 @@ def test_tablet_panels(phone):
         OrreryMobileTerminal.close();
         OrreryStickers.observe({revision:41,count:12,origin_instance:'f'.repeat(32)})""")
     wait("q('#tablet-tabs .auto-slot')?.offsetWidth===52")
-    assert js("""!rect('#home-tabs').height && rect('#orbit-entry').bottom<=rect('#net').top &&
+    assert js("""!rect('#home-tabs').height && rect('#net').top===0 &&
+        rect('#orbit-entry').bottom<=rect('header').bottom &&
         rect('.mobile-brand').right<rect('#orbit-entry').left &&
         (innerWidth>innerHeight ? rect('.mobile-sidebar').width===354 :
         rect('#net').bottom<=rect('.mobile-sidebar').top)""")

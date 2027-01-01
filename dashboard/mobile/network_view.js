@@ -187,7 +187,11 @@ class NetworkView{
   let rect=this.rect;
   if(!rect){
    const r=this.svg.getBoundingClientRect();
-   rect={w:r.width,h:r.height};
+   // The tablet canvas extends behind the header. Reserve that overlap
+   // only for layout and fitting, never for drawing or pointer coordinates.
+   const top=document.body.classList.contains('tablet-layout')
+    ?Math.max(0,-parseFloat(getComputedStyle(this.net).marginTop)):0;
+   rect={w:r.width,h:r.height,top};
    // A hidden panel measures 0×0. Remembering that would make the first
    // synchronous fit after it is shown use the 354×350 fallback.
    if(rect.w>0&&rect.h>0)this.rect=rect;
@@ -201,7 +205,7 @@ class NetworkView{
   const baseH=this.mode==='all'?850:480*scale;
   const r=this.measure();
   if(r.w>0&&r.h>0){
-   const ratio=Math.max(0.45,Math.min(2.2,r.h/r.w));
+   const ratio=Math.max(0.45,Math.min(2.2,(r.h-r.top)/r.w));
    // A desktop-sized simulation leaves small phone rosters far apart.
    // Grow the field with the roster rather than shrinking every portrait.
    const phone=document.body.classList.contains('phone-layout');
@@ -840,6 +844,8 @@ class NetworkView{
    ?{pad:this.portraitRadius(),insetX:this.crowdedFocus()?14:28,insetY:64,nsize:this.params.NSIZE,clouds:this.elements?.clouds}
    :{nsize:this.params.NSIZE,clouds:this.elements?.clouds};
   const phone=document.body.classList.contains('phone-layout');
+  const top=this.measure().top;
+  if(top){options.insetTop=top+(options.insetY||0);options.minK=.01;}
   const view=(phone&&this.fitPhone())||core.fit(this.map,this.dimensions(),options);
   if(view)this.view=view;
   this.applyView();

@@ -2416,7 +2416,10 @@ html[data-split-reader] #close-pane svg{width:19px;height:19px;stroke-width:1.65
 .mobile.tablet-layout #mobile-main:not(.workspace-active,.workspace-picking,.workspace-graph-only){
  position:fixed;inset:var(--top) var(--side) var(--bottom);width:auto;height:auto;padding:0;margin:0;gap:0;
  grid-template-columns:minmax(0,1fr) var(--rail);grid-template-rows:minmax(0,1fr)}
-.tablet-layout #graph-panel{padding-top:60px}
+.tablet-layout #graph-panel{--graph-head:60px;padding-top:var(--graph-head)}
+/* Extend only the drawing surface. Keep the sidebar and header at the safe edge. */
+.tablet-layout #mobile-main:not(.workspace-active,.workspace-picking,.workspace-graph-only) #graph-panel #net{
+ margin-top:calc(0px - var(--top) - var(--graph-head))}
 .tablet-layout #graph-panel #net{visibility:visible;border:0;border-radius:0}
 .mobile.tablet-layout #graph-panel .graph-toolbar,.tablet-layout #net :is(.graph-status,.graph-footer),
 .tablet-layout .mobile-header-actions,.tablet-layout #phone-home :is(#home-tabs,#home-notice),
@@ -2427,9 +2430,9 @@ html[data-split-reader] #close-pane svg{width:19px;height:19px;stroke-width:1.65
 .tablet-layout:has(#terminal-sheet[open].reader-fullscreen):not(.tablet-folded)>header,
 .mobile.tablet-layout.tablet-narrow>header{max-width:calc(100vw - var(--reserve) - 2 * var(--side))}
 .tablet-layout .mobile-brand{flex:none;gap:2px;margin-left:-6px}
-.tablet-layout .mobile-brand strong{font:600 20px/22px Fraunces,serif;letter-spacing:0;color:var(--home-sub)}
-.tablet-layout .mobile-brand .phone-saturn{display:block!important;width:46px;height:46px;color:var(--gold)}
-html[data-demo=on] .tablet-layout .mobile-brand::after{top:-4px}
+.tablet-layout .mobile-brand strong{font:600 20px/22px Fraunces,serif;letter-spacing:0;color:var(--home-sub);text-shadow:0 0 3px var(--bg),0 0 8px var(--bg)}
+.tablet-layout .mobile-brand .phone-saturn{display:block!important;width:46px;height:46px;color:var(--gold);filter:drop-shadow(0 0 3px var(--bg))}
+html[data-demo=on] .tablet-layout .mobile-brand::after{top:-4px;background:var(--glass)}
 .tablet-layout #usage-strip{flex:0 1 auto;margin-left:0;pointer-events:auto}
 /* Spend the gaps before shrinking the dials. Leave room for the corner badges. */
 .tablet-layout #usage-readings{height:44px;padding-right:4px;column-gap:12px}
@@ -2437,7 +2440,7 @@ html[data-demo=on] .tablet-layout .mobile-brand::after{top:-4px}
 .tablet-layout #usage-readings:has(>:nth-child(6)){width:268px}
 .tablet-layout #usage-strip .usage-compact{width:34px;container-type:inline-size}
 .tablet-layout #usage-strip .usage-compact b{display:none}
-.tablet-layout #usage-strip .usage-mark{width:100%;height:auto;aspect-ratio:1}
+.tablet-layout #usage-strip .usage-mark{width:100%;height:auto;aspect-ratio:1;background:var(--glass);border-radius:50%;box-shadow:0 0 6px var(--glass)}
 .tablet-layout #usage-strip .usage-mark::before{content:attr(data-dial);font:600 min(36cqi,calc(90cqi / var(--digits)))/1 system-ui;font-variant-numeric:tabular-nums;color:var(--usage-value,var(--ink))}
 .tablet-layout #usage-strip .usage-mark::after,.tablet-layout #usage-strip .usage-logo{position:absolute;right:-4px;bottom:-3px;width:45%;height:45%}
 .tablet-layout #usage-strip .usage-mark::after{content:"";border-radius:50%;background:var(--bg);box-shadow:0 0 0 1px var(--hair)}
@@ -2492,7 +2495,7 @@ html[data-demo=on] .tablet-layout .mobile-brand::after{top:-4px}
 .tablet-layout.tablet-folded #terminal-sheet .tablet-restore{visibility:visible}
 .tablet-narrow #phone-home #orbit-entry{top:56px;left:var(--side);right:auto;width:min(310px,calc(100vw - var(--reserve) - 2 * var(--side) - 56px))}
 .tablet-narrow:not(.tablet-folded) #phone-home #home-more{top:56px}
-.tablet-narrow #graph-panel{padding-top:106px}
+.tablet-narrow #graph-panel{--graph-head:106px}
 .tablet-short-name .reader-bar .reader-model{display:none}
 .tablet-layout :is(.tablet-grip,.tablet-restore,.tablet-snap){
  position:fixed;z-index:18;top:50%;transform:translateY(-50%);margin:0;
