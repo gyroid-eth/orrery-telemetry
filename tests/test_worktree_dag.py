@@ -538,6 +538,42 @@ def test_graph_immediate_reopen_and_late_response(phone):
     assert js("!q('.wt-view').textContent.includes('Fresh')")
 
 
+@pytest.mark.parametrize("errors", [[503], [503, 503], [403]])
+def test_list_retries_once_before_clearing(phone, errors):
+    js, wait = setup_graph(phone, """
+      const later=window.setTimeout;
+      let poll, resume, attempts=0;
+      window.setTimeout=(fn,ms,...args)=>{
+        if(ms===30000&&String(fn).includes('refresh(signal')){poll=fn;return 0;}
+        if(ms===2000&&attempts){resume=fn;return 0;}
+        return later(fn,ms,...args);
+      };
+    """)
+    js(f"const errors={errors}")
+    js("""const ok=window.fetch;
+      window.fetch=async (url,opts)=>{
+        if(['/view/worktrees','/view/worktrees/revision'].includes(url)){
+          const status=errors[attempts++];
+          if(status)return new Response(null,{status});
+        }
+        return ok(url,opts);
+      };
+      row('Private base').click();const paper=q('.wd-drawer');
+      graph.dag[0].title='Recovered';
+      const run=poll;poll=null;void run()""")
+    if errors[0] == 503:
+        wait("!!resume")
+        assert js("attempts===1 && paper.isConnected && !!row('Private base')")
+        js("resume()")
+    wait("!!poll")
+    if errors == [503]:
+        wait("!!row('Recovered')")
+        assert js("paper.isConnected && attempts===2")
+    else:
+        wait("!q('.wd-row') && q('.wt-view').innerText.includes('Worktrees unavailable')")
+        assert js("attempts") == len(errors)
+
+
 def test_reopen_expires_without_a_background_timer(phone):
     js, wait = setup_graph(phone, "")
     js("""q('.wt-switch button:first-child').click();

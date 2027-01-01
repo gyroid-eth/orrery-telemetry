@@ -160,6 +160,8 @@ window.OrreryWorktrees = (() => {
         if (suffix.startsWith('/history?')) return fixture.history(new URLSearchParams(suffix.split('?')[1]));
         return suffix.startsWith('/detail') ? fixture.detail(new URLSearchParams(suffix.split('?')[1])) : fixture.list();
       }
+      if(AbortSignal.any&&['','/peers','/revision','/peers/revision'].includes(suffix))
+        signal=AbortSignal.any([signal,AbortSignal.timeout(16000)]);
       const res = await fetch(url + suffix, {signal, cache:'no-store', headers:{'X-Orrery-Worktrees':'1'}});
       if (!res.ok) throw Object.assign(Error(),{status:res.status});
       return res.json();
@@ -2017,7 +2019,7 @@ window.OrreryWorktrees = (() => {
       redraw();
     });
     sizes.observe(list);
-    async function update(remote,signal,force){
+    async function update(remote,signal,force,retried=false){
       const endpoint=remote?'/peers':'', previous=remote?peers:data;
       try{
         if(!force&&previous?.unsupported)return;
@@ -2045,8 +2047,14 @@ window.OrreryWorktrees = (() => {
           channels.delete(c.id);
         for(const r of available)source(r,remote,signal);
         redraw();
-      }catch{
+      }catch(error){
         if(signal.aborted)return;
+        if(!retried&&!fictional&&(error instanceof TypeError||error.name==='TimeoutError'||
+            [408,502,503,504].includes(error.status))){
+          await new Promise(resolve=>setTimeout(resolve,2000));
+          if(!signal.aborted&&!edit)return update(remote,signal,true,true);
+          return;
+        }
         if(remote)peers={repos:[],activities:[],status:{Peers:'unavailable'}};
         else {data=null;message.textContent='Worktrees unavailable';}
         for(const c of channels.values())if(c.remote===remote)channels.delete(c.id);
