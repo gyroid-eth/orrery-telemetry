@@ -940,6 +940,7 @@
     return Boolean(data?.choices?.length);
   }
   function activeTreeData() {
+    if (folderOpen() && treeDataReady(treeDraftData)) return treeDraftData;
     return treeDataReady(treeData) ? treeData : null;
   }
   function treeRepoName(data) {
@@ -973,7 +974,8 @@
   function setFolderUseLabel() {
     const label = !pendingTree
       ? (folderOpen() && worktreeIntent === 'join' ? 'Choose a worktree'
-        : folderOpen() && worktreeIntent === 'create' ? 'Create worktree'
+        : folderOpen() && worktreeIntent === 'create'
+          ? (activeTreeData()?.create === true ? 'Create worktree' : 'Choose a worktree')
           : activeTreeData() && treeDraftData ? 'Use this directory' : 'Use this folder')
       : pendingTree.checkout.mode === 'create' ? 'Create worktree'
         : pendingTree.checkout.owners?.length ? 'Join' : 'Use worktree';
@@ -989,9 +991,8 @@
     folderUse.disabled = !crumbs.length || folderRootsOpen || Boolean(folderRequest) || folderUseBlocked();
     setFolderUseLabel();
   }
-  function paintWorktreeCreateReason(git) {
+  function paintWorktreeCreateReason(git, data = activeTreeData()) {
     if (!worktreeCreateReason) return;
-    const data = git ? activeTreeData() : null;
     const allowed = Boolean(data && data.create === true);
     const reason = git && !allowed
       ? (data?.create_reason || 'New worktrees are unavailable on this machine.') : '';
@@ -1000,10 +1001,11 @@
   }
   function paintWorktreeToggle() {
     if (!worktreeToggle) return;
-    const git = Boolean(activeTreeData() && catalog?.worktree_picker);
-    const allowed = git && activeTreeData()?.create === true;
+    const data = activeTreeData();
+    const git = Boolean(data && catalog?.worktree_picker);
+    const allowed = git && data?.create === true;
     worktreeToggle.hidden = !git;
-    paintWorktreeCreateReason(git);
+    paintWorktreeCreateReason(git, data);
     if (worktreeNew) {
       worktreeNew.disabled = git && !allowed;
       worktreeNew.setAttribute('aria-disabled', String(git && !allowed));
@@ -1011,8 +1013,9 @@
     if (!git) return;
     const mode = folderOpen() ? (pendingTree ? treeModeFor(pendingTree) : worktreeIntent)
       : treeModeFor(launchTree);
-    worktreeNew?.setAttribute('aria-pressed', String(mode === 'create'));
-    worktreeJoin?.setAttribute('aria-pressed', String(mode === 'join'));
+    const pressed = mode === 'create' && !allowed ? '' : mode;
+    worktreeNew?.setAttribute('aria-pressed', String(pressed === 'create'));
+    worktreeJoin?.setAttribute('aria-pressed', String(pressed === 'join'));
   }
   function clearDraftTrees() {
     treeDraftRequest?.abort();
@@ -1161,6 +1164,25 @@
       const current = folderBrowse?.breadcrumbs?.at(-1);
       if (!current || (current.path || current.index) !== (folder.path || folder.index)) return;
       treeDraftData = value;
+      if (value && value.create !== true) {
+        if (pendingTree?.checkout?.mode === 'create') pendingTree = null;
+        if (treeInitialChoice?.checkout?.mode === 'create') treeInitialChoice = null;
+        if (launchTree?.checkout?.mode === 'create') {
+          launchTree = null;
+          treeReselect = true;
+          paintWorktreeNote();
+          paintFolderSelection();
+        }
+      }
+      if (value) {
+        const current = folderBrowse?.breadcrumbs?.at(-1);
+        const chosen = chosenFolder();
+        const sameFolder = current && chosen
+          && (current.path || current.index) === (chosen.path || chosen.index);
+        if (sameFolder || (treeDataReady(treeData) && value.repo && treeData.repo === value.repo)) {
+          treeData = value;
+        }
+      }
       paintWorktreePanel();
     } catch (_) {
       if (treeDraftRequest !== controller) return;
@@ -2030,6 +2052,7 @@
       dialog.style.setProperty('--spawn-visible-bottom', bottom + 'px');
     }
     sheet.toggleAttribute('data-picker-compact', height <= 540);
+    treeView?.revealView?.();
     if (settings.open) positionModelSheet();
     positionMachineRow();
   }

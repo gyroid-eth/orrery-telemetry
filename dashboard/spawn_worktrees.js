@@ -279,8 +279,9 @@
             : 'Direct · launch in this repo folder'));
     }
     function applyViewMode() {
-      const hideBrowse = viewMode === 'create';
-      const hideCreate = viewMode === 'join' || !data.create || !bases.length;
+      const canCreate = Boolean(data.create && bases.length);
+      const hideBrowse = viewMode === 'create' && canCreate;
+      const hideCreate = viewMode === 'join' || !canCreate;
       if (hideBrowse && search.value) search.value = '';
       searchLabel.hidden = hideBrowse;
       list.hidden = hideBrowse;
@@ -301,9 +302,19 @@
       if (viewMode === 'all') return;
       const inner = root.closest?.('.spawn-folder-inner');
       if (!inner || typeof inner.getBoundingClientRect !== 'function') return;
-      const target = viewMode === 'create' ? direct : searchLabel;
-      if (typeof target.getBoundingClientRect !== 'function') return;
       const bounds = inner.getBoundingClientRect();
+      const createView = viewMode === 'create' && Boolean(data.create && bases.length);
+      let target = createView ? direct : searchLabel;
+      if (!createView && typeof direct.getBoundingClientRect === 'function'
+          && typeof list.querySelector === 'function') {
+        const firstRow = list.querySelector('.tree-row');
+        if (firstRow && typeof firstRow.getBoundingClientRect === 'function') {
+          const needed = firstRow.getBoundingClientRect().bottom
+            - direct.getBoundingClientRect().top;
+          if (needed <= bounds.height - 4) target = direct;
+        }
+      }
+      if (typeof target.getBoundingClientRect !== 'function') return;
       const top = target.getBoundingClientRect().top - bounds.top - 2;
       if (Math.abs(top) > .5) inner.scrollTop += top;
     }
@@ -353,6 +364,18 @@
       if (Math.abs(delta) > .5) inner.scrollTop += delta;
     };
     host?.append?.(root);
+    const picker = root.closest?.('.spawn-folder-picker');
+    let revealTimer = null;
+    const scheduleReveal = () => {
+      if (revealTimer) clearTimeout(revealTimer);
+      revealTimer = setTimeout(() => { revealTimer = null; revealView(); }, 320);
+    };
+    const settleReveal = event => {
+      if (event.propertyName && event.propertyName !== 'grid-template-rows') return;
+      if (revealTimer) { clearTimeout(revealTimer); revealTimer = null; }
+      revealView();
+    };
+    picker?.addEventListener?.('transitionend', settleReveal);
     paintBase();
     if (initialChoice) {
       let matched = false;
@@ -379,15 +402,26 @@
         }
       }
       if (matched) pick(picked, pickedCreate);
-      else pick(null);
+      else if (checkout.mode === 'create' && !data.create) {
+        picked = null;
+        pickedCreate = false;
+        mode = 'create';
+        paint();
+      } else pick(null);
     } else if (mode === 'create' && data.create && bases.length && baseSelect) {
       baseSelect.selectedIndex = 0;
       pick(bases[0], true);
     } else paint();
     resize?.();
     revealView();
+    scheduleReveal();
     return {
-      remove: () => { host?.replaceChildren?.(); root.remove?.(); },
+      remove: () => {
+        if (revealTimer) clearTimeout(revealTimer);
+        picker?.removeEventListener?.('transitionend', settleReveal);
+        host?.replaceChildren?.();
+        root.remove?.();
+      },
       refresh: () => {
         if (lastDemo !== Boolean(demo())) {
           lastDemo = Boolean(demo());
@@ -400,6 +434,7 @@
         else if (target === 'join') search.focus?.({preventScroll:true});
         else direct.focus?.({preventScroll:true});
       },
+      revealView,
       enterCreateMode: () => {
         if (!data.create || !bases.length) return false;
         viewMode = 'create';
