@@ -3510,7 +3510,12 @@ function presentReader(){
  if(sheet.open&&next===alongside)return;
  const focus=sheet.contains?.(document.activeElement)?document.activeElement:null;
  // Changing modality requires closing the native dialog, not the session.
- if(sheet.open)sheet.close();
+ if(sheet.open){
+  // The dialog forces layout before the viewport resize handler can run.
+  // Apply the new height first so the old height cannot clamp scrollTop.
+  resizeSheet();
+  sheet.close();
+ }
  alongside=next;
  if(alongside)sheet.show();else sheet.showModal();
  focus?.focus({preventScroll:true});
