@@ -318,6 +318,7 @@ const pendingRows=new WeakMap(),matchedSends=new Set(),expandedNotes=new Set();
 const eventRows=new Map(),shownBoxes=new Map(),renderedFiles=new Map();
 const replyMotion=()=>window.OrreryReaderReplyMotion;
 let lastRecordPoll=null;
+let displayedPoll=null;
 let recordVersion=0,recordConfirmed=false,replySelection=null;
 let latestPage=[];
 let finder=null,detached=false,newer=null,newerLoad=null; // An older part opened by Find. New messages wait in latestPage.
@@ -537,6 +538,8 @@ async function request(token,slot,external){
   if(v.ok===true&&(!Array.isArray(v.events)||v.events.length>PAGE_EVENTS))throw Error('unavailable');
   // Search can open another agent's record, so each page answers for its own messages.
   if(v.ok===true)for(const e of v.events)e.oneSend=['claude','codex','dsh','hermes'].includes(v.provider);
+  // Compare the bounded response as received, including edits under existing IDs.
+  if(slot==='poll'&&v.ok===true)v.wire=raw;
   return v;
  }catch(e){
   // A request replaced by a newer one of the same kind is not a failure;
@@ -2988,6 +2991,7 @@ function append(page,replySince){
 /* Marks a gap at the old edge of the rows just added. */
 function gap(){const n=make('div','conversation-omitted',messages.omitted);n.setAttribute('role','note');return n;}
 function prepend(page,omitted){
+ displayedPoll=null;
  const before=list.scrollHeight,first=[...list.children].find(x=>x!==olderButton)||null;
  let fresh=page.filter(e=>!seen.has(e.id));const room=Math.max(0,MAX_KEPT-events.length);
  if(fresh.length>room){fresh=room?fresh.slice(-room):[];older=null;setStatus(messages.kept_limit);}
@@ -3022,6 +3026,7 @@ function reset(keepPreview=false){
  provider='';lastRecordPoll=null;recordVersion++;latestPage=[];finder?.close({focus:false});clearRows(keepPreview);
 }
 function clearRows(keepPreview=false){
+ displayedPoll=null;
  replyMotion()?.finishReplies();matchedSends.clear();stepView?.reset();
  controllers.older?.abort();controllers.newer?.abort();abortMailFull();olderLoad=newerLoad=null;detached=false;newer=null;referenceJump=null;clearReferenceFlash();
  dismissReferenceSelection();if(!keepPreview){forgetPreview();closePreview();}forgetThumbnails();clearToolGroups();
@@ -3056,6 +3061,7 @@ async function poll(){
  try{
   if(window.OrreryMobileTerminal?.switchingModel?.(name))leftAt=started;
   const v=await request(null,'poll');if(!current())return;
+  const previous=displayedPoll;displayedPoll=null;
   const moving=events.length>0&&started-leftAt<30000;
   if(v.ok!==true){
    const switching=moving&&['history_changed','history_unconfirmed'].includes(v.error);
@@ -3087,6 +3093,12 @@ async function poll(){
    }
    const page=await joinedPage(v,current);if(!current())return;
    if(record||detached&&!kept){latestPage=page;lastRecordPoll=started;timer=setTimeout(poll,POLL);return;}
+   const html=document.documentElement;
+   const layout=[mailWidth,recordHeight,html?.dataset?.colorTheme,html?.dataset?.demo,html?.style?.fontSize].join('/');
+   if(previous?.wire===v.wire&&previous.layout===layout&&lastRecordPoll!==null&&!kept&&!moving&&
+      !pending.length&&!olderLoad&&!detached&&page===v.events&&events.length&&status.hidden){
+    displayedPoll=previous;lastRecordPoll=started;timer=setTimeout(poll,POLL);return;
+   }
    if(kept&&moving&&(v.older?earlier?.ok!==true:!v.events.length)){timer=setTimeout(poll,window.OrreryMobileTerminal?.switchingModel?.(name)?POLL:1500);return;}
    const top=kept&&!atBottom()&&list.getBoundingClientRect().top;
    const reading=kept&&top!==false&&events.find(e=>{const node=eventRows.get(e.id);return node.getClientRects().length&&node.getBoundingClientRect().bottom>top;});
@@ -3105,9 +3117,10 @@ async function poll(){
    // After a model switch the record starts anew. Bring the conversation that was on screen back above it.
    if(carried&&events.length){carried=false;void loadOlder();}
    selectionReply();window.OrreryMobileTerminal?.refreshReference?.();
+   if(!kept&&!pending.length&&!olderLoad&&page===v.events)displayedPoll={wire:v.wire,layout};
   }
   updateReferenceCards();
- }catch(e){if(!current()||e?.superseded)return;failures++;if(e?.slow)slow(true);else setStatus(relayPrefix?'Remote machine unavailable. Retrying.':'History unavailable. Retrying.');}
+ }catch(e){if(!current()||e?.superseded)return;displayedPoll=null;failures++;if(e?.slow)slow(true);else setStatus(relayPrefix?'Remote machine unavailable. Retrying.':'History unavailable. Retrying.');}
  // Just after a switch the first words on the new model are worth a closer look.
  const soon=started-leftAt<30000&&(carried||pending.length)&&!window.OrreryMobileTerminal?.switchingModel?.(name);
  if(current()&&root&&!document.hidden)timer=setTimeout(poll,failures?Math.min(30000,POLL*2**failures):soon?1500:POLL);
@@ -3362,6 +3375,7 @@ function addPending(text,origin,display,at,queueAction){
  const item=beginPending(text,origin,display,true,at);if(item)finishPending(item,true,queueAction);
 }
 function unmount(){
+ displayedPoll=null;
  expandedNotes.clear();
  playbackHost().removeEventListener?.('reader-reconnect',reconnect);
  playbackHost().removeEventListener?.('reader-recovered',reconnect);
