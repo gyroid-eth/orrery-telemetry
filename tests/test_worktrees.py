@@ -351,9 +351,17 @@ def test_progress_budget(repos, request_card, monkeypatch, progress_clock, compl
     assert len(calls) == completed + 1
 
 
+def mock_phone_catalog(js):
+    # Active rows now belong to the phone/tablet view only.
+    js("""window.fetch=async url=>Response.json(url.endsWith('/peers') ?
+      {v:2,repos:[],activities:[]} : url.includes('/detail?') ?
+      OrreryDemoWorktrees.detail(new URL(url,location.href).searchParams) : OrreryDemoWorktrees.list())""")
+
+
 def test_missing_progress_and_pr_evidence(demo_page):
     _, js, _, open_page = demo_page
     open_worktrees(demo_page)
+    mock_phone_catalog(js)
     # Complete PR lookup with no matching PR. Only the first tip is in base history.
     rows = [dict(worktrees.prs.classify(({}, True), "a"*40, ancestor)[0],
                  id=job, branch=job, title=job, agents=[dict(name=job, state="wait")])
@@ -363,7 +371,7 @@ def test_missing_progress_and_pr_evidence(demo_page):
       const field=s=>document.querySelector('.wt-'+s);
       OrreryDemoWorktrees.list=()=>({v:2,repos:[{name:'Example',id:'r',base:'main',trees:jobs}]});
       OrreryDemoWorktrees.detail=q=>jobs.find(t=>t.id===q.get('id'));
-      const panel=OrreryWorktrees.mount({host:document.body,toolbar:document.body,change:()=>{},avatarKey:()=>null});
+      const panel=OrreryWorktrees.mount({host:document.body,toolbar:document.body,phone:true,change:()=>{},avatarKey:()=>null});
       document.querySelector('#net').remove();panel.switchTo(true);new Promise(r=>setTimeout(()=>{field('pick').click();r(true)},80))""")
     assert js("field('meta').textContent.includes('Merged') && !field('proof').textContent")
     assert js("document.querySelectorAll('.wt-pick').length===2")
@@ -378,12 +386,13 @@ def test_missing_progress_and_pr_evidence(demo_page):
 def test_active_on_base_and_stale_patch_evidence(demo_page):
     _, js, _, open_page = demo_page
     open_worktrees(demo_page)
+    mock_phone_catalog(js)
     js("""const job={id:'main',title:'Current',branch:'main',is_base:true,merge:'Merged',dirty:null,
         agents:[{name:'Example',state:'work'}]}, q=s=>document.querySelector(s);
       OrreryDemoWorktrees.list=()=>({v:2,repos:[{name:'Sample',id:'r',base:'main',trees:[job]}],
         unassigned:[{name:'Unknown',role:'Reading',state:'work'}]});
       OrreryDemoWorktrees.detail=()=>({...job,dirty:true,equivalent:0,distinct:5});
-      const panel=OrreryWorktrees.mount({host:document.body,toolbar:document.body,change:()=>{},avatarKey:()=>null});
+      const panel=OrreryWorktrees.mount({host:document.body,toolbar:document.body,phone:true,change:()=>{},avatarKey:()=>null});
       document.querySelector('#net').remove();panel.switchTo(true);new Promise(r=>setTimeout(()=>{q('.wt-pick').click();r(true)},80))""")
     assert js("q('.wt-pick').textContent==='Current' && q('.wt-proof').textContent==='Earlier version merged. Local edits.'")
     assert js("q('.wt-view').textContent.includes('Reading') && !q('.wt-meta').textContent.includes('Merged')")
@@ -440,7 +449,7 @@ def test_network_overlay(demo_page):
       window.addEventListener('message',e=>{if(e.source===f.contentWindow)events.push(e.data.type)});
       const doc=()=>f.contentDocument, inside=s=>doc().querySelector(s);
       new Promise(ok=>{f.onload=()=>setTimeout(ok,120);f.src='worktrees.html?embed=1';document.body.append(f)})""")
-    assert js("events.includes('orrery-worktrees-ready') && !inside('body>header') && !!inside('.wt-current')")
+    assert js("events.includes('orrery-worktrees-ready') && !inside('body>header') && !inside('.wt-current') && !!inside('.wh-header')")
     assert js("!f.contentWindow.netTick && !inside('[src*=network_core]')")
     js("""const frameEscape=opts=>inside('input').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,...opts}));
       inside('input').focus();frameEscape({isComposing:true});frameEscape({keyCode:229});frameEscape({});
@@ -455,9 +464,10 @@ def test_active_limits_and_roster(demo_page,dims):
     _, js, size, _ = demo_page
     size(*dims)
     open_worktrees(demo_page)
+    mock_phone_catalog(js)
     js("""const host=document.createElement('div'),bar=document.createElement('div');
       document.body.append(host,bar);
-      const panel=OrreryWorktrees.mount({host,toolbar:bar,change:()=>{},avatarKey:()=>null});
+      const panel=OrreryWorktrees.mount({host,toolbar:bar,phone:true,change:()=>{},avatarKey:()=>null});
       const people=Array.from({length:7},(_,i)=>({name:'TestBell'+i,machine:'',state:'wait',role:'Job'+i}));
       OrreryDemoWorktrees.list=()=>({v:2,repos:[{id:'demo',name:'Project',trees:people.slice(0,6)
         .map(a=>({id:a.name,title:a.role,agents:[a]}))}]});
@@ -811,7 +821,7 @@ def test_focus_fit(demo_page, dims):
     _, js, size, _ = demo_page
     size(*dims)
     open_worktrees(demo_page)
-    assert js("document.querySelector('.wt-repo h3').textContent==='Active now'")
+    assert js("!document.querySelector('.wt-current,.wt-repo h3')")
     assert js("document.querySelector('.wh-filter').selectedOptions[0].text==='All repos'")
     assert js("document.querySelector('.wt-view').scrollWidth<=innerWidth")
     assert js("document.querySelector('.wh-header').getBoundingClientRect().top<innerHeight")

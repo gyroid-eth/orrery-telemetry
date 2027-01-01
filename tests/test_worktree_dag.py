@@ -1259,28 +1259,6 @@ def test_desktop_detail_origin_and_people(phone, demo):
     js("view.render();view.dispose()")
 
 
-def test_desktop_demo_waiting_row(phone):
-    _, js, wait, _ = phone
-    setup_graph(phone, """local.unassigned=[{name:'River',state:'ask',waiting:1,revision:'current',role:'Review'}]""")
-    js("""q('.wt-switch button:first-child').click();
-      const mobileFetch=window.fetch;
-      window.fetch=(u,o)=>mobileFetch(u.replace('/api/worktrees','/view/worktrees'),o);
-      window.OrreryDemo={on:true,mask:()=>'(hidden)'};
-      document.documentElement.dataset.demo='on';
-      const host=document.body.appendChild(document.createElement('div')),opened=[];
-      const view=OrreryWorktrees.mount({host,toolbar:host.appendChild(document.createElement('nav')),
-        rail:true,change:()=>{},jump:(name,el,m,v)=>opened.push([name,v])});
-      host.querySelector('.wt-view').style.cssText='position:fixed;inset:0;width:280px;height:420px';
-      view.roster(local.unassigned,7);view.switchTo(true)""")
-    wait("!!host.querySelector('.wt-current')")
-    assert js("!host.querySelector('.wt-current').outerHTML.includes('River')")
-    for i, cls in enumerate(('wt-who', 'wt-reader'), 1):
-        js(f"host.querySelector('.wt-current .{cls}').click()")
-        wait(f"opened.length==={i}")
-    assert js("opened") == [['River', 7], ['River', 7]]
-    js("view.dispose()")
-
-
 def test_demo_regular_activity_keeps_face(phone):
     _, js, wait, _ = phone
     setup_graph(phone, """local.unassigned=[{name:'River',state:'work',revision:'current'}];""")
@@ -1310,13 +1288,16 @@ def test_mail_rail_restores_repo_and_scroll(phone):
       view.switchTo(true)""")
     wait("railPane.querySelectorAll('.wd-row').length>=30")
     assert js("""!railPane.querySelector('.wt-turns') &&
-      railPane.querySelector('.wt-current .wt-state').innerText==='Needs you'""")
-    js("railPane.querySelector('.wt-current .wt-reader').click()")
-    wait("opened==='River'")
+      !railPane.querySelector('.wt-current,.wd-extra') && !railPane.innerText.includes('River')""")
     assert js("""const filter=railPane.querySelector('.wh-filter');
       filter.selectedIndex=1;filter.dispatchEvent(new Event('change'));
       railPane.scrollTop=240;const y=railPane.scrollTop;
       paused=true;view.sync();view.sync();y>0&&!view.editing""")
     js("paused=false;view.sync()")
     wait("railPane.querySelector('.wh-filter')?.selectedIndex===1 && railPane.scrollTop===y")
+    js("""inventory={repos:[{id,name:'Sample',trees:[{id:'extra',title:'Unloaded branch',agents:[]}]}]};
+      railPane.querySelector('.wt-search-toggle').click();
+      const field=railPane.querySelector('.wt-search');
+      field.value='Unloaded';field.dispatchEvent(new Event('input'))""")
+    wait("railPane.querySelector('.wd-extra .wt-pick')?.innerText.includes('Unloaded branch')")
     js("view.dispose()")
