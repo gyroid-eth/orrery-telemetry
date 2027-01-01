@@ -1128,6 +1128,28 @@ def test_questions_preserve_other_activity_and_rows(phone):
     assert js("!!q('.wt-turn') && held.isConnected && Math.abs(held.getBoundingClientRect().top-y)<1")
 
 
+def test_desktop_demo_waiting_row(phone):
+    _, js, wait, _ = phone
+    setup_graph(phone, """local.unassigned=[{name:'River',state:'ask',waiting:1,revision:'current',role:'Review'}]""")
+    js("""q('.wt-switch button:first-child').click();
+      const mobileFetch=window.fetch;
+      window.fetch=(u,o)=>mobileFetch(u.replace('/api/worktrees','/view/worktrees'),o);
+      window.OrreryDemo={on:true,mask:()=>'(hidden)'};
+      document.documentElement.dataset.demo='on';
+      const host=document.body.appendChild(document.createElement('div')),opened=[];
+      const view=OrreryWorktrees.mount({host,toolbar:host.appendChild(document.createElement('nav')),
+        rail:true,change:()=>{},jump:(name,el,m,v)=>opened.push([name,v])});
+      host.querySelector('.wt-view').style.cssText='position:fixed;inset:0;width:280px;height:420px';
+      view.roster(local.unassigned,7);view.switchTo(true)""")
+    wait("!!host.querySelector('.wt-current')")
+    assert js("!host.querySelector('.wt-current').outerHTML.includes('River')")
+    for i, cls in enumerate(('wt-who', 'wt-reader'), 1):
+        js(f"host.querySelector('.wt-current .{cls}').click()")
+        wait(f"opened.length==={i}")
+    assert js("opened") == [['River', 7], ['River', 7]]
+    js("view.dispose()")
+
+
 def test_mail_rail_restores_repo_and_scroll(phone):
     _, js, wait, _ = phone
     setup_graph(phone, """local.unassigned=[{name:'River',state:'ask',waiting:1,revision:'current',role:'Review'}];

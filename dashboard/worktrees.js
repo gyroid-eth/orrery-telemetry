@@ -171,18 +171,20 @@ window.OrreryWorktrees = (() => {
         if(roster?.has(keyOf({name:a.name,machine})))a.rosterVersion=generation;
       }
     }
-    function liveTarget(a){
-      if(!jump||fictional||masked!==plain||!status.has(a.state)||!a.name)return false;
+    function liveTarget(a,row=false){
+      if(!jump||fictional||!status.has(a.state)||!a.name)return false;
+      if(masked!==plain&&!(row&&!phone&&a.waiting>0&&masked!==withheld))return false;
       const machine=a.remote?a.machine:'';
       if(roster&&!roster.has(keyOf({name:a.name,machine})))return false;
       if(a.rosterOnly)return !!roster&&generation===a.version;
       return a.remote?!!(machine&&a.peerRevision):!!(a.revision&&(a.checkout||a.unassigned));
     }
     async function openAgent(a,control,note=message){
-      if(!session||edit||!liveTarget(a)||masker()!==masked||control.disabled||!control.isConnected)return;
+      const row=!!control.closest('.wt-current');
+      if(!session||edit||!liveTarget(a,row)||masker()!==masked||control.disabled||!control.isConnected)return;
       const {signal}=session, version=generation;
       const current=()=>!signal.aborted&&!edit&&control.isConnected&&masker()===masked&&
-        generation===version&&liveTarget(a);
+        generation===version&&liveTarget(a,row);
       if(a.rosterOnly){
         if(current())jump(a.name,control,a.machine,version);
         return;
@@ -214,8 +216,8 @@ window.OrreryWorktrees = (() => {
       note.textContent='Agent unavailable';
     }
     function readerFace(a,historical,note){
-      const pic=face(a,historical);
-      if(!liveTarget(a))return pic;
+      const pic=masked===plain?face(a,historical):node('span','wt-face',masked(a.name).slice(0,2));
+      if(!liveTarget(a,!historical))return pic;
       const control=button('wt-reader','',e=>{
         e.stopPropagation();
         openAgent(a,control,note);
@@ -439,7 +441,7 @@ window.OrreryWorktrees = (() => {
       const cap=Math.max(small?3:4,matches.filter(({a})=>rank(a)<2).length);
       const all=query||expanded.has('agents');
       for(const {a,t,repo} of matches.slice(0,all?matches.length:cap)){
-        const direct=roster&&liveTarget(a);
+        const direct=(roster||masked!==plain)&&liveTarget(a,true);
         const key=JSON.stringify([t.id,keyOf(a)]);
         const pick=button('wt-pick','',()=>choose(t,key));
         const who=direct?button('wt-who',masked(a.name),()=>openAgent(a,who)):
@@ -447,7 +449,7 @@ window.OrreryWorktrees = (() => {
         const line=node('div','wt-current');
         if(phone&&a.waiting)line.turn=keyOf(a);
         pick.textContent=masked(activityTitle(t,a));
-        line.append(supplement&&masked!==plain?node('span','wt-face'):readerFace(a,false),who,pick,node('small','wt-place',[repo.name,a.machine||data?.machine].filter(Boolean).map(v=>masked(v)).join(' · ')),activity(a));
+        line.append(supplement&&masked!==plain&&!direct?node('span','wt-face'):readerFace(a,false),who,pick,node('small','wt-place',[repo.name,a.machine||data?.machine].filter(Boolean).map(v=>masked(v)).join(' · ')),activity(a));
         target.append(line);
         if(key===selected){
           if(!supplement||masked===plain)target.append(card(t,repo,a));
