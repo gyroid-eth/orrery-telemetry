@@ -99,6 +99,42 @@ def test_active_scan_rechecks_git_and_occupancy(repos, monkeypatch):
     assert len(calls) == 6
 
 
+@pytest.mark.parametrize("suffix", ["", "/revision"])
+def test_only_concurrent_matching_catalogs_share_results(monkeypatch, suffix):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    entered, joined = threading.Event(), threading.Event()
+    calls = []
+    class Signal(wt.Future):
+        def result(self, timeout=None):
+            joined.set()
+            return super().result(timeout)
+
+    def read(path, roots, agents, **options):
+        calls.append(options["export"])
+        if len(calls) == 1:
+            entered.set()
+            assert joined.wait(3)
+        return 200, dict(export=options["export"], rows=[])
+
+    monkeypatch.setattr(wt, "Future", Signal)
+    monkeypatch.setattr(wt, "_read", read)
+    def request(export=False):
+        return wt.read("/api/worktrees" + suffix, [], list, export=export)[1]
+
+    with ThreadPoolExecutor(1) as pool:
+        leader = pool.submit(request)
+        assert entered.wait(3)
+        assert request(True)["export"]
+        follower = request()
+        assert not follower["export"] and follower == leader.result()
+        follower["rows"].append(1)
+        assert not leader.result()["rows"]
+    request()
+    assert calls == [False, True, False]
+
+
 def test_origin_identity():
     urls = ["https://github.com/Team/Repo.git/", "git@github.com:team/repo", "ssh://git@github.com/team/Repo"]
     assert len({prs.repository_key(u) for u in urls}) == 1

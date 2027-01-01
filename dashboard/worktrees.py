@@ -1,6 +1,7 @@
 """Local, read-only Git observations. No work runs outside a view request."""
 from collections import OrderedDict
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
+from copy import deepcopy
 import hashlib
 import json
 import tempfile
@@ -1005,8 +1006,42 @@ def _selected(scope, sources, active, prefs, menu, export):
                                       for k, r in prefs.items() if r.get("hidden")})
 
 
+_inflight = {}
+_admission = threading.Lock()
+
+
 def read(path, allowed_roots, agents, *, managed=None, history=None, runtime=None, export=False,
          picks=None, menu=False):
+    if picks is not None or menu or path not in ("/api/worktrees", "/api/worktrees/revision"):
+        return _read(path, allowed_roots, agents, managed=managed, history=history, runtime=runtime,
+                     export=export, picks=picks, menu=menu)
+    # Share only overlapping identical displays. Action checks and picker
+    # transactions never join a display, nor can they reuse a completed one.
+    roots = tuple(allowed_roots)
+    key = path, export, roots, managed, runtime, id(agents), id(history)
+    with _admission:
+        pending = _inflight.get(key)
+        if pending is None:
+            _inflight[key] = flight = Future()
+    if pending is not None:
+        try:
+            return deepcopy(pending.result(timeout=work.REQUEST_BUDGET))
+        except TimeoutError:
+            return 503, {}
+    try:
+        result = _read(path, roots, agents, managed=managed, history=history, runtime=runtime, export=export)
+    except BaseException as error:
+        flight.set_exception(error)
+        raise
+    finally:
+        with _admission:
+            del _inflight[key]
+    flight.set_result(deepcopy(result))
+    return result
+
+
+def _read(path, allowed_roots, agents, *, managed=None, history=None, runtime=None, export=False,
+          picks=None, menu=False):
     if export and path == "/api/worktrees/inventory":
         return 400, {}
     page = re.fullmatch(r"/api/worktrees/history\?repo=([0-9a-f]{32})&page=([0-9a-f]{32})", path)
