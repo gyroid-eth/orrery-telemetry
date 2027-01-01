@@ -87,10 +87,12 @@ def test_only_bound_apps_offer_the_switch(phone):
     assert js("OrreryComputers.state()") == 'draft'
     js("document.documentElement.dataset.demo='on'")
     wait("document.querySelector('#switch-computer').title==='Switch computer'")
-    x, y = js("""(()=>{const r=document.querySelector('#switch-computer').getBoundingClientRect();
-                       return [r.x+r.width/2,r.y+r.height/2]})()""")
-    for kind in ('mousePressed', 'mouseReleased'):
-        client.call('Input.dispatchMouseEvent', type=kind, x=x, y=y, button='left', clickCount=1)
+    for selector in ('#home-more', '[data-home=computer]'):
+        wait(f"document.querySelector('{selector}')?.offsetWidth>0")
+        x, y = js(f"""(()=>{{const r=document.querySelector('{selector}').getBoundingClientRect();
+                            return [r.x+r.width/2,r.y+r.height/2]}})()""")
+        assert js(f"document.querySelector('{selector}').getBoundingClientRect().right<=innerWidth")
+        for kind in ('mousePressed', 'mouseReleased'):
+            client.call('Input.dispatchMouseEvent', type=kind, x=x, y=y, button='left', clickCount=1)
     assert js("""(()=>{const pos=JSON.parse(requests.find(([what])=>what==='orrery:computers')[1]);
       return pos.right>0 && pos.right<1 && pos.top>0 && pos.top<1 && pos.theme===document.documentElement.dataset.colorTheme})()""")
-    assert js("document.querySelector('.mobile-header-actions').getBoundingClientRect().right<=innerWidth")

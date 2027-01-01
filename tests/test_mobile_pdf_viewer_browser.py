@@ -348,8 +348,12 @@ def _new_page(browser, url: str, *, width=390, height=844, theme='dark', dpr=2, 
     page.goto(url, wait_until='domcontentloaded')
     wait_until(page, "!!window.OrreryMobileTerminal && !!window.OrreryMobileConversation")
     if theme == 'light':
-        page.click('#mobile-theme')
+        page.click('#home-more')
+        page.click('[data-home=settings]')
+        page.click('[data-page=display]')
+        page.click('[data-choice=light]')
         wait_until(page, "document.documentElement.dataset.colorTheme==='light'")
+        page.mouse.click(4, 4)
     return context, page, errors, csp_errors
 
 
@@ -866,8 +870,8 @@ def assert_link_on_drawn_box(page):
     """The link is where the reader sees its box, so the page is whole and in scale."""
     page.evaluate("document.querySelector('.pdf-link-hit').scrollIntoView({block: 'center'})")
     dpr = page.evaluate('devicePixelRatio')
-    red, green, _ = Image.open(io.BytesIO(page.screenshot())).convert('RGB').split()
-    box = ImageChops.subtract(green, red).point(lambda v: 255 if v > 90 else 0).getbbox()
+    red, green, blue = Image.open(io.BytesIO(page.screenshot())).convert('RGB').split()
+    box = ImageChops.subtract(green, ImageChops.lighter(red, blue)).point(lambda v: 255 if v > 90 else 0).getbbox()
     assert box, 'the box under the link is not on the screen'
     link = page.evaluate("""() => {
       const r = document.querySelector('.pdf-link-hit').getBoundingClientRect();
