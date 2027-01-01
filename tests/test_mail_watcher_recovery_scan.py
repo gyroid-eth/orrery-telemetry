@@ -309,8 +309,8 @@ def _function(source: str, name: str) -> str:
     return match.group(0)
 
 
-@pytest.mark.parametrize("system", ["Darwin", "Linux"])
-def test_agy_new_event_cannot_pass_waiting_reply(tmp_path, system, monkeypatch):
+@pytest.fixture
+def agy_backend(tmp_path, monkeypatch):
     # Exercise the real watcher and wake-ready with an isolated status file.
     # Only the pane adapter, event source and headless-owner check are fixtures.
     hooks = tmp_path / "fixture/hooks"
@@ -324,7 +324,12 @@ def test_agy_new_event_cannot_pass_waiting_reply(tmp_path, system, monkeypatch):
 ags_legacy_tmux_available() { return 0; }
 tmux() {
     case "$1" in
-        mail-preflight) printf '0|1|300|$1|ProbeAgent|1700000000|%%1|400\n>\n● background running\n' ;;
+        mail-preflight)
+            [[ ${PROBE_SCENARIO:-} != absent ]] || return 1
+            local agy=1
+            if [[ ${PROBE_SCENARIO:-} == replaced ]]; then agy=0; fi
+            printf '0|%s|300|$1|ProbeAgent|1700000000|%%1|400\n>\n● background running\n' "$agy" ;;
+        list-sessions) echo OtherAgent ;;
         display-message)
             # A confirmation appeared between preflight and submission.
             if [[ -f "$STATE_DIR/ask" ]]; then
@@ -363,6 +368,35 @@ with events.open() as stream:
             assert time.monotonic() < until, (tmp_path / "watcher.log").read_text()
             time.sleep(.05)
 
+    return runtime, status, sent, events, activity, eventually
+
+
+@pytest.mark.parametrize("scenario,expected", [
+    ("absent", "session_not_found"), ("replaced", "success"), ("busy", "gemini_not_ready"),
+])
+def test_agy_stale_activity_does_not_suppress_normal_inspection(tmp_path, agy_backend, scenario, expected):
+    runtime, _, sent, _, activity, eventually = agy_backend
+    activity("work")
+    notice = tmp_path / "signals/projects/p/agents/ProbeAgent/9.signal"
+    notice.parent.mkdir(parents=True)
+    notice.write_text('{"message":{"id":9}}')
+    state = runtime / "notify-state.json"
+    old = int(time.time()) - 31
+    state.write_text(json.dumps({"ProbeAgent:9": dict(last_result="gemini_not_ready", last_attempt_epoch=old)}))
+    process, log, _ = _start_watcher(tmp_path, "Linux", scenario=scenario)
+    try:
+        eventually(lambda: json.loads(state.read_text())["ProbeAgent:9"]["last_attempt_epoch"] > old)
+        assert json.loads(state.read_text())["ProbeAgent:9"]["last_result"] == expected
+        assert sent.exists() == (scenario == "replaced")
+        if scenario != "busy":
+            eventually(lambda: not notice.exists())
+    finally:
+        _stop(process, log)
+
+
+@pytest.mark.parametrize("system", ["Darwin", "Linux"])
+def test_agy_new_event_cannot_pass_waiting_reply(tmp_path, system, agy_backend):
+    runtime, status, sent, events, activity, eventually = agy_backend
     if system == "Linux":
         activity("ask")
         status.rename(runtime / "ask")
@@ -445,6 +479,10 @@ def test_agy_retry_filters_other_harnesses_and_skips_spent_heads(tmp_path, monke
 
     monkeypatch.setenv("AGY_SCAN", "1")
     assert ready() == ["ProbeAgent:99:ready"]
+    # The file event for the first notice was missed entirely.
+    first = state.pop("ProbeAgent:99")
+    assert ready() == ["ProbeAgent:99:ready"]
+    state["ProbeAgent:99"] = first
     state["ProbeAgent:99"]["last_result"] = "success"
     assert ready() == ["ProbeAgent:101:ready"]
     state["ProbeAgent:99"]["last_result"] = "gemini_not_ready"

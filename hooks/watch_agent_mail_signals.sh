@@ -428,14 +428,19 @@ for raw in paths(args[0]):
         if agent and (not fast or agent in recipients) and signal.is_file():
             message, info = read_signal(signal)
             key = notification_key(message, info)
-            queued = agy_waiting(data.get(f"{agent}:{key}", {}))
+            entry = data.get(f"{agent}:{key}", {})
+            queued = agy_waiting(entry)
             retry |= queued
-            due = (queued or not fast) and should_attempt(agent, key, signal)
-            if due and queued:
-                # Cached activity can skip work, never authorize input.
-                status = Path(path).parent / "child-agents" / f"{agent}.agy-status.json"
+            # Include missed events for this recipient, but keep other retries on schedule.
+            due = (queued or not fast or not entry) and should_attempt(agent, key, signal)
+            if due and (queued or fast):
                 due = not older_pending(signal, agent)
-                if due and status.is_file() and not status.is_symlink():
+                # Even on Linux's two-second scans, recheck the actual session
+                # after the normal cooldown. A dead pane can leave stale activity.
+                recent = (int(os.environ["AGY_INTERVAL"]) < cooldown and
+                          int(time.time()) - int(entry.get("last_attempt_epoch", 0) or 0) < cooldown)
+                status = Path(path).parent / "child-agents" / f"{agent}.agy-status.json"
+                if due and (fast or recent) and status.is_file() and not status.is_symlink():
                     due = json.loads(status.read_bytes()).get("activity") not in ("work", "ask")
     except Exception:
         # Missing or half-written signals are reconsidered on the next scan.
@@ -902,6 +907,7 @@ cleanup() {
         rm -f "$WATCH_FIFO"
     fi
     if [[ "$LOCK_ACQUIRED" -eq 1 ]]; then
+        rmdir "$STATE_FILE.agy-retry" 2>/dev/null || true
         rm -f "$WATCHER_PIDFILE" "$WATCHER_HEARTBEAT"
         rmdir "$WATCHER_LOCK_DIR" 2>/dev/null || true
     fi
