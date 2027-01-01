@@ -2091,6 +2091,11 @@ window.OrreryWorktrees = (() => {
           redraw();return;
         }
         if(!next.revision&&!fictional)next.unsupported=true;
+        if(remote&&!retried&&!fictional&&Object.values(next.status||{}).includes('unavailable')){
+          await new Promise(resolve=>setTimeout(resolve,2000));
+          if(!signal.aborted&&!edit)return update(remote,signal,true,true);
+          return;
+        }
         validUntil=Date.now()+300000;
         if(remote){
           if(phone&&masked===plain)for(const t of next.activities||[])bindPeer(t,t.machine);

@@ -338,8 +338,15 @@ def test_uncommitted_ring_and_missing_parent(phone):
 @pytest.mark.parametrize("phone", [(320, 720), (360, 800), (390, 844)], indirect=True)
 def test_phone_timeline_search_stays_with_heading(phone):
     js, wait = setup_graph(phone, """
+      const later=window.setTimeout;
+      let retried=false;
+      window.setTimeout=(fn,ms,...args)=>{
+        if(ms===2000&&!retried){retried=true;return later(fn,0,...args);}
+        return later(fn,ms,...args);
+      };
       repo.name='sample-dashboard'.repeat(3);
       remote.status={one:'unavailable',two:'unavailable'};""")
+    wait("retried && q('.wh-actions small').innerText && !q('.wh-header').innerText.includes('Syncing')")
     js("""window.aligned=()=>{
       const rect=s=>q(s).getBoundingClientRect(), h=rect('.wh-header h3'), b=rect('.wt-search-toggle');
       return b.width===44 && b.height===44 && Math.abs(h.top+h.height/2-b.top-22)<1 &&
@@ -572,6 +579,96 @@ def test_list_retries_once_before_clearing(phone, errors):
     else:
         wait("!q('.wd-row') && q('.wt-view').innerText.includes('Worktrees unavailable')")
         assert js("attempts") == len(errors)
+
+
+@pytest.mark.parametrize("statuses", [
+    ["unavailable", ""],
+    ["unavailable", "unavailable"],
+    ["offline"],
+])
+def test_peer_unavailable_retries_once(phone, statuses):
+    _, js, wait, _ = phone
+    js(f"const statuses={statuses}")
+    js("""OrreryMobileTerminal.close();OrreryMobileGraph.show();
+      const q=s=>document.querySelector(s), all=s=>[...document.querySelectorAll(s)];
+      const original=window.fetch, now=Math.floor(Date.now()/1000), id='a'.repeat(32), key='f'.repeat(64);
+      const point=(k,parents,extra={})=>({oid:k,parents,title:'Private '+k,at:now,...extra});
+      const graph={shallow:false,page:id,base:'main',root:'base',dag:[point('base',[])]};
+      const local={v:2,can_edit:true,revision:'1',repos:[{id,repoKey:key,name:'Private repo',dag:id,trees:[]}]};
+      const peerRepo={id:'b'.repeat(32),repoKey:'e'.repeat(64),name:'Peer repo',
+        machines:['peer'],graphs:{peer:'b'.repeat(32)}};
+      const peerGraph={shallow:false,page:'b'.repeat(32),base:'main',root:'pbase',
+        dag:[point('pbase',[],{title:'Peer commit'})]};
+      const row=title=>all('.wd-row').find(r=>r.querySelector('.wd-label').textContent===title);
+      const later=window.setTimeout;
+      let poll, resume, attempts=0;
+      window.setTimeout=(fn,ms,...args)=>{
+        if(ms===30000&&String(fn).includes('refresh(signal')){poll=fn;return 0;}
+        if(ms===2000&&attempts){resume=fn;return 0;}
+        return later(fn,ms,...args);
+      };
+      window.fetch=async (url,opts)=>{
+        if(!url.startsWith('/view/worktrees'))return original(url,opts);
+        if(url.includes('history?'))return Response.json(graph);
+        if(url.startsWith('/view/worktrees/peers?'))return Response.json(peerGraph);
+        if(url==='/view/worktrees/peers'){
+          const state=statuses[attempts++];
+          if(state)return Response.json({v:2,revision:'u'+attempts,repos:[],activities:[],
+            status:{peer:state}});
+          return Response.json({v:2,revision:'ok',repos:[peerRepo],activities:[],status:{}});
+        }
+        return Response.json(local);
+      };
+      q('.wt-switch button:last-child').click()""")
+    wait("!!row('Private base')")
+    if statuses[0] == "unavailable":
+        wait("!!resume")
+        assert js("attempts===1 && !poll && !q('.wh-actions small').innerText.includes('unavailable')")
+        js("resume()")
+    wait("!!poll")
+    if statuses == ["unavailable", ""]:
+        wait("!!row('Peer commit')")
+        assert js("attempts===2 && !q('.wh-actions small').innerText.includes('unavailable')")
+    else:
+        expected = f"peer {statuses[-1]}"
+        wait(f"q('.wh-actions small').innerText.includes('{expected}')")
+        assert js("attempts") == len(statuses)
+
+
+def test_peer_unavailable_on_refresh_keeps_previous_rows(phone):
+    js, wait = setup_graph(phone, """
+      const later=window.setTimeout;
+      let poll, resume, attempts=0;
+      window.setTimeout=(fn,ms,...args)=>{
+        if(ms===30000&&String(fn).includes('refresh(signal')){poll=fn;return 0;}
+        if(ms===2000&&attempts){resume=fn;return 0;}
+        return later(fn,ms,...args);
+      };
+      const peerRepo={id:'b'.repeat(32),repoKey:'e'.repeat(64),name:'Peer repo',
+        machines:['peer'],graphs:{peer:'b'.repeat(32)}};
+      remote.repos=[peerRepo];
+      peer={shallow:false,page:'b'.repeat(32),base:'main',root:'pbase',
+        dag:[point('pbase',[],{title:'Peer commit'})]};
+    """)
+    wait("!!row('Peer commit')")
+    js("""const ok=window.fetch;
+      window.fetch=async (url,opts)=>{
+        if(url==='/view/worktrees/peers/revision')
+          return Response.json({v:2,revision:'changed',status:{peer:'unavailable'}});
+        if(url==='/view/worktrees/peers'){
+          attempts++;
+          if(attempts===1)return Response.json({v:2,revision:'u1',repos:[],activities:[],
+            status:{peer:'unavailable'}});
+          return Response.json({v:2,revision:'ok',repos:remote.repos,activities:[],status:{}});
+        }
+        return ok(url,opts);
+      };
+      const run=poll;poll=null;void run()""")
+    wait("!!resume")
+    assert js("attempts===1 && !!row('Peer commit') && !q('.wh-actions small').innerText.includes('unavailable')")
+    js("resume()")
+    wait("!!poll")
+    assert js("attempts===2 && !!row('Peer commit') && !q('.wh-actions small').innerText.includes('unavailable')")
 
 
 def test_reopen_expires_without_a_background_timer(phone):
