@@ -126,6 +126,30 @@ def test_working_ring_is_visible_with_the_selection_ring(phone, mode):
     ]
 
 
+def test_ios_clouds_share_the_desktop_raster_under_an_open_reader(phone):
+    from test_mobile_graph_no_redraw import peer_snapshot
+    client, js, wait, state = phone
+    state['peer_snapshot'] = peer_snapshot()
+    client.call('Page.addScriptToEvaluateOnNewDocument', source="""
+        const supports=CSS.supports.bind(CSS);
+        CSS.supports=(k,v)=>k==='-webkit-touch-callout'||supports(k,v);
+        let Network;
+        Object.defineProperty(window,'OrreryMobileNetwork',{get:()=>Network,
+          set:v=>Network=class extends v{constructor(...a){super(...a);window.testNetwork=this}}});
+    """)
+    client.call('Page.reload', ignoreCache=True)
+    wait("window.testNetwork?.agents.length===3")
+    js("""testNetwork.mode='all';testNetwork.update(testNetwork.snapshot);
+          OrreryMobileTerminal.open('SampleAgent')""")
+    wait("!!document.querySelector('[data-id=question]')")
+    wait("document.querySelectorAll('.peer-cloud image:not([display])').length===4")
+    assert js("""(()=>{
+        const n=testNetwork,images=[...n.svg.querySelectorAll('.peer-cloud image')];
+        n.moveView({...n.view,vx:n.view.vx+12},true);n.applyView();
+        return images.every(i=>i.isConnected&&i.previousElementSibling.getAttribute('display')==='none');
+    })()""")
+
+
 def test_ios_graph_composites_working_ring(phone):
     client,js,wait,state=phone
     client.call('Emulation.setEmulatedMedia', features=[dict(name='prefers-reduced-motion',value='no-preference')])

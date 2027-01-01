@@ -179,7 +179,7 @@ class NetworkView{
   window.addEventListener('toggle',e=>{
    if(!e.target.matches?.('#terminal-sheet,.sticker-deck'))return;
    this.covered=!!document.querySelector('#terminal-sheet[open],.sticker-deck[open]');
-   if(this.covered)this.pause();
+   if(this.covered){this.pause();this.cacheClouds();}
    else if(this.hot)this.run();
   },true);
  }
@@ -708,6 +708,13 @@ class NetworkView{
   this.comets.placeCaptions();
   this.syncFocusNames();
   this.scheduleRolePills();
+  if(this.ios)requestAnimationFrame(()=>this.cacheClouds());
+ }
+ // Reuse the desktop blur textures once physics or a zoom has settled.
+ // The split Reader can pause physics before its final frame.
+ cacheClouds(){
+  if(this.ios&&!this.raf&&!this.preview&&!this.viewTimer)
+   core.rasterizeClouds(this.elements,this.view.k);
  }
  syncMachineLegend(){
   const el=document.getElementById('peer-machines-legend');
@@ -798,7 +805,7 @@ class NetworkView{
    first=false;settled=!dragging&&move<.45?settled+1:0;this.hot--;
    if(!this.userView&&!dragging&&(this.hot%6===0||settled>=5))this.fit();
    if(dragging||this.hot>0&&settled<5)this.raf=requestAnimationFrame(frame);
-   else{this.raf=0;if(!this.userView&&!dragging)this.fit();}
+   else{this.raf=0;if(!this.userView&&!dragging)this.fit();this.cacheClouds();}
   };
   this.raf=requestAnimationFrame(frame);
  }
@@ -865,7 +872,7 @@ class NetworkView{
    if(this.userView){
     if(!this.viewTimer)this.net.classList.add('view-moving');
     clearTimeout(this.viewTimer);
-    this.viewTimer=setTimeout(()=>{this.viewTimer=0;this.net.classList.remove('view-moving');},180);
+    this.viewTimer=setTimeout(()=>{this.viewTimer=0;this.net.classList.remove('view-moving');this.cacheClouds();},180);
    }
    this.svg.setAttribute('viewBox',box);
   }
