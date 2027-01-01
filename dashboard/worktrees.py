@@ -94,6 +94,7 @@ def _entries(path):
 
 
 def _store(path, entries):
+    global _settings_generation
     raw = json.dumps(dict(version=1, entries=entries), ensure_ascii=False).encode()
     if len(entries) > _MAX_ENTRIES or len(raw) > _MAX_BYTES:
         raise ValueError
@@ -103,6 +104,8 @@ def _store(path, entries):
             out.flush()
             out.close()
             os.replace(out.name, path)
+            with _admission:
+                _settings_generation += 1
         finally:
             Path(out.name).unlink(missing_ok=True)
 
@@ -1008,6 +1011,7 @@ def _selected(scope, sources, active, prefs, menu, export):
 
 _inflight = {}
 _admission = threading.Lock()
+_settings_generation = 0
 
 
 def read(path, allowed_roots, agents, *, managed=None, history=None, runtime=None, export=False,
@@ -1018,8 +1022,9 @@ def read(path, allowed_roots, agents, *, managed=None, history=None, runtime=Non
     # Share only overlapping identical displays. Action checks and picker
     # transactions never join a display, nor can they reuse a completed one.
     roots = tuple(allowed_roots)
-    key = path, export, roots, managed, runtime, id(agents), id(history)
     with _admission:
+        generation = _settings_generation
+        key = path, export, roots, managed, runtime, id(agents), id(history), generation
         pending = _inflight.get(key)
         if pending is None:
             _inflight[key] = flight = Future()
@@ -1030,14 +1035,18 @@ def read(path, allowed_roots, agents, *, managed=None, history=None, runtime=Non
             return 503, {}
     try:
         result = _read(path, roots, agents, managed=managed, history=history, runtime=runtime, export=export)
+        # A preference write can land between selecting rows and stamping
+        # files. Never let that earlier list carry the new revision.
+        if generation != _settings_generation and "revision" in result[1]:
+            result[1]["revision"] = _id("superseded", generation, result[1]["revision"])
     except BaseException as error:
         flight.set_exception(error)
         raise
     finally:
         with _admission:
             del _inflight[key]
-    flight.set_result(deepcopy(result))
-    return result
+    flight.set_result(result)
+    return result[0], result[1].copy()  # The local HTTP handler adds machine.
 
 
 def _read(path, allowed_roots, agents, *, managed=None, history=None, runtime=None, export=False,

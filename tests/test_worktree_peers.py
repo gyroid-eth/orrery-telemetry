@@ -135,6 +135,56 @@ def test_only_concurrent_matching_catalogs_share_results(monkeypatch, suffix):
     assert calls == [False, True, False]
 
 
+@pytest.mark.parametrize("action", ["title", "hide", "add"])
+def test_catalog_after_save_does_not_join_previous_read(repos, monkeypatch, action):
+    root, main, feature = repos
+    runtime = Path(server.RUNTIME_DIR)
+    runtime.mkdir(exist_ok=True)
+    def agents():
+        return [dict(name="First", cwd=str(feature), program="codex", act_state="work",
+                     session_action_revision="rev")]
+
+    def fetch(suffix=""):
+        code, data = wt.read("/api/worktrees" + suffix, [root], agents, runtime=runtime)
+        assert code == 200
+        return data
+
+    if action != "title":
+        folders = wt.browse(wt._scope([root], None), "", 0, "")["folders"]
+        name = main.name if action == "hide" else "other"
+        target = next(f for f in folders if f["name"] == name)
+        listing = wt._list
+
+        def during_scan(*args):
+            # The picker writes after the old selection but before its stamp.
+            monkeypatch.setattr(wt, "_list", listing)
+            entry = dict(name=name, hidden=action == "hide", folder=target["folder"])
+            wt._store(runtime / "worktree-repos.json", {"local": {target["key"]: entry}})
+            return listing(*args)
+        monkeypatch.setattr(wt, "_list", during_scan)
+
+    read = wt._read
+    def before_publish(*args, **kwargs):
+        result = read(*args, **kwargs)
+        monkeypatch.setattr(wt, "_read", read)
+        if action == "title":
+            # Title edits take the catalog lock, now released by the worker.
+            row = result[1]["repos"][0]["trees"][0]
+            body = dict(id=row["id"], revision=row["revision"], title="New title")
+            assert wt.save(json.dumps(body).encode(), [root], None, runtime)[0] == 200
+        current = fetch()
+        assert current["revision"] == fetch("/revision")["revision"]
+        if action == "title":
+            assert current["repos"][0]["trees"][0]["title"] == "New title"
+        else:
+            assert {r["name"] for r in current["repos"]} == (set() if action == "hide" else {main.name, "other"})
+        return result
+
+    monkeypatch.setattr(wt, "_read", before_publish)
+    old = fetch()
+    assert old["revision"] != fetch("/revision")["revision"]
+
+
 def test_origin_identity():
     urls = ["https://github.com/Team/Repo.git/", "git@github.com:team/repo", "ssh://git@github.com/team/Repo"]
     assert len({prs.repository_key(u) for u in urls}) == 1
