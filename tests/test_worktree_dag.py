@@ -245,6 +245,29 @@ def setup_graph(phone, script):
     return js, wait
 
 
+@pytest.mark.parametrize("phone", [(320, 720), (360, 800), (390, 844)], indirect=True)
+def test_phone_timeline_search_stays_with_heading(phone):
+    js, wait = setup_graph(phone, """
+      repo.name='sample-dashboard'.repeat(3);
+      remote.status={one:'unavailable',two:'unavailable'};""")
+    js("""window.aligned=()=>{
+      const rect=s=>q(s).getBoundingClientRect(), h=rect('.wh-header h3'), b=rect('.wt-search-toggle');
+      return b.width===44 && b.height===44 && Math.abs(h.top+h.height/2-b.top-22)<1 &&
+        Math.abs(b.right-rect('.wh-header').right)<1 && rect('.wh-filter').width>=44 &&
+        rect('.wh-pill-dot').width>0 && q('.wh-header').scrollWidth<=q('.wh-header').clientWidth;
+    }""")
+    assert js("aligned()")
+    assert js("q('.wh-actions small').innerText") == 'one unavailable · two unavailable'
+    js("q('.wh-actions small').textContent='one unavailable · Syncing…'")
+    assert js("aligned()")
+    js("q('.wh-filter').selectedIndex=1;q('.wh-filter').dispatchEvent(new Event('change'))")
+    wait("q('.wh-filter').selectedIndex===1")
+    js("q('.wh-actions small').textContent+=' · Syncing…'")
+    assert js("aligned()")
+    js("q('.wt-search-toggle').click()")
+    wait("q('.wt-search').offsetWidth>0")
+
+
 def test_repo_filter_scopes_activity_and_inventory(phone):
     js, wait = setup_graph(phone, """
       const work=name=>({title:'Task '+name,agents:[{name,state:'work'}]});
