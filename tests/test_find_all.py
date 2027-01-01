@@ -103,18 +103,32 @@ def test_an_unknown_record_is_not_there(ask, key):
 
 def test_words_are_in_no_process_list_and_closing_the_request_stops_the_search(ask, machine, monkeypatch, tmp_path):
     slow = tmp_path / "slow.py"
-    slow.write_text("import json, os, sys, time\nprint(json.load(sys.stdin), file=open(%r, 'w'))\nopen(%r, 'w').write(str(os.getpid()))\ntime.sleep(30)\n"
-                    % (str(tmp_path / "said"), str(tmp_path / "pid")))
+    # Have the search inspect its own kernel argv while alive. Publish the
+    # complete observation at once, before the client closes the request.
+    slow.write_text("""import json, os, sys, time
+from pathlib import Path
+request = json.load(sys.stdin)
+argv = os.fsdecode(Path('/proc/self/cmdline').read_bytes())
+report = Path(__file__).with_suffix('.json')
+pending = report.with_suffix('.tmp')
+pending.write_text(json.dumps([os.getpid(), request, argv]))
+pending.replace(report)
+time.sleep(30)
+""")
     monkeypatch.setattr(find_all, "COMMAND", slow)
     body = json.dumps({"words": "secretword"}).encode()
     with socket.create_connection(("127.0.0.1", ask.port)) as asker:
         asker.sendall(b"POST /api/find HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n" % (ask.port, len(body)) + body)
         deadline = time.monotonic() + 5
-        while not (tmp_path / "pid").exists() or not (tmp_path / "pid").read_text():
+        report = slow.with_suffix(".json")
+        while not report.exists():
             assert time.monotonic() < deadline
             time.sleep(0.02)
-        pid = int((tmp_path / "pid").read_text())
-        assert b"secretword" not in Path(f"/proc/{pid}/cmdline").read_bytes()
+        pid, request, argv = json.loads(report.read_text())
+        assert request == json.loads(body)
+        assert str(slow) in argv.split("\0")
+        assert "secretword" not in argv
+        assert Path(f"/proc/{pid}").exists()
     while Path(f"/proc/{pid}").exists():
         assert time.monotonic() < deadline + 5
         time.sleep(0.02)
