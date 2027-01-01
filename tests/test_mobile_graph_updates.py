@@ -126,6 +126,39 @@ def test_working_ring_is_visible_with_the_selection_ring(phone, mode):
     ]
 
 
+def test_ios_graph_composites_working_ring(phone):
+    client,js,wait,state=phone
+    client.call('Emulation.setEmulatedMedia', features=[dict(name='prefers-reduced-motion',value='no-preference')])
+    graph(js,wait,state)
+    js("""const supports=CSS.supports.bind(CSS);
+        CSS.supports=(k,v)=>k==='-webkit-touch-callout'||supports(k,v);
+        window.work=()=>document.querySelector('.ring-layer .work-ring')""")
+    set_decode(js,act_state='wait')
+    set_decode(js,64)
+    assert js("!!work()")
+    assert js("""(async()=>{
+      const source=document.querySelector('#gsvg .act-work .motion-ring');
+      for(const k of [1,1.25,1.5,1.25,1]){
+        testNetwork.view.k=k;testNetwork.applyView();
+        await new Promise(requestAnimationFrame);
+        const a=source.getBoundingClientRect(),b=work().getBoundingClientRect();
+        if(Math.abs(a.x+a.width/2-b.x-b.width/2)>1||Math.abs(a.y+a.height/2-b.y-b.height/2)>1||
+           source.getAnimations().length||getComputedStyle(source).visibility!=='hidden'||
+           getComputedStyle(work()).visibility!=='visible')return false;
+      }
+      return work().getAnimations()[0].effect.getTiming().duration===1870;
+    })()""")
+    js("document.querySelector('.sticker-deck').showModal()")
+    wait("work().getAnimations()[0].playState==='paused'")
+    js("work().getAnimations()[0].currentTime=935")
+    set_decode(js,4)
+    assert js("work().getAnimations()[0].currentTime") == pytest.approx(2300,abs=1)
+    js("document.querySelector('.sticker-deck').close()")
+    wait("work().getAnimations()[0].playState==='running'")
+    client.call('Emulation.setEmulatedMedia', features=[dict(name='prefers-reduced-motion',value='reduce')])
+    assert js("!work().getAnimations().length")
+
+
 def test_working_ring_pauses_under_reader_and_stickers(phone):
     _,js,wait,state=phone
     graph(js,wait,state)

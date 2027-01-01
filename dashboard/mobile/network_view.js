@@ -323,7 +323,9 @@ class NetworkView{
   const measured=g.actState==='work'&&Number.isFinite(g.decodeTps)&&g.decodeTps>0;
   const u=measured?Math.min(1,Math.max(0,Math.log2(g.decodeTps/4)/6)):0;
   const spin=measured?(4.60-4.10*u).toFixed(2)+'s':'';
-  const ring=spin!==node.style.getPropertyValue('--decode-spin')?node.querySelector('.motion-ring'):null;
+  const source=spin!==node.style.getPropertyValue('--decode-spin')?node.querySelector('.motion-ring'):null;
+  const ring=source?.workMotion||source;
+  const defaultSpin='2.8s';
   const animation=ring?.getAnimations?.().find(animation=>animation.animationName==='motion-spin');
   const oldDuration=animation?.effect?.getTiming().duration;
   const time=animation?.currentTime;
@@ -338,6 +340,7 @@ class NetworkView{
    node.style.removeProperty('--decode-ring-glow');
   }
 
+  if(source?.workMotion)ring.style.animationDuration=spin||defaultSpin;
   if(!Number.isFinite(time)||!Number.isFinite(oldDuration)||oldDuration<=0)return;
   // Flush the new CSS timing and keep the same fraction of the rotation.
   if(!ring.getAnimations().includes(animation))return;
@@ -566,10 +569,10 @@ class NetworkView{
  }
  captureWorkingRingPhases(){
   const phases=new Map();
-  for(const animation of this.svg.getAnimations?.({subtree:true})||[]){
+  for(const animation of this.net.getAnimations?.({subtree:true})||[]){
    if(animation.animationName!=='motion-spin')continue;
    const effect=animation.effect;
-   const agent=effect?.target?.closest('.node')?.dataset.ringAgentKey;
+   const agent=effect?.target?.closest('[data-ring-agent-key]')?.dataset.ringAgentKey;
    const duration=effect?.getTiming().duration;
    const time=animation.currentTime;
    if(agent&&Number.isFinite(time)&&Number.isFinite(duration)&&duration>0){
