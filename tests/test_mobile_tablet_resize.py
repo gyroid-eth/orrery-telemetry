@@ -47,6 +47,10 @@ def test_resize_restore_reader(phone):
     wide = js('innerWidth>innerHeight')
     tag = 'land' if wide else 'port'
     assert js("[grip.offsetWidth,grip.offsetHeight]") == ([44,136] if wide else [136,44])
+    js("window.markSize=e=>{const s=getComputedStyle(e,'::before');return [s.width,s.height]}")
+    assert js("markSize(grip)") == (['3px','48px'] if wide else ['48px','3px'])
+    js("window.markColor=e=>getComputedStyle(e,'::before').backgroundColor")
+    assert js("markColor(grip)!==markColor(restore)")
     wait("q('#terminal-text')&&!q('#terminal-text').disabled")
     js("""let input=q('#terminal-text');input.value='Keep my draft';
         input.dispatchEvent(new Event('input',{bubbles:true}))""")
@@ -55,7 +59,10 @@ def test_resize_restore_reader(phone):
     wait("!q('.tablet-snap').hidden")
     touch('Move', 670)
     wait("q('.tablet-snap').hidden")
+    assert js("markSize(grip)") == (['5px','60px'] if wide else ['60px','5px'])
+    assert js("markColor(grip)===markColor(restore)")
     touch('End')
+    wait("!grip.classList.contains('dragging')")
     wait("Math.abs(size()-510)<3")
     original = js("size()")
     js("""q('#terminal-sheet').setAttribute('data-reader-keyboard','')""")
@@ -73,6 +80,7 @@ def test_resize_restore_reader(phone):
             shot(client, tag+'-preview')
         touch('End')
         wait(f"document.body.classList.contains('{edge}')&&document.activeElement===restore")
+        assert js("markSize(restore)") == (['6px','66px'] if wide else ['66px','6px'])
         wait("!document.body.classList.contains('tablet-snapping')")
         if edge == 'tablet-panel-only':
             assert js("size()") == 1180
@@ -147,6 +155,7 @@ def test_tablet_keyboard_and_rotation(phone):
     wait("size()<400")
     touch('Cancel')
     wait("size()===590")
+    assert js("!grip.classList.contains('dragging')")
     js("key('Home')")
     wait("!restore.hidden")
     js("restore.click();key('End')")

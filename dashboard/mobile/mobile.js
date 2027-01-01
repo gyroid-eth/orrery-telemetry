@@ -1989,6 +1989,7 @@ function tabletDivider(){
  function cancel(){
   cancelAnimationFrame(frame);frame=0;
   const id=drag?.id;drag=null;
+  grip.classList.remove('dragging');
   if(id!=null&&grip.hasPointerCapture(id))grip.releasePointerCapture(id);
   hint.hidden=true;
  }
@@ -2038,6 +2039,7 @@ function tabletDivider(){
   const rect=(layout.reading?reader:$('.mobile-sidebar')).getBoundingClientRect();
   drag={id:e.pointerId,pos,end,offset:(y?rect.height:rect.width)-(end-pos),limit:Math.min(100,end*.085),edge:0};
   grip.setPointerCapture(e.pointerId);
+  grip.classList.add('dragging');
  };
  grip.onpointermove=e=>{
   if(drag?.id!==e.pointerId)return;
