@@ -2687,7 +2687,9 @@ function syncPastedImages(){
    const id=sessionIdentity();
    if(!id||relayPrefix||!enabled||!sheet.open||!target||!previewOK||!identityVerified()||!attachmentRecipient().matches||
       window.OrreryMobileAgent?.forName(name)?.running===false)return;
-   return {name,target:{pasted:1,...ref(id)},binding:JSON.stringify([name,id,capability.epoch,target.choice])};
+   // The room follows the registered agent and pane, not the short-lived choice.
+   const paneKey=paneIdentity(target)||[target.epoch,target.choice,target.revision];
+   return {name,target:{pasted:1,...ref(id)},binding:JSON.stringify([name,ref(id),ref(target),paneKey])};
   },
   refresh:refreshAttachments,warn(reason){message=reason;refreshAttachments();},
   close:()=>conversation()?.closePreview(),preview:(p,data)=>conversation()?.pastedPreview(p,data),
@@ -2704,6 +2706,9 @@ function attachmentRecipient(){
  return {name,epoch:capability.epoch,target,matches,identity:identity&&identity.mail_instance_id+':'+identity.mail_agent_id,
   record:JSON.stringify(conversation()?.voiceRecord?.())};
 }
+function paneIdentity(t){
+ return /^[a-f0-9]{64}$/.test(t?.revision)?t.revision.slice(0,32):null;
+}
 function sameAttachmentRecipient(held,next=target){
  const old=held?.target;
  if(!old||!next||held.name!==name||held.epoch!==capability.epoch)return false;
@@ -2712,8 +2717,7 @@ function sameAttachmentRecipient(held,next=target){
     old.mail_instance_id!==next.mail_instance_id||old.mail_agent_id!==next.mail_agent_id)return false;
  // Cockpit hashes pane/process identity into the first half, geometry into the second.
  // Upload and send still use the entire fresh revision.
- return old.choice===next.choice||!!now.identity&&/^[a-f0-9]{64}$/.test(old.revision)&&
-  /^[a-f0-9]{64}$/.test(next.revision)&&old.revision.slice(0,32)===next.revision.slice(0,32);
+ return old.choice===next.choice||!!now.identity&&!!paneIdentity(old)&&paneIdentity(old)===paneIdentity(next);
 }
 function pickCommentAttachment(onAdded,onError,remaining=MAX_ATTACHMENTS,progress){
  if((checkingView||attachmentProbeController)&&(!previewOK||(!attachmentAccess.image&&!attachmentAccess.file))){
@@ -3683,11 +3687,16 @@ async function poll(reconnect=false,keepMessage=false){
   if(typeof data.history==='boolean'){pagingSupported=true;historyPossible=data.history===true;}
   else{pagingSupported=false;historyPossible=false;}
   const resized=target&&data.target.revision!==target.revision;
-  if(resized){
+  const pasted=target&&attachments.some(a=>a.paste);
+  if(resized||pasted){
    // A picker may outlive both the choice and the original window size.
    const picking=activePicker?.held||pendingAttachmentSelection?.held;
    const samePicker=picking&&['editing','accepted','refused'].includes(phase)&&sameAttachmentRecipient(picking,data.target);
-   if(!voice?.active()&&receipt&&['sending','unknown'].includes(phase)||target.epoch!==data.epoch||(target.choice!==data.target.choice&&!samePicker)||
+   const renewed=target.epoch!==data.epoch||target.choice!==data.target.choice;
+   const changed=pasted
+    ? (renewed||resized)&&(!paneIdentity(target)||paneIdentity(target)!==paneIdentity(data.target))
+    : target.epoch!==data.epoch||renewed&&!samePicker;
+   if(resized&&!voice?.active()&&receipt&&['sending','unknown'].includes(phase)||changed||
       target.mail_instance_id!==data.target.mail_instance_id||
       target.mail_agent_id!==data.target.mail_agent_id){
     invalidate('Pane changed. Refresh panes and try again.');return;

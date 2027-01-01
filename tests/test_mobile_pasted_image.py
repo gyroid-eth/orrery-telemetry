@@ -154,9 +154,13 @@ window.fetch=async(url,options)=>{
  case 'push':{
   if(window.delayPush)await new Promise(r=>window.finishPush=r);
   const item=shared.find(m=>m.id===body.delta.id);
-  item.rev++;item.notes=body.delta.notes;return ok({item});
+  item.rev++;item.notes=body.delta.notes;
+  if(window.lostPush)await new Promise((_,reject)=>options.signal.addEventListener('abort',()=>reject(Error('abort'))));
+  return ok({item});
  }
- case 'remove':window.cancelled=body.id;shared=shared.filter(a=>a.id!==body.id);return ok({id:body.id,rev:body.rev+1,reason:'removed'});
+ case 'remove':
+  if(window.failedRemove)return Response.json({ok:false,error:'unavailable'},{status:503});
+  window.cancelled=body.id;shared=shared.filter(a=>a.id!==body.id);return ok({id:body.id,rev:body.rev+1,reason:'removed'});
  case 'claim':
   if(window.busyClaim)return Response.json({ok:false,error:'busy'},{status:409});
   return ok({taken:'f'.repeat(48)});
@@ -167,8 +171,10 @@ void 0
 
 
 @pytest.fixture
-def room(phone):
+def room(phone, request):
     client, js, wait, state = phone
+    if hasattr(request, 'param'):
+        state['targets'] = [request.param.copy()]
     js(ROOM_SCRIPT)
     state['visual_assets'] = {}
     if os.getenv('VISUAL_BRIDGE'):
@@ -229,6 +235,84 @@ def test_attachment_updates_preserve_ime(room, remote):
     assert js("bytes()===9 && !sendButton.disabled && !document.querySelector('.reader-images')")
     client.call('Input.insertText', text='確定')
     assert js("!composing && field.value==='確定'")
+
+
+@pytest.mark.parametrize('room', [dict(choice='initial', name='SampleAgent', pane_label='Window 0 · pane 0',
+                                      revision='a'*64, mail_instance_id='d'*32, mail_agent_id=5)], indirect=True)
+@pytest.mark.parametrize('change', ['expired', 'relay', 'cockpit', 'notes', 'remove', 'pane', 'registration', 'agent'])
+def test_paste_reconnect(room, change):
+    _, js, wait, state = room
+    assert paste(js)
+    wait("shared.length===1 && !!document.querySelector('#terminal-review:enabled')")
+    if change == 'notes':
+        js("""const item=shared[0];item.rev++;
+            item.notes=[{id:'1'.repeat(48),box:[100,100,500,500],comment:'First',lines:[]}];
+            enqueue('set',item)""")
+        wait("roomCalls.filter(b=>b.action==='wait').length>=2")
+        js("document.querySelector('.reader-image-thumb').click()")
+        wait("!!document.querySelector('.doc-comment-badge:not(:disabled)')")
+        js("""document.querySelector('.doc-comment-badge').click();window.lostPush=true;
+            const edit=document.querySelector('.doc-comment-edit');
+            edit.value='Keep this note';edit.dispatchEvent(new Event('input'))""")
+        wait("shared[0].notes[0].comment==='Keep this note'")
+    js("""const field=document.querySelector('#terminal-text');
+        field.value='Keep this draft';field.dispatchEvent(new Event('input',{bubbles:true}));
+        window.hiddenTab=flag=>{
+          Object.defineProperty(document,'hidden',{configurable:true,value:flag});
+          document.dispatchEvent(new Event('visibilitychange'));
+        };hiddenTab(true)""")
+    wait("roomCalls.at(-1).action==='leave'")
+    target = dict(state['targets'][0], choice='renewed')
+    if change == 'expired':
+        js("const clock=Date.now;Date.now=()=>clock()+31000")
+    if change == 'cockpit':
+        state['terminal_epoch'] = 'new-epoch'
+        target['revision'] = 'a'*32+'b'*32
+    if change == 'pane':
+        target['revision'] = 'b'*64
+    if change == 'registration':
+        target['mail_agent_id'] = 6
+    if change == 'agent':
+        target['name'] = 'OtherAgent'
+    state.update(targets=[target], prepared_target=target, reject_stale_terminal=True)
+    js("hiddenTab(false)")
+    wait("!!document.querySelector('#terminal-review:enabled,.reader-pane-recovery') || document.querySelector('.terminal-message')?.textContent")
+    if change in ('pane','registration','agent'):
+        js("document.querySelector('#terminal-review')?.click()")
+        time.sleep(.2)
+        assert not any(op in ('prepare','commit') for op,_ in state['calls'])
+        assert not js("roomCalls.some(b=>b.action==='claim')")
+        return
+    wait("document.querySelector('#terminal-review:enabled') && roomCalls.filter(b=>b.action==='join').length>=2")
+    if change == 'remove':
+        js("document.querySelector('.reader-image-remove').click()")
+        wait("!shared.length && !document.querySelector('.reader-image-thumb')")
+        return
+    if change == 'notes':
+        js("OrreryMobileConversation.closePreview()")
+    js("document.querySelector('#terminal-review').click()")
+    wait("roomCalls.some(b=>b.action==='claim') || document.body.innerText.includes('Nothing sent')")
+    assert js("roomCalls.filter(b=>b.action==='claim').length") == 1
+    wait("!document.querySelector('.reader-image-thumb')")
+    assert 'Keep this draft' in state['draft']
+    if change == 'notes':
+        assert state['draft'].count('Keep this note') == 1
+        assert js("roomCalls.filter(b=>b.action==='push').length") == 1
+    assert [p['choice'] for op,p in state['calls'] if op=='prepare'] == ['renewed']
+    assert [p['inkTicket'] for op,p in state['calls'] if op=='commit'] == ['f'*48]
+
+
+def test_remove_from_draft_after_shared_delete_failure(room):
+    _, js, wait, state = room
+    assert paste(js)
+    wait("shared.length===1")
+    js("""window.failedRemove=true;window.confirm=()=>true;
+        document.querySelector('.reader-image-remove').click()""")
+    wait("!document.querySelector('.reader-image-thumb')")
+    js("enqueue('set',shared[0])")
+    wait("roomCalls.filter(b=>b.action==='wait').length>=2")
+    assert js("shared.length===1 && !document.querySelector('.reader-image-thumb')")
+    assert not any(op=='commit' for op,_ in state['calls'])
 
 
 def test_wait_visibility_delete_and_receive(room):
