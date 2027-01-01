@@ -26,8 +26,9 @@
       return state?.stage === 'next' && !state.checking && !state.queued ? state : null;
     };
     const doing = (key, ...states) => agentOf(key)?.running === true && states.includes(agentOf(key).act_state);
+    const limited = key => agentOf(key)?.usage_limit === true;
     // The open conversation knows of a question before the roster does.
-    const asking = key => doing(key, 'ask', 'question') || current()?.key === key && current().asking;
+    const asking = key => !limited(key) && (doing(key, 'ask', 'question') || current()?.key === key && current().asking);
     const working = key => doing(key, 'work') || asking(key);
     async function ask(action, extra, target, timeout) {
       const result = await request('session', {epoch:target.epoch, action, ...extra}, new AbortController(), timeout, false, target.relay);

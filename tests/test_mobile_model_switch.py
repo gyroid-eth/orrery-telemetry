@@ -8,7 +8,7 @@ import pytest
 from dashboard import server
 from dashboard.mobile_projection import project_agent
 from dashboard.mobile_spawn import MobileSpawn
-from mobile_reader_browser import phone  # noqa: F401
+from mobile_reader_browser import READY_APPROVAL, phone  # noqa: F401
 from test_mobile_input_question import claude_question
 from test_mobile_spawn import local_catalog
 
@@ -301,6 +301,105 @@ def test_a_usage_limit_shows_with_the_roster_and_needs_no_clock(phone):  # noqa:
         # Shown as soon as the roster arrives, not at a later tick.
         assert js("OrreryMobileAgents.refresh().then(()=>new Promise(done=>setTimeout(()=>done(said().startsWith('Usage limit reached')),50)))") is shown
     assert js("clocks.size") == 0
+
+
+@session
+def test_a_usage_limit_ask_row_switches_with_the_message(page):  # noqa: F811
+    js, wait = page
+    js("Object.assign(roster,{act_state:'ask',usage_limit:true})")
+    js("type('Next step');press()")
+    wait("S.length===2")
+    assert js("S[1].message==='Next step'&&!('check_only' in S[1])")
+    assert js("said().startsWith('Switching to')&&field().value===''")
+
+
+@session
+@pytest.mark.parametrize('prompt', ['question', 'approval'])
+def test_a_usage_limit_with_a_terminal_prompt_still_switches(phone, page, prompt):  # noqa: F811
+    js, wait = page
+    state = phone[3]
+    js("Object.assign(roster,{act_state:'ask',usage_limit:true})")
+    if prompt == 'question':
+        state['question'] = claude_question(dict(id=1, label='Option A'), dict(id=2, label='Option B'))
+        wait("!!document.querySelector('.reader-question-choice')", timeout=10)
+    else:
+        state['approval'] = dict(READY_APPROVAL)
+        wait("document.querySelector('.reader-question')?.textContent.includes('Approval needed')", timeout=10)
+    js("type('Next step');press()")
+    wait("S.length===2")
+    assert js("S[1].message==='Next step'&&!('check_only' in S[1])")
+    assert [op for op, _ in state['calls'] if op in ('prepare', 'commit')] == []
+
+
+@session
+def test_a_real_approval_still_answers_instead_of_switching(phone, page):  # noqa: F811
+    js, wait = page
+    state = phone[3]
+    state['approval'] = dict(READY_APPROVAL)
+    wait("document.querySelectorAll('.reader-question-choice').length===2", timeout=10)
+    js("document.querySelector('.reader-question-choice[data-choice=\"1\"]').click()")
+    wait("!!document.querySelector('.reader-receipt.accepted')")
+    assert js("S.every(value=>!value.message)&&S.length===1")
+    assert [op for op, _ in state['calls'] if op in ('prepare', 'commit')] == ['prepare', 'commit']
+    assert state['draft'] == 'Yes'
+
+
+@session
+def test_a_message_sent_while_checking_waits_for_another_press(page):  # noqa: F811
+    js, wait = page
+    js("Object.assign(roster,{act_state:'ask',usage_limit:true})")
+    js("""(()=>{const real=window.fetch;window.gateCheck=true;window.fetch=(url,options)=>{
+      const body=String(url)==='/view/terminal/session'&&JSON.parse(options.body);
+      if(window.gateCheck&&body?.value?.check_only){
+        window.gateCheck=false;
+        return new Promise(resolve=>{window.releaseCheck=()=>real(url,options).then(resolve)});
+      }
+      return real(url,options);
+    }})()""")
+    js("document.querySelector('.reader-summary').click()")
+    js("document.querySelector('.reader-detail-row[aria-label=Model] button').click()")
+    wait("!!document.querySelector('.spawn-provider-tab[aria-label=Local]')")
+    js("document.querySelector('.spawn-provider-tab[aria-label=Local]').click()")
+    wait("!document.querySelector('#spawn-switch-use').disabled")
+    js("document.querySelector('#spawn-switch-use').click()")
+    wait("said().includes('Next ')&&said().includes('…')")
+    before = js("S.length")
+    js("type('While checking');press()")
+    assert js("new Promise(done=>setTimeout(()=>done([S.length,field().value]),300))") == [before, 'While checking']
+    js("releaseCheck()")
+    wait("!said().includes('…')&&said().startsWith('Next ')")
+    assert js("S.length") == before + 1 and js("field().value") == 'While checking'
+    js("press()")
+    wait("S.some(value=>value.message==='While checking')")
+    assert js("said().startsWith('Switching to')&&field().value===''")
+    js("finish({ok:true,changes:[]})")
+
+
+@session
+def test_a_failed_check_keeps_the_text_typed_while_checking(page):  # noqa: F811
+    js, wait = page
+    js("Object.assign(roster,{act_state:'ask',usage_limit:true})")
+    js("""(()=>{const real=window.fetch;window.gateCheck=true;window.fetch=(url,options)=>{
+      const body=String(url)==='/view/terminal/session'&&JSON.parse(options.body);
+      if(window.gateCheck&&body?.value?.check_only){
+        window.gateCheck=false;
+        return new Promise(resolve=>{window.releaseCheck=()=>resolve(new Response(
+          JSON.stringify({contract,epoch:body.epoch,ok:false,error:'This agent cannot switch right now'})))});
+      }
+      return real(url,options);
+    }})()""")
+    js("document.querySelector('.reader-summary').click()")
+    js("document.querySelector('.reader-detail-row[aria-label=Model] button').click()")
+    wait("!!document.querySelector('.spawn-provider-tab[aria-label=Local]')")
+    js("document.querySelector('.spawn-provider-tab[aria-label=Local]').click()")
+    wait("!document.querySelector('#spawn-switch-use').disabled")
+    js("document.querySelector('#spawn-switch-use').click()")
+    wait("said().includes('Next ')&&said().includes('…')")
+    js("type('While checking');press()")
+    js("releaseCheck()")
+    wait("said().startsWith('This agent cannot switch right now')")
+    assert js("field().value") == 'While checking'
+    assert js("S.every(value=>!value.message)") is True
 
 
 @session
