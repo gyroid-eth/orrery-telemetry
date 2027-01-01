@@ -59,6 +59,21 @@ VIEWPORT = """(() => {
   };
 })()"""
 
+FETCH_HOLD_INIT = """(() => {
+  const original = window.fetch.bind(window);
+  const hold = window.__fetchHold = {peer: __PEER__, catalog: false, peerQueue: [], catalogQueue: []};
+  window.fetch = (url, options) => {
+    const target = String(url);
+    const method = String(options?.method || 'GET').toUpperCase();
+    const defer = queue => new Promise((resolve, reject) => {
+      queue.push(() => original(url, options).then(resolve, reject));
+    });
+    if (target === '/view/peer-snapshot' && hold.peer) return defer(hold.peerQueue);
+    if (target === '/view/spawn' && method === 'GET' && hold.catalog) return defer(hold.catalogQueue);
+    return original(url, options);
+  };
+})()"""
+
 SURFACES = [
     pytest.param((390, 844), 'dark', id='phone-dark'),
     pytest.param((390, 844), 'light', id='phone-light'),
@@ -118,7 +133,8 @@ def wait_calls(state, needle, timeout=5):
 
 
 @contextmanager
-def spawn_page(browser, size, theme, *, non_git=False, mock_viewport=True):
+def spawn_page(browser, size, theme, *, non_git=False, mock_viewport=True,
+               wait_machines=True, hold_peer=False):
     width, height = size
     with serve_reader() as (origin, state):
         configure(state, non_git=non_git)
@@ -130,6 +146,8 @@ def spawn_page(browser, size, theme, *, non_git=False, mock_viewport=True):
         page = context.new_page()
         if mock_viewport:
             page.add_init_script(VIEWPORT)
+        if hold_peer:
+            page.add_init_script(FETCH_HOLD_INIT.replace('__PEER__', 'true'))
         if theme == 'light':
             page.add_init_script(
                 "try { localStorage.setItem('orrery.mobile.theme.v1', 'light'); } catch (_) {}")
@@ -141,7 +159,8 @@ def spawn_page(browser, size, theme, *, non_git=False, mock_viewport=True):
             wait_until(page, "document.querySelector('#spawn-sheet')?.open && "
                              "!document.querySelector('#spawn-editor').hidden")
             wait_until(page, "document.documentElement.dataset.colorTheme === " + repr(theme))
-            wait_until(page, "document.querySelectorAll('#spawn-machines .spawn-machine').length === 3")
+            if wait_machines:
+                wait_until(page, "document.querySelectorAll('#spawn-machines .spawn-machine').length === 3")
             yield page, state
         finally:
             context.close()
@@ -191,6 +210,11 @@ def release_tree_fetches(page):
       const queued = window.__heldTreeFetches.splice(0);
       for (const run of queued) run();
     }""")
+
+
+def release_fetch_queue(page, key):
+    page.evaluate("key => { const queued = window.__fetchHold[key + 'Queue'].splice(0); "
+                  "for (const run of queued) run(); }", key)
 
 
 def open_picker(page, *, git=True):
@@ -736,7 +760,7 @@ def test_direct_only_user_gets_no_reselect_prompt_after_reopen(browser):
         assert posted['directory'] == 0 and 'checkout' not in posted
 
 
-def test_reselect_prompt_is_hidden_in_demo_mode(browser):
+def test_reselect_prompt_is_shown_in_demo_mode(browser):
     with spawn_page(browser, (390, 844), 'dark') as (page, _):
         wait_until(page, "!document.getElementById('spawn-worktree-toggle').hidden")
         page.locator('#spawn-worktree-new').click()
@@ -746,10 +770,98 @@ def test_reselect_prompt_is_hidden_in_demo_mode(browser):
         reopen_sheet(page)
         wait_until(page, RESELECT_NOTE)
         page.evaluate("document.documentElement.dataset.demo='on'")
-        wait_until(page, "document.getElementById('spawn-worktree-note').hidden && "
-                         "document.getElementById('spawn-worktree-note').textContent === ''")
+        wait_until(page, RESELECT_NOTE)
+        assert page.locator('#spawn-worktree-note').inner_text().strip() == 'Choose the worktree again to launch.'
         page.evaluate("document.documentElement.dataset.demo='off'")
         wait_until(page, RESELECT_NOTE)
+
+
+@pytest.mark.parametrize('mode', ['new', 'join'])
+@pytest.mark.parametrize('machine_list', ['empty', 'present'])
+def test_previous_ready_redraw_does_not_clear_reselect_after_peer_snapshot_arrives_first(browser, mode, machine_list):
+    with spawn_page(browser, (390, 844), 'dark', wait_machines=False, hold_peer=True) as (page, state):
+        if machine_list == 'empty':
+            state['peer_snapshot'] = dict(configured=True, version=1, machines=[], agents=[], messages=[])
+        # First launch succeeds while the peer snapshot is still delayed.
+        wait_until(page, "!document.getElementById('spawn-worktree-toggle').hidden")
+        fill_task(page)
+        page.locator('#spawn-review-button').click()
+        wait_until(page, "document.getElementById('spawn-notice').textContent.includes('is ready')")
+        page.locator('#spawn-result button:last-child').click()
+        wait_until(page, "!document.getElementById('spawn-sheet').open")
+        # Choose a worktree, then close without launching.
+        page.evaluate("document.querySelector('#mobile-new-agent').click()")
+        wait_until(page, "document.getElementById('spawn-sheet').open && "
+                         "!document.getElementById('spawn-editor').hidden && "
+                         "!document.getElementById('spawn-worktree-toggle').hidden")
+        if mode == 'new':
+            page.locator('#spawn-worktree-new').click()
+            wait_until(page, "!!document.querySelector('#spawn-worktree-panel .launch-trees.compact') && "
+                             "!document.getElementById('spawn-worktree-panel').hidden")
+            commit_picker(page)
+        else:
+            page.locator('#spawn-worktree-join').click()
+            wait_until(page, "!!document.querySelector('#spawn-worktree-panel .launch-trees.compact') && "
+                             "!document.getElementById('spawn-worktree-panel').hidden")
+            page.locator('#spawn-worktree-panel .tree-row').filter(has_text='Active work').click()
+            commit_picker(page)
+        page.locator('#spawn-task').fill('Keep this task after reopen')
+        page.locator('#spawn-close').click()
+        wait_until(page, "!document.getElementById('spawn-sheet').open")
+        # Reopen: hold the catalog so the peer snapshot resolves first.
+        page.evaluate("window.__fetchHold.catalog = true")
+        page.evaluate("document.querySelector('#mobile-new-agent').click()")
+        wait_until(page, "document.getElementById('spawn-sheet').open && "
+                         "!document.getElementById('spawn-result').hidden && "
+                         "document.getElementById('spawn-notice').textContent.includes('Loading launch options')")
+        release_fetch_queue(page, 'peer')
+        page.wait_for_timeout(300)
+        assert 'Loading launch options' in page.locator('#spawn-notice').inner_text()
+        release_fetch_queue(page, 'catalog')
+        wait_until(page, "!document.getElementById('spawn-editor').hidden")
+        wait_until(page, "!document.getElementById('spawn-worktree-toggle').hidden")
+        wait_until(page, RESELECT_NOTE)
+        assert page.locator('#spawn-review-button').is_disabled()
+        assert page.locator('#spawn-task').input_value() == 'Keep this task after reopen'
+
+
+def test_result_redraws_machine_name_when_snapshot_arrives(browser):
+    with spawn_page(browser, (390, 844), 'dark', wait_machines=False, hold_peer=True) as (page, _):
+        wait_until(page, "!document.getElementById('spawn-worktree-toggle').hidden")
+        fill_task(page)
+        page.locator('#spawn-review-button').click()
+        wait_until(page, "document.getElementById('spawn-notice').textContent.includes('is ready')")
+        release_fetch_queue(page, 'peer')
+        wait_until(page, "document.getElementById('spawn-notice').textContent === "
+                         "'FixtureCurie is ready on Alpha.'")
+        assert page.locator('#spawn-result button:last-child').inner_text() == 'Done'
+
+
+def test_after_successful_launch_next_sheet_has_no_reselect_prompt_and_launches_direct(browser):
+    with spawn_page(browser, (390, 844), 'dark') as (page, state):
+        wait_until(page, "!document.getElementById('spawn-worktree-toggle').hidden")
+        page.locator('#spawn-worktree-new').click()
+        wait_until(page, "!!document.querySelector('#spawn-worktree-panel .launch-trees.compact') && "
+                         "!document.getElementById('spawn-worktree-panel').hidden")
+        commit_picker(page)
+        fill_task(page)
+        page.locator('#spawn-review-button').click()
+        wait_until(page, "document.getElementById('spawn-notice').textContent.includes('is ready')")
+        page.locator('#spawn-result button:last-child').click()
+        wait_until(page, "!document.getElementById('spawn-sheet').open")
+        page.evaluate("document.querySelector('#mobile-new-agent').click()")
+        wait_until(page, "document.getElementById('spawn-sheet').open && "
+                         "!document.getElementById('spawn-editor').hidden && "
+                         "!document.getElementById('spawn-worktree-toggle').hidden")
+        assert page.locator('#spawn-worktree-note').is_hidden()
+        assert chip_text(page) == REPO_NAME + ' direct'
+        fill_task(page)
+        assert page.locator('#spawn-review-button').is_enabled()
+        page.locator('#spawn-review-button').click()
+        wait_until(page, "document.getElementById('spawn-notice').textContent.includes('is ready')")
+        posted = [body for operation, body in state['calls'] if operation == 'spawn']
+        assert len(posted) == 2
+        assert posted[-1]['directory'] == 0 and 'checkout' not in posted[-1]
 
 
 @pytest.mark.parametrize('direction', ['join-to-new', 'new-to-join'])

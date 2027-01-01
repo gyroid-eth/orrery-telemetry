@@ -283,7 +283,7 @@
       return button;
     }));
     if (machineSlug && !machineEntry(machineSlug)) machineSlug = '';
-    if (!result.hidden && lastResult && !['launching', 'submitting'].includes(lastResult.state)) paintResult(lastResult);
+    if (!result.hidden && lastResult && !['launching', 'submitting'].includes(lastResult.state)) paintResult(lastResult, true);
   }
 
   function positionMachineRow() {
@@ -852,6 +852,7 @@
 
   function dismissResult() {
     saveReceipt('');
+    lastResult = null;
     task.value = '';
     voiceWarning.hidden = true;
     role.value = '';
@@ -867,7 +868,7 @@
     result.append(button);
   }
 
-  function paintResult(data) {
+  function paintResult(data, redraw = false) {
     if (pendingTask && pendingTask.id === receipt && ['ready', 'failed'].includes(data.state)) {
       if (data.state === 'ready') previousTask = pendingTask.task;
       pendingTask = null;
@@ -876,9 +877,11 @@
     const {state, name} = data;
     result.replaceChildren();
     if (state === 'ready') {
-      launchTree = null;
-      treeReselect = false;
-      paintWorktreeNote();
+      if (!redraw) {
+        launchTree = null;
+        treeReselect = false;
+        paintWorktreeNote();
+      }
       const remote = Boolean(launchMachine);
       const onMachine = machineName(launchMachine);
       show('result', name + ' is ready' + (onMachine ? ' on ' + onMachine : '') + '.');
@@ -962,7 +965,7 @@
   }
   function paintWorktreeNote() {
     if (!worktreeNote) return;
-    const show = treeReselect && !treeDemo();
+    const show = treeReselect;
     worktreeNote.hidden = !show;
     worktreeNote.textContent = show ? 'Choose the worktree again to launch.' : '';
   }
@@ -1461,6 +1464,7 @@
 
   async function loadCatalog() {
     const lostTree = Boolean(launchTree);
+    lastResult = null;
     resetTrees();
     launchTree = null;
     if (lostTree) treeReselect = true;
