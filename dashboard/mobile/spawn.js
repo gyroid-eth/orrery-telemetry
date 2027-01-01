@@ -971,6 +971,14 @@
     worktreeNote.hidden = !show;
     worktreeNote.textContent = show ? 'Choose the worktree again to launch.' : '';
   }
+  function loseTreeSelection() {
+    launchTree = null;
+    pendingTree = null;
+    treeInitialChoice = null;
+    treeReselect = true;
+    paintWorktreeNote();
+    canReview();
+  }
   function setFolderUseLabel() {
     const label = !pendingTree
       ? (folderOpen() && worktreeIntent === 'join' ? 'Choose a worktree'
@@ -1168,9 +1176,7 @@
         if (pendingTree?.checkout?.mode === 'create') pendingTree = null;
         if (treeInitialChoice?.checkout?.mode === 'create') treeInitialChoice = null;
         if (launchTree?.checkout?.mode === 'create') {
-          launchTree = null;
-          treeReselect = true;
-          paintWorktreeNote();
+          loseTreeSelection();
           paintFolderSelection();
         }
       }
@@ -1505,7 +1511,7 @@
     lastResult = null;
     resetTrees();
     launchTree = null;
-    if (lostTree) treeReselect = true;
+    if (lostTree) loseTreeSelection();
     paintWorktreeNote();
     setAccess(false);
     catalogRequest?.abort();
@@ -1613,7 +1619,7 @@
   function reviewSelection(event) {
     event.preventDefault();
     if (mic.getAttribute('aria-pressed') === 'true') return finishTaskVoice();
-    if (reviewButton.disabled || folderOpen() || submitting || receipt || picking) return;
+    if (reviewButton.disabled || folderOpen() || submitting || receipt || picking || treeReselect) return;
     const full = !access.disabled && access.getAttribute('aria-pressed') === 'true';
     const tier = speed.getAttribute('aria-pressed') === 'true' ? 'fast' : 'standard';
     const route = chosenRoute();
@@ -1663,7 +1669,7 @@
   }
 
   async function launch() {
-    if (!selection || submitting || receipt) return;
+    if (!selection || submitting || receipt || treeReselect) return;
     submitting = true;
     setAccess(false);
     const targetMachine = machineSlug;
@@ -2042,17 +2048,21 @@
     if (sheet.open && !editor.hidden) modelChip.focus({preventScroll:true});
   }
   settings.addEventListener('close', finishPicking);
+  let lastLaunchVisibleHeight = null;
   function resizeLaunch() {
     if (!sheet.open && !settings.open) return;
     const viewport = window.visualViewport;
     const height = viewport?.height ?? innerHeight;
+    const previousHeight = lastLaunchVisibleHeight;
+    lastLaunchVisibleHeight = height;
+    const heightChanged = previousHeight !== null && Math.abs(height - previousHeight) > .5;
     const bottom = Math.max(0, innerHeight - height - (viewport?.offsetTop ?? 0));
     for (const dialog of [sheet, settings]) {
       dialog.style.setProperty('--spawn-visible-height', height + 'px');
       dialog.style.setProperty('--spawn-visible-bottom', bottom + 'px');
     }
     sheet.toggleAttribute('data-picker-compact', height <= 540);
-    treeView?.revealView?.();
+    if (heightChanged) treeView?.revealView?.();
     if (settings.open) positionModelSheet();
     positionMachineRow();
   }

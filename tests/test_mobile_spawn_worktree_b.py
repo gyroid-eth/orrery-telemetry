@@ -668,6 +668,21 @@ LONG_CASES = [
 ]
 
 
+def mock_visual_viewport(page):
+    page.evaluate("""() => {
+      const vv = window.visualViewport;
+      let height = vv.height;
+      Object.defineProperty(vv, 'height', {configurable:true, get:() => height});
+      Object.defineProperty(vv, 'offsetTop', {configurable:true, get: () => 0});
+      window.__setKeyboardHeight = value => {
+        height = value;
+        vv.dispatchEvent(new Event('resize'));
+      };
+      window.__scrollVisualViewport = () => vv.dispatchEvent(new Event('scroll'));
+      window.__resizeVisualViewport = () => vv.dispatchEvent(new Event('resize'));
+    }""")
+
+
 @pytest.mark.parametrize('size, theme, keyboard', LONG_CASES)
 def test_long_worktree_rows_do_not_overlap_and_join_shows_first_row(browser, size, theme, keyboard):
     with spawn_page(browser, size, theme, choices=long_choices(), mock_viewport=False) as (page, _):
@@ -780,6 +795,110 @@ def test_visual_viewport_keyboard_join_keeps_first_row_visible(browser):
         assert measured['sheet']['bottom'] <= 480 + .5
         assert measured['search']['top'] >= measured['inner']['top'] - .5
         assert measured['search']['bottom'] <= measured['inner']['bottom'] + .5
+
+
+def test_manual_join_scroll_survives_viewport_events_and_transitionend(browser):
+    with spawn_page(browser, (390, 780), 'dark', choices=long_choices(),
+                    mock_viewport=False) as (page, _):
+        wait_until(page, "!document.getElementById('spawn-worktree-toggle').hidden")
+        page.locator('#spawn-worktree-join').click()
+        wait_until(page, "!!document.querySelector('#spawn-worktree-panel .launch-trees.compact') && "
+                         "!document.getElementById('spawn-worktree-panel').hidden")
+        page.wait_for_timeout(500)
+        mock_visual_viewport(page)
+        page.evaluate("window.__setKeyboardHeight(480)")
+        wait_until(page, "document.getElementById('spawn-sheet').hasAttribute('data-picker-compact') && "
+                         "Math.abs(window.visualViewport.height - 480) <= .5")
+        page.wait_for_timeout(450)
+        manual = page.evaluate("""() => {
+          const inner = document.querySelector('.spawn-folder-inner');
+          const direct = document.querySelector('#spawn-worktree-panel .tree-direct');
+          const bounds = inner.getBoundingClientRect();
+          const button = direct.getBoundingClientRect();
+          inner.scrollTop = Math.max(0, inner.scrollTop + button.top - bounds.top - 2);
+          inner.dispatchEvent(new Event('scroll'));
+          return inner.scrollTop;
+        }""")
+        page.wait_for_timeout(120)
+        position = page.evaluate("""() => {
+          const inner = document.querySelector('.spawn-folder-inner');
+          const direct = document.querySelector('#spawn-worktree-panel .tree-direct');
+          const bounds = inner.getBoundingClientRect();
+          const button = direct.getBoundingClientRect();
+          return {scrollTop:inner.scrollTop, directTop:button.top, innerTop:bounds.top};
+        }""")
+        assert position['scrollTop'] == manual
+        assert position['directTop'] >= position['innerTop'] - .5
+
+        page.evaluate("window.__scrollVisualViewport()")
+        page.wait_for_timeout(120)
+        assert page.evaluate("document.querySelector('.spawn-folder-inner').scrollTop") == manual
+        page.evaluate("window.__resizeVisualViewport()")
+        page.wait_for_timeout(120)
+        assert page.evaluate("document.querySelector('.spawn-folder-inner').scrollTop") == manual
+        page.evaluate("window.dispatchEvent(new Event('resize'))")
+        page.wait_for_timeout(120)
+        assert page.evaluate("document.querySelector('.spawn-folder-inner').scrollTop") == manual
+        page.evaluate("""() => {
+          document.getElementById('spawn-folder-picker').dispatchEvent(new TransitionEvent(
+            'transitionend', {propertyName:'grid-template-rows', bubbles:true}));
+        }""")
+        page.wait_for_timeout(120)
+        assert page.evaluate("document.querySelector('.spawn-folder-inner').scrollTop") == manual
+
+
+def test_manual_scroll_survives_join_fallback_reveal_timer(browser):
+    with spawn_page(browser, (390, 480), 'dark', choices=long_choices(),
+                    mock_viewport=False) as (page, _):
+        wait_until(page, "!document.getElementById('spawn-worktree-toggle').hidden")
+        page.emulate_media(reduced_motion='reduce')
+        page.locator('#spawn-worktree-join').click()
+        wait_until(page, "!!document.querySelector('#spawn-worktree-panel .launch-trees.compact') && "
+                         "!document.getElementById('spawn-worktree-panel').hidden")
+        manual = page.evaluate("""() => {
+          const inner = document.querySelector('.spawn-folder-inner');
+          inner.scrollTop = 25;
+          inner.dispatchEvent(new Event('scroll'));
+          return inner.scrollTop;
+        }""")
+        page.wait_for_timeout(450)
+        assert page.evaluate("document.querySelector('.spawn-folder-inner').scrollTop") == manual
+
+
+def test_programmatic_reveal_scroll_does_not_count_as_manual(browser):
+    with spawn_page(browser, (390, 780), 'dark', choices=long_choices(),
+                    mock_viewport=False) as (page, _):
+        wait_until(page, "!document.getElementById('spawn-worktree-toggle').hidden")
+        page.locator('#spawn-worktree-join').click()
+        wait_until(page, "!!document.querySelector('#spawn-worktree-panel .launch-trees.compact') && "
+                         "!document.getElementById('spawn-worktree-panel').hidden")
+        page.wait_for_timeout(500)
+        mock_visual_viewport(page)
+        page.evaluate("window.__setKeyboardHeight(480)")
+        wait_until(page, "document.getElementById('spawn-sheet').hasAttribute('data-picker-compact') && "
+                         "Math.abs(window.visualViewport.height - 480) <= .5")
+        page.wait_for_timeout(400)
+        keyboard = page.evaluate("""() => {
+          const panel = document.querySelector('#spawn-worktree-panel');
+          const inner = panel.closest('.spawn-folder-inner');
+          const first = panel.querySelector('.tree-row').getBoundingClientRect();
+          const bounds = inner.getBoundingClientRect();
+          return {scrollTop:inner.scrollTop, firstTop:first.top, firstBottom:first.bottom,
+                  innerTop:bounds.top, innerBottom:bounds.bottom};
+        }""")
+        assert keyboard['firstTop'] >= keyboard['innerTop'] - .5
+        assert keyboard['firstBottom'] <= keyboard['innerBottom'] + .5
+        page.evaluate("window.__setKeyboardHeight(780)")
+        page.wait_for_timeout(400)
+        restored = page.evaluate("""() => {
+          const panel = document.querySelector('#spawn-worktree-panel');
+          const inner = panel.closest('.spawn-folder-inner');
+          const direct = panel.querySelector('.tree-direct').getBoundingClientRect();
+          const bounds = inner.getBoundingClientRect();
+          return {scrollTop:inner.scrollTop, directTop:direct.top, innerTop:bounds.top};
+        }""")
+        assert restored['scrollTop'] != keyboard['scrollTop']
+        assert restored['directTop'] >= restored['innerTop'] - .5
 
 
 @pytest.mark.parametrize('size, theme, keyboard', LONG_CASES)
@@ -1271,6 +1390,65 @@ def test_refetch_pending_keeps_previous_create_state_until_response(browser):
         assert page.locator('#spawn-worktree-panel .tree-direct').is_visible()
         assert page.locator('#spawn-folder-use').is_disabled()
         assert 'Create worktree' not in commit_label(page)
+
+
+@pytest.mark.parametrize('recovery', ['direct', 'join'])
+def test_lost_create_selection_blocks_launch_until_explicit_reselection(browser, recovery):
+    reason = 'Worktree folder is not writable.'
+    with spawn_page(browser, (390, 780), 'dark', create=True) as (page, state):
+        wait_until(page, "!document.getElementById('spawn-worktree-toggle').hidden")
+        page.locator('#spawn-worktree-new').click()
+        wait_until(page, "!!document.querySelector('#spawn-worktree-panel .launch-trees.compact') && "
+                         "!document.getElementById('spawn-worktree-panel').hidden")
+        commit_picker(page)
+        assert 'New worktree' in chip_text(page)
+        fill_task(page)
+        wait_until(page, "!document.getElementById('spawn-review-button').disabled")
+        set_listing_create(state, False, reason)
+        page.locator('#spawn-folder-chip').click()
+        wait_until(page, "!!document.querySelector('#spawn-worktree-panel .launch-trees.compact') && "
+                         "!document.getElementById('spawn-worktree-panel').hidden && "
+                         "document.getElementById('spawn-worktree-new').disabled && "
+                         "!document.getElementById('spawn-worktree-create-reason').hidden")
+        wait_until(page, RESELECT_NOTE)
+        page.locator('#spawn-folder-chip').click()
+        wait_until(page, "document.getElementById('spawn-folder-picker').inert")
+        assert chip_text(page) == REPO_NAME + ' direct'
+        wait_until(page, RESELECT_NOTE)
+        assert page.locator('#spawn-worktree-note').inner_text().strip() == \
+            'Choose the worktree again to launch.'
+        wait_until(page, "document.getElementById('spawn-review-button').disabled")
+        assert len([1 for operation, _ in state['calls'] if operation == 'spawn']) == 0
+        page.evaluate("""() => {
+          const button = document.getElementById('spawn-review-button');
+          button.disabled = false;
+          document.getElementById('spawn-editor').requestSubmit(button);
+        }""")
+        page.wait_for_timeout(300)
+        assert len([1 for operation, _ in state['calls'] if operation == 'spawn']) == 0
+        wait_until(page, RESELECT_NOTE)
+        page.locator('#spawn-folder-chip').click()
+        wait_until(page, "!!document.querySelector('#spawn-worktree-panel .launch-trees.compact') && "
+                         "!document.getElementById('spawn-worktree-panel').hidden")
+        if recovery == 'direct':
+            page.locator('#spawn-worktree-panel .tree-direct').click()
+            wait_until(page, "!document.getElementById('spawn-folder-use').disabled && "
+                             "document.getElementById('spawn-folder-use').textContent.includes('Use this directory')")
+        else:
+            page.locator('#spawn-worktree-panel .tree-row').filter(has_text='Active work').click()
+            wait_until(page, "!document.getElementById('spawn-folder-use').disabled && "
+                             "document.getElementById('spawn-folder-use').textContent.includes('Join')")
+        commit_picker(page)
+        wait_until(page, "document.getElementById('spawn-worktree-note').hidden")
+        wait_until(page, "!document.getElementById('spawn-review-button').disabled")
+        posted = launch_and_read(page, state)
+        if recovery == 'direct':
+            assert posted['directory'] == 0 and 'checkout' not in posted
+        else:
+            assert posted['directory'] == 2
+            assert posted['checkout']['mode'] == 'use'
+            assert posted['checkout']['branch'] == 'feature'
+            assert posted['checkout']['owners'] == ['FixtureAgent:r1']
 
 
 @pytest.mark.parametrize('mode', ['new', 'join'])

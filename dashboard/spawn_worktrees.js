@@ -200,6 +200,7 @@
     let mode = initialMode === 'create' || initialMode === 'join' ? initialMode : 'direct';
     let viewMode = initialMode === 'create' ? 'create' : initialMode === 'join' ? 'join' : 'all';
     let picked = null, pickedCreate = false;
+    let userScrolled = false, ownScrollTop = null, scroller = null;
     const head = node('div'), title = node('strong','Switch worktree');
     const count = node('small', rows.length + (rows.length === 1 ? ' worktree' : ' worktrees'));
     head.className = 'tree-head';
@@ -298,9 +299,20 @@
         }
       }
     }
+    function setScrollerTop(top) {
+      if (!scroller) return;
+      const before = scroller.scrollTop;
+      scroller.scrollTop = top;
+      if (scroller.scrollTop !== before) ownScrollTop = scroller.scrollTop;
+    }
+    function handleScrollerScroll() {
+      if (!scroller) return;
+      if (ownScrollTop !== null && Math.abs(scroller.scrollTop - ownScrollTop) <= .5) return;
+      userScrolled = true;
+    }
     function revealView() {
-      if (viewMode === 'all') return;
-      const inner = root.closest?.('.spawn-folder-inner');
+      if (viewMode === 'all' || userScrolled) return;
+      const inner = scroller;
       if (!inner || typeof inner.getBoundingClientRect !== 'function') return;
       const bounds = inner.getBoundingClientRect();
       const createView = viewMode === 'create' && Boolean(data.create && bases.length);
@@ -316,7 +328,7 @@
       }
       if (typeof target.getBoundingClientRect !== 'function') return;
       const top = target.getBoundingClientRect().top - bounds.top - 2;
-      if (Math.abs(top) > .5) inner.scrollTop += top;
+      if (Math.abs(top) > .5) setScrollerTop(inner.scrollTop + top);
     }
     function paint() {
       applyViewMode();
@@ -355,15 +367,17 @@
     }
     search.oninput = () => {
       paint();
-      const inner = root.closest?.('.spawn-folder-inner');
+      const inner = scroller;
       if (!inner || typeof inner.getBoundingClientRect !== 'function'
           || typeof searchLabel.getBoundingClientRect !== 'function') return;
       const bounds = inner.getBoundingClientRect();
       const label = searchLabel.getBoundingClientRect();
       const delta = label.top - bounds.top;
-      if (Math.abs(delta) > .5) inner.scrollTop += delta;
+      if (Math.abs(delta) > .5) setScrollerTop(inner.scrollTop + delta);
     };
     host?.append?.(root);
+    scroller = root.closest?.('.spawn-folder-inner') || null;
+    scroller?.addEventListener?.('scroll', handleScrollerScroll, {passive:true});
     const picker = root.closest?.('.spawn-folder-picker');
     let revealTimer = null;
     const scheduleReveal = () => {
@@ -419,6 +433,7 @@
       remove: () => {
         if (revealTimer) clearTimeout(revealTimer);
         picker?.removeEventListener?.('transitionend', settleReveal);
+        scroller?.removeEventListener?.('scroll', handleScrollerScroll);
         host?.replaceChildren?.();
         root.remove?.();
       },
@@ -438,6 +453,8 @@
       enterCreateMode: () => {
         if (!data.create || !bases.length) return false;
         viewMode = 'create';
+        userScrolled = false;
+        ownScrollTop = null;
         if (picked && pickedCreate) {
           mode = 'create';
           paint();
@@ -451,6 +468,8 @@
       },
       enterJoinMode: () => {
         viewMode = 'join';
+        userScrolled = false;
+        ownScrollTop = null;
         if (picked && !pickedCreate) {
           mode = 'join';
           paint();
