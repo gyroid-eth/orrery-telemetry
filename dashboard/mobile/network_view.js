@@ -869,6 +869,7 @@ class NetworkView{
    this.preview=this.svg.previewView=null;this.net.classList.remove('graph-preview','wide-preview');
    this.svg.style.transform='';
    for(const layer of this.net.querySelectorAll('.state-layer'))layer.style.removeProperty('transform');
+   if(this.afterPreview){requestAnimationFrame(this.afterPreview);this.afterPreview=null;}
   }
   const {w,h}=this.dimensions(),v=this.view;
   this.viewport={w,h};

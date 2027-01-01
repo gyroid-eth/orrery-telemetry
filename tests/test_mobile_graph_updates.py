@@ -126,6 +126,19 @@ def test_working_ring_is_visible_with_the_selection_ring(phone, mode):
     ]
 
 
+def test_activity_refresh_waits_for_pan_but_snapshot_does_not(phone):
+    _, js, wait, state = phone
+    graph(js, wait, state)
+    snapshot = state['snapshot']
+    snapshot['timeline']['states'] = [dict(name='Agent0', to='wait', observed_at=snapshot['observed_at'])]
+    js("""testNetwork.moveView({...testNetwork.view,vx:20},true);
+          window.dispatchEvent(new Event('online'))""")
+    wait("testNetwork.snapshot.timeline.states.length===1")
+    assert js("!!testNetwork.preview && !document.querySelector('#events .status-line')")
+    js("testNetwork.cancelPointers()")
+    wait("!!document.querySelector('#events .status-line .terminal-entry')")
+
+
 def test_preview_positions_approval_without_forcing_layout(phone):
     _, js, wait, state = phone
     graph(js, wait, state)
