@@ -389,20 +389,6 @@ def test_switch_parent_uses_record_only_when_the_peer_cannot_be_reached(monkeypa
     assert seen[0] <= server._PEER_SNAPSHOT_TIMEOUT and seen[1] == server._PEER_OPERATION_TIMEOUT
 
 
-def test_switch_parent_skips_a_peer_already_known_offline(monkeypatch):
-    peer = {"label": "node-b", "base_url": "https://127.0.0.1:9", "cert_sha256": "0" * 64,
-            "ca_cert_path": "/fixture/ca"}
-    cfg = {"peers": {"node-b": peer}, "tls_cert_path": "/fixture/tls", "tls_key_path": "/fixture/key"}
-    monkeypatch.setattr(server, "_load_peer_snapshot_config", lambda: cfg)
-    key = server._peer_cache_key(cfg, peer)
-    monkeypatch.setattr(server, "_PEER_SNAPSHOT_CACHE", {
-        key: {"failed": True, "cooldown_until": time.monotonic() + 60},
-    })
-    monkeypatch.setattr(server, "_mtls_get_peer_agents",
-                        lambda *_a, **_k: pytest.fail("waited for a peer already known offline"))
-    assert server._resolve_peer_spawn_parent("Lead", "node-b", True) == (None, None)
-
-
 @pytest.mark.parametrize("answer", ["http", "bad-roster", "missing", "retired"])
 def test_switch_parent_keeps_a_reachable_peers_refusals(monkeypatch, answer):
     peer = {"label": "node-b", "base_url": "https://127.0.0.1:9", "cert_sha256": "0" * 64,
@@ -425,6 +411,17 @@ def test_switch_parent_keeps_a_reachable_peers_refusals(monkeypatch, answer):
     monkeypatch.setattr(server, "_mtls_get_peer_recipient", recipient)
     parent, error = server._resolve_peer_spawn_parent("Lead", "node-b", True)
     assert parent is None and error
+
+
+def test_switch_parent_keeps_an_ssl_refusal(monkeypatch):
+    peer = {"label": "node-b", "base_url": "https://127.0.0.1:9", "cert_sha256": "0" * 64,
+            "ca_cert_path": "/fixture/ca"}
+    cfg = {"peers": {"node-b": peer}, "tls_cert_path": "/fixture/tls", "tls_key_path": "/fixture/key"}
+    monkeypatch.setattr(server, "_load_peer_snapshot_config", lambda: cfg)
+    monkeypatch.setattr(server, "_mtls_get_peer_agents",
+                        lambda *_a, **_k: (_ for _ in ()).throw(ssl.SSLError("bad certificate")))
+    parent, error = server._resolve_peer_spawn_parent("Lead", "node-b", True)
+    assert parent is None and "roster unavailable" in error
 
 
 def test_switch_registration_keeps_the_pinned_parent_without_a_peer_binding(monkeypatch, tmp_path):

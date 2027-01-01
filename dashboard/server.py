@@ -19767,14 +19767,6 @@ def _mtls_get_peer_recipient(cfg: dict, peer: dict, name: str) -> dict:
     return _mtls_get_peer_json(cfg, peer, _PEER_OPERATION_TIMEOUT, "/v1/recipient?" + urlencode({"name": name}))
 
 
-def _peer_recently_offline(cfg: dict, peer: dict) -> bool:
-    """Whether the display poll already knows this peer is unreachable right now."""
-    with _PEER_SNAPSHOT_LOCK:
-        cached = _PEER_SNAPSHOT_CACHE.get(_peer_cache_key(cfg, peer))
-    return (isinstance(cached, dict) and cached.get("failed") is True
-            and time.monotonic() < float(cached.get("cooldown_until") or 0.0))
-
-
 def _resolve_peer_spawn_parent(
     name: str, label: str, allow_unreachable: bool = False,
 ) -> tuple[tuple[str, int] | None, str | None]:
@@ -19787,8 +19779,6 @@ def _resolve_peer_spawn_parent(
     peer = next((peer for key, peer in cfg["peers"].items() if key.lower() == label.lower()), None)
     if peer is None:
         return None, f"remote parent machine '{label}' is not a configured peer"
-    if allow_unreachable and _peer_recently_offline(cfg, peer):
-        return None, None  # The switch already has this parent in its records.
     try:
         # Display snapshots may fall back to cached agents while a peer is
         # offline. A launch needs an authenticated, observed roster instead.
@@ -19800,6 +19790,8 @@ def _resolve_peer_spawn_parent(
                 or not isinstance(agents, list) or roster.get("roster_observed") is not True
                 or roster.get("roster_stale") is not False):
             raise ValueError("peer roster is unverified or stale")
+    except ssl.SSLError:
+        return None, f"remote parent roster unavailable for machine '{label}'"
     except (OSError, http.client.HTTPException):
         if allow_unreachable:
             return None, None  # A recorded switch needs no live identity from an unreachable peer.
