@@ -627,11 +627,16 @@ def _list(scope, sources, active, deadline, entries, roster, export, inventory, 
     keys = {scan[3] for _, _, scan in scans if scan[3]}
     snapshots = {k: prs.lookup(k) for k in keys} if not inventory else prs.snapshots(keys)
     issued = {}
+    # A default peer catalog uses scoped export IDs. Reuse them only for selection.
+    if export and not picking:
+        _export_ids.clear()
     for place, common, (repo, (_, base), rows, pr_key) in scans:
         if export:
             if picking:
                 repo = dict(repo, choice=repo["id"])
             repo = dict(repo, id=_id("export", scope, common, repo["repoKey"], repo["tracking"], repo["tip"]))
+            if not picking:
+                _export_ids[scope, common] = repo["id"]
         key = scope, common
         snapshot = snapshots.get(pr_key)
         items = []
@@ -879,13 +884,22 @@ def browse(scope, token, offset, query):
         token = _tag(paths[0])
         paths = _children(scope, paths[0])
     paths = [p for p in paths if query.casefold() in p.name.casefold()]
-    rows = []
-    for p in paths[offset:offset+48]:
+    # Group before pagination. Prefer the main checkout even if a linked one sorts first.
+    repos, folders = {}, []
+    for p in paths:
+        marker = p/".git"
+        if not os.path.lexists(marker):
+            folders.append((p, "", "folder"))
+            continue
         _, common = _candidate(scope, p)
-        reason = "" if common else "outside" if os.path.lexists(p/".git") else "folder"
-        name = "~" if p == Path.home() else p.name
-        rows.append(dict(name=name, folder=token+_tag(p), key=_tag(common) if common else "", reason=reason))
-    return dict(folders=rows, more=len(paths)>offset+48)
+        if not common:
+            folders.append((p, "", "outside"))
+        elif common not in repos or marker == common:
+            repos[common] = (p, _tag(common), "")
+    items = sorted(repos.values(), key=lambda row: row[0].name.casefold()) + folders
+    rows = [dict(name="~" if p == Path.home() else p.name, folder=token+_tag(p), key=key, reason=reason)
+            for p, key, reason in items[offset:offset+48]]
+    return dict(folders=rows, more=len(items)>offset+48)
 
 
 def preferences(runtime):
@@ -896,7 +910,10 @@ def preferences(runtime):
         return json.loads(f.read(_MAX_BYTES+1))["entries"]
 
 
-def _selected(scope, sources, active, prefs, menu):
+_export_ids = {}
+
+
+def _selected(scope, sources, active, prefs, menu, export):
     cache, rows, added = {}, [], {}
     for key, row in prefs.items():
         if row.get("folder") and not row.get("hidden"):
@@ -909,13 +926,15 @@ def _selected(scope, sources, active, prefs, menu):
     for common, place in list(sources.items()):
         if prefs.get(_tag(common), {}).get("hidden"):
             del sources[common]
-    for common, place in added.items():
-        if len(sources) < _MAX_REPOS:
-            sources.setdefault(common, place)
+    if added:
+        ordered = {**added, **sources}
+        sources.clear()
+        sources.update(list(ordered.items())[:_MAX_REPOS])
     if menu:
         for common in sources:
             key = _tag(common)
-            rows.append(dict(key=key, id=_id(common), name=common.parent.name, manual=common in added,
+            uid = _export_ids.get((scope, common)) if export and not prefs else None
+            rows.append(dict(key=key, id=uid or _id(common), name=common.parent.name, manual=common in added,
                              count=sum(len(v) for (c, _), v in active.items() if c == common)))
         return dict(rows=rows, counts={k:sum(len(v) for (c, _), v in active.items() if _tag(c)==k)
                                       for k, r in prefs.items() if r.get("hidden")})
@@ -979,7 +998,7 @@ def read(path, allowed_roots, agents, *, managed=None, history=None, runtime=Non
             if prefs is None and not export:
                 prefs = preferences(runtime).get("local", {})
             if prefs or menu:
-                listing = _selected(scope, sources, active, prefs or {}, menu)
+                listing = _selected(scope, sources, active, prefs or {}, menu, export)
                 if menu:
                     return 200, listing
             result = _list(scope, sources, active, deadline, entries, roster, export,

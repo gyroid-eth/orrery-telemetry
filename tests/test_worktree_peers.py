@@ -85,9 +85,12 @@ def test_full_peer_loopback(repos, request_card, tmp_path_factory, peer_dashboar
 
             code, _, raw = post(port, '{"repos":"list"}', **{wt.HEADER:"1"})
             assert code == 200 and machine in json.loads(raw)["machines"]
+            assert {r["id"] for r in pick("list")["rows"]} == {r["choices"][machine] for r in catalog["repos"]}
             extra = pick("folders", query="extra")["folders"][0]
             pick("add", folder=extra["folder"], key=extra["key"])
-            assert "extra" in [r["name"] for r in read("")["repos"]]
+            current = read("")["repos"]
+            assert "extra" in [r["name"] for r in current]
+            assert {r["id"] for r in pick("list")["rows"]} == {r["choices"][machine] for r in current}
             pick("hide", key=extra["key"])
             assert "extra" not in [r["name"] for r in read("")["repos"]]
             pick("restore", key=extra["key"])
@@ -640,3 +643,9 @@ def test_serial_history_and_portrait_fallback(phone):
     wait("calls.length===9")
     js("view.dispose();new Promise(r=>setTimeout(()=>r(true),80))")
     assert js("[aborted,calls.length]") == [1,9]
+
+
+def test_picker_temporary_outage():
+    for status, expected in [(503, "unavailable"), (404, "unsupported")]:
+        assert peers._fetch({"peers":{"test":{}}}, "test", "?menu=", float("inf"),
+                            lambda *_: (status, "", b""), None) == expected

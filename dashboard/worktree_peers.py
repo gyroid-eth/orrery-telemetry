@@ -354,7 +354,7 @@ def _fetch(cfg, name, suffix, deadline, timed, relay):
     try:
         status, mime, raw, *_ = timed(timeout, lambda connected: relay(
             cfg, cfg["peers"][name], "GET", EXPORT+suffix, EXPORT, {}, None, timeout, connected=connected))
-        if status in (400, 404, 405, 503) and suffix.startswith(("?menu=", "?folders=")):
+        if status in (400, 404, 405) and suffix.startswith(("?menu=", "?folders=")):
             return "unsupported"
         if status != 200 or len(raw) > LIMIT or mime.partition(";")[0] != "application/json":
             return {403:"refused", 404:"unsupported", 409:"expired"}.get(status, "unavailable")
@@ -412,8 +412,7 @@ def _catalog(scope, answers):
             group = groups.setdefault(key, dict(r, sources={}, graphs={}))
             group.pop("dag", None)
             group.pop("choice", None)
-            if r.get("choice"):
-                group.setdefault("choices", {})[name] = r["choice"]
+            group.setdefault("choices", {})[name] = r.get("choice", r["id"])
             if r.get("dag"):
                 group["graphs"][name] = (r["id"], "dag", r["dag"])
             group["history_available"] |= r["history_available"]

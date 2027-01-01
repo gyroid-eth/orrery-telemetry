@@ -927,6 +927,8 @@ def test_repo_picker(repos, monkeypatch):
 
         assert post(port, '{"repos":"list"}')[0] == 403
         folders = {f["name"]:f for f in pick("folders")["folders"]}
+        assert main.name in folders and not {"one branch", "detached"}.intersection(folders)
+        assert pick("folders", query="detached")["folders"][0]["key"] == folders[main.name]["key"]
         assert folders["escape"]["reason"] == "outside" and str(root.parent) not in json.dumps(folders)
         assert folders["nested"]["reason"] == "folder"
         for name in ("project", "nested"):
@@ -967,6 +969,10 @@ def test_repo_picker_capacity(world, monkeypatch):
         first = json.loads(select("list")[2])["rows"][0]
         assert select("hide", key=first["key"])[0] == 200
         assert select("add", folder=folder, key=key)[0] == 200
+        paths.insert(0, str(repository(root, "new-auto")))
+        rows = json.loads(select("list")[2])["rows"]
+        assert len([r for r in rows if not r.get("hidden")]) == 12
+        assert any(r["key"] == key and r["manual"] for r in rows)
         assert select("restore", key=first["key"])[0] == 409
         assert select("list", machine="offline")[0] != 200
 
@@ -982,7 +988,7 @@ def test_repo_picker_phone_mask_and_back(phone):
           const action=JSON.parse(opts.body).repos;
           if(action==='hide')item.hidden=true;
           if(action==='restore')item.hidden=false;
-          return Response.json({rows:[item],folders:[item]});
+          return Response.json({rows:[item],folders:[item,{...item,name:'Extra',key:'c'.repeat(32)}]});
         }
         return Response.json({v:2,can_edit:true,revision:"1",repos:[],activities:[]});
       };
@@ -999,6 +1005,12 @@ def test_repo_picker_phone_mask_and_back(phone):
     wait("!!q('.wr-menu button[title^=Hide]')")
     js("q('.wr-add').click()")
     wait("!!q('.wr-items button[title^=Add]')")
+    js("q('.wr-search input').value='Secret';q('.wr-search input').oninput()")
+    wait("q('.wr-items button[title^=Already]') && !q('.wr-items button[title^=Add]')")
+    js("q('.wr-search input').value='';q('.wr-search input').oninput()")
+    wait("!!q('.wr-items button[title^=Add]')")
+    assert js("!q('.wr-tabs') && q('.wr-items button[title^=Already]').disabled && !!q('.wr-search svg')")
+    wait("Math.abs(q('.wr-menu').getBoundingClientRect().top-q('.wh-filter').getBoundingClientRect().bottom-6)<1")
     assert js("!q('.wr-menu').outerHTML.includes('Secret') && q('.wr-menu').scrollWidth<=innerWidth")
     js("history.back()")
     wait("!!q('.wr-add')")

@@ -755,7 +755,8 @@ window.OrreryWorktrees = (() => {
     function pickRepos(anchor){
       if(picker||!session||edit)return;
       const {signal}=session, rect=anchor.getBoundingClientRect(), bounds=pane.getBoundingClientRect();
-      const dialog=picker=node('dialog','wr-menu'), machines=[''];
+      const dialog=picker=node('dialog','wr-menu'), machines=[''], shown=new Map();
+      const hostName=pc=>masked(pc||data?.machine||'Local');
       let machine='', path=[], adding=false, seq=0, delay, undo, writing=false;
       const close=()=>{
         clearTimeout(delay);
@@ -782,8 +783,14 @@ window.OrreryWorktrees = (() => {
       dialog.style.width=width+'px';
       dialog.style.left=(small?bounds.left+(bounds.width-width)/2:
         Math.max(bounds.left+12,Math.min(bounds.right-width-12,rect.left)))+'px';
-      if(small)dialog.style.bottom=Math.max(12,innerHeight-bounds.bottom+12)+'px';
-      else dialog.style.top=Math.max(8,Math.min(rect.bottom,innerHeight-400))+'px';
+      const top=Math.max(8,rect.bottom+6);
+      dialog.style.top=top+'px';
+      const noticeTop=document.querySelector('.phone-layout #home-notice:not([hidden])')?.getBoundingClientRect().top;
+      const bottom=Math.min(bounds.bottom,noticeTop||innerHeight);
+      dialog.style.maxHeight='min(610px,calc(100dvh - '+(top+Math.max(12,innerHeight-bottom+8))+'px))';
+      dialog.onpointerdown=()=>dialog.classList.remove('wr-keyboard');
+      dialog.onkeydown=()=>dialog.classList.add('wr-keyboard');
+      dialog.classList.toggle('wr-keyboard',anchor.matches(':focus-visible'));
       dialog.showModal();
       const icon=(label,shape,run)=>{
         const b=button('wr-icon','',run);
@@ -825,8 +832,7 @@ window.OrreryWorktrees = (() => {
       }
       function chooseRepo(pc,r){
         const sources=graphSources().filter(s=>pc?s.remote&&s.machine===pc:!s.remote);
-        const s=sources.find(t=>(pc?t.repo.choices?.[pc]:t.repo.id)===r.id)||
-          sources.filter(t=>t.repo.name===r.name)[r.index||0];
+        const s=sources.find(t=>t.repo.id===r.id||pc&&t.repo.choices?.[pc]===r.id);
         if(r.name&&!s){notice.textContent='Unavailable';return;}
         close();graphFilter=s?.group||'';filter=picked='';graphLimit=100;render();
       }
@@ -862,10 +868,12 @@ window.OrreryWorktrees = (() => {
         if(stale(n))return;
         machines.splice(1,Infinity,...(local.machines||[]));
         add.disabled=false;
-        const lists=[local,...await Promise.all(machines.slice(1).map(fetchList))];
-        if(stale(n))return;
-        lists.forEach(({rows,error},i)=>{
-          const pc=machines[i], host=pc?masked(pc):'Local', seen=new Map();
+        machines.forEach(async pc=>{
+          const list=pc?fetchList(pc):Promise.resolve(local);
+          shown.set(pc,list);
+          const {rows,error}=await list;
+          if(stale(n))return;
+          const host=hostName(pc);
           if(error){
             visible.append(node('small','',host+' · '+error));
             for(const r of peers?.repos||[])if(pc&&r.machines?.includes(pc))
@@ -874,8 +882,6 @@ window.OrreryWorktrees = (() => {
           }
           for(const r of rows){
             const name=masked(r.name), hide=!r.hidden;
-            r.index=seen.get(name)||0;
-            if(hide)seen.set(name,r.index+1);
             if(!hide&&!hidden.childElementCount)hidden.append(node('small','','Hidden'));
             const duplicate=rows.filter(other=>other.name===r.name).length>1;
             const sub=host+(duplicate?' · '+(masked===plain?r.key.slice(0,6):String(rows.indexOf(r)+1)):'')+(r.count?' · '+r.count+' working':r.manual||!hide?'':' · Auto');
@@ -895,26 +901,35 @@ window.OrreryWorktrees = (() => {
         head.append(icon('Back','M19 12H5M11 6L5 12L11 18',back),node('strong','','Add repo'),
           icon('Close','M6 6L18 18M6 18L18 6',close));
         for(const pc of machines){
-          const tab=button('',pc?masked(pc):'Local',()=>{machine=pc;path=[];browse();});
+          const tab=button('',hostName(pc),()=>{machine=pc;path=[];browse();});
           tab.setAttribute('aria-pressed',String(pc===machine));tabs.append(tab);
         }
         input.type='search';input.placeholder='Find folder';input.autocomplete='off';
         input.setAttribute('aria-label',input.placeholder);
         notice.replaceChildren();
-        dialog.replaceChildren(head,tabs,input,notice,items);
+        const search=node('div','wr-search');
+        const lens=svg(search,'svg',{viewBox:'0 0 24 24',width:18,height:18,fill:'none',stroke:'currentColor','stroke-width':1.7,'aria-hidden':true});
+        svg(lens,'circle',{cx:10,cy:10,r:7});svg(lens,'path',{d:'M15 15L21 21'});
+        search.append(input);
+        dialog.replaceChildren(head,...(machines.length>1?[tabs]:[]),search,notice,items);
         head.querySelector('button').focus();
         async function load(offset=0){
           const n=++seq,query=input.value.trim();
           notice.replaceChildren();
           try{
-            const result=await api('folders',machine,{folder:path.at(-1)||'',query,offset});
+            const {rows,error}=await shown.get(machine);
+            if(stale(n))return;
+            if(error)throw Error(error);
+            const result=await api('folders',machine,{folder:path.at(-1)||'',query:masked===plain?query:'',offset});
             if(stale(n))return;
             if(!offset)items.replaceChildren();
             for(const f of result.folders){
               const name=masked(f.name);
-              const action=icon((f.key?'Add ':'Unavailable ')+name,f.key?'M4 12H20M12 4V20':
+              if(masked!==plain&&!name.toLowerCase().includes(query.toLowerCase()))continue;
+              const present=rows.some(r=>!r.hidden&&r.key===f.key);
+              const action=icon((present?'Already shown ':f.key?'Add ':'Unavailable ')+name,present?'M4 12L10 18L21 6':f.key?'M4 12H20M12 4V20':
                 'M6 11H18V21H6ZM8 11V7A4 4 0 0 1 16 7V11',()=>save('add',machine,f));
-              action.disabled=!f.key;
+              action.disabled=present||!f.key;
               row(items,name,f.key?'':f.reason==='outside'?'Outside allowed folders':'Not a Git repository',
                 ()=>{path.push(f.folder);browse();},action,f.key?'▣':'□');
             }
@@ -926,7 +941,7 @@ window.OrreryWorktrees = (() => {
         }
         input.oninput=()=>{
           clearTimeout(delay);seq++;items.replaceChildren();
-          if(masked!==plain&&masked(input.value)!==input.value){input.value='';return;}
+          if(masked!==plain)input.value=masked(input.value);
           delay=setTimeout(load,250);
         };
         load();
