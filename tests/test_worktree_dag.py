@@ -606,6 +606,8 @@ def test_embedded_reader_generation_and_peer(phone):
     js("remote.revision='2';q('.wd-talk').click()")
     wait("out.length===4")
     js("view.roster([{...person,machine:'peer'}],43);q('.wd-talk').click()")
+    # The notice must survive the resize caused by the shorter roster.
+    js("new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(()=>done(true)))))")
     wait("q('.wd-record').innerText.includes('Agent unavailable')")
     js("remote.revision='1';remote.activities=[];q('.wd-record .wt-reader').click()")
     wait("!q('.wd-record .wt-reader').disabled")
