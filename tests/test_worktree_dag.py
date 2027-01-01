@@ -1128,6 +1128,41 @@ def test_questions_preserve_other_activity_and_rows(phone):
     assert js("!!q('.wt-turn') && held.isConnected && Math.abs(held.getBoundingClientRect().top-y)<1")
 
 
+@pytest.mark.parametrize('demo', [False, True])
+def test_desktop_detail_origin_and_people(phone, demo):
+    setup_graph(phone, """const person={name:'River',state:'ask',waiting:1,revision:'current'};
+      repo.trees=graph.dag[0].checkouts=[{id,branch:'topic',revision:'rev',agents:[person],title:'Sample'}];
+      graph.dag[0].parents=['first','second'];
+      graph.dag.push(point('first',[]),point('second',[]));""")
+    _, js, wait, _ = phone
+    js("""q('.wt-switch button:first-child').click();
+      const mobileFetch=window.fetch;
+      window.fetch=(u,o)=>u.includes('/detail?')?Promise.resolve(Response.json({agents:[person]})):
+        mobileFetch(u.replace('/api/worktrees','/view/worktrees'),o);
+      const host=document.body.appendChild(document.createElement('div')),opened=[];
+      const view=OrreryWorktrees.mount({host,toolbar:host.appendChild(document.createElement('nav')),
+        rail:true,change:()=>{},jump:name=>opened.push(name)});
+      host.querySelector('.wt-view').style.cssText='position:fixed;inset:0;width:300px;height:520px'""")
+    if demo:
+        js("window.OrreryDemo={on:true,mask:()=>'(hidden)'};document.documentElement.dataset.demo='on'")
+    js("view.roster([person],1);view.switchTo(true)")
+    wait("!!host.querySelector('.wd-select')")
+    js("host.querySelector('.wd-select').click()")
+    wait("!!host.querySelector('.wd-desktop button.wd-person')")
+    assert js("""const paper=host.querySelector('.wd-drawer');
+      paper.querySelectorAll('.wd-origin').length===2 && !paper.querySelector('.wd-talk')""")
+    if demo:
+        assert js("!paper.outerHTML.includes('River')")
+    else:
+        assert js("""paper.querySelector('.wd-git').textContent.includes('Present in checkout') &&
+          paper.querySelector('.wd-origin').nextSibling.nextSibling.matches('.wt-title')""")
+    for i, cls in enumerate(('.wt-face', 'strong'), 1):
+        js(f"paper.querySelector('.wd-person {cls}').click()")
+        wait(f"opened.length==={i}")
+    assert js("opened") == ['River', 'River']
+    js("view.render();view.dispose()")
+
+
 def test_desktop_demo_waiting_row(phone):
     _, js, wait, _ = phone
     setup_graph(phone, """local.unassigned=[{name:'River',state:'ask',waiting:1,revision:'current',role:'Review'}]""")
