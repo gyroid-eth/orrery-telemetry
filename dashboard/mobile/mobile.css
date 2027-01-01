@@ -513,9 +513,9 @@ html[data-color-theme=light] .machine-badge-shape{color:color-mix(in srgb,var(--
 /* Match the shared marker's .55 fill and .55 opacity times the line alpha. */
 .mobile #net.ios-graph #mk-c-soft path{fill-opacity:.55;opacity:.121}
 .mobile #net.ios-graph.focus #mk-c-soft path{opacity:.033}
-/* While the map repaints anyway, keep spinning rings in the SVG paint.
+/* While the map moves, keep spinning rings in the SVG paint.
    Separate composited rings split the zoomed map into overlapping tiles. */
-.mobile #net:is(.view-moving,.node-dragging) #gsvg .motion-ring{will-change:contents}
+.mobile #net:is(.view-moving,.graph-preview,.node-dragging) #gsvg .motion-ring{will-change:contents}
 .mobile #net.focus .node:not(.hl){opacity:.26}
 .mobile #net.node-dragging :is(#gsvg,.node[role=button]){cursor:grabbing}
 /* Parent lines can sit directly over Mail lines in the shared SVG. */

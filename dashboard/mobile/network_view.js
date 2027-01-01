@@ -842,7 +842,7 @@ class NetworkView{
  moveView(next,touch){
   const base=this.preview||this.view;
   this.view=next;this.userView=true;
-  if(!this.ios||!touch||this.draggedNodes.size)return this.applyView();
+  if(!touch||this.draggedNodes.size)return this.applyView();
   const {w,h}=this.dimensions(),scale=next.k/base.k;
   const x=(base.vx-next.vx)*next.k,y=(base.vy-next.vy)*next.k;
   if(scale>2||x>w*.2*scale||y>h*.2*scale||x+w*1.2*scale<w||y+h*1.2*scale<h)return this.applyView();
