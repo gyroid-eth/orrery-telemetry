@@ -51,7 +51,6 @@ html[data-color-theme="light"] .node .ctx-track{stroke:var(--hair)}
 html[data-color-theme="light"] .node .ctx-arc-glow{display:none}
 html[data-color-theme="light"] .node .annot-pill,
 html[data-color-theme="light"] .node .provider-seat{fill:var(--panel);stroke:var(--hair)}
-html[data-color-theme="light"] .node .provider-seat-shadow{fill:var(--ink);opacity:.09}
 html[data-color-theme="light"] .node .murmur .mbp,
 html[data-color-theme="light"] .node .murmur .mtail{fill:var(--theme-surface-terminal);stroke:var(--theme-border-control);stroke-opacity:.6}
 html[data-color-theme="light"] .node .murmur .mtx{fill:var(--ink)}

@@ -388,7 +388,10 @@ function renderLiveStateBubble(grp,actState){
   });
   glyph.textContent=question?'?':'!';
   bubble.appendChild(glyph);
-  grp.appendChild(bubble);
+  // Live updates can add the ring after the provider badge already exists.
+  const badge=grp.querySelectorAll('.provider-badge')[0];
+  if(badge)grp.insertBefore(bubble,badge);
+  else grp.appendChild(bubble);
   // Both renderers assemble detached groups before mounting them in this turn.
   if(typeof ResizeObserver!=='undefined'&&typeof MutationObserver!=='undefined')
     queueMicrotask(()=>mountStateGlyph(glyph));
@@ -510,16 +513,12 @@ function render(name,g,{selected=false,avatar=scientistOf,peerPortraitPrefix='/a
       const rad=g.running?8:g.deg>3?7:6;
       grp.appendChild(svgEl('circle',{class:'dot',r:rad}));
     }
+    renderLiveStateBubble(grp,g.actState);
     const engineProvider=providerKeyFor(g);
     if(engineProvider){
       const badge=providerBadge(engineProvider,NR*.72,NR*.72,14);
-      if(badge){
-        badge.insertBefore(svgEl('circle',{
-          class:'provider-seat-shadow',cy:1.5,r:7}),badge.firstChild);
-        grp.appendChild(badge);
-      }
+      if(badge)grp.appendChild(badge);
     }
-    renderLiveStateBubble(grp,g.actState);
     // The shared core lifts this text into the label layer, above every
     // medallion. Keep the normal label class-free so existing typography
     // selectors stay valid; the amber mark is reserved for a real identity
