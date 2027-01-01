@@ -8,7 +8,7 @@ from test_mobile_graph_updates import graph
 def start(js, wait):
     js("OrreryMobileTerminal.close();window.q=s=>document.querySelector(s);"
        "window.tap=s=>q(s).click();window.panel=q('#orbit-controls')")
-    wait("q('#home-tabs').offsetHeight===56")
+    wait("q('#home-tabs').offsetHeight>=44")
 
 
 def test_dock_and_more(phone):
@@ -444,7 +444,7 @@ def test_new_agent_top_edge_opens_form(phone):
     assert not state.get('spawn_requests')
 
 
-@pytest.mark.parametrize('phone', [(320, 720), (360, 800), (390, 867)], indirect=True)
+@pytest.mark.parametrize('phone', [(320, 720), (360, 800), (390, 867), (411, 880)], indirect=True)
 def test_home_picker_and_selected_tab_clearance(phone):
     client, js, wait, state = phone
     state['usage'] = quotas()
@@ -456,7 +456,8 @@ def test_home_picker_and_selected_tab_clearance(phone):
         window.pill=()=>q('.sticker-pill');
         window.hit=e=>e.contains(document.elementFromPoint(rect(e).left+rect(e).width/2,rect(e).top+rect(e).height/2))""")
     wait("pill()?.offsetWidth===52")
-    assert js("!q('#home-tabs svg')")
+    assert js("""q('#home-tabs').querySelectorAll('svg[aria-hidden=true]').length===3 &&
+        [...q('#home-tabs').children,q('#home-more')].every(b=>hit(b)&&rect(b).width>=44&&rect(b).height>=44)""")
     positions = js("[...q('#home-tabs').children].map(b=>rect(b).left)")
     for tab in ('trees', 'activity', 'orbit'):
         js(f"tap('#home-{tab}')")
@@ -465,7 +466,7 @@ def test_home_picker_and_selected_tab_clearance(phone):
           const b=q('#home-tabs [aria-pressed=true]'), r=document.createRange();
           r.selectNodeContents(b.lastChild);
           const box=rect(b), text=rect(r);
-          return [text.left-box.left-2,box.right-text.right-2]
+          return [rect(b.firstChild).left-box.left,box.right-text.right]
         })()""")
         assert js("[...q('#home-tabs').children].map(b=>rect(b).left)") == positions
         assert min(gaps) >= 4 and abs(gaps[0]-gaps[1]) < 2, gaps
@@ -489,7 +490,7 @@ def test_home_picker_and_selected_tab_clearance(phone):
     wait("q('.workspace-picker').open")
     assert js("!q('#phone-home').getClientRects().length")
     js("tap('[aria-label=\"Close agent picker\"]')")
-    wait("document.activeElement===q('#home-more') && q('#home-tabs').offsetHeight===56")
+    wait("document.activeElement===q('#home-more') && q('#home-tabs').offsetHeight>=44")
 
     x, y = js("[rect(pill()).left+22,rect(pill()).top+22]")
     for kind, dx, dy in [('mousePressed', 0, 0), ('mouseMoved', -100, 200), ('mouseReleased', -100, 200)]:

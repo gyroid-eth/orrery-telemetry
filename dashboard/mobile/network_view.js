@@ -820,7 +820,7 @@ class NetworkView{
   }
   const home=document.getElementById('phone-home').getBoundingClientRect();
   const top=Math.max(home.top+60,...Array.from(document.querySelectorAll('.phone-saturn,.sticker-pill.auto-slot'),e=>e.getBoundingClientRect().bottom+10));
-  const bottom=Math.min(home.bottom-86,...['orbit-entry','home-notice'].map(id=>document.getElementById(id).getBoundingClientRect().top-8).filter(y=>y>0));
+  const bottom=Math.min(home.bottom,...['home-tabs','orbit-entry','home-notice'].map(id=>document.getElementById(id).getBoundingClientRect().top-8).filter(y=>y>0));
   const fitBottom=this.panelTop!=null?this.panelTop-12:bottom;
   if(!size.w||fitBottom<=top)return;
   this.phoneBounds={top,bottom,labels};
