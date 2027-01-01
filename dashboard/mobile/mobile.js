@@ -4432,7 +4432,7 @@ async function prepareInput(option,fromApproval=null,mode=null,voiceGuard=null,v
  const card=!pins&&!fromApproval&&!voiceGuard&&option===undefined&&pinCard();
  if(card)return card.sendPins(mode);
  if(!canSubmit())return;
- if(!pins&&(!preview?.question&&!preview?.approval||limitSwitch())&&mode!=='steer'&&!voiceGuard&&modelSwitch?.holds()&&(draftText()||isNotesDraft()||modelSwitch.empty())){
+ if(!pins&&option===undefined&&!fromApproval&&(!preview?.question&&!preview?.approval||limitSwitch())&&mode!=='steer'&&!voiceGuard&&modelSwitch?.holds()&&(draftText()||isNotesDraft()||modelSwitch.empty())){
   if(attachments.length||isNotesDraft()){message=isNotesDraft()?'Document notes cannot go with a model switch. Send them after it.':'Files cannot go with a model switch. Send them after it.';render();return;}
   const value=inputText().trim()&&inputText();
   if(!modelSwitch.unsure(value)){switchWith(value);return;}

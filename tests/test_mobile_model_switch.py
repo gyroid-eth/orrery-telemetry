@@ -345,6 +345,25 @@ def test_a_real_approval_still_answers_instead_of_switching(phone, page):  # noq
 
 
 @session
+def test_a_real_approval_card_button_never_switches_with_a_stale_usage_limit(phone, page):  # noqa: F811
+    js, wait = page
+    state = phone[3]
+    js("Object.assign(roster,{usage_limit:true})")
+    js("type('Keep this draft')")
+    state['approval'] = dict(READY_APPROVAL)
+    wait("document.querySelectorAll('.reader-question-choice').length===2", timeout=10)
+    before = js("S.length")
+    js("document.querySelector('.reader-question-choice[data-choice=\"1\"]').click()")
+    wait("!!document.querySelector('.reader-receipt.accepted')")
+    assert js("S.length") == before and js("S.every(value=>!value.message)") is True
+    assert [op for op, _ in state['calls'] if op in ('prepare', 'commit')] == ['prepare', 'commit']
+    assert state['draft'] == 'Yes'
+    js("document.querySelector('[aria-label=Terminal]')?.click()")
+    wait("!!field()")
+    assert js("field().value") == 'Keep this draft'
+
+
+@session
 def test_a_message_sent_while_checking_waits_for_another_press(page):  # noqa: F811
     js, wait = page
     js("Object.assign(roster,{act_state:'ask',usage_limit:true})")
