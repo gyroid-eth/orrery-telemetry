@@ -31,6 +31,13 @@ def test_known_drivers_are_listed(tmp_path, monkeypatch):
         screen.files("telemetry")
 
 
+def test_every_screen_file_here_is_listed(monkeypatch):
+    # The screen workflow is started by hand, so a missing name would otherwise
+    # surface only when someone needs its result.
+    monkeypatch.chdir(Path(__file__).resolve().parents[1])
+    assert screen.files("telemetry")
+
+
 def test_real_collection_and_replay(tmp_path):
     scripts = Path(screen.__file__).parent
     (tmp_path / "tests").mkdir()
