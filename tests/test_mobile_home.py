@@ -1097,3 +1097,16 @@ def test_display_switches_existing_face_and_voice(phone):
     assert js("pic.src.endsWith('/portraits/Curie.png')")
     js("tap('[data-choice=ja]');tap('[data-choice=high]')")
     assert js("OrreryReaderVoice.preferences.currentLanguage()==='ja' && OrreryReaderVoice.preferences.currentSensitivity()==='high'")
+
+
+def test_unchanged_values_follow_settings_immediately(phone):
+    _,js,wait,state=phone
+    state['usage']=quotas()
+    js("location.reload()")
+    wait("document.querySelectorAll('#usage-readings .usage-compact').length===5")
+    start(js,wait)
+    js("""tap('#home-more');tap('[data-home=settings]');tap('[data-page=display]');
+        tap('[data-page=rings]');window.dial=()=>q('#usage-readings [data-provider=claude]');
+        window.visible=()=>dial().offsetWidth>0;window.toggle=()=>tap('#preferences [aria-label=Claude]')""")
+    assert js("""(()=>{const states=[visible()];toggle();states.push(visible());toggle();
+        states.push(visible());return states})()""")==[True,False,True]

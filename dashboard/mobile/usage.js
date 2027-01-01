@@ -311,7 +311,7 @@
       item.append(mark, element('b', '', value));
       item.style.setProperty('--usage-left', String(Number(clampPercent(percent ?? 0).toFixed(2))));
       applyState(item, main, percent, binding ? windowPacePct(binding, now, entry.provider) : null);
-      layoutKey.push(entry.provider, value, mark.dataset.dial, main.state, item.dataset.usageTier,
+      layoutKey.push(entry.provider, hidden.has(entry.provider), value, mark.dataset.dial, main.state, item.dataset.usageTier,
         item.dataset.paceKnown, item.style.getPropertyValue('--usage-left'));
       items.push(item);
       if(!hidden.has(entry.provider))labels.push(item.title);
