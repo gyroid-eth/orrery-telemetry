@@ -2148,7 +2148,6 @@ html[data-color-theme=light] :is(.phone-layout,.tablet-layout,.workspace-mode){-
 .phone-layout :is(#graph-panel,#net,.mobile-sidebar){height:100%;border:none;border-radius:0}
 .phone-layout #graph-panel .graph-toolbar,.phone-layout #net :is(.graph-status,.graph-footer),
 .phone-layout :is(.sidebar-head,.mobile-header-actions,#usage-read-time,#usage-strip>.mobile-icon),
-.mobile.phone-layout #mobile-main>.workspace-divider.workspace-home-divider,
 .phone-layout #mobile-main[data-mobile-view=graph]>.mobile-sidebar{display:none}
 .phone-layout{--home-dock:52px;--dock-side:max(clamp(8px,calc(25vw - 72px),18px),env(safe-area-inset-left),env(safe-area-inset-right))}
 .phone-layout #mobile-main[data-mobile-view=activity] .mobile-sidebar{padding:calc(var(--top) + 52px) 8px calc(var(--bottom) + var(--home-dock) + 8px)}

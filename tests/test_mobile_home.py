@@ -953,7 +953,7 @@ def test_more_actions_return_to_tab(phone, tab):
     wait("!q('#model-open').hidden && !q('#mobile-new-agent').hidden")
     if tab != 'orbit':
         js(f"tap('#home-{tab}')")
-    wait("!q('.workspace-home-divider').offsetHeight && q('.mobile-brand strong').offsetHeight===22")
+    wait("!q('.workspace-home-divider') && q('.mobile-brand strong').offsetHeight===22")
     if tab == 'activity':
         assert js("q('#activity').getBoundingClientRect().top===52")
     actions = {

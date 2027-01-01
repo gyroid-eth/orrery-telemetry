@@ -177,7 +177,7 @@ def test_workspace_keeps_the_same_reader_and_private_draft_across_layouts(phone)
     wait("document.querySelector('.conversation-steps-heading')?.textContent === 'Working…'")
     # Inline includes the unmatched tool in the active tail as an observed step.
     assert js("document.querySelector('.conversation-steps-count').textContent") == '3 steps'
-    assert js("document.querySelector('.workspace-home-divider').offsetHeight") == 0
+    assert js("document.querySelector('.workspace-home-divider')===null")
     # Enter from the single Reader with this agent preselected and continue on Graph.
     js("document.querySelector('#terminal-sheet [aria-label=\"Add SampleAgent to the workspace\"]').click()")
     wait("document.querySelector('.workspace-picker').open")

@@ -314,16 +314,9 @@ def test_mail_only_node_opens_filtered_mail(phone, peer, chatgpt):
         # Check every painted state, including the local rows before the peer replies.
         js("""window.activityFrames=[];
           requestAnimationFrame(function record(){
-            const moving=document.querySelector('#mobile-main').classList.contains('view-sliding');
-            if(!document.querySelector('#activity').hidden){
-              const filter=document.querySelector('#agent-filter'), r=filter.getBoundingClientRect();
-              const hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);
-              activityFrames.push({
-                mixed:!!document.querySelector('[data-event="'+'b'.repeat(32)+'"].activity-mail'),
-                canClear:moving && filter.contains(hit)
-              });
-              if(!moving)return;
-            }
+            if(window.stopRecording)return;
+            if(!document.querySelector('#activity').hidden)
+              activityFrames.push(!!document.querySelector('[data-event="'+'b'.repeat(32)+'"].activity-mail'));
             requestAnimationFrame(record);
           })""")
     client.call('Input.dispatchTouchEvent', type='touchStart', touchPoints=[dict(point, id=1)])
@@ -338,8 +331,9 @@ def test_mail_only_node_opens_filtered_mail(phone, peer, chatgpt):
     wait("document.querySelectorAll('.activity-mail').length==="+str(len(expected)))
     assert sorted(js("Array.from(document.querySelectorAll('.activity-mail'),b=>b.dataset.event)")) == expected
     if peer:
-        wait("activityFrames.length>0 && !document.querySelector('#mobile-main.view-sliding')")
-        assert not js("activityFrames.some(frame=>frame.mixed || frame.canClear)")
+        wait("activityFrames.length>0")
+        js("window.stopRecording=true")
+        assert not js("activityFrames.some(Boolean)")
         # The name can leave the selected period while its filter is still active.
         js("testNetwork.peerSnap.agents=[];testNetwork.update(testNetwork.snapshot)")
         tap_mail_target(client, js, wait, '[data-kind=all]')
@@ -377,7 +371,7 @@ def test_message_reader_replaces_mail_layers(phone, via_pair):
     else:
         if width == 390:
             tap_mail_target(client, js, wait, '#home-activity')
-            wait("!!document.querySelector('#mobile-main[data-mobile-view=activity]:not(.view-sliding)')")
+            wait("!!document.querySelector('#mobile-main[data-mobile-view=activity]')")
         tap_mail_target(client, js, wait, '#events .activity-mail')
     wait("document.querySelector('#message-body').textContent.includes('Fixture message body')")
     side = 2 if via_pair else 1
@@ -413,7 +407,7 @@ def test_mail_only_remote_detail_keeps_machine(phone, side):
     js('testNetwork.peerSnap='+json.dumps(snap)+';testNetwork.update(testNetwork.snapshot)')
     client.call('Emulation.setTouchEmulationEnabled', enabled=True)
     tap_mail_target(client, js, wait, '#home-activity')
-    wait("!!document.querySelector('#mobile-main[data-mobile-view=activity]:not(.view-sliding)')")
+    wait("!!document.querySelector('#mobile-main[data-mobile-view=activity]')")
     tap_mail_target(client, js, wait, '[data-event="'+event['key']+'"]')
     wait("document.querySelector('#message-subject').textContent==='Peer message'")
     idx = 0 if side=='From' else 1
