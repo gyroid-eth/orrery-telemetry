@@ -594,6 +594,44 @@ def test_reader_rechecks_same_name(monkeypatch):
         assert server._worktree_reader(owner) == (409, {})
 
 
+@pytest.mark.parametrize("phone", [(390,844),(820,1180),(1440,872)], indirect=True)
+def test_open_drawer_survives_refresh(phone):
+    js, wait = setup_graph(phone, """
+      repo.trees=graph.dag[0].checkouts=[{id,branch:'topic',revision:'rev',agents:[],dirty:false,title:'Sample'}];
+      graph.dag[0].actors=Array.from({length:12},(_,i)=>({name:'Sample'+i,id:String(i),kind:'visited'}));
+      graph.dag.push(point('other',[]));
+    """)
+    js("""q('.wt-switch button:first-child').click();
+      const host=document.body.appendChild(document.createElement('div'));
+      const view=OrreryWorktrees.mount({host,toolbar:host.appendChild(document.createElement('nav')),
+        phone:true,change:()=>{}});
+      host.querySelector('.wt-view').style.cssText='position:fixed;inset:0;z-index:9999';
+      view.switchTo(true)""")
+    wait("!!row('Sample') && !q('.wh-header').innerText.includes('Syncing')")
+    js("""row('Sample').click();
+      const paper=q('.wd-drawer'), git=q('.wd-git'), summary=git.querySelector('summary');
+      git.open=true;summary.focus();paper.scrollTop=50;
+      const offset=paper.scrollTop, person=q('.wd-record')""")
+    wait("paper.getAnimations().length===0")
+    assert js("""(()=>{
+      for(let i=0;i<6;i++)view.roster([],i);
+      const first=q('.wd-row');
+      view.roster([],5);
+      if(q('.wd-row')!==first)return false;
+      view.render();
+      return offset>0 && paper===q('.wd-drawer') && paper.scrollTop===offset &&
+        git.open && summary===document.activeElement && person===q('.wd-record') &&
+        !paper.getAnimations().length;
+    })()""")
+    js("""q('.wd-drawer .wt-title').click();
+      const input=q('.wt-input');input.value='Keep this draft';view.roster([],7);view.render()""")
+    assert js("input===document.activeElement && input.value==='Keep this draft'")
+    js("view.cancelEdit();q('.wd-close').click();row('Sample').click()")
+    assert js("!paper.isConnected && !q('.wd-drawer').classList.contains('wd-out')")
+    js("row('Private other').click()")
+    assert js("!paper.isConnected && q('.wd-drawer').textContent.includes('Private other')")
+
+
 def test_contributor_drawer(phone):
     js, wait = setup_graph(phone, """
       graph.dag[0].actors=["One","Two","Three"].map((name,i)=>({id:name,name,
@@ -1047,6 +1085,7 @@ def test_task_subject_and_evidence_in_details(phone):
     assert js("q('.wd-git').textContent.split('Reservation recorded').length===2")
 
 
+@pytest.mark.parametrize("phone", [(390, 844), (1180, 820)], indirect=True)
 def test_task_labels_and_reply(phone):
     js, wait = setup_graph(phone, """
       let opened=0;
@@ -1089,21 +1128,60 @@ def test_questions_preserve_other_activity_and_rows(phone):
     assert js("!!q('.wt-turn') && held.isConnected && Math.abs(held.getBoundingClientRect().top-y)<1")
 
 
+def test_desktop_demo_waiting_row(phone):
+    _, js, wait, _ = phone
+    setup_graph(phone, """local.unassigned=[{name:'River',state:'ask',waiting:1,revision:'current',role:'Review'}]""")
+    js("""q('.wt-switch button:first-child').click();
+      const mobileFetch=window.fetch;
+      window.fetch=(u,o)=>mobileFetch(u.replace('/api/worktrees','/view/worktrees'),o);
+      window.OrreryDemo={on:true,mask:()=>'(hidden)'};
+      document.documentElement.dataset.demo='on';
+      const host=document.body.appendChild(document.createElement('div')),opened=[];
+      const view=OrreryWorktrees.mount({host,toolbar:host.appendChild(document.createElement('nav')),
+        rail:true,change:()=>{},jump:(name,el,m,v)=>opened.push([name,v])});
+      host.querySelector('.wt-view').style.cssText='position:fixed;inset:0;width:280px;height:420px';
+      view.roster(local.unassigned,7);view.switchTo(true)""")
+    wait("!!host.querySelector('.wt-current')")
+    assert js("!host.querySelector('.wt-current').outerHTML.includes('River')")
+    for i, cls in enumerate(('wt-who', 'wt-reader'), 1):
+        js(f"host.querySelector('.wt-current .{cls}').click()")
+        wait(f"opened.length==={i}")
+    assert js("opened") == [['River', 7], ['River', 7]]
+    js("view.dispose()")
+
+
+def test_demo_regular_activity_keeps_face(phone):
+    _, js, wait, _ = phone
+    setup_graph(phone, """local.unassigned=[{name:'River',state:'work',revision:'current'}];""")
+    js("""q('.wt-switch button:first-child').click();
+      delete repo.dag;
+      window.OrreryDemo={on:true,mask:()=>'(hidden)'};
+      document.documentElement.dataset.demo='on';
+      q('.wt-switch button:last-child').click()""")
+    wait("!!q('.wt-current .wt-face.wt-work')")
+    assert js("!q('.wt-current .wt-reader')")
+
+
 def test_mail_rail_restores_repo_and_scroll(phone):
     _, js, wait, _ = phone
-    setup_graph(phone, """graph.dag=Array.from({length:40},(_,i)=>
+    setup_graph(phone, """local.unassigned=[{name:'River',state:'ask',waiting:1,revision:'current',role:'Review'}];
+      graph.dag=Array.from({length:40},(_,i)=>
       point(i?String(i):'base',i<39?[String(i+1)]:[]));""")
     js("""q('.wt-switch button:first-child').click();
       const mobileFetch=window.fetch;
       window.fetch=(u,o)=>mobileFetch(u.replace('/api/worktrees','/view/worktrees'),o);
       const host=document.body.appendChild(document.createElement('div'));
-      let paused=false;
+      let paused=false,opened='';
       const view=OrreryWorktrees.mount({host,toolbar:host.appendChild(document.createElement('nav')),
-        rail:true,visible:()=>!paused,change:()=>{}});
+        rail:true,visible:()=>!paused,change:()=>{},jump:name=>{opened=name}});
       const railPane=host.querySelector('.wt-view');
       railPane.style.cssText='position:fixed;inset:0;width:280px;height:420px;overflow:auto';
       view.switchTo(true)""")
     wait("railPane.querySelectorAll('.wd-row').length>=30")
+    assert js("""!railPane.querySelector('.wt-turns') &&
+      railPane.querySelector('.wt-current .wt-state').innerText==='Needs you'""")
+    js("railPane.querySelector('.wt-current .wt-reader').click()")
+    wait("opened==='River'")
     assert js("""const filter=railPane.querySelector('.wh-filter');
       filter.selectedIndex=1;filter.dispatchEvent(new Event('change'));
       railPane.scrollTop=240;const y=railPane.scrollTop;
