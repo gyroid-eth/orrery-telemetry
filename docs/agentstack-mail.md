@@ -225,7 +225,9 @@ command の異なる live な PID、owned PID file のない健全な endpoint�
 
 管理下の service.env では `AGENTSTACK_MAIL_LOG_RICH_ENABLED` と
 `AGENTSTACK_MAIL_TOOLS_LOG_ENABLED` の既定値は `false` です。受信箱の応答内容は
-ツールログに記録しません。supervised-background の起動・再起動では、macOS の
+ツールログに記録しません。`AGENTSTACK_MAIL_TOOLS_LOG_ENABLED` に無効な値を指定した
+場合は、本文の意図しない記録を防ぐため、設定を書き込む前にインストーラーが停止します。
+supervised-background の起動・再起動では、macOS の
 StartInterval による定期起動も含め、呼び出し元の環境変数、インストール済みの
 `env.sh`、render 済み `service.env` の順に優先します。
 

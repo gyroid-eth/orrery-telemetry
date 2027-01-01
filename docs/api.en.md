@@ -37,8 +37,9 @@ with HTTP 400. A media-type mismatch is HTTP 415, a cross-origin POST is HTTP 40
 | Method | Path | Request | Response |
 | --- | --- | --- | --- |
 | GET | `/` | optional `?embed=1` | dashboard HTML |
-| GET | `/api/version` | none | `{name, version, api, session_action_revision, resume_target_proof, effort_change, connection_efforts, machine_resources, scope_mode, mail_instance_id?, commit?}` |
+| GET | `/api/version` | none | `{name, version, api, session_action_revision, resume_target_proof, reconfigure_v1, effort_change, connection_efforts, machine_resources, scope_mode, mail_instance_id?, commit?}` |
 | GET | `/api/spawn-names` | none | name / dir / provider catalog |
+| GET | `/api/spawn-worktrees` | `path` (`X-Orrery-Worktrees: 1`) | existing worktrees for a Git repo and managed creation eligibility (`create`, `create_reason`) |
 | GET | `/api/model-load` | optional `name` | with `name`: the load that agent waits for, `{supported, load}`; without: models being loaded, `{loads}`. Keyless Local connections only |
 | GET | `/api/name-status` | `name` | exact identity status |
 | GET | `/api/suggest-name` | `scientist` | verified `Adjective-Scientist` (requested form; read-back from the registration response is authoritative for the actual registered name) |
@@ -77,6 +78,11 @@ with HTTP 400. A media-type mismatch is HTTP 415, a cross-origin POST is HTTP 40
 | POST | `/api/peer-relay/<machine>/api/machine-resources/browsers/close` | `{id}` | request peer automation browser termination (`machine_resources: true`) |
 | GET | `/api/peer-relay/<machine>/api/model-inventory` | none | read peer local model inventory and usage (when `ORRERY_MODEL_COMMAND` is set, direct HTTP detection is disabled and cannot be mixed) |
 | POST | `/api/peer-relay/<machine>/api/model-control` | `{token}` | request peer local model load or unload (512-byte limit) |
+| GET | `/api/peer-relay/<machine>/voice/status` | `X-Orrery-Voice: 1` (WebSocket, `orrery-voice-v1`) | peer voice relay status (loopback, no `Origin`) |
+| GET | `/api/peer-relay/<machine>/voice/ws` | `X-Orrery-Voice: 1` (WebSocket, `orrery-voice-v1`) | peer voice WebSocket relay (loopback, no `Origin`) |
+| GET | `/api/worktrees` | optional (`X-Orrery-Worktrees: 1`) | Worktrees list (same header applies to `/detail`, `/history`, `/inventory`, `/revision`, `/peers`, `/peers/revision`) |
+| GET | `/api/worktrees/export` | optional (`X-Orrery-Worktrees-Export: 1`) | Worktrees export (same header applies to `/export/revision`; `Origin`, `Referer`, `Cookie`, and `Sec-Fetch-*` are refused with 403) |
+| POST | `/api/worktrees/title` | JSON (max 4096 bytes, `X-Orrery-Worktrees: 1`) | save a worktree title or manage repository selection (`repos`) |
 | POST | `/api/spawn` | spawn payload | child launch result |
 
 ## Machine resources
@@ -934,6 +940,8 @@ With `model`, a stopped child resumes the same conversation under the same name 
 
 `POST /api/switch` is only the start step. It takes `session`, `history_session_id`, the target (`provider`, `harness`, `model`, `effort`, `url_index`, `url_key` and `dsh_approval_mode`, as in `/api/spawn`), `task` and `past` (the messages to carry, as an array). With `url_index` alone, the matching `url_key` is filled in. `whole:true` reopens the same conversation, sends `task` as a message and returns `arrived`. `check_only:true` starts nothing and returns `{ok, changes, past, request, window, same, held}`: `request` is the first Mail that the parent addressed to the agent (`sender`, `subject`, `body`) or `null`, `same` says that the conversation itself can be reopened, and `held` is the window of the model passed as `held`. An agent that is still open is refused.
 
+For a remote agent with a recorded parent, switching models continues to work while the parent computer is temporarily unreachable. When the parent computer is reachable and reports the parent absent, retired or replaced, the switch is still refused.
+
 ### New agent Full access
 
 Only a new standalone launch may request `access_mode: "full"`. The server rejects parented requests, registration IDs, switch and jump requests, and peer child handoffs with HTTP 400. The local API trusts callers at the OS boundary. It cannot prove a human clicked the control. Mail text never supplies approval.
@@ -1448,7 +1456,22 @@ Expanded terminal previews require `X-ORRERY-Mobile-Preview: <lines>/<bytes>` (a
 
 ### Mobile current-turn input
 
-The reader opts in with `X-ORRERY-Mobile-Steer: 1` on `GET /view/terminal`. It offers **Current turn** when the response contains `enabled: true` and `steer: true`, the selected pane is verified, and the roster identifies a supported running editor. **Queue** remains the default. A Current turn review adds `mode: "steer"` to `prepare` and accepts an intent only when the response echoes that mode. The text must be one plain line of at most 4 KiB, with no attachments, references or approval selections.
+The reader opts in with `X-ORRERY-Mobile-Steer: 1` (or `2` for composed attachments, multi-line text and queue promotion) on `GET /view/terminal`. It offers **Current turn** when the response contains `enabled: true` and `steer: true`, the selected pane is verified, and the roster identifies a supported running editor. **Queue** remains the default. A Current turn review adds `mode: "steer"` to `prepare` and accepts an intent only when the response echoes that mode. With `X-ORRERY-Mobile-Steer: 2`, composed attachments, document notes and multi-line text are supported, and queued items can be promoted to the current turn with `action: "promote"` and `queueId` when the target is verified. Queue requests include `X-ORRERY-Mobile-Queue-Reason: 1`.
+
+When submitting shared ink strokes, `commit` or `queue` (`action: "queue"`) may include the 48-lowercase-hex `X-ORRERY-Ink-Ticket` header.
+
+#### Pasted images and shared ink routes
+
+With History enabled, owner authentication and send permission:
+
+- `POST /view/conversation/pasted-image` (14,000,000-byte body limit): shares pasted screenshots and their annotations/comments across devices connected to the same computer.
+- `POST /view/conversation/ink` (550,000-byte body limit): shares pen strokes drawn on the same image or PDF in the same conversation.
+
+Both require an eligible active target agent (and pasted-image sharing requires the active paste target) and return `403 {"ok":false,"error":"forbidden"}` when denied.
+
+#### Mobile Worktrees routes
+
+With History enabled, phones and tablets can call `GET /view/worktrees`, `/view/worktrees/detail?id=<32-hex>`, `/view/worktrees/history?repo=<32-hex>[&(before|page|entry)=<32-hex>]`, `/view/worktrees/peers` (same query shape), `/view/worktrees/peers/revision`, `/view/worktrees/revision`, and `/view/worktrees/inventory`. `POST /view/worktrees/title` (4096-byte body limit) requires send permission and same-origin verification.
 
 The relay accepts and forwards the single opt-in header only for capability, prepare, commit, status and cancel. A Steer intent retains its mode through commit, receipt checks and cancellation. The host verifies the live pane before attempting delivery. A refusal keeps the draft. An unknown outcome can be checked by receipt. Neither outcome automatically sends the text again.
 
@@ -1496,3 +1519,7 @@ Phone access replaces a cockpit document grant with a relay-issued `document` ID
 
 Use `Task: short goal` as the first file reservation's `reason` (up to 72 characters in the user's language, no newlines, secrets or paths). Matching managed Git updates retain this title. Manual titles take precedence. Git subjects stay unchanged. Other reasons are ignored.
 Authenticated Worktrees exports include optional `task`, manual precedence flag `manual` and per-sender pending count `waiting` (null when unavailable) only for clients requesting `X-Orrery-Worktree-Tasks: 1`. No question body is exported.
+
+### Worktree choices for New agent (`GET /api/spawn-worktrees`)
+
+Call `GET /api/spawn-worktrees?path=<dir>` with `X-Orrery-Worktrees: 1` to list existing worktrees for a Git repository and check whether a new worktree can be created under the managed root (`AGENTSTACK_WORKTREE_ROOT`, default `<install_root>/worktrees`). When unavailable, the response includes `create: false` and `create_reason` (unsupported platform, `..`, relative path, symlinks, not a directory, `Syncthing` / `Obsidian`, or not writable). Selections are revalidated before launching.

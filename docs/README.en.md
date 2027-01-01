@@ -26,6 +26,7 @@ The active specifications and contracts to consult first when developing, integr
 | [Native catalog and effort capabilities](managed-catalog.en.md) | Native model catalog, effort controls, and [OpenCode Go connection and usage](managed-catalog.en.md#current-combinations) |
 | [Native context and helper models](native-capabilities.md) | Native context tracking and helper model behavior |
 | [Embedded interaction notifications](embedded-tour-events.md) | Event notification contract for the embedded first-run tour |
+| [起動時の画面と入力待ちの判定 (Japanese)](startup-screens.md) | Startup screen and waiting-for-input detection across all five harnesses (Claude Code, Codex, dsh, Hermes, Antigravity) |
 
 ---
 

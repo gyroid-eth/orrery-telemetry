@@ -277,7 +277,7 @@ Pattern semantics live only in Mail's `_patterns_overlap`. The hook has no copy 
 
 **Deployment order:** update Mail before deploying these hooks. A new hook with old Mail refuses a missing `conflict_check` and asks for a Mail update. An old hook (before #269) with new Mail ignores the additive field and behaves as before. Resources remain unpublished; no reservation listing is exposed for the hook.
 
-Codex treats exit 2 and stderr as a refusal before editing. One unreserved target blocks the entire tool call. The adapter bounds the reservation checks to 25 seconds. Release Codex reservations explicitly when the work is done.
+Codex treats exit 2 and stderr as a refusal before editing. One unreserved target blocks the entire tool call. The adapter bounds reservation checks to 25 seconds for the whole edit (finishing before the outer 30-second hook timeout); on timeout it reports which check stopped and advises verifying reservations and splitting large edits. Release Codex reservations explicitly when the work is done.
 
 ### Managed Codex CLI shell writes
 

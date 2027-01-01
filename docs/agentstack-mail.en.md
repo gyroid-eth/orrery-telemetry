@@ -226,7 +226,9 @@ The shared instructions ask agents to call `acknowledge_message` once when start
 
 Managed service renders default `AGENTSTACK_MAIL_LOG_RICH_ENABLED` and
 `AGENTSTACK_MAIL_TOOLS_LOG_ENABLED` to `false`. Inbox responses are omitted
-from tool logs. For supervised-background starts and restarts, including the
+from tool logs. An invalid value for `AGENTSTACK_MAIL_TOOLS_LOG_ENABLED` stops
+the installer before writing settings so bodies are not logged unintentionally.
+For supervised-background starts and restarts, including the
 macOS StartInterval sweep, precedence is the caller environment, installed
 `env.sh`, then rendered `service.env`.
 

@@ -50,3 +50,12 @@ Graph の Worktrees で題を押すと、この端末の実行環境に名前を
 ```sh
 curl -fsS --noproxy '*' -H 'X-Orrery-Worktrees: 1' -H 'Content-Type: application/json' -d "{\"id\":\"$ID\",\"revision\":\"$REV\",\"title\":\"Full access\"}" "http://127.0.0.1:${AGENTSTACK_PORT:-8770}/api/worktrees/title"
 ```
+
+- **表示対象リポジトリ（`All repos` / `Hidden`）**: `All repos` からローカルや接続先（フルアクセス peer）のリポジトリを追加でき（上限 12 件）、目のボタンで隠したリポジトリは `Hidden` から戻せます。設定は接続先ユーザーの runtime に保存され、同じダッシュボードを開く端末で共有されます。
+- **予約の理由からの題と記録期間**: 最初のファイル予約の `reason` を `Task: 短い目的`（72 文字以内、改行・秘密・パスなし）にすると、照合できた管理下 Git 更新に題が残ります（手動の題を優先）。作業場所ごとのファイル予約と滞在の記録は、この端末に最長 30 日分保持します。
+
+## 新規 worktree の作成先（`AGENTSTACK_WORKTREE_ROOT`）
+
+**New agent** で Git リポジトリを選ぶと、既存の worktree への合流（**Join**）か、管理用フォルダへの新しい worktree 作成（**New worktree**）を選べます。既定の作成先は `<install_root>/worktrees`（通常は `~/.agentstack/worktrees`）で、`AGENTSTACK_WORKTREE_ROOT` で変更できます。起動先のフォルダを絞っている PC でも、条件を満たせば管理用フォルダへ作成できます。
+
+`AGENTSTACK_WORKTREE_ROOT` が次のいずれかに当たる場合は新規作成を止め、理由（`create_reason`）を表示します: 非対応の OS（Linux / macOS 以外）、`..` を含む、相対パス、symlink を含む、ディレクトリでない、`Syncthing` または `Obsidian` を含む、書き込み不可。

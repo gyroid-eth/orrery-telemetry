@@ -32,8 +32,8 @@ ORRERY spans two repositories. [`gyroid-eth/orrery`](https://github.com/gyroid-e
 | --- | --- | --- |
 | **Dashboard & API** | Observes live agent state, history, lineage graphs, usage windows, and context bars, serving the local HTTP API consumed by Cockpit and CLI tools | `127.0.0.1:8770` |
 | **ORRERY Mail** | Local MCP server for direct agent-to-agent requests, reports, wake notifications, and file reservations to prevent edit collisions | loopback (default `127.0.0.1:18765`, `/mcp`) |
-| **Multi-harness Launcher & Hooks** | Unified launch, restart, permission switching, session resume, and mid-conversation model switching across Claude Code, Codex, Gemini (Antigravity), dsh, and Hermes | Local `tmux` |
-| **Mobile Relay** | Serves the phone/tablet web view and relays live snapshots and mid-turn Steer instructions privately over Tailscale | `127.0.0.1:8781` (optional Tailscale Serve) |
+| **Multi-harness Launcher & Hooks** | Unified launch, restart, permission switching, session resume, and mid-conversation model/speed switching across Claude Code, Codex, Gemini (Antigravity), dsh, and Hermes | Local `tmux` |
+| **Mobile Relay** | Serves the phone/tablet web view (home, Activity, Worktrees, Settings, usage rings) and relays live snapshots and mid-turn Steer instructions privately over Tailscale | `127.0.0.1:8781` (optional Tailscale Serve) |
 | **Installer & Diagnostics** | Cross-platform setup (`scripts/install.sh`), health diagnostics (`agentstack-doctor`), and self-checks (`agentstack-selftest`) for macOS, Ubuntu, and WSL2 | Local CLI |
 
 ---

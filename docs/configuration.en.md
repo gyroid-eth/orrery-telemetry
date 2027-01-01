@@ -50,3 +50,12 @@ All five harnesses use the same request. Find the intended row in `GET /api/work
 ```sh
 curl -fsS --noproxy '*' -H 'X-Orrery-Worktrees: 1' -H 'Content-Type: application/json' -d "{\"id\":\"$ID\",\"revision\":\"$REV\",\"title\":\"Full access\"}" "http://127.0.0.1:${AGENTSTACK_PORT:-8770}/api/worktrees/title"
 ```
+
+- **Repository selection (`All repos` / `Hidden`)**: Add local or connected full-access peer repositories from `All repos` (up to 12 repositories). Repositories hidden with the eye button can be restored from `Hidden`. Preferences live in the dashboard user's runtime and are shared across devices viewing the same dashboard.
+- **Reservation task titles and retention**: Using `Task: short goal` as the first file reservation's `reason` (up to 72 characters, no newlines, secrets or paths) retains that title on matching managed Git updates (manual titles take precedence). Local reservation and visit records per worktree are kept for up to 30 days on this machine.
+
+## Managed worktree creation root (`AGENTSTACK_WORKTREE_ROOT`)
+
+When choosing a Git repository in **New agent**, you can **Join** an existing worktree or create a **New worktree** under the managed root. The default root is `<install_root>/worktrees` (typically `~/.agentstack/worktrees`), configurable via `AGENTSTACK_WORKTREE_ROOT`. Computers that restrict spawn folders can still create new worktrees under the managed root when it passes validation.
+
+Creation is disabled and its reason (`create_reason`) is shown when `AGENTSTACK_WORKTREE_ROOT` is on an unsupported platform (outside Linux / macOS), contains `..`, is not an absolute path, contains symlinks, is not a directory, contains `Syncthing` or `Obsidian`, or is not writable.
