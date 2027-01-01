@@ -500,6 +500,35 @@ def test_home_picker_and_selected_tab_clearance(phone):
     assert js("rect(pill()).top>180")
 
 
+@pytest.mark.parametrize('phone', [(390, 844), (1112, 834)], indirect=True)
+def test_reader_more_survives_late_terminal_targets(phone):
+    client, js, wait, _ = phone
+    js("OrreryMobileTerminal.close()")
+    wait("!document.querySelector('#terminal-sheet').open")
+    js("""window.q=s=>document.querySelector(s);
+        const send=window.fetch;
+        window.fetch=async (...args)=>{
+            const response=await send(...args);
+            if(String(args[0]).endsWith('/view/terminal/targets'))
+                await new Promise(resolve=>window.finishTargets=resolve);
+            return response;
+        };
+        window.opening=OrreryMobileTerminal.open('SampleAgent');void 0""")
+    wait("!!window.finishTargets && !!q('[data-id=question]')")
+    point = js("""(()=>{const r=q('.reader-more').getBoundingClientRect();
+        return {x:r.x+r.width/2,y:r.y+r.height/2}})()""")
+    client.call('Emulation.setTouchEmulationEnabled', enabled=True)
+    client.call('Input.dispatchTouchEvent', type='touchStart', touchPoints=[point])
+    client.call('Input.dispatchTouchEvent', type='touchEnd', touchPoints=[])
+    wait("!!q('#reader-tools:popover-open .reader-push-bell')")
+    # Lose the notification action while the menu is open. Keep only current actions.
+    js("OrreryMobilePush.button=()=>null;finishTargets();opening")
+    assert js("!q('#reader-tools .reader-push-bell')")
+    assert js("!!q('#reader-tools:popover-open [data-tab=terminal]:enabled')")
+    js("q('#reader-tools [data-tab=terminal]').click()")
+    wait("!!q('#terminal-output') && !q('#reader-tools:popover-open')")
+
+
 def test_single_pane_first_frame_and_unavailable(phone):
     _, js, wait, _ = phone
     js("""window.q=s=>document.querySelector(s);

@@ -5747,6 +5747,9 @@ function readerReceipt(host){
  host.append(box);return box;
 }
 function render({restoreFocus=true}={}){
+ // A late terminal response can rebuild the bar after More was opened.
+ // Restore the new menu, whose actions reflect the current capabilities.
+ const tools=q('#reader-tools'),moreOpen=tools?.showPopover&&tools.matches(':popover-open');
  sendOptions?.close();sendOptions=null;
  conversation()?.dismissReferenceSelection?.();
  rememberView();
@@ -5770,7 +5773,10 @@ function render({restoreFocus=true}={}){
  if(hadFocus)queueMicrotask(()=>{if(focus.isConnected)focus.focus({preventScroll:true});else if(focus.id)q('#'+focus.id)?.focus({preventScroll:true});});
  const reading=tab==='conversation';
  sheet.classList.toggle('reader-fullscreen',history);
- if(history)readerBar();else{
+ if(history){
+  readerBar();
+  if(moreOpen)q('#reader-tools')?.showPopover({source:q('.reader-more')});
+ }else{
  const header=make('div','terminal-header'),title=make('h2','',phase==='review'?'Check resend':reading?'Conversation':'Terminal');title.id='terminal-title';
  const dismiss=make('button','terminal-close icon-button');
  dismiss.type='button';dismiss.onclick=close;dismiss.title='Close';dismiss.setAttribute('aria-label','Close');
