@@ -281,6 +281,44 @@
     if (!result.hidden && lastResult && !['launching', 'submitting'].includes(lastResult.state)) paintResult(lastResult);
   }
 
+  function positionMachineRow() {
+    const trigger = $('rail-machine');
+    if (!trigger || !machineRow || typeof machineRow.matches !== 'function' ||
+        typeof machineRow.getBoundingClientRect !== 'function' ||
+        typeof machineRow.style?.setProperty !== 'function' ||
+        !machineRow.matches(':popover-open')) return;
+    const anchor = trigger.getBoundingClientRect?.();
+    if (!anchor) return;
+    const viewport = window.visualViewport;
+    const edgeLeft = viewport?.offsetLeft ?? 0;
+    const edgeTop = viewport?.offsetTop ?? 0;
+    const viewportWidth = viewport?.width ?? window.innerWidth;
+    const viewportHeight = viewport?.height ?? window.innerHeight;
+    const edgeRight = edgeLeft + viewportWidth;
+    const edgeBottom = edgeTop + viewportHeight;
+    const margin = 8, gap = 6;
+    const maxWidth = Math.max(0, viewportWidth - margin * 2);
+    const maxHeight = Math.max(0, viewportHeight - margin * 2);
+    const style = machineRow.style;
+    style.setProperty('max-width', maxWidth + 'px');
+    style.setProperty('max-height', maxHeight + 'px');
+    let menu = machineRow.getBoundingClientRect();
+    const aboveRoom = Math.max(0, anchor.top - gap - (edgeTop + margin));
+    if (menu.height > aboveRoom) {
+      style.setProperty('max-height', Math.min(maxHeight, aboveRoom) + 'px');
+      menu = machineRow.getBoundingClientRect();
+    }
+    const width = Math.min(menu.width, maxWidth);
+    const left = Math.max(edgeLeft + margin, Math.min(
+      anchor.left + (anchor.width - width) / 2, edgeRight - margin - width));
+    const top = Math.max(edgeTop + margin, Math.min(
+      anchor.top - menu.height - gap, edgeBottom - margin - menu.height));
+    style.setProperty('left', left + 'px');
+    style.setProperty('top', top + 'px');
+    style.setProperty('right', 'auto');
+    style.setProperty('bottom', 'auto');
+  }
+
   function chooseMachine(slug) {
     if (slug === machineSlug) return;
     machineSlug = slug;
@@ -310,6 +348,7 @@
       closeFolderPicker();
       if (computerMenu.matches(':popover-open')) computerMenu.hidePopover();
       if (browserMenu.matches(':popover-open')) browserMenu.hidePopover();
+      if (machineRow?.matches?.(':popover-open')) machineRow.hidePopover?.();
       if (settings.open && !picking) settings.close();
       for (const control of selects.values()) control?.close();
       dismissToolHelp();
@@ -1372,7 +1411,26 @@
   // Popovers do not mutate the dialog's open attribute. Keep the existing
   // Back stack in sync even when the browser dismisses one by tapping outside.
   const launchMenus = [browserMenu, computerMenu, machineRow, $('launch-menu')];
-  for (const menu of launchMenus) menu.addEventListener('toggle', () => window.OrreryMobileBack?.sync());
+  for (const menu of launchMenus) {
+    if (menu === machineRow) menu.addEventListener('beforetoggle', event => {
+      if (event.newState === 'open' && machineRow.style) machineRow.style.visibility = 'hidden';
+    });
+    menu.addEventListener('toggle', () => {
+      if (menu === machineRow) {
+        if (typeof machineRow.matches === 'function' && machineRow.matches(':popover-open')) {
+          positionMachineRow();
+          if (machineRow.style) machineRow.style.visibility = '';
+          if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => {
+            positionMachineRow();
+            if (machineRow.style) machineRow.style.visibility = '';
+          });
+        } else if (machineRow.style) {
+          machineRow.style.visibility = '';
+        }
+      }
+      window.OrreryMobileBack?.sync();
+    });
+  }
   window.OrreryMobileBack?.registerMenus(sheet, () => [
     ...launchMenus.filter(menu => menu.matches(':popover-open')).map(menu => () => menu.hidePopover()),
     ...(folderOpen() ? [() => { closeFolderPicker(); folderChip.focus({preventScroll:true}); }] : []),
@@ -1389,6 +1447,7 @@
     closeFolderPicker();
     if (computerMenu.matches(':popover-open')) computerMenu.hidePopover();
     if (browserMenu.matches(':popover-open')) browserMenu.hidePopover();
+    if (machineRow?.matches?.(':popover-open')) machineRow.hidePopover?.();
     if (settings.open) settings.close();
     catalogRequest?.abort();
     clearTimeout(timer);
@@ -1690,10 +1749,12 @@
       dialog.style.setProperty('--spawn-visible-bottom', bottom + 'px');
     }
     if (settings.open) positionModelSheet();
+    positionMachineRow();
   }
   window.addEventListener('resize', resizeLaunch);
   window.visualViewport?.addEventListener('resize', resizeLaunch);
   window.visualViewport?.addEventListener('scroll', resizeLaunch);
+  sheet.addEventListener('scroll', positionMachineRow, {passive:true});
   for (const [control, menu, available] of [
     [computer, computerMenu, computerModes], [browser, browserMenu, browserModes],
   ]) {

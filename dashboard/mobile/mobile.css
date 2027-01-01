@@ -569,7 +569,11 @@ html[data-color-theme=light] .mobile #net .peer-cloud-pill{fill:rgba(252,250,245
 .mobile #spawn-editor #spawn-tools button[aria-checked=true]::after{content:"";position:absolute;top:3px;right:4px;width:5px;height:5px;border-radius:50%;background:var(--amber)}
 .mobile #rail-machine{max-width:26%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink-dim);background:none;border:0;padding:0 5px;min-height:44px}
 #spawn-machines:not(:popover-open){display:none}
-#spawn-machines:popover-open{display:grid;min-width:180px;background:var(--panel);border:1px solid var(--hair);padding:6px}
+#spawn-machines:popover-open{
+  position:fixed;inset:auto;margin:0;display:grid;min-width:180px;max-width:calc(100vw - 16px);max-height:calc(100vh - 16px);
+  overflow:auto;background:var(--panel);border:1px solid var(--hair);border-radius:11px;padding:6px;
+  box-shadow:0 10px 28px color-mix(in srgb,var(--shade) 28%,transparent)
+}
 .spawn-machines{
   display:flex;gap:2px;padding:3px;overflow-x:auto;scrollbar-width:thin;
   background:color-mix(in srgb,var(--ink) 6%,var(--panel));border-radius:11px
@@ -772,10 +776,7 @@ html[data-color-theme=light] #rail-logo:not([src$=".png"],[src$="dsh.svg"]){filt
 .mobile .access-mark{width:15px;height:15px;flex:none}
 .access-mark{display:inline-flex;color:var(--amber);vertical-align:middle;margin-inline-start:4px}
 .mobile #spawn-sheet:has(#spawn-editor:not([hidden])){background:var(--elev,var(--panel))}
-#spawn-sheet:has(#spawn-editor:not([hidden]))>.spawn-head{position:absolute;right:4px;top:4px;z-index:1;background:none;border:0;padding:0}
-#spawn-sheet:has(#spawn-editor:not([hidden])) #spawn-title{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
-#spawn-editor #spawn-mic{right:35px;top:-4px}
-.mobile #spawn-editor #spawn-task{padding-right:76px;height:89px;font-family:'IBM Plex Sans',sans-serif}
+.mobile #spawn-sheet:has(#spawn-editor:not([hidden]))>.spawn-head{flex:none;padding:6px 9px 3px 15px;background:var(--panel);border-bottom:1px solid var(--hair)}
 .mobile #spawn-editor{gap:3px;padding:8px 12px}
 .mobile #spawn-task{background:transparent;border:none;height:78px;padding-inline-start:6px}
 #spawn-editor .spawn-context{flex-wrap:wrap;gap:3px}
