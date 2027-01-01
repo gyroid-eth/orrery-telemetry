@@ -2090,6 +2090,8 @@
       worktreeIntent = 'create';
       treeInitialChoice = null;
       if (pendingTree?.checkout?.mode === 'create') {
+        treeView?.enterCreateMode?.();
+        worktreeIntent = 'create';
         setFolderUseLabel();
         paintWorktreeToggle();
         updateFolderUseButton();
@@ -2108,6 +2110,8 @@
     worktreeIntent = 'join';
     treeInitialChoice = null;
     if (pendingTree?.checkout?.mode === 'use') {
+      treeView?.enterJoinMode?.();
+      worktreeIntent = 'join';
       setFolderUseLabel();
       paintWorktreeToggle();
       updateFolderUseButton();

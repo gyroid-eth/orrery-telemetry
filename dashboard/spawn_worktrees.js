@@ -27,6 +27,7 @@
     .tree-face .tree-brand {position:absolute;right:-4px;bottom:-3px;width:14px;height:14px;background:white}
     @container (max-width:480px) {.tree-row .tree-title {flex-direction:column;gap:2px}}
     .launch-trees.compact {display:grid;gap:7px;min-width:0}
+    .launch-trees.compact [hidden] {display:none!important}
     .launch-trees.compact .tree-head {display:flex;align-items:baseline;justify-content:space-between;gap:8px}
     .launch-trees.compact .tree-head strong {font-size:13px;font-weight:600}
     .launch-trees.compact .tree-head small {flex:none}
@@ -34,8 +35,8 @@
       border-radius:9px;background:color-mix(in srgb,var(--ink) 6%,var(--panel))}
     .launch-trees.compact .tree-search input {min-height:44px;padding:0;border:0;background:none;font-size:16px}
     .launch-trees.compact .tree-search :is(svg,.mobile-icon) {width:16px;height:16px;flex:none;color:var(--ink-dim)}
-    .launch-trees.compact .tree-list {display:grid;gap:2px;max-height:min(30dvh,238px);overflow:auto;
-      overscroll-behavior:contain;scrollbar-width:thin}
+    .launch-trees.compact .tree-list {display:grid;grid-auto-rows:max-content;gap:2px;
+      max-height:min(30dvh,238px);overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}
     .launch-trees.compact .tree-row {width:100%;min-height:48px;border:0;border-radius:10px;
       background:transparent;text-align:left;cursor:pointer}
     .launch-trees.compact .tree-row[aria-pressed=true] {background:var(--control-active,var(--hair));
@@ -197,6 +198,7 @@
     const viewedRow = rows.find(r => String(r.path || '').replace(/\/+$/,'') === sourcePath);
     let lastDemo = Boolean(demo());
     let mode = initialMode === 'create' || initialMode === 'join' ? initialMode : 'direct';
+    let viewMode = initialMode === 'create' ? 'create' : initialMode === 'join' ? 'join' : 'all';
     let picked = null, pickedCreate = false;
     const head = node('div'), title = node('strong','Switch worktree');
     const count = node('small', rows.length + (rows.length === 1 ? ' worktree' : ' worktrees'));
@@ -221,7 +223,7 @@
     let creating = node('button');
     creating.type = 'button';
     creating.className = 'tree-create-button';
-    let baseSelect = null, bases = [];
+    let baseSelect = null, bases = [], createSection = null;
     function paintBase() {
       if (!data.create || !bases.length) {
         creating.hidden = true;
@@ -241,7 +243,7 @@
       const source = rows.find(r=>r.path===data.source);
       if (source && data.tip) bases.unshift({...source,branch:data.base,sha:data.tip});
       if (bases.length) {
-        const section = node('div'), label = node('label','Base branch');
+        const section = createSection = node('div'), label = node('label','Base branch');
         section.className = 'tree-create';
         baseSelect = node('select');
         baseSelect.setAttribute('aria-label','Base branch');
@@ -276,7 +278,37 @@
           : occupants.length ? 'Direct · In use by ' + occupants.join(', ')
             : 'Direct · launch in this repo folder'));
     }
+    function applyViewMode() {
+      const hideBrowse = viewMode === 'create';
+      const hideCreate = viewMode === 'join' || !data.create || !bases.length;
+      if (hideBrowse && search.value) search.value = '';
+      searchLabel.hidden = hideBrowse;
+      list.hidden = hideBrowse;
+      if (createSection) createSection.hidden = hideCreate;
+      if (typeof document !== 'undefined') {
+        const active = document.activeElement;
+        if (hideBrowse && active === search) {
+          search.blur?.();
+          (baseSelect || creating || direct)?.focus?.({preventScroll:true});
+        }
+        if (hideCreate && (active === baseSelect || active === creating)) {
+          active.blur?.();
+          (search && !hideBrowse ? search : direct)?.focus?.({preventScroll:true});
+        }
+      }
+    }
+    function revealView() {
+      if (viewMode === 'all') return;
+      const inner = root.closest?.('.spawn-folder-inner');
+      if (!inner || typeof inner.getBoundingClientRect !== 'function') return;
+      const target = viewMode === 'create' ? direct : searchLabel;
+      if (typeof target.getBoundingClientRect !== 'function') return;
+      const bounds = inner.getBoundingClientRect();
+      const top = target.getBoundingClientRect().top - bounds.top - 2;
+      if (Math.abs(top) > .5) inner.scrollTop += top;
+    }
     function paint() {
+      applyViewMode();
       const masked = demo(), q = search.value.trim().toLowerCase();
       const matches = q ? rows.filter(r => (masked ? [aliases.get(r)] : [r.title,r.branch,...(r.people||[]).map(a=>a.name)])
         .some(s=>String(s||'').toLowerCase().includes(q))).sort((a,b)=>Number(a.merged)-Number(b.merged)) : initial;
@@ -332,6 +364,7 @@
           picked = bases[index];
           pickedCreate = true;
           mode = 'create';
+          viewMode = 'create';
           matched = true;
         }
       } else if (checkout.mode === 'use') {
@@ -341,6 +374,7 @@
           picked = row;
           pickedCreate = false;
           mode = 'join';
+          viewMode = 'join';
           matched = true;
         }
       }
@@ -351,6 +385,7 @@
       pick(bases[0], true);
     } else paint();
     resize?.();
+    revealView();
     return {
       remove: () => { host?.replaceChildren?.(); root.remove?.(); },
       refresh: () => {
@@ -367,19 +402,24 @@
       },
       enterCreateMode: () => {
         if (!data.create || !bases.length) return false;
+        viewMode = 'create';
         if (picked && pickedCreate) {
           mode = 'create';
           paint();
+          revealView();
           return true;
         }
         if (baseSelect) baseSelect.selectedIndex = 0;
         pick(bases[0], true);
+        revealView();
         return true;
       },
       enterJoinMode: () => {
+        viewMode = 'join';
         if (picked && !pickedCreate) {
           mode = 'join';
           paint();
+          revealView();
           return true;
         }
         picked = null;
@@ -387,6 +427,7 @@
         mode = 'join';
         select(null);
         paint();
+        revealView();
         return true;
       },
       search,

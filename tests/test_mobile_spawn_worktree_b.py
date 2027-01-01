@@ -104,7 +104,24 @@ def browser():
             instance.close()
 
 
-def configure(state, *, non_git=False, create=True, create_reason=None):
+def long_choices():
+    actor = dict(name='FixtureAgent', revision='r1', provider='codex')
+    choices = []
+    for i in range(32):
+        if i < 3:
+            title = f'Fictional task {i:02d} wrapping title'
+            branch = f'fictional/branch-{i:02d}-with-long-name'
+        else:
+            title = f'Fictional task {i:02d} title that wraps onto two lines'
+            branch = f'fictional-branch-{i:02d}-that-wraps-onto-two-lines'
+        choices.append(dict(
+            path=f'/workspace/fictional-long-{i:02d}', index=20 + i,
+            people=[actor] if i < 3 else [], branch=branch, sha=f'{i + 1:040x}',
+            title=title, merged=False, updated=499000 - i))
+    return choices
+
+
+def configure(state, *, non_git=False, create=True, create_reason=None, choices=None):
     root = VAULT_ROOT if non_git else GIT_ROOT
     source = dict(local_catalog(), worktree_picker=True, dirs=[dict(path=root['path'], label=root['label'])])
     state['spawn_catalog'] = dict(
@@ -116,6 +133,8 @@ def configure(state, *, non_git=False, create=True, create_reason=None):
         listing = dict(GIT_LISTING, create=create)
         if create_reason is not None:
             listing['create_reason'] = create_reason
+        if choices is not None:
+            listing['choices'] = choices
         state['spawn_dirs'] = {
             0: listing,
             2: dict(listing, breadcrumbs=[GIT_ROOT, ACTIVE], source=ACTIVE['path']),
@@ -137,10 +156,12 @@ def wait_calls(state, needle, timeout=5):
 
 @contextmanager
 def spawn_page(browser, size, theme, *, non_git=False, mock_viewport=True,
-               wait_machines=True, hold_peer=False, create=True, create_reason=None):
+               wait_machines=True, hold_peer=False, create=True, create_reason=None,
+               choices=None):
     width, height = size
     with serve_reader() as (origin, state):
-        configure(state, non_git=non_git, create=create, create_reason=create_reason)
+        configure(state, non_git=non_git, create=create, create_reason=create_reason,
+                  choices=choices)
         context = browser.new_context(
             viewport={'width': width, 'height': height},
             is_mobile=width < 740,
@@ -628,6 +649,199 @@ def test_picker_commit_button_is_fully_visible_when_it_opens(browser, size, how)
         assert button['top'] >= measured['picker']['bottom'] - .5
         assert measured['picker']['top'] >= measured['task']['bottom'] - .5
         assert measured['innerScrollable'] is True
+
+
+LONG_CASES = [
+    pytest.param((390, 780), 'dark', id='phone-dark-780'),
+    pytest.param((390, 780), 'light', id='phone-light-780'),
+    pytest.param((390, 480), 'dark', id='phone-dark-keyboard'),
+    pytest.param((1180, 820), 'dark', id='ipad-dark'),
+]
+
+
+@pytest.mark.parametrize('size, theme', LONG_CASES)
+def test_long_worktree_rows_do_not_overlap_and_join_shows_first_row(browser, size, theme):
+    with spawn_page(browser, size, theme, choices=long_choices(), mock_viewport=False) as (page, _):
+        wait_until(page, "!document.getElementById('spawn-worktree-toggle').hidden")
+        page.locator('#spawn-worktree-join').click()
+        wait_until(page, "!!document.querySelector('#spawn-worktree-panel .launch-trees.compact') && "
+                         "!document.getElementById('spawn-worktree-panel').hidden")
+        page.wait_for_timeout(500)
+        measured = page.evaluate("""() => {
+          const rect = el => {
+            const r = el.getBoundingClientRect();
+            return {left:r.left, top:r.top, right:r.right, bottom:r.bottom,
+                    width:r.width, height:r.height};
+          };
+          const list = document.querySelector('#spawn-worktree-panel .tree-list');
+          const inner = document.querySelector('#spawn-folder-picker .spawn-folder-inner');
+          const search = document.querySelector('#spawn-worktree-panel .tree-search');
+          const create = document.querySelector('#spawn-worktree-panel .tree-create');
+          const direct = document.querySelector('#spawn-worktree-panel .tree-direct');
+          const rows = [...list.querySelectorAll('.tree-row')];
+          const boxes = rows.map(row => {
+            const texts = [];
+            const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+            let text;
+            while ((text = walker.nextNode())) {
+              if (!text.textContent.trim()) continue;
+              const range = document.createRange();
+              range.selectNodeContents(text);
+              for (const box of range.getClientRects()) {
+                if (box.width > 0 && box.height > 0) {
+                  texts.push({top:box.top, bottom:box.bottom, left:box.left, right:box.right});
+                }
+              }
+            }
+            return {row:rect(row), textTop:Math.min(...texts.map(b=>b.top)),
+                    textBottom:Math.max(...texts.map(b=>b.bottom))};
+          });
+          return {
+            count: rows.length, scrollTop: list.scrollTop,
+            list: rect(list), inner: rect(inner), search: rect(search),
+            sheet: rect(document.getElementById('spawn-sheet')),
+            searchHidden: search.hidden, createHidden: create ? create.hidden : true,
+            directPresent: !!direct && !direct.hidden && direct.getBoundingClientRect().width > 0,
+            rows: boxes,
+          };
+        }""")
+        assert measured['count'] >= 30
+        assert measured['scrollTop'] == 0
+        assert measured['searchHidden'] is False
+        assert measured['createHidden'] is True
+        assert measured['directPresent'] is True
+        rows = measured['rows']
+        assert sum(1 for row in rows if row['row']['height'] > 48) >= 30
+        for previous, current in zip(rows, rows[1:]):
+            assert previous['textBottom'] <= current['textTop'] + .5, (previous, current)
+        first = rows[0]
+        assert first['row']['height'] > 48
+        assert first['textTop'] >= measured['list']['top'] - .5
+        assert first['textTop'] >= measured['search']['bottom'] - .5
+        assert first['row']['top'] >= measured['inner']['top'] - .5
+        assert first['row']['bottom'] <= measured['inner']['bottom'] + .5
+        assert first['row']['top'] >= 0
+        assert first['row']['bottom'] <= measured['sheet']['bottom'] + .5
+
+
+@pytest.mark.parametrize('size, theme', LONG_CASES)
+def test_new_worktree_shows_base_branch_immediately_and_direct_keeps_layout(browser, size, theme):
+    with spawn_page(browser, size, theme, choices=long_choices(), mock_viewport=False) as (page, _):
+        wait_until(page, "!document.getElementById('spawn-worktree-toggle').hidden")
+        page.locator('#spawn-worktree-new').click()
+        wait_until(page, "!!document.querySelector('#spawn-worktree-panel .launch-trees.compact') && "
+                         "!document.getElementById('spawn-worktree-panel').hidden")
+        page.wait_for_timeout(500)
+        measured = page.evaluate("""() => {
+          const rect = el => {
+            const r = el.getBoundingClientRect();
+            return {left:r.left, top:r.top, right:r.right, bottom:r.bottom,
+                    width:r.width, height:r.height};
+          };
+          const inner = document.querySelector('#spawn-folder-picker .spawn-folder-inner');
+          const search = document.querySelector('#spawn-worktree-panel .tree-search');
+          const list = document.querySelector('#spawn-worktree-panel .tree-list');
+          const create = document.querySelector('#spawn-worktree-panel .tree-create');
+          const label = create ? create.querySelector('label') : null;
+          const select = document.getElementById('spawn-tree-base');
+          const direct = document.querySelector('#spawn-worktree-panel .tree-direct');
+          return {
+            inner: rect(inner), sheet: rect(document.getElementById('spawn-sheet')),
+            select: rect(select), label: rect(label), direct: rect(direct),
+            options: select.options.length,
+            searchHidden: search.hidden, listHidden: list.hidden,
+            createHidden: create ? create.hidden : true,
+          };
+        }""")
+        inner, sheet = measured['inner'], measured['sheet']
+        assert measured['options'] >= 30
+        assert measured['searchHidden'] is True and measured['listHidden'] is True
+        assert measured['createHidden'] is False
+        for key in ('label', 'select'):
+            box = measured[key]
+            assert box['top'] >= inner['top'] - .5 and box['bottom'] <= inner['bottom'] + .5, (key, box, inner)
+            assert box['left'] >= inner['left'] - .5 and box['right'] <= inner['right'] + .5, (key, box, inner)
+            assert box['top'] >= sheet['top'] - .5 and box['bottom'] <= sheet['bottom'] - .5, (key, box, sheet)
+        assert measured['direct']['width'] > 0
+        assert measured['direct']['top'] >= inner['top'] - .5
+        assert measured['direct']['bottom'] <= inner['bottom'] + .5
+        page.locator('#spawn-worktree-panel .tree-direct').click()
+        page.wait_for_timeout(250)
+        after = page.evaluate("""() => {
+          const search = document.querySelector('#spawn-worktree-panel .tree-search');
+          const list = document.querySelector('#spawn-worktree-panel .tree-list');
+          const create = document.querySelector('#spawn-worktree-panel .tree-create');
+          const direct = document.querySelector('#spawn-worktree-panel .tree-direct');
+          return {searchHidden: search.hidden, listHidden: list.hidden,
+                  createHidden: create.hidden,
+                  directPressed: direct.getAttribute('aria-pressed')};
+        }""")
+        assert after['searchHidden'] is True and after['listHidden'] is True
+        assert after['createHidden'] is False
+        assert after['directPressed'] == 'true'
+
+
+def test_switching_new_join_clears_search_focus_and_restores_full_list(browser):
+    with spawn_page(browser, (390, 780), 'dark', choices=long_choices(),
+                    mock_viewport=False) as (page, _):
+        wait_until(page, "!document.getElementById('spawn-worktree-toggle').hidden")
+        page.locator('#spawn-worktree-join').click()
+        wait_until(page, "!!document.querySelector('#spawn-worktree-panel .launch-trees.compact') && "
+                         "!document.getElementById('spawn-worktree-panel').hidden")
+        page.wait_for_timeout(500)
+        search = page.locator('#spawn-worktree-panel .tree-search input')
+        search.fill('task 00')
+        wait_until(page, "document.querySelectorAll('#spawn-worktree-panel .tree-row').length === 1")
+        search.focus()
+        page.locator('#spawn-worktree-new').click()
+        page.wait_for_timeout(350)
+        state = page.evaluate("""() => {
+          const panel = document.querySelector('#spawn-worktree-panel');
+          const search = panel.querySelector('.tree-search');
+          const input = search.querySelector('input');
+          const create = panel.querySelector('.tree-create');
+          const active = document.activeElement;
+          return {
+            value: input.value, searchHidden: search.hidden,
+            createHidden: create.hidden,
+            activeVisible: !!active && (!active.closest || !active.closest('[hidden]')),
+            activeIsSearch: active === input,
+          };
+        }""")
+        assert state['value'] == ''
+        assert state['searchHidden'] is True
+        assert state['createHidden'] is False
+        assert state['activeVisible'] is True and state['activeIsSearch'] is False
+        page.locator('#spawn-worktree-join').click()
+        page.wait_for_timeout(350)
+        state = page.evaluate("""() => {
+          const panel = document.querySelector('#spawn-worktree-panel');
+          const search = panel.querySelector('.tree-search');
+          const input = search.querySelector('input');
+          const create = panel.querySelector('.tree-create');
+          const active = document.activeElement;
+          return {
+            value: input.value, searchHidden: search.hidden,
+            createHidden: create.hidden,
+            rows: panel.querySelectorAll('.tree-row').length,
+            activeVisible: !!active && (!active.closest || !active.closest('[hidden]')),
+          };
+        }""")
+        assert state['value'] == ''
+        assert state['searchHidden'] is False
+        assert state['createHidden'] is True
+        assert state['rows'] == 32
+        assert state['activeVisible'] is True
+        page.evaluate("document.documentElement.dataset.demo='on'")
+        page.wait_for_timeout(350)
+        demo = page.evaluate("""() => {
+          const panel = document.querySelector('#spawn-worktree-panel');
+          return {searchHidden: panel.querySelector('.tree-search').hidden,
+                  createHidden: panel.querySelector('.tree-create').hidden,
+                  rows: panel.querySelectorAll('.tree-row').length};
+        }""")
+        assert demo == dict(searchHidden=False, createHidden=True, rows=32)
+        page.evaluate("document.documentElement.dataset.demo='off'")
 
 
 def test_keyboard_height_search_result_is_fully_visible_and_clickable(browser):
