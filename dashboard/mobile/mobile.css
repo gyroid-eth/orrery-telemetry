@@ -2140,6 +2140,10 @@ html[data-color-theme=light] :is(.phone-layout,.tablet-layout,.workspace-mode){-
 .phone-layout #mobile-main[data-mobile-view=activity] .mobile-sidebar{padding:calc(var(--top) + 52px) 8px calc(var(--bottom) + 86px)}
 .mobile:has(.wt-view:not([hidden]) .wt-turn) .sticker-pill.auto-slot :is(.sticker-summary,[title="Collapse"]){display:none}
 .mobile.phone-layout:has(.wt-view:not([hidden]) .wt-turn)>.sticker-pill.auto-slot{top:calc(var(--top) + 8px)!important}
+/* The Worktrees search control occupies the second row. Keep the sticker
+   beside the dials, with an 8px gap between their hit targets. */
+.phone-layout:has(.wt-view:not([hidden]) .wt-turn):has(>.sticker-pill.auto-slot:not([hidden]))>header{
+ padding-right:calc(var(--side) + 52px + 8px);--dial-gap-min:2px}
 .phone-layout .wt-small .wt-current{grid-template-rows:20px 24px;padding-block:0}
 .phone-layout .wt-small .wt-current .wt-pick{min-height:20px;font:13.5px/18px system-ui}
 .phone-layout .wt-view{top:calc(var(--top) + 52px);bottom:calc(var(--bottom) + 78px);padding-top:0}
@@ -2151,7 +2155,7 @@ html[data-color-theme=light] :is(.phone-layout,.tablet-layout,.workspace-mode){-
 .mobile.phone-layout>header .mobile-brand img{display:block;width:28px;height:28px;mix-blend-mode:screen}
 html[data-color-theme=light] .phone-layout>header .mobile-brand img{mix-blend-mode:multiply}
 .mobile.phone-layout #usage-strip{flex:1 1 auto;width:auto;margin-left:0;pointer-events:auto}
-.phone-layout #usage-readings{justify-content:flex-end;column-gap:clamp(4px,20% - 24px,14px);height:44px}
+.phone-layout #usage-readings{justify-content:flex-end;column-gap:clamp(var(--dial-gap-min,4px),20% - 24px,14px);height:44px}
 .phone-layout #usage-strip .usage-compact{flex:none}
 .phone-layout #usage-strip .usage-compact b{display:none}
 .phone-layout #usage-strip .usage-mark{width:20px;height:20px}

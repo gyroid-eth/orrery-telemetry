@@ -418,11 +418,15 @@ def test_new_agent_top_edge_opens_form(phone):
 
 @pytest.mark.parametrize('phone', [(320, 720), (360, 800), (390, 867)], indirect=True)
 def test_home_picker_and_selected_tab_clearance(phone):
-    client, js, wait, _ = phone
+    client, js, wait, state = phone
+    state['usage'] = quotas()
+    state['snapshot']['stickers'] = dict(revision=41,count=12,origin_instance='f'*32)
+    js("location.reload()")
+    wait("document.querySelectorAll('.usage-compact').length===5")
     start(js, wait)
     js("""window.rect=e=>e.getBoundingClientRect();
         window.pill=()=>q('.sticker-pill');
-        OrreryStickers.observe({revision:41,count:12,origin_instance:'f'.repeat(32)})""")
+        window.hit=e=>e.contains(document.elementFromPoint(rect(e).left+rect(e).width/2,rect(e).top+rect(e).height/2))""")
     wait("pill()?.offsetWidth===52")
     assert js("!q('#home-tabs svg')")
     positions = js("[...q('#home-tabs').children].map(b=>rect(b).left)")
@@ -437,9 +441,21 @@ def test_home_picker_and_selected_tab_clearance(phone):
         })()""")
         assert js("[...q('#home-tabs').children].map(b=>rect(b).left)") == positions
         assert min(gaps) >= 4 and abs(gaps[0]-gaps[1]) < 2, gaps
+        if tab=='trees':
+            wait("!!q('.wt-turn')")
+            assert js("rect(q('#usage-strip')).right+8<=rect(pill()).left")
+            assert js("""(()=>{
+              const strip=q('#usage-readings'), extra=q('.usage-compact').cloneNode(true);
+              strip.append(extra);
+              const fits=rect(strip.firstElementChild).left>=rect(strip).left-.5 && hit(extra);
+              extra.remove();
+              return fits;
+            })()""")
+        assert js("hit(pill()) && [...document.querySelectorAll('#usage-strip .usage-mark')].every(hit)")
         assert js("""q('#usage-strip').offsetWidth && (pill().closest('.activity-head')
             ? rect(pill()).right+8<=rect(q('.activity-head nav')).left
-            : rect(pill()).right===innerWidth-18 && rect(pill()).top>=rect(q('#usage-strip')).bottom) &&
+            : rect(pill()).right===innerWidth-18 && (rect(pill()).top>=rect(q('#usage-strip')).bottom ||
+              rect(pill()).left>=rect(q('#usage-strip')).right+8)) &&
             !localStorage.getItem('orrery.mobile.sticker-spot')""")
     js("tap('#home-more');tap('[data-home=split]')")
     wait("q('.workspace-picker').open")
