@@ -1940,6 +1940,11 @@ function tabletDivider(){
  grip.type=restore.type='button';
  grip.setAttribute('role','separator');
  grip.setAttribute('aria-label','Resize Orbit and side panel');
+ // Scripted focus can inherit :focus-visible from a text field after a tap.
+ window.addEventListener('pointerdown',()=>grip.classList.remove('keyboard-focus'),true);
+ window.addEventListener('keydown',e=>{
+  if(e.key==='Tab'||e.target===grip||e.target===restore)grip.classList.add('keyboard-focus');
+ },true);
  restore.setAttribute('aria-label','Restore split view');
  const ratios=new Map();
  let layout=null,drag=null,frame=0,edge=0,animation;

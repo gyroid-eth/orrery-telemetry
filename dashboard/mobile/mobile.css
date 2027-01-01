@@ -2203,7 +2203,8 @@ html[data-color-theme=light] .phone-layout>header .mobile-brand img{mix-blend-mo
 body.mobile:has(dialog[open]:not(.wr-menu,.tablet-layout.tablet-folded #terminal-sheet)) #phone-home :is(#home-tabs,#home-more,#home-notice),
 body.mobile:not(.workspace-orbit-open):has(#mobile-main.workspace-picking,.workspace-picker[open]) #phone-home{display:none!important}
 #home-tabs{position:absolute;pointer-events:auto;display:grid;grid-template-columns:auto auto auto;bottom:0;left:var(--dock-side);right:calc(var(--dock-side) + 44px);height:var(--home-dock);color:var(--home-sub);touch-action:none}
-#home-tabs:before{content:"";position:absolute;inset:0 -44px calc(-1 * var(--bottom)) 0;background:var(--bg);border-top:1px solid var(--hair);pointer-events:none}
+#home-tabs:before{content:"";position:absolute;inset:0 -44px calc(-1 * var(--bottom)) 0;border-top:1px solid var(--hair);pointer-events:none}
+#home-tabs:has(#home-orbit[aria-pressed=true]):before{left:calc(-1 * var(--dock-side));width:100vw;background:var(--bg)}
 #phone-home #home-tabs button{min-width:44px;gap:clamp(3px,1.3vw,6px);font:600 12.5px/18px var(--serif,Georgia),serif}
 #home-tabs svg{width:clamp(16px,5.2vw,20px);height:20px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;pointer-events:none}
 .phone-layout #phone-home #home-more{bottom:0;right:var(--dock-side);width:44px;height:var(--home-dock);color:var(--home-sub);background:none;box-shadow:none;backdrop-filter:none;font:600 19px system-ui}
@@ -2476,9 +2477,9 @@ html[data-demo=on] .tablet-layout .mobile-brand::after{top:-4px}
 .tablet-layout :is(.tablet-grip,.tablet-restore):focus{outline:none}
 .tablet-layout :is(.tablet-grip,.tablet-restore):focus-visible::before,
 .tablet-layout .tablet-grip:active::before{box-shadow:0 0 0 6px var(--sel),0 0 0 7px var(--gold)}
-.tablet-layout .tablet-grip:not(:focus-visible)::before{
+.tablet-layout .tablet-grip:not(.dragging,.keyboard-focus:focus-visible)::before{
  width:3px;height:48px;background:color-mix(in srgb,var(--ink) 36%,transparent);box-shadow:none}
-.tablet-layout .tablet-grip.dragging:not(:focus-visible)::before{
+.tablet-layout .tablet-grip.dragging::before{
  width:5px;height:60px;background:var(--gold);box-shadow:0 0 0 4px var(--sel)}
 .tablet-layout .tablet-snap{left:50%;transform:translate(-50%,-50%);pointer-events:none;
  padding:12px 20px;border:1px solid var(--rim);border-radius:24px;background:var(--glass);font:18px var(--serif)}
@@ -2486,8 +2487,8 @@ body:not(.tablet-layout) :is(.tablet-grip,.tablet-restore,.tablet-snap){display:
 @media(orientation:portrait),(max-width:915px){
  .tablet-layout :is(.tablet-grip,.tablet-restore){width:136px;height:44px;left:50%;right:auto;top:auto;transform:translateX(-50%)}
  .tablet-layout :is(.tablet-grip,.tablet-restore)::before{width:66px;height:6px}
- .tablet-layout .tablet-grip:not(:focus-visible)::before{width:48px;height:3px}
- .tablet-layout .tablet-grip.dragging:not(:focus-visible)::before{width:60px;height:5px}
+ .tablet-layout .tablet-grip:not(.dragging,.keyboard-focus:focus-visible)::before{width:48px;height:3px}
+ .tablet-layout .tablet-grip.dragging::before{width:60px;height:5px}
  .tablet-layout .tablet-grip{bottom:calc(var(--rail) + var(--bottom) - 22px);cursor:row-resize}
  .tablet-layout #terminal-sheet .tablet-grip{bottom:calc(var(--reader) - 22px);right:auto}
  .tablet-layout .tablet-restore{bottom:var(--bottom)}
