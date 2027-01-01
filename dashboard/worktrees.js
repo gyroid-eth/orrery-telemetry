@@ -1119,7 +1119,6 @@ window.OrreryWorktrees = (() => {
           if(remote&&masked===plain)for(const t of n.checkouts||[])bindPeer(t,machine);
           if(masked===plain)points.set(n.oid,{...n,batch,peerRevision});
           else points.set(n.oid,{oid:n.oid,parents:n.parents,at:n.at,title:'…',refs:n.refs?.map(withheld),
-            originTitle:masked(n.task||n.title||n.refs?.[0]||'…'),
             checkouts:n.checkouts?.map(t=>({id:t.id,dirty:t.dirty,agents:[]}))});
         }
         const cursors=new Set(append?entry.cursors:[]);
@@ -1535,7 +1534,7 @@ window.OrreryWorktrees = (() => {
       if(masked===plain)el.append(node('div','wd-meta',[n.status,masked(n.branch)].filter(Boolean).join(' · ')));
       if(interactive){
         const origin=(label,p,oid)=>{
-          const name=masked===plain?p?.label||p?.title||p?.branch||oid.slice(0,8):p?.originTitle||'…';
+          const name=masked===plain?p?.label||p?.title||p?.branch||oid.slice(0,8):'…';
           const text=label+' · '+name;
           if(!p||edit){
             el.append(node('div','wd-meta',p?text:text+' · Not in this view'));

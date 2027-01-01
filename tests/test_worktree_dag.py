@@ -995,18 +995,20 @@ def test_direct_operations_are_local_only(repos, request_card, monkeypatch):
 
 def test_demo_opens_masked_origins_without_exposing_hashes(phone):
     js, wait = setup_graph(phone, """
-      graph.dag=[point('tip',['mid'],{checkouts:[{id,dirty:true,agents:[]}]}),
-                 point('mid',['base']),point('base',['deadbeef1234'])];
+      graph.dag=[point('tip',['mid'],{task:'Sensitive task',checkouts:[{id,dirty:true,agents:[]}]}),
+                 point('mid',['base'],{title:'Sensitive title'}),point('base',['deadbeef1234'])];
       window.OrreryDemo={on:true,mask:t=>t.replace(/Private/g,'***')};
       document.documentElement.dataset.demo='on';
     """)
     wait("!!q('.wd-status.wd-dirty') && !q('.wt-view').outerHTML.includes('Private')")
     js("q('.wd-status.wd-dirty').click()")
-    assert js("q('.wd-origin').textContent") == 'Based on · *** tip ›'
+    assert js("q('.wd-origin').textContent") == 'Based on · … ›'
+    assert not js("document.documentElement.outerHTML.includes('Sensitive task')")
     js("q('.wd-origin').click()")
-    assert js("all('.wd-origin').map(e=>e.textContent)") == ['From · *** mid ›','Earlier · *** base ›']
+    assert js("all('.wd-origin').map(e=>e.textContent)") == ['From · … ›','Earlier · … ›']
+    assert not js("document.documentElement.outerHTML.includes('Sensitive title')")
     js("q('.wd-origin').click()")
-    assert js("q('.wd-origin').textContent") == 'From · *** base ›'
+    assert js("q('.wd-origin').textContent") == 'From · … ›'
     js("q('.wd-origin').click()")
     assert js("q('.wd-drawer').innerText.includes('From · …') && !q('.wd-git') && !/deadbeef|Private/.test(q('.wt-view').outerHTML)")
 

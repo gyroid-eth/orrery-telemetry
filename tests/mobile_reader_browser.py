@@ -555,10 +555,12 @@ def cdp_reader(cdp, origin, size, state):
 
         header = 'History enabled' if state.get('read_only') else 'History · Terminal'
         wait("typeof OrreryMobileTerminal!=='undefined'&&document.querySelector('body>header>span').textContent===" + repr(header), timeout=15)
-        if 'live_row' in state:
-            js("OrreryMobileTerminal.open("+json.dumps(state['live_row']['name'])+")")
-        else:
-            js("OrreryMobileTerminal.open('SampleAgent')")
+        # CDP awaits the result weakly. Keep the opening promise reachable until
+        # Runtime.evaluate returns, without retrying or swallowing rejections.
+        name = state['live_row']['name'] if 'live_row' in state else 'SampleAgent'
+        js("window.__fixtureOpening=OrreryMobileTerminal.open("+json.dumps(name)+")")
+        js("delete window.__fixtureOpening")
+        if 'live_row' not in state:
             wait("document.querySelector('[data-id=question]')!==null")
         js('document.fonts.ready')
         yield client, js, wait, state
