@@ -1164,6 +1164,66 @@ def test_questions_preserve_other_activity_and_rows(phone):
     assert js("!!q('.wt-turn') && held.isConnected && Math.abs(held.getBoundingClientRect().top-y)<1")
 
 
+@pytest.mark.parametrize('machine', ['', 'peer'])
+def test_desktop_commit_actor_opens_current_roster_generation(phone, machine):
+    _, js, wait, _ = phone
+    setup_graph(phone, """graph.dag[0].actors=[
+      {name:'River',id:'one',kind:'committed',observed:now,reader:'archive'}];""")
+    if machine:
+        js("remote.repos=[{...repo,graphs:{peer:id}}];peer=graph;local.repos=[]")
+    js("""q('.wt-switch button:first-child').click();
+      const mobileFetch=window.fetch,host=document.body.appendChild(document.createElement('div')),opened=[];
+      window.fetch=(u,o)=>mobileFetch(u.replace('/api/worktrees','/view/worktrees'),o);
+      const view=OrreryWorktrees.mount({host,toolbar:host.appendChild(document.createElement('nav')),
+        rail:true,change:()=>{},jump:(name,el,m,v)=>opened.push([name,m,v])});
+      host.querySelector('.wt-view').style.cssText='position:fixed;inset:0;width:300px;height:520px';
+      const agent={name:'River',machine:'MACHINE',state:'work',role:'Review'};
+      view.roster([agent],7);view.switchTo(true)""".replace('MACHINE', machine))
+    wait("!!host.querySelector('.wd-select')")
+    js("host.querySelector('.wd-select').click()")
+    wait("!!host.querySelector('button.wd-person')")
+    assert js("""const go=host.querySelector('button.wd-person');
+      go.querySelector('.wt-face').click();go.innerText.includes('Working')""")
+    assert js("opened") == [['River', machine, 7]]
+    js("view.roster([{...agent,machine:'other'}],8);go.click()")
+    assert js("opened.length===1")
+    if machine:
+        assert js("!!host.querySelector('div.wd-person')")
+    else:
+        assert js("host.querySelector('.wd-person').title.startsWith('Read conversation')")
+    js("view.dispose()")
+
+
+def test_desktop_archived_person_reads_full_width(phone):
+    _, js, wait, _ = phone
+    setup_graph(phone, """graph.dag[0].actors=[
+      {name:'River',id:'one',kind:'visited',reader:'archive'},
+      {name:'Hill',id:'two',kind:'visited'}];""")
+    js("""q('.wt-switch button:first-child').click();
+      const mobileFetch=window.fetch,host=document.body.appendChild(document.createElement('div'));
+      let reads=0;
+      window.fetch=(u,o)=>u.endsWith('page=archive')?(reads++,Promise.resolve(Response.json({
+        messages:[{role:'user',text:'Sample history'}]}))):mobileFetch(u.replace('/api/worktrees','/view/worktrees'),o);
+      const view=OrreryWorktrees.mount({host,toolbar:host.appendChild(document.createElement('nav')),
+        rail:true,change:()=>{}});
+      host.querySelector('.wt-view').style.cssText='position:fixed;inset:0;width:300px;height:520px';
+      view.switchTo(true)""")
+    wait("!!host.querySelector('.wd-select')")
+    js("""host.querySelector('.wd-select').click();
+      const people=host.querySelector('.wd-records'),read=people.querySelector('button.wd-person');
+      read.click()""")
+    wait("read.ariaExpanded==='true'")
+    assert js("""const log=people.querySelector('.wd-log');
+      read.title.startsWith('Read conversation · River') && people.querySelectorAll('button').length===1 &&
+      log.innerText.includes('Sample history') && log.offsetWidth===people.clientWidth &&
+      read.offsetWidth<log.offsetWidth""")
+    js("read.click()")
+    wait("read.ariaExpanded==='false' && !log.offsetWidth")
+    js("read.click()")
+    wait("log.open && reads===1")
+    js("view.dispose()")
+
+
 @pytest.mark.parametrize('demo', [False, True])
 def test_desktop_detail_origin_and_people(phone, demo):
     setup_graph(phone, """const person={name:'River',state:'ask',waiting:1,revision:'current'};

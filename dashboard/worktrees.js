@@ -174,7 +174,8 @@ window.OrreryWorktrees = (() => {
       }
     }
     function liveTarget(a,row=false){
-      if(!jump||fictional||!status.has(a.state)||!a.name)return false;
+      if(!jump||fictional||!a.name)return false;
+      if(!status.has(a.state)&&!(a.rosterOnly&&a.state==='live'&&!phone))return false;
       if(masked!==plain&&!(row&&!phone&&a.waiting>0&&masked!==withheld))return false;
       const machine=a.remote?a.machine:'';
       if(roster&&!roster.has(keyOf({name:a.name,machine})))return false;
@@ -1403,23 +1404,48 @@ window.OrreryWorktrees = (() => {
       });
       timer=setTimeout(finish,260);
     }
-    function personCard(a,signal,git){
+    // A past actor can link to today's roster, never supply its launch credentials.
+    function currentPerson(a){
+      if(phone||!roster||masked!==plain||fictional||a.checkout||a.unassigned)return a;
+      const machine=a.remote?a.machine:'';
+      if(a.remote&&!machine)return a;
+      const agent=roster.get(keyOf({name:a.name,machine}));
+      return agent?{...a,state:agent.state,role:a.role||agent.role,rosterOnly:true,version:generation}:a;
+    }
+    function personCard(record,signal,git){
+      const a=currentPerson(record);
       const card=node('section','wd-record'),note=node('div','wd-meta');
+      if(!phone&&git)card.bindingChanged=()=>{
+        const now=currentPerson(record);
+        return a.rosterOnly!==now.rosterOnly||a.version!==now.version||a.state!==now.state||a.role!==now.role;
+      };
       const canOpen=!phone&&liveTarget(a,true);
-      const line=canOpen?button('wd-person','',()=>openAgent(a,line,note)):node('div','wd-person');
+      const archived=!phone&&!canOpen&&!fictional&&masked===plain&&!a.remote&&a.reader;
+      const target=a.rosterOnly&&!a.remote?{...a,machine:''}:a;
+      const line=canOpen||archived?button('wd-person','',e=>canOpen?openAgent(target,line,note):read(e)):node('div','wd-person');
       if(canOpen)line.title=line.ariaLabel='Open Reader · '+agentName(a);
+      if(archived){
+        line.title=line.ariaLabel='Read conversation · '+agentName(a);
+        line.setAttribute('aria-expanded','false');
+      }
       const info=node('div','wd-identity');
       if(!phone&&a.role)info.title=masked(a.role);
       info.append(node('strong','',masked(a.name)));
-      if(a.state)info.append(activity(a));
+      if(archived)info.append(node('span','wd-meta','Read only'));
+      if(a.state&&!(a.rosterOnly&&a.state==='live'))info.append(activity(a));
       info.append(node('div','wd-meta',[a.role,a.machine].filter(Boolean).map(masked).join(' · ')));
       note.setAttribute('role','status');
       if(!phone)line.append(face(a,true));
       else if(masked===plain)line.append(readerFace(a,true,note));
       line.append(info);
-      if(phone&&!fictional&&masked===plain){
-        const go=button('wd-talk','',async()=>{
-          if(liveTarget(a))return openAgent(a,go,note);
+      let historyLog;
+      async function read({currentTarget:go}){
+          if(phone&&liveTarget(a))return openAgent(a,go,note);
+          if(signal.aborted||masker()!==plain||go.disabled)return;
+          if(historyLog){
+            historyLog.open=!historyLog.open;
+            return;
+          }
           if(a.remote||!a.reader){
             note.textContent=a.remote?'Peer history authorization unavailable':'No unique history binding';
             return;
@@ -1430,13 +1456,21 @@ window.OrreryWorktrees = (() => {
             if(signal.aborted||!card.isConnected||masker()!==plain)return;
             if(!d.messages?.length)throw Error();
             const log=node('details','wd-log');log.open=true;
-            log.append(node('summary','','Conversation · Read only'));
+            log.append(node('summary','',phone?'Conversation · Read only':agentName(a)+' · Read only'));
             for(const m of d.messages)log.append(node('strong','',m.role),node('p','',m.text));
-            note.replaceChildren(log);
+            if(phone)note.replaceChildren(log);
+            else{
+              note.replaceChildren();
+              historyLog=log;
+              log.ontoggle=()=>go.setAttribute('aria-expanded',String(log.open));
+              card.parentElement.append(log);
+            }
           }catch{
             if(!signal.aborted)note.textContent='History unavailable or permission expired';
           }finally{go.disabled=false;}
-        });
+      }
+      if(phone&&!fictional&&masked===plain){
+        const go=button('wd-talk','',read);
         go.setAttribute('aria-label',liveTarget(a)?'Open Reader':'Read conversation');
         svg(svg(go,'svg',{width:20,height:20,viewBox:'0 0 24 24',fill:'none',stroke:'currentColor'}),
           'path',{d:'M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-8l-6 4v-4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM9 9h6M9 13h4'});
@@ -1464,7 +1498,7 @@ window.OrreryWorktrees = (() => {
       return card;
     }
     // Legacy exports omit checkout actor IDs. Group only unambiguous
-    // reservation facts for display. Never bind a reader by historical name.
+    // reservation facts for display. Live navigation still requires a current binding.
     function displayPeople(people){
       const groups=new Map(),out=[];
       for(const a of people.values()){
@@ -1648,7 +1682,7 @@ window.OrreryWorktrees = (() => {
         updateLines(drawer.git,git,drawer.facts);
         const peopleKey=JSON.stringify([Array.from(n.people,([key,a])=>[key,a,liveTarget(a,true)]),
           n.inspections.map(({source,token})=>[source.key,token])]);
-        if(drawer.peopleKey!==peopleKey){
+        if(drawer.peopleKey!==peopleKey||[...drawer.records.children].some(c=>c.bindingChanged?.())){
           drawerJob?.abort();
           drawer.peopleKey=peopleKey;
           drawer.facts.replaceChildren();

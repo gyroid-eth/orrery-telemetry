@@ -331,6 +331,8 @@ html[data-color-theme=light] .wt-view .wt-work{color:#196096}
 .wd-desktop .wd-records{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(125px,100%),1fr));gap:9px}
 .wd-desktop :is(.wd-records,.wd-git){margin-top:9px;padding-top:8px;border-top:1px solid var(--hair)}
 .wd-desktop .wd-records:empty{display:none}
+.wd-desktop .wd-records>.wd-log{grid-column:1/-1;order:1;min-width:0}
+.wd-desktop .wd-records>.wd-log:not([open]){display:none}
 .wd-desktop .wd-record{min-width:0;margin:0;padding:0;border:0}
 .wt-view .wd-desktop .wd-person{align-items:flex-start;gap:6px;width:100%;min-height:0;padding:0;text-align:left;color:inherit;font:inherit}
 .wt-view .wd-desktop .wd-identity strong{display:block;font-size:12px}
