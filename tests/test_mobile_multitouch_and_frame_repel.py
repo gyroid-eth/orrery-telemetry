@@ -387,7 +387,8 @@ console.log(JSON.stringify({
     assert got["zeroParity"] is True
 
 
-def test_mobile_multitouch_simultaneous_node_drag_and_background_pinch(tmp_path: Path) -> None:
+@pytest.mark.parametrize("ios", [False,True])
+def test_mobile_multitouch_simultaneous_node_drag_and_background_pinch(tmp_path: Path, ios: bool) -> None:
     with _cdp_endpoint(tmp_path) as cdp:
         with serve_reader() as (origin, state):
             sample = state["snapshot"]["agents"][0]
@@ -415,6 +416,11 @@ def test_mobile_multitouch_simultaneous_node_drag_and_background_pinch(tmp_path:
                     deviceScaleFactor=2,
                     mobile=True,
                 )
+                if ios:
+                    client.call("Page.addScriptToEvaluateOnNewDocument", source="""
+                      const originalSupports=CSS.supports.bind(CSS);
+                      CSS.supports=(k,v)=>k==='-webkit-touch-callout'||originalSupports(k,v);
+                    """)
                 client.call("Page.navigate", url=origin + "/")
 
                 def js(expr: str):
@@ -497,6 +503,31 @@ def test_mobile_multitouch_simultaneous_node_drag_and_background_pinch(tmp_path:
                   if (!allowed(button) || !allowed(button,document.body) || allowed(button,elA))
                     throw Error('wrong scope for browser zoom');
                   const home = document.getElementById('home-more');
+                  if (CSS.supports('-webkit-touch-callout','none')) {
+                    const box=svg.getAttribute('viewBox');
+                    fire(elA,'pointerdown',7,pA.x,pA.y);
+                    fire(svg,'pointerdown',8,pB.x,pB.y);
+                    fire(svg,'pointermove',8,pB.x+50,pB.y);
+                    if (!svg.style.transform || svg.getAttribute('viewBox')!==box)
+                      throw Error('expected a composited pinch preview');
+                    const preview=pt(elB.dataset.name);
+                    fire(svg,'pointercancel',8,pB.x+50,pB.y);
+                    fire(svg,'pointerup',7,pA.x,pA.y);
+                    if (svg.style.transform || svg.getAttribute('viewBox')===box ||
+                        Math.abs(pt(elB.dataset.name).x-preview.x)>1)
+                      throw Error('preview jumped or remained after cancel');
+                    testNetwork.view={...beforeView};testNetwork.applyView();
+                    for (const finish of [()=>window.dispatchEvent(new Event('resize')),
+                                         ()=>testNetwork.cancelPointers()]) {
+                      fire(svg,'pointerdown',7,pA.x,pA.y);
+                      fire(svg,'pointermove',7,pA.x+15,pA.y);
+                      if (!svg.style.transform) throw Error('missing pan preview');
+                      finish();
+                      if (svg.style.transform) throw Error('stale pan preview');
+                      fire(svg,'pointerup',7,pA.x+15,pA.y);
+                      testNetwork.view={...beforeView};testNetwork.applyView();
+                    }
+                  }
                   if (allowed(home,elA)) throw Error('home overlay zoom');
                   for (const [a,b] of [[elA,svg],[svg,elA],[elA,elB],[button,elA],[svg,button],[home,svg]]) {
                     fire(a, 'pointerdown', 7, pA.x, pA.y);
