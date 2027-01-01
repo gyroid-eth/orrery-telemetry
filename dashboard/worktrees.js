@@ -61,7 +61,9 @@ window.OrreryWorktrees = (() => {
     const headSlot = node('div','wt-head');
     const headerSlot = node('div','wt-head-header');
     const turnSlot=node('div','wt-turns');
-    headSlot.append(headerSlot,turnSlot,find);
+    headSlot.append(headerSlot);
+    if(phone)headSlot.append(turnSlot);
+    headSlot.append(find);
     message.setAttribute('role', 'status');
     pane.append(message, list);
     host.append(pane);
@@ -169,19 +171,18 @@ window.OrreryWorktrees = (() => {
         if(roster?.has(keyOf({name:a.name,machine})))a.rosterVersion=generation;
       }
     }
-    function liveTarget(a,turn=false){
-      if(!jump||fictional||!status.has(a.state)||!a.name)return false;
-      if(masked!==plain&&!(turn&&!phone&&a.waiting>0&&masked!==withheld))return false;
+    function liveTarget(a){
+      if(!jump||fictional||masked!==plain||!status.has(a.state)||!a.name)return false;
       const machine=a.remote?a.machine:'';
       if(roster&&!roster.has(keyOf({name:a.name,machine})))return false;
       if(a.rosterOnly)return !!roster&&generation===a.version;
       return a.remote?!!(machine&&a.peerRevision):!!(a.revision&&(a.checkout||a.unassigned));
     }
-    async function openAgent(a,control,note=message,turn=false){
-      if(!session||edit||!liveTarget(a,turn)||masker()!==masked||control.disabled||!control.isConnected)return;
+    async function openAgent(a,control,note=message){
+      if(!session||edit||!liveTarget(a)||masker()!==masked||control.disabled||!control.isConnected)return;
       const {signal}=session, version=generation;
       const current=()=>!signal.aborted&&!edit&&control.isConnected&&masker()===masked&&
-        generation===version&&liveTarget(a,turn);
+        generation===version&&liveTarget(a);
       if(a.rosterOnly){
         if(current())jump(a.name,control,a.machine,version);
         return;
@@ -444,7 +445,7 @@ window.OrreryWorktrees = (() => {
         const who=direct?button('wt-who',masked(a.name),()=>openAgent(a,who)):
           node('span','wt-who',masked(a.name));
         const line=node('div','wt-current');
-        if(a.waiting)line.turn=keyOf(a);
+        if(phone&&a.waiting)line.turn=keyOf(a);
         pick.textContent=masked(activityTitle(t,a));
         line.append(supplement&&masked!==plain?node('span','wt-face'):readerFace(a,false),who,pick,node('small','wt-place',[repo.name,a.machine||data?.machine].filter(Boolean).map(v=>masked(v)).join(' · ')),activity(a));
         target.append(line);
@@ -1688,7 +1689,8 @@ window.OrreryWorktrees = (() => {
     function hideGraphCard(){clearTimeout(hoverTimer);popover?.remove();popover=null;}
     // Reuse the authenticated sticker deck, or the host's existing Reader.
     function showTurns(shown=[]){
-      const deck=phone&&!fictional&&window.OrreryStickers?.tasks?.();
+      if(!phone)return;
+      const deck=window.OrreryStickers?.tasks?.();
       turnSlot.replaceChildren();
       if(deck&&!deck.count)return;
       const waiting=new Map();
@@ -1708,8 +1710,8 @@ window.OrreryWorktrees = (() => {
         }
         card.append(copy);
         if(deck)card.append(button('',deck.stale?'Open ›':'Reply ›',deck.open));
-        else if(liveTarget(a,true)){
-          const go=button('','Open ›',()=>openAgent(a,go,message,true));
+        else if(liveTarget(a)){
+          const go=button('','Open ›',()=>openAgent(a,go));
           card.append(go);
         }else{
           const target=[...list.querySelectorAll('.wt-current')].find(el=>el.turn===keyOf(a));

@@ -403,14 +403,8 @@ html[data-color-theme=light] .wt-view .wt-work{color:#196096}
 :where(.wt-rail) .wt-small .wd-meta .wd-status:empty{display:none}
 :where(.wt-rail) .wt-small .wd-meta .wd-who{order:-1;min-width:0}
 :where(.wt-rail) .wt-small .wd-faces .wt-reader{width:36px;height:40px}
-:where(.wt-rail) .wt-small .wd-label,:where(.wt-rail) .wt-task strong{font-size:calc(var(--rail-text) + 1px);line-height:1.35}
-:where(.wt-rail) .wt-small :is(.wd-meta,.wd-when,.wd-status,.wt-task){font-size:var(--rail-text)}
+:where(.wt-rail) .wt-small .wd-label{font-size:calc(var(--rail-text) + 1px);line-height:1.35}
+:where(.wt-rail) .wt-small :is(.wd-meta,.wd-when,.wd-status){font-size:var(--rail-text)}
 :where(.wt-rail) .wt-small .wd-date,:where(.wt-rail) .wt-small .wd-fold{min-height:22px}
 :where(.wt-rail) .wt-small .wd-date{padding-left:32px}
-:where(.wt-rail) .wt-small .wt-turn .wt-task{display:grid;grid-template-columns:auto minmax(0,1fr);column-gap:5px}
-:where(.wt-rail) .wt-small .wt-turn .wt-task strong{grid-area:2/1/3/3}
-:where(.wt-rail) .wt-small .wt-turn .wt-task span{font-size:var(--rail-text)}
-:where(.wt-rail) .wt-view .wt-turn button{min-height:36px}
-:where(.wt-rail) .wt-small .wt-turn{padding:2px 5px;gap:5px;min-height:40px;--wt-size:24px}
-:where(.wt-rail) .wt-small .wt-turn small{font-size:var(--rail-text)}
 :where(.wt-rail) .wt-small .wt-history .wd-card.wd-drawer{max-height:90dvh;padding:12px}

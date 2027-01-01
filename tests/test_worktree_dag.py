@@ -1085,6 +1085,7 @@ def test_task_subject_and_evidence_in_details(phone):
     assert js("q('.wd-git').textContent.split('Reservation recorded').length===2")
 
 
+@pytest.mark.parametrize("phone", [(390, 844), (1180, 820)], indirect=True)
 def test_task_labels_and_reply(phone):
     js, wait = setup_graph(phone, """
       let opened=0;
@@ -1129,19 +1130,24 @@ def test_questions_preserve_other_activity_and_rows(phone):
 
 def test_mail_rail_restores_repo_and_scroll(phone):
     _, js, wait, _ = phone
-    setup_graph(phone, """graph.dag=Array.from({length:40},(_,i)=>
+    setup_graph(phone, """local.unassigned=[{name:'River',state:'ask',waiting:1,revision:'current',role:'Review'}];
+      graph.dag=Array.from({length:40},(_,i)=>
       point(i?String(i):'base',i<39?[String(i+1)]:[]));""")
     js("""q('.wt-switch button:first-child').click();
       const mobileFetch=window.fetch;
       window.fetch=(u,o)=>mobileFetch(u.replace('/api/worktrees','/view/worktrees'),o);
       const host=document.body.appendChild(document.createElement('div'));
-      let paused=false;
+      let paused=false,opened='';
       const view=OrreryWorktrees.mount({host,toolbar:host.appendChild(document.createElement('nav')),
-        rail:true,visible:()=>!paused,change:()=>{}});
+        rail:true,visible:()=>!paused,change:()=>{},jump:name=>{opened=name}});
       const railPane=host.querySelector('.wt-view');
       railPane.style.cssText='position:fixed;inset:0;width:280px;height:420px;overflow:auto';
       view.switchTo(true)""")
     wait("railPane.querySelectorAll('.wd-row').length>=30")
+    assert js("""!railPane.querySelector('.wt-turns') &&
+      railPane.querySelector('.wt-current .wt-state').innerText==='Needs you'""")
+    js("railPane.querySelector('.wt-current .wt-reader').click()")
+    wait("opened==='River'")
     assert js("""const filter=railPane.querySelector('.wh-filter');
       filter.selectedIndex=1;filter.dispatchEvent(new Event('change'));
       railPane.scrollTop=240;const y=railPane.scrollTop;
