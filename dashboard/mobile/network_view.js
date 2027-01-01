@@ -1023,9 +1023,9 @@ class NetworkView{
   const draggedNodes=this.draggedNodes,bgPointers=this.bgPointers;
   let bgPan=null,pinch=null,firstTouch=null;
   const panel=document.getElementById('graph-panel')||this.svg;
-  const overlays='#orbit-sentence,#home-tabs,#home-more,#home-notice';
-  const roots=[panel,...document.querySelectorAll(overlays+',#usage-strip')];
-  const onGraph=target=>panel.contains(target)||(!panel.hidden&&target.closest?.(overlays+',.phone-layout #usage-strip'));
+  const overlays='#orbit-sentence,#home-tabs,#home-more,#home-notice,body > header';
+  const roots=[panel,...document.querySelectorAll(overlays)];
+  const onGraph=target=>panel.contains(target)||(!panel.hidden&&target.closest?.(overlays));
   const listen=(type,fn,options=true)=>{
    for(const root of roots)root.addEventListener(type,fn,options);
   };
