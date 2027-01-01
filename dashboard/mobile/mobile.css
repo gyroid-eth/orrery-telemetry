@@ -2267,6 +2267,9 @@ html[data-single-sticker] .reader-bar[data-compact] .reader-add{margin-left:68px
 html[data-split-reader] .reader-bar[data-compact] .reader-add{display:none}
 html[data-reader-pane]:not([data-split-reader]) .reader-bar[data-compact] .reader-tools label:has(#penWheelSound){display:none}
 html[data-reader-pane] .reader-bar[data-compact] .terminal-close svg{width:18px}
+html:not([data-split-reader]) #close-pane use,html[data-split-reader] #close-pane path{display:none}
+html[data-split-reader] #close-pane{order:1;margin-left:8px}
+html[data-split-reader] #close-pane svg{width:19px;height:19px;stroke-width:1.65}
 #phone-home #orbit-entry button{font-variant-numeric:tabular-nums}
 #phone-home #orbit-entry input:focus:not(:focus-visible){outline:none}
 #orbit-inline input::-moz-range-track{height:2px;background:var(--hair)}

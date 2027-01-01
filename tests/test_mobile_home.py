@@ -478,7 +478,10 @@ def test_single_pane_first_frame_and_unavailable(phone):
     assert js("q('.workspace-card iframe')!==first && !!q('.workspace-loading')")
     wait("!q('.workspace-loading') && !!q('.workspace-card iframe').contentDocument.querySelector('.reader-bar')")
     assert js("q('#mobile-main').hasAttribute('data-single') && !q('.workspace-options').offsetWidth")
-    js("window.child=q('.workspace-card iframe').contentDocument;child.querySelector('.reader-more').click()")
+    js("window.child=q('.workspace-card iframe').contentDocument")
+    wait("!!child.querySelector('[data-id=question]')")
+    js("child.querySelector('.reader-more').click()")
+    wait("child.querySelector('#reader-tools:popover-open')?.offsetWidth>0")
     assert js("child.querySelector('#reader-tools').innerText.split('\\n')")==[
         'Find in conversation','Terminal','Notifications','Graph and agent panes']
     js("child.querySelector('#reader-tools').hidePopover()")

@@ -5333,6 +5333,12 @@ function readerBar(){
   const finds=value==='conversation'&&tab===value&&conversation()?.findBox?.();
   const [label,path]=finds?['Find in conversation','m21 21-4.3-4.3M19 11a8 8 0 1 1-16 0 8 8 0 0 1 16 0']:icons[value],b=action('','reader-icon '+(value==='close'?'terminal-close':''),()=>value==='close'?(tab==='conversation'&&conversation()?.dismissPreview?.()?undefined:close()):value===tab&&finds?conversation().find():switchTab(value));b.setAttribute('aria-label',label);b.title=label;
   const svg=document.createElementNS('http://www.w3.org/2000/svg','svg'),line=document.createElementNS('http://www.w3.org/2000/svg','path');svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('aria-hidden','true');line.setAttribute('d',path);svg.append(line);b.append(svg);
+  if(value==='close'&&pane&&!pane.sticker){
+   b.id='close-pane';b.title='Close pane';b.setAttribute('aria-label','Close pane for');
+   b.setAttribute('aria-labelledby','close-pane terminal-title');
+   const cross=document.createElementNS(svg.namespaceURI,'use');
+   cross.setAttribute('href','#icon-close');svg.append(cross);
+  }
   if(['conversation','terminal'].includes(value)){b.dataset.tab=value;b.setAttribute('aria-pressed',String(tab===value));b.disabled=busy();}
   if(phone&&value==='close'){
    line.setAttribute('d','M15 5l-7 7 7 7');bar.prepend(b);
