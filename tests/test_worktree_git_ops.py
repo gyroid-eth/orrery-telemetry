@@ -236,3 +236,15 @@ def test_broken_python_before_launch_runs_git_once(harness):
     git("commit", "--allow-empty", "-m", "once")
     assert git("rev-list", "--count", "HEAD") == "1"
     assert not (runtime / ops.OPS).exists()
+
+
+def test_reserved_goal(harness):
+    git, repo, runtime = harness
+    git("commit", "--allow-empty", "-m", "base")
+    ops.actors.reservations(runtime, (repo.parent,), None, "test", 1, "Example", "codex",
+                            "model", [(1, str(repo / "example.txt"))], reason="Task: 画像を表示する")
+    git("commit", "--allow-empty", "-m", "Render image")
+    assert any(r.get("task") == "画像を表示する" and r["head_sha"] == git("rev-parse", "HEAD")
+               for r in ops.read(runtime, repo / ".git"))
+    assert not ops.actors.task_title("private reason")
+    assert not ops.actors.task_title("Task: /secret")

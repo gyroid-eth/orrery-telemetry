@@ -1171,6 +1171,8 @@ class _PeerMailRelayHttpsServer(PeerMailHttpsServer):
                         return
 
                 req_headers: dict[str, str] = {}
+                if relay_path == "/api/worktrees/export" and self.headers.get("X-Orrery-Worktree-Tasks") == "1":
+                    req_headers["X-Orrery-Worktree-Tasks"] = "1"
                 for hdr in ("X-Orrery-Steer", "X-ORRERY-Mobile-Steer"):
                     val = _sanitize_header_value(self.headers.get(hdr))
                     if val is not None:
@@ -1690,7 +1692,7 @@ class PeerMailRuntime:
         roster = self.collect_local_roster()
         return 200, roster if self.peer_access(peer_label) == ACCESS_FULL else _mail_only_roster(roster)
 
-    def _relay_dashboard(self, method: str, path: str, body: bytes | None) -> tuple[int, str, bytes, list[tuple[str, str]]]:
+    def _relay_dashboard(self, method: str, path: str, body: bytes | None, *, tasks=False) -> tuple[int, str, bytes, list[tuple[str, str]]]:
         """Forward an admitted peer request to the destination's loopback dashboard."""
         unavailable = (503, "application/json", b'{"ok":false,"error":"dashboard_unavailable"}', [])
         try:
@@ -1705,6 +1707,8 @@ class PeerMailRuntime:
             exporting = path.partition("?")[0] in ("/api/worktrees/export", "/api/worktrees/export/revision")
             if exporting:
                 headers["X-Orrery-Worktrees-Export"] = "1"
+                if tasks:
+                    headers["X-Orrery-Worktree-Tasks"] = "1"
                 timeout = 1.5
             limit = 512 * 1024 if exporting else MAX_RELAY_RESPONSE_BYTES
             if path == "/api/peer-spawn":
@@ -1809,6 +1813,8 @@ class PeerMailRuntime:
             )
         relay_path, target = validated
         if relay_path in ("/api/worktrees/export", "/api/worktrees/export/revision"):
+            if req_headers.get("X-Orrery-Worktree-Tasks") == "1":
+                return self._relay_dashboard("GET", target, None, tasks=True)
             return self._relay_dashboard("GET", target, None)
         if relay_path == AGENT_ROLE_PATH or relay_path in _MACHINE_RESOURCE_PATHS:
             return self._relay_dashboard(method, relay_path, body_bytes)

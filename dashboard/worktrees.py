@@ -525,7 +525,8 @@ def _person(agent):
                              _invalid.sub("", raw).strip())[:512]
             if re.match(r"^(?:re\s*[:：]|返信|了解|完了|受領|共有|公開可|要修正|講評結果|講評返答)", subject, re.I):
                 subject = ""
-    return dict(name=agent["name"], subject=subject, role=role, revision=agent["session_action_revision"],
+    return dict(**({"waiting": (agent["open_stickers"] or {}).get("count")} if "open_stickers" in agent else {}),
+                name=agent["name"], subject=subject, role=role, revision=agent["session_action_revision"],
                 role_updated_at=updated, provider=provider, model=model, locality=locality,
                 program=program if program in HARNESS_ALIASES else "",
                 harness_kind=agent.get("harness_kind") or program,
@@ -551,6 +552,8 @@ def _occupied(roots, agents, deadline, managed=None, *, include_cwd=False):
             if reserved:
                 if _checkout(place) != ("ref: refs/heads/" + branch if branch else head):
                     continue
+                if task := agent.get("_tasks", {}).get(str(path)):
+                    person["task"] = task
                 person["reservation"] = len(seen) + 1
             active.setdefault((common, place), []).append(person)
             seen.add(place)
@@ -594,7 +597,7 @@ def _discover(scope, sources, patterns, deadline):
 
 
 def _list(scope, sources, active, deadline, entries, roster, export, inventory, runtime, picking=False):
-    watched = {Path(runtime) / p for p in ("worktree-titles.json","worktree-actors.json")} if runtime else set()
+    watched = {Path(runtime) / p for p in ("worktree-titles.json","worktree-actors.json","worktree-git-ops.json")} if runtime else set()
     if runtime and not export:
         watched.add(Path(runtime)/"worktree-repos.json")
     table = _cache if inventory else {} if export else _live

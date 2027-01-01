@@ -2135,7 +2135,11 @@ html[data-color-theme=light] :is(.phone-layout,.tablet-layout,.workspace-mode){-
 .mobile.phone-layout #mobile-main>.workspace-divider.workspace-home-divider,
 .phone-layout #mobile-main[data-mobile-view=graph]>.mobile-sidebar{display:none}
 .phone-layout #mobile-main[data-mobile-view=activity] .mobile-sidebar{padding:calc(var(--top) + 52px) 8px calc(var(--bottom) + 86px)}
-.phone-layout .wt-view{top:calc(var(--top) + 60px);bottom:calc(var(--bottom) + 86px)}
+.mobile:has(.wt-view:not([hidden]) .wt-turn) .sticker-pill.auto-slot :is(.sticker-summary,[title="Collapse"]){display:none}
+.mobile.phone-layout:has(.wt-view:not([hidden]) .wt-turn)>.sticker-pill.auto-slot{top:calc(var(--top) + 8px)!important}
+.phone-layout .wt-small .wt-current{grid-template-rows:20px 24px;padding-block:0}
+.phone-layout .wt-small .wt-current .wt-pick{min-height:20px;font:13.5px/18px system-ui}
+.phone-layout .wt-view{top:calc(var(--top) + 52px);bottom:calc(var(--bottom) + 78px);padding-top:0}
 .phone-layout #net .edge-count{opacity:0}
 .phone-layout #net.focus .edge-count.hl{opacity:.86;font-size:10px;stroke-width:1.5px;pointer-events:none}
 .phone-layout>header{position:fixed;inset:var(--top) 0 auto;z-index:5;pointer-events:none;flex-wrap:nowrap;min-height:56px;padding:0 var(--side)}

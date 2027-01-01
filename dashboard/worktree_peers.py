@@ -71,7 +71,7 @@ def _rows(rows, maximum):
     return rows
 
 
-def _person(row):
+def _person(row, tasks=False):
     agent = dict(name=_string(row["name"], r"[A-Za-z0-9_-]{1,128}"))
     for field in ("program", "provider", "locality", "harness_kind"):
         value = row.get(field)
@@ -87,6 +87,12 @@ def _person(row):
                                      if type(o.get("at")) is int and 0 < o["at"] < 2**40]
         agent.update(id=_id(row["id"]), kind=_string(row["kind"], "visited|reserved"))
     else:
+        if tasks:
+            if "waiting" in row and (row["waiting"] is None or
+                                     type(row["waiting"]) is int and 0 <= row["waiting"] < 2**31):
+                agent["waiting"] = row["waiting"]
+            if row.get("task"):
+                agent["task"] = _text(row["task"])
         state = row.get("state")
         agent.update(role=_text(row.get("role")), state=state if state in ("ask","question","work") else "wait")
         if row.get("prefer_role") is True and agent["role"]:
@@ -134,8 +140,8 @@ def _repo(row):
                 tip=_key(row["tip"]) if row.get("tip") else None, history_available=row["history_available"] is True)
 
 
-def _checkout(row):
-    agents = [_person(a) for a in _rows(row["agents"], 128)]
+def _checkout(row, tasks):
+    agents = [_person(a, tasks) for a in _rows(row["agents"], 128)]
     if not agents or any("state" not in a for a in agents):
         raise ValueError
     out = dict(id=_id(row["id"]), repo=_id(row["repo"]) if row.get("repo") else None,
@@ -148,7 +154,7 @@ def _checkout(row):
     return out
 
 
-def _graph(data):
+def _graph(data, tasks):
     """No local action IDs, path fields, author addresses, bodies or raw URLs."""
     def oid(value):
         return _string(value, r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
@@ -162,6 +168,8 @@ def _graph(data):
             raise ValueError
         row = dict(oid=oid(n["oid"]), parents=[oid(p) for p in n["parents"]],
                    at=n["at"], title=_text(n["title"]))
+        if tasks and n.get("task"):
+            row["task"] = _text(n["task"])
         if "refs" in n:
             if not isinstance(n["refs"], list) or len(n["refs"]) > 64:
                 raise ValueError
@@ -187,12 +195,14 @@ def _graph(data):
                     id=wt._id("graph", t["id"]) if "revision" in t else _id(t["id"]),
                     branch=_branch(t.get("branch")), title=_text(t.get("title")),
                     dirty=t["dirty"] if type(t.get("dirty")) is bool else None,
-                    agents=[_person(a) for a in _rows(t["agents"], 128)]))
+                    agents=[_person(a, tasks) for a in _rows(t["agents"], 128)]))
+                if tasks and t.get("manual") is True:
+                    row["checkouts"][-1]["manual"] = True
         result["dag"].append(row)
     return result
 
 
-def project(data):
+def project(data, *, tasks=False):
     """Construct the wire schema by allowlist. Reapply it at the receiving edge."""
     if "revision" in data and "repos" not in data:
         return dict(v=2, revision=_id(data["revision"]))
@@ -202,16 +212,16 @@ def project(data):
         repos = _rows(data["repos"], 12)
         out["repos"] = [_repo(r) for r in repos]
         if "activities" in data:
-            out["activities"] = [_checkout(t) for t in _rows(data["activities"], 128)]
+            out["activities"] = [_checkout(t, tasks) for t in _rows(data["activities"], 128)]
         else:
             active = [dict(t, repo=r["id"]) for r in repos for t in r["trees"] if t["agents"]]
             active.extend(dict(id=wt._id(a["revision"], a["name"]), agents=[a], source="role", title=a.get("subject") or a["role"] or a["name"])
-                          for a in data["unassigned"] if wt._rank(a) < 2)
+                          for a in data["unassigned"] if wt._rank(a) < 2 or (tasks and a.get("waiting")))
             active.sort(key=lambda t: min(map(wt._rank, t["agents"])))
-            out["activities"] = [_checkout(dict(t,id=wt._id("activity",t["id"]))) for t in active[:128]]
+            out["activities"] = [_checkout(dict(t,id=wt._id("activity",t["id"])), tasks) for t in active[:128]]
             out["partial"] |= len(active) > 128
     elif "dag" in data:
-        out.update(_graph(data))
+        out.update(_graph(data, tasks))
     elif "events" in data:
         out.update(page=_id(data["page"]), events=[_event(e) for e in _rows(data["events"], 40)])
         if "repo" in data:
@@ -239,7 +249,7 @@ def _project_picker(data):
                 counts={_id(k):int(v) for k,v in data["counts"].items()})
 
 
-def picker_read(suffix, scope, read, export):
+def picker_read(suffix, scope, read, export, *, tasks=False):
     if not re.fullmatch(r"\?(menu|pick|folders)=[a-f0-9.,]{0,6144}", suffix):
         raise ValueError
     kind, value = suffix[1:].split("=")
@@ -255,7 +265,7 @@ def picker_read(suffix, scope, read, export):
         if status != 200:
             return status, {}
         if kind == "pick":
-            return status, project(data)
+            return status, project(data, tasks=tasks)
     return 200, _project_picker(data) if export else data
 
 
@@ -353,7 +363,7 @@ def _fetch(cfg, name, suffix, deadline, timed, relay):
         return "unavailable"
     try:
         status, mime, raw, *_ = timed(timeout, lambda connected: relay(
-            cfg, cfg["peers"][name], "GET", EXPORT+suffix, EXPORT, {}, None, timeout, connected=connected))
+            cfg, cfg["peers"][name], "GET", EXPORT+suffix, EXPORT, {"X-Orrery-Worktree-Tasks": "1"}, None, timeout, connected=connected))
         if status in (400, 404, 405) and suffix.startswith(("?menu=", "?folders=")):
             return "unsupported"
         if status != 200 or len(raw) > LIMIT or mime.partition(";")[0] != "application/json":
@@ -363,7 +373,7 @@ def _fetch(cfg, name, suffix, deadline, timed, relay):
             return _project_picker(data) if "folders" in data or "rows" in data else "unsupported"
         if data.get("v") == 1:
             return "unsupported"
-        if type(data.get("v")) is not int or data["v"] != 2 or project(data) != data:
+        if type(data.get("v")) is not int or data["v"] != 2 or project(data, tasks=True) != data:
             return "unavailable"
         if suffix == "/revision":
             return data if set(data) == {"v","revision"} else "unavailable"

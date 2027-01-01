@@ -143,6 +143,7 @@ def test_graph_view(phone, repos, request_card):
     };
     q('.wt-switch button:last-child').click()""")
     wait("!!q('.wd-dirty')")
+    assert js("q('.wd-status.wd-dirty').textContent") == "Uncommitted"
     assert js("!!q('.wd-edge') && !!q('.wd-point') && !q('.wh-row')")
     assert js("q('.wd-body').innerText.includes('Merged')")
     js("const row=q('.wd-status.wd-dirty').closest('.wd-row').querySelector('.wd-select');row.focus()")
@@ -245,6 +246,27 @@ def setup_graph(phone, script):
     return js, wait
 
 
+def test_uncommitted_ring_and_missing_parent(phone):
+    js, _ = setup_graph(phone, """
+      graph.dag=[
+        point('topic',['base'],{title:'Notifications',refs:['notifications'],checkouts:[{id,branch:'notifications',title:'Notifications',dirty:true,agents:[]}]}),
+        point('base',['start','side'],{title:'Search',pr:42,at:now-180}),
+        point('side',['start'],{title:'Search',at:now-300}),
+        point('start',[],{title:'List',at:now-600}),
+        point('other',['outside'],{title:'History',refs:['history'],at:now-900})];
+    """)
+    assert js("q('.wd-status.wd-dirty').textContent==='Uncommitted'")
+    assert js("all('.wd-point').map(g=>[...g.children].map(e=>Number(e.getAttribute('r'))))") == [
+        [5.5], [4], [5, 2.3], [3], [4]]
+    assert js("all('.wd-edge[stroke-dasharray=\"3 3\"]').length===1")
+    assert js("all('.wd-edge').length===4")
+    js("document.documentElement.classList.add('wt-rail')")
+    assert js("""(() => {
+      const r=q('.wd-point.wd-dirty').getBoundingClientRect();
+      return r.width===r.height && r.width>0;
+    })()""")
+
+
 @pytest.mark.parametrize("phone", [(320, 720), (360, 800), (390, 844)], indirect=True)
 def test_phone_timeline_search_stays_with_heading(phone):
     js, wait = setup_graph(phone, """
@@ -314,7 +336,7 @@ def test_reachability_per_machine(phone):
       remote.repos=[{id:'other',repoKey:key,name:'Sample',machines:['other'],graphs:{other:id}}];
       peer={page:id,base:'main',root:'ahead',dag:[point('ahead',['base']),point('base',[])]};
     """)
-    assert js("row('Private side').innerText.includes('Off main')")
+    assert js("!row('Private side').innerText.includes('Off main')")
     assert js("row('Private open').innerText.includes('PR #51 open')")
     assert js("!row('Private ahead').innerText.includes('Off main')")
     js("row('Private ahead').click()")
@@ -326,7 +348,9 @@ def test_gap_defers_off_label(phone):
     js, _ = setup_graph(phone, """
       graph.dag=[point('base',['missing']),point('old',['older'])];
     """)
-    assert js("row('Private old').innerText.includes('Incomplete') && !row('Private old').innerText.includes('Off')")
+    assert js("!row('Private old').innerText.includes('Incomplete')")
+    js("row('Private old').click()")
+    assert js("q('.wd-card').innerText.includes('Incomplete')")
 
 
 def test_checkout_titles_keep_their_owner(phone):
@@ -595,7 +619,7 @@ def test_embedded_reader_generation_and_peer(phone):
     wait("out.length===1")
     js("row('Private peer').click()")
     wait("!!q('.wd-drawer .wt-reader')")
-    assert js("all('.wd-record').length===1 && ['Reserved now','Reservation recorded'].every(t=>q('.wd-record').innerText.includes(t))")
+    assert js("all('.wd-record').length===1 && q('.wd-record').innerText.includes('Reserved now') && !q('.wd-record').innerText.includes('Reservation recorded') && q('.wd-git').textContent.includes('Reservation recorded')")
     wait("q('.wd-drawer')?.getAnimations().length===0 && !q('.wh-header').innerText.includes('Syncing')")
     click_face(client, js, ".wd-drawer .wt-reader")
     wait("out.length===2")
@@ -706,7 +730,7 @@ def test_merge_list_actors_across_machines(phone):
     assert js("calls.filter(u=>u.includes('page=')).length") == 2
     js("mergeRow().click()")
     assert js("all('.wd-record strong').map(e=>e.textContent).sort()") == ['BlueNewton','GreenEuler','Visitor']
-    assert js("all('.wd-record').every(e=>e.innerText.includes('Observed on merged branch'))")
+    assert js("!q('.wd-records').innerText.includes('Observed on') && q('.wd-git').textContent.includes('Observed on merged branch')")
     js("q('.wd-close').click();q('.wt-search-toggle').click();q('.wt-search').value='GreenEuler';q('.wt-search').dispatchEvent(new Event('input'))")
     assert js("!!mergeRow()")
     js("""window.OrreryDemo={on:true,mask:()=>'(hidden)'};
@@ -729,7 +753,7 @@ def test_merge_list_missing_parent_inspects_only_on_open(phone):
     assert js("calls.every(u=>!u.includes('page=check')) && !q('.wt-view').innerText.includes('Beyond')")
     js("row('Private base').click()")
     wait("q('.wd-records')?.innerText.includes('Beyond')")
-    assert js("inspected===1 && all('.wd-record').length===2 && !q('.wd-record').innerText.includes('Observed on merged')")
+    assert js("inspected===1 && all('.wd-record').length===2 && !q('.wd-git').textContent.includes('Direct · Observed on merged')")
 
 
 def test_merge_list_side_merge_preserves_direct_evidence(phone):
@@ -744,7 +768,7 @@ def test_merge_list_side_merge_preserves_direct_evidence(phone):
     assert js("row('Side merge').innerText.includes('Direct +1')")
     js("row('Side merge').click()")
     assert js("all('.wd-record strong').map(e=>e.textContent).sort()") == ['Author','Direct','Guest']
-    assert js("!q('.wd-record').innerText.includes('Observed on merged branch')")
+    assert js("!all('.wd-git .wd-meta').some(e=>e.textContent.startsWith('Direct')&&e.textContent.includes('Observed on merged branch'))")
 
 
 def test_merge_list_missing_first_parent_cannot_claim_peer_ancestor(phone):
@@ -843,8 +867,8 @@ def test_merge_list_shallow_and_later_observations(phone, shallow):
     """)
     assert js("!!row('Private base').querySelector('.wd-unknown')") == shallow
     js("row('Private base').click()")
-    assert js("q('.wd-records').innerText.includes('Original')") != shallow
-    assert js("!q('.wd-records').innerText.includes('Later')")
+    assert js("q('.wd-git').textContent.includes('Original')") != shallow
+    assert js("!q('.wd-drawer').textContent.includes('Later')")
 
 
 @pytest.mark.parametrize("boundary", ["first", "side", "closed"])
@@ -861,6 +885,28 @@ def test_peer_merge_without_shallow_flag(phone, boundary):
     """)
     assert js("row('Private M').innerText.includes('BranchActor')") == (boundary == "closed")
     assert js("!calls.some(u=>u.endsWith('page=verify'))")
+
+
+def test_released_task_requires_exact_transition(repos, request_card, monkeypatch):
+    from dashboard import worktree_git_ops as ops
+    repo, page = sample(repos, request_card)
+    head = git(repos[2], "rev-parse", "HEAD").decode().strip()
+    tip = next(n for n in page["dag"] if n["oid"] == head)
+    loc = dict(head_sha=tip["parents"][0], branch="feat/test", place="one")
+    row = ops.actors._row(loc, "test", 1, "Writer", "reserved", tip["at"], "codex", "model")
+    row.update(task="表示を直す", end_sha=tip["oid"])
+    monkeypatch.setattr(dag.history, "_observations", lambda *_: (None, None, [row]))
+    result = catalog(request_card, "/history?repo="+repo["id"]+"&page="+repo["dag"])
+    assert [(n["title"], n["task"]) for n in result["dag"] if n.get("task")] == [("private subject", "表示を直す")]
+    earlier = dict(row, task="最初の題", first_ts=tip["at"]-1)
+    assert dag._reservation_task(tip, [row, earlier], []) == "最初の題"
+    for change in (dict(head_sha="missing"), dict(end_sha=None), dict(branch=None),
+                   dict(first_ts=tip["at"]+1), dict(last_ts=tip["at"]-1)):
+        assert not dag._reservation_task(tip, [dict(row, **change)], [])
+    for change in (dict(actor="other"), dict(place="other"), dict(branch="other"), dict(task="別件")):
+        assert not dag._reservation_task(tip, [row, dict(row, **change)], [])
+    assert not dag._reservation_task(tip, [row], [dict(row, actor="other")])
+    assert not dag._reservation_task(dict(tip, parents=[row["head_sha"], "other"]), [row], [])
 
 
 def test_direct_operations_are_local_only(repos, request_card, monkeypatch):
@@ -891,3 +937,88 @@ def test_operation_labels_and_demo(phone):
     js("""window.OrreryDemo={on:true,mask:()=>'(hidden)'};
       document.documentElement.dataset.demo='on'""")
     wait("!!q('.wd-row') && !/Integrator|Contributor/.test(q('.wt-view').outerHTML)")
+
+
+@pytest.mark.parametrize("phone", [(390, 844)], indirect=True)
+def test_task_subject_and_evidence_in_details(phone):
+    js, wait = setup_graph(phone, """
+      const obs={kind:'reserved',at:now,branch:'topic'};
+      const box={machine:'local',agents:[]};
+      graph.dag=[point('base',['prev'],{task:'題を表示',title:'Original subject',
+        actors:[{id:'one',name:'Writer',kind:'reserved',observed:now,observations:[obs,obs]}],
+        checkouts:[box,box]}), point('prev',[],{title:'Older change'})];
+    """)
+    assert js("getComputedStyle(row('題を表示').querySelector('.wd-label')).fontSize") == '13.5px'
+    assert js("getComputedStyle(row('Older change').querySelector('.wd-label')).fontSize") == '12.5px'
+    js("row('題を表示').click()")
+    wait("!!q('.wd-drawer')")
+    assert js("q('.wd-drawer').innerText.includes('Original subject')")
+    assert js("q('.wd-drawer').innerText.split('Detached').length===2")
+    assert js("!q('.wd-record').innerText.includes('Reservation recorded')")
+    assert js("q('.wd-git').textContent.split('Reservation recorded').length===2")
+
+
+def test_task_labels_and_reply(phone):
+    js, wait = setup_graph(phone, """
+      let opened=0;
+      OrreryStickers.tasks=()=>({count:2,name:'River',question:'どちらにしますか？',
+                                 open:()=>opened++,list:()=>opened+=2});
+      graph.dag=[point('base',['middle'],{task:'作業の題'}),
+                 point('middle',[],{task:'記録',checkouts:[{manual:true,title:'手動',agents:[]} ]})];
+    """)
+    assert js("row('作業の題') && !!row('手動')")
+    assert js("q('.wt-turn').innerText.includes('どちらにしますか？')")
+    assert js("q('.wt-turn > button').click();q('.wt-requests').click();opened") == 3
+    js("OrreryStickers.tasks=()=>({count:0});dispatchEvent(new Event('orrery-sticker-count'))")
+    wait("!q('.wt-turn')")
+
+
+@pytest.mark.parametrize("phone", [(390, 844)], indirect=True)
+def test_questions_preserve_other_activity_and_rows(phone):
+    js, wait = setup_graph(phone, """
+      let pending=1;
+      OrreryStickers.tasks=()=>({count:pending,open:()=>{}});
+      local.unassigned=[{name:'LocalOne',state:'work',role:'Local job'}];
+      remote.activities=[{machine:'other',id:'peer',title:'Remote job',
+        agents:[{name:'PeerTwo',state:'work',role:'Remote job'}]}];
+      graph.dag=Array.from({length:40},(_,i)=>point(i?String(i):'base',i<39?[String(i+1)]:[]));
+    """)
+    wait("q('.wt-turn') && ['LocalOne','PeerTwo'].every(s=>q('.wd-extra').innerText.includes(s))")
+    assert js("""all('.wd-extra .wt-current').every(r=>
+      r.getBoundingClientRect().height===44 && r.querySelector('.wt-face') &&
+      getComputedStyle(r.querySelector('.wt-pick')).fontSize==='13.5px' &&
+      r.querySelector('.wt-state').innerText && r.querySelector('.wt-who').innerText)""")
+    js("""q('.wt-search-toggle').click();
+          const field=q('.wt-search'),held=all('.wd-row')[10],pane=q('.wt-view');
+          field.focus();pane.scrollTop=300;
+          const y=held.getBoundingClientRect().top;
+          pending=0;dispatchEvent(new Event('orrery-sticker-count'))""")
+    wait("!q('.wt-turn')")
+    js("new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done(true))))")
+    assert js("held.isConnected && document.activeElement===field && Math.abs(held.getBoundingClientRect().top-y)<1")
+    js("pending=1;dispatchEvent(new Event('orrery-sticker-count'))")
+    assert js("!!q('.wt-turn') && held.isConnected && Math.abs(held.getBoundingClientRect().top-y)<1")
+
+
+def test_mail_rail_restores_repo_and_scroll(phone):
+    _, js, wait, _ = phone
+    setup_graph(phone, """graph.dag=Array.from({length:40},(_,i)=>
+      point(i?String(i):'base',i<39?[String(i+1)]:[]));""")
+    js("""q('.wt-switch button:first-child').click();
+      const mobileFetch=window.fetch;
+      window.fetch=(u,o)=>mobileFetch(u.replace('/api/worktrees','/view/worktrees'),o);
+      const host=document.body.appendChild(document.createElement('div'));
+      let paused=false;
+      const view=OrreryWorktrees.mount({host,toolbar:host.appendChild(document.createElement('nav')),
+        rail:true,visible:()=>!paused,change:()=>{}});
+      const railPane=host.querySelector('.wt-view');
+      railPane.style.cssText='position:fixed;inset:0;width:280px;height:420px;overflow:auto';
+      view.switchTo(true)""")
+    wait("railPane.querySelectorAll('.wd-row').length>=30")
+    assert js("""const filter=railPane.querySelector('.wh-filter');
+      filter.selectedIndex=1;filter.dispatchEvent(new Event('change'));
+      railPane.scrollTop=240;const y=railPane.scrollTop;
+      paused=true;view.sync();view.sync();y>0&&!view.editing""")
+    js("paused=false;view.sync()")
+    wait("railPane.querySelector('.wh-filter')?.selectedIndex===1 && railPane.scrollTop===y")
+    js("view.dispose()")

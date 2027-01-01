@@ -1531,6 +1531,11 @@ def _worktree_grants(agents, project, deadline):
         path = Path(project) / raw
         folder = path if path.is_dir() else path.parent
         agent.setdefault("grants", []).append((folder, loc["branch"], loc["head_sha"]))
+        for r in matches:
+            if (r.get("task") and r["agent"] == agent["name"] and r["branch"] == loc["branch"]
+                    and r["head_sha"] == loc["head_sha"] and agent["created"] <= r["first_ts"] <= ts + 2
+                    and r["last_ts"] >= ts):
+                agent.setdefault("_tasks", {}).setdefault(str(folder), r["task"])
 
 
 def _expected_action_launch(session, expected, program, *, allow_stopped=False, sessions=None):
@@ -2058,6 +2063,7 @@ class _AgentsAnswer:
             payload = {
                 **payload,
                 "scope": "live",
+                "worktrees_mail_v1": True,
                 "agents": [row for row in rows if _is_live_roster_row(row)],
                 "retired": [row["name"] for row in rows if row.get("category") == "retired"],
             }
@@ -19968,6 +19974,8 @@ def _mtls_peer_relay(
         if connected is not None:
             connected(conn.sock)
         headers: dict[str, str] = {"Connection": "close"}
+        if relay_path == worktree_peers.EXPORT and req_headers.get("X-Orrery-Worktree-Tasks") == "1":
+            headers["X-Orrery-Worktree-Tasks"] = "1"
         if method == "POST":
             payload = body_bytes if body_bytes is not None else b""
             headers["Content-Type"] = "application/json"
@@ -21661,7 +21669,7 @@ class Handler(BaseHTTPRequestHandler):
                                   history=_worktree_history, runtime=RUNTIME_DIR, export=export,
                                   picks=prefs, menu=menu)
         if export:
-            return worktree_peers.picker_read(request, scope, read, True)
+            return worktree_peers.picker_read(request, scope, read, True, tasks=self.headers.get("X-Orrery-Worktree-Tasks") == "1")
         return worktree_peers.pick(request, RUNTIME_DIR, scope, read, _load_peer_snapshot_config(),
                                    _with_peer_relay_deadline, _mtls_peer_relay)
 
@@ -21687,7 +21695,7 @@ class Handler(BaseHTTPRequestHandler):
                 code, payload = worktrees.read(target, _spawn_roots(), _worktree_agents,
                     managed=_worktree_root(), history=_worktree_history, runtime=RUNTIME_DIR, export=exporting)
                 if exporting and code == 200:
-                    payload = worktree_peers.project(payload)
+                    payload = worktree_peers.project(payload, tasks=self.headers.get("X-Orrery-Worktree-Tasks") == "1")
                 elif code == 200 and target == "/api/worktrees":
                     payload["machine"] = _local_sticker_machine_label()
         except (_DisplayBusy, OSError, ValueError, sqlite3.Error):
