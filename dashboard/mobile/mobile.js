@@ -6092,7 +6092,13 @@ async function checkTerminal(){
  entries();
 }
 let historyChecked=checkHistory(),terminalChecked=checkTerminal();
-Promise.all([historyChecked,terminalChecked]).then(()=>{
+Promise.all([historyChecked,terminalChecked]).then(async ([,retryTerminal])=>{
+ // Without either entry, opening a Reader cannot trigger the usual retry.
+ if(!history&&!enabled){
+  historyChecked=checkHistory(); // Definitive answers are cached.
+  if(retryTerminal)terminalChecked=checkTerminal();
+  await Promise.all([historyChecked,terminalChecked]);
+ }
  startupReady=true;document.dispatchEvent?.(new Event('orrery-mobile-input-ready'));
  if(pane){if(enabled||history)startPane();else pane.unavailable();}
  else restoreSavedView();

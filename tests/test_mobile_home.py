@@ -110,6 +110,41 @@ def test_reader_rechecks_failed_capability(phone, endpoint, failure):
         assert js("attempts") == 2
 
 
+@pytest.mark.parametrize('case', ['both-failed', 'read-only', 'disabled'])
+def test_reader_recovers_before_startup_when_no_entry_is_available(phone, case):
+    client, js, wait, state = phone
+    start(js, wait)
+    wait("!history.state?.orreryEntry")
+    snapshot = state['snapshot']
+    snapshot['timeline']['states'] = [dict(name='SampleAgent', to='wait', observed_at=snapshot['observed_at'])]
+    state['read_only'] = case != 'both-failed'
+    state['history_enabled'] = case != 'disabled'
+    client.call('Page.addScriptToEvaluateOnNewDocument', source=f"""
+        window.q=s=>document.querySelector(s);
+        window.counts={{'/view/history':0,'/view/terminal':0}};
+        document.addEventListener('orrery-mobile-input-ready',()=>window.readyCounts={{...counts}});
+        const originalFetch=window.fetch;
+        window.fetch=async(url,...args)=>{{
+          if(Object.hasOwn(counts,url)&&++counts[url]===1&&
+             ('{case}'==='both-failed'||('{case}'==='read-only'&&url==='/view/history')))
+            return new Response('',{{status:503}});
+          return originalFetch(url,...args);
+        }};""")
+    client.call('Page.reload', ignoreCache=True)
+    wait("!!window.readyCounts")
+    assert js("readyCounts") == {'/view/history': 1 if case == 'disabled' else 2,
+                                 '/view/terminal': 2 if case == 'both-failed' else 1}
+    wait("!!q('#events .terminal-entry')")
+    js("q('[data-view=activity]').click()")
+    if case == 'disabled':
+        assert js("q('#events .terminal-entry').disabled && !OrreryMobileTerminal.available()")
+        return
+    wait("q('#events .terminal-entry:enabled')?.offsetHeight>0")
+    js("q('#events .terminal-entry').click()")
+    wait("!!q('[data-id=question]')")
+    assert js("OrreryMobileTerminal.inputAvailable()") == (case == 'both-failed')
+
+
 def test_dock_and_more(phone):
     _, js, wait, _ = phone
     start(js, wait)
