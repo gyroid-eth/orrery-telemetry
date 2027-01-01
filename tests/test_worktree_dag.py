@@ -1150,6 +1150,18 @@ def test_desktop_demo_waiting_row(phone):
     js("view.dispose()")
 
 
+def test_demo_regular_activity_keeps_face(phone):
+    _, js, wait, _ = phone
+    setup_graph(phone, """local.unassigned=[{name:'River',state:'work',revision:'current'}];""")
+    js("""q('.wt-switch button:first-child').click();
+      delete repo.dag;
+      window.OrreryDemo={on:true,mask:()=>'(hidden)'};
+      document.documentElement.dataset.demo='on';
+      q('.wt-switch button:last-child').click()""")
+    wait("!!q('.wt-current .wt-face.wt-work')")
+    assert js("!q('.wt-current .wt-reader')")
+
+
 def test_mail_rail_restores_repo_and_scroll(phone):
     _, js, wait, _ = phone
     setup_graph(phone, """local.unassigned=[{name:'River',state:'ask',waiting:1,revision:'current',role:'Review'}];

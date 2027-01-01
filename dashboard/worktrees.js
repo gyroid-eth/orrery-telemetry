@@ -216,7 +216,7 @@ window.OrreryWorktrees = (() => {
       note.textContent='Agent unavailable';
     }
     function readerFace(a,historical,note){
-      const pic=masked===plain?face(a,historical):node('span','wt-face',masked(a.name).slice(0,2));
+      const pic=face(a,historical);
       if(!liveTarget(a,!historical))return pic;
       const control=button('wt-reader','',e=>{
         e.stopPropagation();
