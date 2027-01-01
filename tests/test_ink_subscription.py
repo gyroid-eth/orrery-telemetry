@@ -25,9 +25,11 @@ def test_ink_requires_owner_and_reviewed_input_and_accepts_long_replay():
             finally:
                 conn.close()
         assert post(OWNER) == 200
-        assert post({**OWNER, 'Tailscale-User-Login':'other@example.test'}) == 403
+        # A refusal closes the connection without reading the body, so keep it small
+        # enough to be sent before the close.
+        assert post({**OWNER, 'Tailscale-User-Login':'other@example.test'}, size=1) == 403
         server.mobile_can_send = lambda: False
-        assert post(OWNER) == 403
+        assert post(OWNER, size=1) == 403
 
 
 def test_document_grant_is_specific_to_agent():
