@@ -199,7 +199,7 @@ def test_tablet_keyboard_and_rotation(phone):
     assert js("box('#graph-panel').width") == 340
     js("key('Home')")
     wait("!document.body.classList.contains('tablet-snapping')")
-    assert js("box('.mobile-sidebar').width") == 1144
+    wait("box('.mobile-sidebar').width===1144")
     js("restore.click()")
     wait("!document.body.classList.contains('tablet-snapping')")
     touch('Start')
