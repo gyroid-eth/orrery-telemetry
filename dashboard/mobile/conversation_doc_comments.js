@@ -597,9 +597,9 @@
     });
 
     function clearAllMarks(){
-      const single=getMarksHost?.();if(single)single.replaceChildren();
+      const single=getMarksHost?.();if(single){single.replaceChildren();single.classList.remove('has-tags');}
       const docRoot=getDocEl?.();
-      if(getPageMarksHost&&docRoot)for(const m of docRoot.querySelectorAll('.doc-comment-marks'))m.replaceChildren();
+      if(getPageMarksHost&&docRoot)for(const m of docRoot.querySelectorAll('.doc-comment-marks')){m.replaceChildren();m.classList.remove('has-tags');}
     }
 
     // Screen positions only. Keep the saved quote and offsets intact for review and send.
@@ -629,6 +629,9 @@
         Object.assign(tag.style,pos);return tag;
       };
       const usedPinY=new Map();
+      // Reserve the Markdown right gutter before measuring rects so highlights match wrapped lines.
+      const single=getMarksHost?.();
+      if(single&&!getPageMarksHost&&notes.some(n=>!n.ink&&n.kind!=='area'&&(!visible||visible(n))&&position(n)))single.classList.add('has-tags');
       notes.forEach((n,idx)=>{
         if(durable(storageKey))idx=batch.notes.indexOf(n);
         if(n.ink)return;
@@ -661,6 +664,10 @@
         ys.push(pinY);usedPinY.set(layer,ys);
         layer.append(makeTag(n,idx,{left:'auto',right:'2px',top:pinY+'px'},first,()=>range.getBoundingClientRect()));
       });
+      if(single&&!getPageMarksHost){
+        const hasTags=Boolean(single.querySelector(':scope > .doc-comment-tag'));
+        single.classList.toggle('has-tags',hasTags);
+      }
     }
 
     let sheetTools=[];

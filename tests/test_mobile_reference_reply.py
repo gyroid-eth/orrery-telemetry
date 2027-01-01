@@ -85,15 +85,78 @@ def test_a_press_before_the_next_frame_quotes_the_whole_document_selection(phone
     document_fixture(phone)
     open_document(js,wait)
     padding="getComputedStyle(document.querySelector('.conversation-preview-body')).paddingInlineEnd"
-    assert js(padding)=='52px'
+    assert js(padding)=='0px'
     select_document(js)
     wait("Boolean(document.querySelector('.document-quote-button:not([hidden]) svg'))")
-    assert js(padding)=='52px'  # Selecting does not move the text.
+    assert js(padding)=='0px'  # Selecting does not move the text.
     js("window.passage=getSelection().getRangeAt(0).startContainer.firstChild;getSelection().setBaseAndExtent(passage,0,passage,8)")
     js('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))')
     # The selection grows and the button is pressed with no frame in between.
     js("getSelection().extend(passage,passage.length);document.querySelector('.document-quote-button').click()")
     assert js("document.querySelector('.reader-reference-edit').value")==PASSAGE
+
+
+def test_long_selection_evacuates_bar_to_header_and_hides_speaker_offscreen(phone):
+    client,js,wait,_=phone
+    long_text='\n\n'.join(f'Paragraph {i} with enough words to fill the mobile viewport line cleanly.' for i in range(40))
+    document_fixture(phone,text=long_text)
+    open_document(js,wait)
+    js("""(()=>{const view=document.querySelector('.conversation-preview-body');
+      const ps=document.querySelectorAll('.conversation-preview-markdown p');
+      view.scrollTop=ps[3].offsetTop-10;
+      const r=document.createRange();r.setStart(ps[3].firstChild,0);r.setEnd(ps[25].firstChild,10);
+      getSelection().removeAllRanges();getSelection().addRange(r);})()""")
+    wait("Boolean(document.querySelector('.document-quote-button:not([hidden])'))")
+    js("new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))")
+    assert js("""(()=>{const view=document.querySelector('.conversation-preview-body').getBoundingClientRect();
+      const head=document.querySelector('.conversation-preview-head').getBoundingClientRect();
+      const btns=[...document.querySelectorAll('.document-quote-button,.doc-comment-trigger,.read-selection')].filter(b=>!b.hidden);
+      return btns.length>=2&&btns.every(b=>{const r=b.getBoundingClientRect();return r.bottom<=view.top&&r.top>=head.top-1;});})()""")
+    # Select only the first paragraph and scroll it out of view.
+    js("""(()=>{const view=document.querySelector('.conversation-preview-body'),p=document.querySelector('.conversation-preview-markdown p');
+      view.scrollTop=0;const r=document.createRange();r.selectNodeContents(p);
+      getSelection().removeAllRanges();getSelection().addRange(r);})()""")
+    wait("Boolean(document.querySelector('.document-quote-button:not([hidden])'))")
+    js("document.querySelector('.conversation-preview-body').scrollTop=1200")
+    wait("Boolean(document.querySelector('.document-quote-button[hidden]'))")
+    assert js("(()=>{const s=document.querySelector('.read-selection');return !s||s.hidden;})()")
+    # Scroll back and verify both quote and speaker recover.
+    js("document.querySelector('.conversation-preview-body').scrollTop=0")
+    wait("Boolean(document.querySelector('.document-quote-button:not([hidden])'))")
+    assert js("(()=>{const s=document.querySelector('.read-selection');return !s||!s.hidden;})()")
+
+
+def test_narrow_360_idle_comment_and_delete_restore_full_width(phone):
+    client,js,wait,_=phone
+    client.call('Emulation.setDeviceMetricsOverride',width=360,height=800,deviceScaleFactor=2,mobile=True)
+    document_fixture(phone,text='Sample paragraph on a narrow 360px screen that wraps cleanly across lines with symmetric margins.')
+    open_document(js,wait)
+    wait("Boolean(document.querySelector('.doc-comment-badge'))")
+    js("new Promise(r=>setTimeout(r,150))")
+    assert js("""(()=>{const b=document.querySelector('.conversation-preview-body'),m=document.querySelector('.conversation-preview-markdown');
+      return getComputedStyle(b).paddingInlineEnd==='0px'&&getComputedStyle(m).paddingRight==='0px'&&
+        Math.round(m.querySelector('p').getBoundingClientRect().width)===Math.round(b.getBoundingClientRect().width);})()""")
+    select_document(js)
+    wait("Boolean(document.querySelector('.doc-comment-trigger:not([hidden])'))")
+    js("document.querySelector('.doc-comment-trigger').click()")
+    wait("Boolean(document.querySelector('.doc-comment-popover:not([hidden])'))")
+    client.call('Input.insertText',text='Narrow note')
+    wait("Boolean(document.querySelector('.doc-comment-tag'))")
+    js("document.querySelector('.doc-comment-act.is-primary').click()")
+    wait("document.querySelector('.doc-comment-popover')?.hidden!==false")
+    js("new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))")
+    assert js("""(()=>{const m=document.querySelector('.conversation-preview-markdown'),p=m.querySelector('p').getBoundingClientRect();
+      const tag=document.querySelector('.doc-comment-tag').getBoundingClientRect();
+      return getComputedStyle(m).paddingRight==='48px'&&tag.left>=p.right;})()""")
+    js("document.querySelector('.doc-comment-badge').click()")
+    wait("Boolean(document.querySelector('.doc-comment-sheet'))")
+    js("document.querySelector('.doc-comment-sheet [title^=\"Remove note\"]').click()")
+    wait("!document.querySelector('.doc-comment-tag')")
+    js("document.querySelector('.doc-comment-sheet [title=\"Close\"]').click()")
+    js("new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))")
+    assert js("""(()=>{const b=document.querySelector('.conversation-preview-body'),m=document.querySelector('.conversation-preview-markdown');
+      return getComputedStyle(m).paddingRight==='0px'&&
+        Math.round(m.querySelector('p').getBoundingClientRect().width)===Math.round(b.getBoundingClientRect().width);})()""")
 
 
 def test_document_quote_shortens_against_existing_attachment_markers(phone):

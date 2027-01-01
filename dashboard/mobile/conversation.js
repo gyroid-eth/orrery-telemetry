@@ -2047,12 +2047,53 @@ function markdownPreview(text,head,close,view,{source:origin,reference,follow,sa
      onError:reason=>{status.textContent=reason;}},()=>{
      clearSelection();closePreview();
     })});
-   // Room beside the text from the start, so it does not move under a finger that is selecting it.
-   previewIcon(panel.querySelector('.document-quote-button'),'reply');
-   const comment=panel.querySelector('.doc-comment-trigger');
-   if(comment)previewIcon(comment,'pencil');
-   view.classList.add('can-quote');
-   documentQuoting.signal.addEventListener('abort',()=>view.classList.remove('can-quote'),{once:true});
+   // Place Quote beside Comment and Read below (or above) the selection so no right gutter is reserved.
+   const quoteBtn=panel.querySelector('.document-quote-button');
+   const commentBtn=panel.querySelector('.doc-comment-trigger');
+   previewIcon(quoteBtn,'reply');
+   if(commentBtn)previewIcon(commentBtn,'pencil');
+   const placeSelectionBar=()=>{
+    if(signal.aborted||!quoteBtn)return;
+    const speaker=panel.querySelector('.read-selection');
+    const sel=getSelection();
+    if(quoteBtn.hidden){
+     if(speaker&&sel&&!sel.isCollapsed&&sel.rangeCount){
+      const b=sel.getRangeAt(0).getBoundingClientRect(),a=view.getBoundingClientRect();
+      if(b.bottom<=a.top||b.top>=a.bottom){if(!speaker.hidden)speaker.hidden=true;}
+     }
+     return;
+    }
+    if(!sel||sel.isCollapsed||!sel.rangeCount)return;
+    const bounds=sel.getRangeAt(0).getBoundingClientRect(),area=view.getBoundingClientRect();
+    if(!bounds.width&&!bounds.height)return;
+    if(speaker?.hidden)speaker.hidden=false;
+    const items=[commentBtn&&!commentBtn.hidden?commentBtn:null,quoteBtn,speaker].filter(Boolean);
+    const sizes=items.map(el=>[el.offsetWidth||44,el.offsetHeight||44]);
+    const gap=4,total=sizes.reduce((w,[ew])=>w+ew,0)+gap*(items.length-1);
+    const h=Math.max(...sizes.map(([,eh])=>eh));
+    const below=bounds.bottom+22,above=bounds.top-h-22;
+    let top,left;
+    if(below+h<=area.bottom-4){
+     top=Math.round(below);left=Math.max(area.left+8,Math.min(bounds.left,area.right-total-8));
+    }else if(above>=area.top){
+     top=Math.round(above);left=Math.max(area.left+8,Math.min(bounds.left,area.right-total-8));
+    }else{
+     const hr=head.getBoundingClientRect();
+     top=Math.round(hr.top);left=hr.left;
+    }
+    items.forEach((el,i)=>{
+     const l=Math.round(left)+'px',t=top+'px';
+     if(el.style.left!==l)el.style.left=l;
+     if(el.style.top!==t)el.style.top=t;
+     left+=sizes[i][0]+gap;
+    });
+   };
+   const barObserver=new MutationObserver(placeSelectionBar);
+   for(const el of [quoteBtn,commentBtn].filter(Boolean))barObserver.observe(el,{attributes:true,attributeFilter:['style','hidden']});
+   signal.addEventListener('abort',()=>{
+    barObserver.disconnect();
+    const sp=panel.querySelector('.read-selection');if(sp?.hidden)sp.hidden=false;
+   },{once:true});
   }
  }
  let rendered=text,doc=draw(text);
