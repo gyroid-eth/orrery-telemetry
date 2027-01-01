@@ -13,8 +13,9 @@ const dataOf=async file=>new Promise((resolve,reject)=>{
  reader.onerror=()=>reject(Error('image_invalid'));reader.readAsDataURL(file);
 });
 const hash=async file=>hex(await crypto.subtle.digest('SHA-256',await file.arrayBuffer()));
+const sample=()=>new URLSearchParams(location.search).get('demo')==='1';
 const demo=()=>window.OrreryDemo?.on||document.documentElement.dataset.demo==='on'||
- ['pending','failed'].includes(document.documentElement.dataset.demoSync)||new URLSearchParams(location.search).get('demo')==='1';
+ ['pending','failed'].includes(document.documentElement.dataset.demoSync)||sample();
 function deviceId(){
  const key='orrery.ink.device.phone',fresh=secret();
  try{
@@ -90,12 +91,12 @@ function pack(notes,height){
 }
 
 function create(ui){
- let live=null,viewer=null,retry,closed=false,masked=demo();
+ let live=null,viewer=null,retry,closed=false;
  const pending=new Set();
  // Detached text never participates in image uploads, claims or sends.
  const recovery=new Set();
  function renderRecovery(panel,make,action){
-  if(!recovery.size||demo())return;
+  if(!recovery.size||sample())return;
   const binding=ui.identity()?.binding;
   for(const draft of recovery){
    if(draft.binding!==binding)continue;
@@ -103,7 +104,7 @@ function create(ui){
    text.readOnly=true;text.value=draft.value;
    text.setAttribute('aria-label','Local draft from a closed image');
    row.append(text,action('Copy','',async()=>{
-    if(!row.isConnected||demo()||!recovery.has(draft))return;
+    if(!row.isConnected||sample()||!recovery.has(draft))return;
     try{await navigator.clipboard.writeText(draft.value);}
     catch{text.focus();text.select();}
    }),action('Discard','',()=>{recovery.delete(draft);ui.refresh();}));
@@ -112,7 +113,7 @@ function create(ui){
  }
  const entries=()=>ui.list().filter(a=>a.paste);
  const find=id=>entries().find(a=>a.paste.id===id);
- const valid=s=>!!s&&s===live&&!document.hidden&&!demo()&&ui.identity()?.binding===s.binding;
+ const valid=s=>!!s&&s===live&&!document.hidden&&!sample()&&ui.identity()?.binding===s.binding;
  const reason=code=>({'unsupported':'update Cockpit','room_limit':'room limit','store_limit':'storage limit',
   'image_limit':'image limit','image_invalid':'unsupported image','forbidden':'sharing unavailable'}[code]);
  function label(p){
@@ -236,9 +237,9 @@ function create(ui){
  }
  function sync(){
   const identity=ui.remote()?null:ui.identity();
-  if(closed||document.hidden||demo()||!identity){
+  if(closed||document.hidden||sample()||!identity){
    detach();
-   if(viewer&&demo())ui.close();
+   if(viewer&&sample())ui.close();
    return;
   }
   if(live?.binding!==identity.binding){
@@ -334,7 +335,7 @@ function create(ui){
  }
  async function open(a){
   const p=a.paste;
-  const current=()=>find(p.id)===a&&!closed&&!demo()&&!document.hidden;
+  const current=()=>find(p.id)===a&&!closed&&!sample()&&!document.hidden;
   if(!current()||p.state&&p.state!=='ready')return;
   try{
    const img=await imageOf(a.file),sha=await hash(a.file);
@@ -383,7 +384,7 @@ function create(ui){
     const items=notes.flatMap(n=>n.ink?.items||[]);
     url='data:image/png;base64,'+(await window.OrreryInk.compose({items},canvas,true)).data;
    }
-   if(img.isConnected&&!demo())img.src=url;
+   if(img.isConnected&&!sample())img.src=url;
   }catch{if(img.isConnected)img.alt='Annotated image';}
  }
  async function dataURL(blob){return 'data:image/png;base64,'+await dataOf(blob);}
@@ -395,7 +396,7 @@ function create(ui){
   const attachments=all.map(({marker,label,kind},i)=>({marker,label:label||'Image '+(i+1),kind}));
   const unchanged=()=>held.length===entries().length&&held.every((a,i)=>
    entries()[i]===a&&a.paste.notes===versions[i].notes&&a.paste.rev===versions[i].rev&&!a.paste.removing&&!a.paste.conflicts?.size);
-  if(demo())throw Error('changed');
+  if(sample())throw Error('changed');
   for(const a of held){
    const p=a.paste;
    if(p.uncertain&&!p.rev)throw Error('changed');
@@ -473,7 +474,7 @@ function create(ui){
   const pastes=held.filter(a=>!a.paste.local).map(a=>version(a.paste));
   const formatted=annotated||bundle?quote.formatPins({summary:bundle?bundle.summary:wire,attachments,notes}):null;
   return {wire,formatted,previews,unchanged,async claim(){
-   if(!unchanged()||demo()||closed||document.hidden)throw Error('changed');
+   if(!unchanged()||sample()||closed||document.hidden)throw Error('changed');
    if(!pastes.length)return;
    const {taken}=await request(live,'claim',{pastes,ids});
    if(!/^[a-f0-9]{48}$/.test(taken)||!unchanged())throw Error('changed');
@@ -486,13 +487,8 @@ function create(ui){
  document.addEventListener('visibilitychange',sync,{signal:life.signal});
  window.addEventListener('pagehide',detach,{signal:life.signal});
  window.addEventListener('pageshow',sync,{signal:life.signal});
- const observer=new MutationObserver(()=>{
-  if(masked===demo())return;
-  masked=demo();sync();if(entries().length||recovery.size)ui.refresh();
- });
- observer.observe(document.documentElement,{attributes:true,attributeFilter:['data-demo','data-demo-sync']});
- return {add,remove,prepare,label,decorate,demo,sync,renderRecovery,stop(){
-  closed=true;observer.disconnect();life.abort();detach();
+ return {add,remove,prepare,label,decorate,demo,sample,sync,renderRecovery,stop(){
+  closed=true;life.abort();detach();
  }};
 }
 window.OrreryPastedImageSync={create};

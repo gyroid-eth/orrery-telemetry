@@ -4239,7 +4239,7 @@ function mountAttachments(panel){
   if(!field.isConnected||field.disabled||field.readOnly)return;
   const picker=panel.querySelector('#terminal-image-file');
   const canAttach=picker&&!picker.disabled&&target&&previewOK&&!document.hidden&&
-     !conversation()?.reading?.()&&pasteSync&&!pasteSync.demo();
+     !conversation()?.reading?.()&&pasteSync&&!pasteSync.sample?.();
   // Keep the caption even when image upload is unavailable.
   const plain=data.getData('text/plain').split(/\r\n?|\n/).filter(line=>!/^\s*file:\/\//i.test(line)).join('\n');
   if(plain){
@@ -4259,14 +4259,14 @@ function renderAttachments(slot){
  for(const attachment of attachments){
   const box=make('div','reader-image');
   const caption=attachment.kind==='image'?'Image '+(++imageIndex)+' of '+imageTotal:attachment.label;
-  if(attachment.url&&!(attachment.paste&&pasteSync?.demo())){
+  if(attachment.url&&!(attachment.paste&&pasteSync?.sample?.())){
    const image=make('img','reader-image-thumb');image.src=attachment.url;image.alt='Attached image '+imageIndex;box.append(image);
    if(attachment.paste)void pasteSync?.decorate(attachment,image);
   }else{
    const icon=make('span','reader-file-mark');icon.innerHTML='<svg class="mobile-icon" aria-hidden="true"><use href="#icon-file"/></svg>';box.append(icon);
   }
   const label=make('span','reader-attachment-label',caption);label.title=caption;box.append(label);
-  if(attachment.paste&&pasteSync&&!pasteSync.demo()){
+  if(attachment.paste&&pasteSync&&!pasteSync.sample?.()){
    const notice=pasteSync.label(attachment.paste);
    if(notice){label.textContent+=' · '+notice;label.style.whiteSpace='normal';}
   }

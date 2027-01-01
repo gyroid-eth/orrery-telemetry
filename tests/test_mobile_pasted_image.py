@@ -339,7 +339,9 @@ def test_wait_visibility_delete_and_receive(room):
     js("delete document.hidden;document.dispatchEvent(new Event('visibilitychange'))")
     wait("roomCalls.at(-1).action==='wait'")
     js("document.documentElement.dataset.demo='on'")
-    wait("!document.querySelector('.reader-image-thumb')&&roomCalls.at(-1).action==='leave'")
+    time.sleep(.2)
+    assert js("!!document.querySelector('.reader-image-thumb')&&getComputedStyle(document.querySelector('.reader-image-thumb')).visibility==='visible'")
+    assert js("roomCalls.at(-1).action==='wait'")
 
 
 @pytest.mark.parametrize('busy', [False, True])
@@ -431,15 +433,19 @@ def test_clipboard_guards_and_peer(room):
     paste(js)
     js("document.querySelector('#terminal-text').disabled=false;document.documentElement.dataset.demo='on'")
     paste(js)
-    time.sleep(.2)
-    assert not uploads(state)
+    wait("shared.length===1")
+    assert len(uploads(state)) == 1
+    assert js("getComputedStyle(document.querySelector('.reader-image-thumb')).visibility==='visible'")
+    js("document.querySelector('.reader-image-remove').click()")
+    wait("shared.length===0&&!document.querySelector('.reader-image-thumb')")
+    assert js("roomCalls.filter(b=>b.action==='put').length") == 1
     js("delete document.documentElement.dataset.demo")
     remote_reader(js, wait, state)
     wait("document.querySelector('#terminal-image-add')?.hidden===false")
     assert paste(js)
     wait("document.querySelector('.reader-attachment-label')?.innerText.includes('This device only · remote conversation')")
-    assert len(uploads(state)) == 1
-    assert not js("roomCalls.some(b=>b.action==='put')")
+    assert len(uploads(state)) == 2
+    assert js("roomCalls.filter(b=>b.action==='put').length") == 1
 
 
 @pytest.mark.parametrize('clipboard,remote', [(False, False), (True, False), (True, True)])

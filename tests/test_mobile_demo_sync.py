@@ -27,8 +27,8 @@ def test_desktop_demo_changes_mask_and_restore_without_losing_the_draft(phone):
     assert js("document.querySelector('#demo-probe').textContent")=='****** on ********* /Users/****/notes'
     assert js("document.querySelector('#demo-probe').title")=='********* ******'
     assert js("document.querySelector('#terminal-text').value")==raw
-    # Pasted images keep their draft slot but hide their preview during Demo.
-    assert js("document.querySelector('.reader-image .reader-file-mark')!==null && !document.querySelector('.reader-image-thumb')")
+    # Pasted images stay visible and usable during Demo; only text is masked.
+    assert js("document.querySelector('.reader-image-thumb')!==null && getComputedStyle(document.querySelector('.reader-image-thumb')).visibility==='visible'")
     js("const range=document.createRange();range.selectNodeContents(document.querySelector('#demo-probe'));getSelection().removeAllRanges();getSelection().addRange(range);window.copied='';const copy=new Event('copy',{bubbles:true,cancelable:true});Object.defineProperty(copy,'clipboardData',{value:{getData:()=>'',setData:(_,text)=>window.copied=text}});document.querySelector('#demo-probe').dispatchEvent(copy);getSelection().removeAllRanges()")
     assert js('copied')==raw
     state['demo']=dict(ON,words=['notes'])
