@@ -371,6 +371,100 @@ def test_peer_parent_without_a_number_keeps_the_other_refusals(monkeypatch, rows
     assert parent is None and error
 
 
+def test_switch_parent_uses_record_only_when_the_peer_cannot_be_reached(monkeypatch):
+    peer = {"label": "node-b", "base_url": "https://127.0.0.1:9", "cert_sha256": "0" * 64,
+            "ca_cert_path": "/fixture/ca"}
+    cfg = {"peers": {"node-b": peer}, "tls_cert_path": "/fixture/tls", "tls_key_path": "/fixture/key"}
+    monkeypatch.setattr(server, "_load_peer_snapshot_config", lambda: cfg)
+    monkeypatch.setattr(server, "_PEER_SNAPSHOT_CACHE", {})
+    seen = []
+
+    def offline(_cfg, _peer, timeout, *_a, **_k):
+        seen.append(timeout)
+        raise TimeoutError("unreachable")
+    monkeypatch.setattr(server, "_mtls_get_peer_agents", offline)
+    assert server._resolve_peer_spawn_parent("Lead", "node-b", True) == (None, None)
+    parent, error = server._resolve_peer_spawn_parent("Lead", "node-b")
+    assert parent is None and "roster unavailable" in error
+    assert seen[0] <= server._PEER_SNAPSHOT_TIMEOUT and seen[1] == server._PEER_OPERATION_TIMEOUT
+
+
+@pytest.mark.parametrize("answer", ["http", "bad-roster", "missing", "retired"])
+def test_switch_parent_keeps_a_reachable_peers_refusals(monkeypatch, answer):
+    peer = {"label": "node-b", "base_url": "https://127.0.0.1:9", "cert_sha256": "0" * 64,
+            "ca_cert_path": "/fixture/ca"}
+    cfg = {"peers": {"node-b": peer}, "tls_cert_path": "/fixture/tls", "tls_key_path": "/fixture/key"}
+    monkeypatch.setattr(server, "_load_peer_snapshot_config", lambda: cfg)
+    monkeypatch.setattr(server, "_PEER_SNAPSHOT_CACHE", {})
+
+    def agents(*_a, **_k):
+        if answer == "http":
+            raise server._PeerSnapshotError(500, "HTTP 500")
+        return {"machine_label": "node-b", "roster_observed": True, "roster_stale": False,
+                "agents": [] if answer == "missing" else [{"name": "Lead", "id": "Lead"}]}
+    monkeypatch.setattr(server, "_mtls_get_peer_agents", agents)
+
+    def recipient(*_a, **_k):
+        if answer == "bad-roster":
+            raise ValueError("invalid peer roster payload")
+        raise server._PeerSnapshotError(404, answer, code="AGENT_RETIRED")
+    monkeypatch.setattr(server, "_mtls_get_peer_recipient", recipient)
+    parent, error = server._resolve_peer_spawn_parent("Lead", "node-b", True)
+    assert parent is None and error
+
+
+def test_switch_parent_keeps_an_ssl_refusal(monkeypatch):
+    peer = {"label": "node-b", "base_url": "https://127.0.0.1:9", "cert_sha256": "0" * 64,
+            "ca_cert_path": "/fixture/ca"}
+    cfg = {"peers": {"node-b": peer}, "tls_cert_path": "/fixture/tls", "tls_key_path": "/fixture/key"}
+    monkeypatch.setattr(server, "_load_peer_snapshot_config", lambda: cfg)
+    monkeypatch.setattr(server, "_mtls_get_peer_agents",
+                        lambda *_a, **_k: (_ for _ in ()).throw(ssl.SSLError("bad certificate")))
+    parent, error = server._resolve_peer_spawn_parent("Lead", "node-b", True)
+    assert parent is None and "roster unavailable" in error
+
+
+def test_switch_registration_keeps_the_pinned_parent_without_a_peer_binding(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    script = tmp_path / "launcher"
+    script.write_text("#!/bin/sh\n")
+    monkeypatch.setattr(server, "RUNTIME_DIR", str(tmp_path / "runtime"))
+    monkeypatch.setattr(server, "HERE", str(tmp_path))
+    monkeypatch.setattr(server, "_project_key", lambda: "/p")
+    monkeypatch.setattr(server, "_is_wsl", lambda: False)
+    monkeypatch.setattr(server, "_INSTANCE_SCOPE", None)
+    monkeypatch.setattr(server, "_PEER_SNAPSHOT_CACHE", {})
+    monkeypatch.setattr(server, "_load_peer_snapshot_config", lambda: {"peers": {"peer-b": {"label": "peer-b"}}})
+    monkeypatch.setattr(server, "_mtls_get_peer_agents",
+                        lambda *_a, **_k: (_ for _ in ()).throw(TimeoutError("offline")))
+    monkeypatch.setattr(server, "_mtls_get_peer_recipient",
+                        lambda *_a, **_k: pytest.fail("recipient lookup reached an offline peer"))
+    calls = []
+
+    def mcp(method, args):
+        calls.append((method, args))
+        if method == "register_agent":
+            return {"ok": True, "data": {"id": 73, "name": "FirstAgent", "registration_token": "fixture-token"}}
+        return {"ok": True, "data": {}}
+    monkeypatch.setattr(server, "_mcp_call", mcp)
+    monkeypatch.setattr(server, "_tmux_run", lambda *_a, **_k: SimpleNamespace(returncode=1, stdout="", stderr=""))
+    monkeypatch.setattr(server, "_spawn_log_tail_and_reason", lambda *_a: ("", ""))
+    monkeypatch.setattr(server, "_spawn_log_failure", lambda *_a: {})
+    monkeypatch.setattr(server, "_archive_spawn_log", lambda *_a: None)
+    monkeypatch.setattr(server.subprocess, "Popen",
+                        lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("fixture stop")))
+    spec = server.SpawnLaunchSpec("claude", "claude-code", "next", str(script))
+    result = server.spawn_with_launch_spec({
+        "parent": "ParentAgent@peer-b", "name": "FirstAgent", "task": "go on", "dir": str(tmp_path),
+        "provider": "claude", "model": "next", "switch": server._Switch("fixture-token", "old task"), "tools": {},
+    }, spec)
+    assert not result["ok"]
+    registration, = [args for method, args in calls if method == "register_agent"]
+    assert "peer_parent" not in registration
+    assert registration["name"] == "FirstAgent" and registration["registration_token"] == "fixture-token"
+
+
 def test_older_mail_cannot_silently_drop_remote_parent(monkeypatch):
     monkeypatch.setattr(server, "_INSTANCE_SCOPE", None)
     monkeypatch.setattr(server, "_mcp_tool_parameters", lambda method: {"name", "registration_token"})

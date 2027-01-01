@@ -17766,14 +17766,20 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
         if issue:
             return issue
     peer_parent = agent_card.peer_parent_address(parent)
+    recorded_switch = isinstance(switch, _Switch)
+    parent_binding = None
     if peer_parent:
-        resolved, error = _resolve_peer_spawn_parent(*peer_parent)
+        resolved, error = _resolve_peer_spawn_parent(*peer_parent, recorded_switch)
         if error:
             return {"ok": False, "error": error}
-        parent, parent_id = resolved
-        expected_id = payload.get("parent_registration_id", parent_id)
-        if type(expected_id) is not int or expected_id != parent_id:
-            return {"ok": False, "error": "remote parent registration changed"}
+        if resolved is not None:
+            parent, parent_id = resolved
+            expected_id = payload.get("parent_registration_id", parent_id)
+            if type(expected_id) is not int or expected_id != parent_id:
+                return {"ok": False, "error": "remote parent registration changed"}
+            parent_binding = f"{parent}#{parent_id}"
+        elif not recorded_switch:
+            return {"ok": False, "error": f"remote parent roster unavailable for machine '{peer_parent[1]}'"}
     elif "parent_registration_id" in payload:
         return {"ok": False, "error": "remote parent required"}
     # The peer cannot author Mail on this instance. Use the launcher's private
@@ -17810,7 +17816,6 @@ def _spawn_launch(payload: dict, request: dict, spec: SpawnLaunchSpec,
     # 1) Always send an explicit hyphenated request name.  The response name
     # is authoritative and may be separator-less on a local patched server.
     child_token = switch.token if switch else secrets.token_urlsafe(32)
-    parent_binding = f"{parent}#{parent_id}" if peer_parent else None
     reg = _mcp_call("register_agent", {
         "project_key": project_key,
         "program": program,
@@ -19762,7 +19767,12 @@ def _mtls_get_peer_recipient(cfg: dict, peer: dict, name: str) -> dict:
     return _mtls_get_peer_json(cfg, peer, _PEER_OPERATION_TIMEOUT, "/v1/recipient?" + urlencode({"name": name}))
 
 
-def _resolve_peer_spawn_parent(name: str, label: str) -> tuple[tuple[str, int] | None, str | None]:
+def _resolve_peer_spawn_parent(
+    name: str, label: str, allow_unreachable: bool = False,
+) -> tuple[tuple[str, int] | None, str | None]:
+    """Resolve a peer parent. With ``allow_unreachable`` a switch may use its own
+    recorded parent when the peer cannot be reached; what a connected peer
+    answers is still enforced, and a new launch never relaxes this check."""
     cfg = _load_peer_snapshot_config()
     if cfg is None:
         return None, "remote parent requires Peer Mail configuration"
@@ -19772,14 +19782,21 @@ def _resolve_peer_spawn_parent(name: str, label: str) -> tuple[tuple[str, int] |
     try:
         # Display snapshots may fall back to cached agents while a peer is
         # offline. A launch needs an authenticated, observed roster instead.
-        roster = _mtls_get_peer_agents(cfg, peer, _PEER_OPERATION_TIMEOUT)
+        timeout = min(_PEER_OPERATION_TIMEOUT, _PEER_SNAPSHOT_TIMEOUT) if allow_unreachable else _PEER_OPERATION_TIMEOUT
+        roster = _mtls_get_peer_agents(cfg, peer, timeout)
         advertised = roster.get("machine_label")
         agents = roster.get("agents")
         if (not isinstance(advertised, str) or advertised.lower() != peer["label"].lower()
                 or not isinstance(agents, list) or roster.get("roster_observed") is not True
                 or roster.get("roster_stale") is not False):
             raise ValueError("peer roster is unverified or stale")
-    except (OSError, http.client.HTTPException, ValueError, _PeerSnapshotError):
+    except ssl.SSLError:
+        return None, f"remote parent roster unavailable for machine '{label}'"
+    except (OSError, http.client.HTTPException):
+        if allow_unreachable:
+            return None, None  # A recorded switch needs no live identity from an unreachable peer.
+        return None, f"remote parent roster unavailable for machine '{label}'"
+    except (ValueError, _PeerSnapshotError):
         return None, f"remote parent roster unavailable for machine '{label}'"
     visible = {
         agent["name"] for agent in agents

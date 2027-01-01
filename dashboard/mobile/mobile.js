@@ -2479,9 +2479,10 @@ const busy=()=>['sending','preparing'].includes(phase);
 const canSwitchModel=()=>identityVerified()&&enabled&&capability?.session_controls===true&&!!window.OrreryMobileModelPicker&&
  (window.OrreryMobileProfile?.agent?.(name)?.running===true||
   (!relayPrefix&&capability.session_resume===true&&window.OrreryMobileProfile?.agent?.(name)?.running===false));
+const usageLimit=()=>window.OrreryMobileProfile?.agent?.(name)?.usage_limit===true;
 const modelSwitch=window.OrreryMobileModelSwitch?.create({
  request,agentOf:key=>window.OrreryMobileProfile?.agent?.(key),
- current:()=>name&&capability?.epoch?{key:name,name:baseName||name,relay:relayPrefix,identity:mailIdentity(),viewIdentity:sessionIdentity(),pane:phase==='changed'?null:choice,epoch:capability.epoch,asking:!!(preview?.question||preview?.approval)}:null,
+ current:()=>name&&capability?.epoch?{key:name,name:baseName||name,relay:relayPrefix,identity:mailIdentity(),viewIdentity:sessionIdentity(),pane:phase==='changed'?null:choice,epoch:capability.epoch,asking:!usageLimit()&&!!(preview?.question||preview?.approval)}:null,
  pick:()=>pickModel(),refresh:()=>{if(sheet.open)renderAround();},
  restore:value=>{text=[value,text].filter(Boolean).join('\n\n');render();},
  // The record follows within seconds. Until then an accepted message is still on its way.
@@ -2500,6 +2501,8 @@ const modelSwitch=window.OrreryMobileModelSwitch?.create({
   moved={was:identity,ok,until:Date.now()+30000,wait:200};void follow();
  },
 });
+const limitSwitch=()=>usageLimit()&&modelSwitch?.holds()===true;
+const approvalBlocked=()=>!!preview?.approval&&!limitSwitch();
 // A model switch closes the pane and opens another one for the same agent. The Reader goes on there by itself.
 let moved=null,movedTimer=0;
 const switching=()=>modelSwitch?.switching(name)===true||!!moved;
@@ -3057,7 +3060,7 @@ async function sendDocNotes(notes,{agent,path,storageKey,unchanged,isCurrent,ima
 function refreshReference(){
  if(replyReference&&phase==='review'&&!referenceCurrent(preparedReference)){cancelIntent();phase='editing';message='';render();return;}
  q('#terminal-input-error')?.refresh?.();
- const review=q('#terminal-review');if(review&&replyReference)review.disabled=!pendingAttachmentSelection&&(!canSubmit()||!previewOK||!!attachmentController||!inputValid()||!!preview?.approval);
+ const review=q('#terminal-review');if(review&&replyReference)review.disabled=!pendingAttachmentSelection&&(!canSubmit()||!previewOK||!!attachmentController||!inputValid()||approvalBlocked());
 }
 const MAX_ATTACHMENTS=10;
 const imageTypes=['image/jpeg','image/png','image/webp'], imageExtensions=['jpg','jpeg','png','webp'];
@@ -3594,7 +3597,7 @@ function refreshOutput(){
  const latest=q('.terminal-latest');if(latest){latest.hidden=!historyView;latest.disabled=false;}
  const nav=q('.terminal-history-nav');if(nav)nav.hidden=older.hidden&&latest.hidden;
  const clipped=q('.terminal-clipped');if(clipped)clipped.hidden=!(historyView&&historyClipped);
- const review=q('#terminal-review');if(review)review.disabled=!pendingAttachmentSelection&&(!canSubmit()||!previewOK||!!attachmentController||!inputValid()||!!preview?.approval);
+ const review=q('#terminal-review');if(review)review.disabled=!pendingAttachmentSelection&&(!canSubmit()||!previewOK||!!attachmentController||!inputValid()||approvalBlocked());
  refreshQuestion();
  const confirm=q('.terminal-confirm');if(confirm)confirm.disabled=!previewOK;
  refreshReference();
@@ -3826,7 +3829,9 @@ function pinCard(){
  const card=q('.pin-card');
  return card?.sendPins&&(card.hidden?!hasDraft():!card.draft.collapsed)?card:null;
 }
-const inputValid=()=>modelSwitch?.empty()&&!draftText()?true:preview?.question
+const inputValid=()=>modelSwitch?.empty()&&!draftText()?true:limitSwitch()
+ ?(isNotesDraft()||validText(draftText()))&&validText(inputText())&&referenceCurrent(replyReference)
+ :preview?.question
  ?preview.question.draft_empty&&otherChoice(preview.question)!==undefined&&!attachments.length&&!replyReference&&validText(text)
  :!!pinCard()||(isNotesDraft()||validText(draftText()))&&validText(inputText())&&referenceCurrent(replyReference);
 
@@ -4427,7 +4432,7 @@ async function prepareInput(option,fromApproval=null,mode=null,voiceGuard=null,v
  const card=!pins&&!fromApproval&&!voiceGuard&&option===undefined&&pinCard();
  if(card)return card.sendPins(mode);
  if(!canSubmit())return;
- if(!pins&&!preview?.question&&!preview?.approval&&mode!=='steer'&&!voiceGuard&&modelSwitch?.holds()&&(draftText()||isNotesDraft()||modelSwitch.empty())){
+ if(!pins&&option===undefined&&!fromApproval&&(!preview?.question&&!preview?.approval||limitSwitch())&&mode!=='steer'&&!voiceGuard&&modelSwitch?.holds()&&(draftText()||isNotesDraft()||modelSwitch.empty())){
   if(attachments.length||isNotesDraft()){message=isNotesDraft()?'Document notes cannot go with a model switch. Send them after it.':'Files cannot go with a model switch. Send them after it.';render();return;}
   const value=inputText().trim()&&inputText();
   if(!modelSwitch.unsure(value)){switchWith(value);return;}
@@ -5611,7 +5616,7 @@ function readerInputBar(){
    }
    if(card)review.dataset.pins=card.draft.notes.length||'•';else if(review.dataset.pins)delete review.dataset.pins;
    review.title=card?'Send with draft':'Send';review.setAttribute('aria-label',review.title);
-   review.disabled=!pendingAttachmentSelection&&(!available||!previewOK||!!attachmentController||!inputValid()||!!preview?.approval);
+   review.disabled=!pendingAttachmentSelection&&(!available||!previewOK||!!attachmentController||!inputValid()||approvalBlocked());
    review.classList.toggle('upload-held',!!pendingAttachmentSelection);
    const value=!card&&stopping(),call=panel.querySelector('.voice-call');
    // An empty message leaves its place to the phone. A finger on its way there must not
@@ -5804,8 +5809,8 @@ function render({restoreFocus=true}={}){
   const count=make('span','',new TextEncoder().encode(inputText()).length+' / 4096 bytes'),meta=make('div','terminal-input-meta');meta.append(make('span','',singleLineInput()?'One line + Enter':'Message + Enter'),count);
   const error=inputErrorNote();field.setAttribute('aria-describedby','terminal-input-error');
   scroll.append(label,field,meta,error,make('p','terminal-help','Check the terminal above before sending.'));
-  const actions=make('div','terminal-actions'),review=action(phase==='preparing'?'Sending…':'Send','terminal-primary',submitReply);review.id='terminal-review';review.disabled=phase==='preparing'||!previewOK||!inputValid()||!!preview?.approval;
-  field.oninput=()=>{text=field.value;count.textContent=new TextEncoder().encode(inputText()).length+' / 4096 bytes';review.disabled=!previewOK||!inputValid()||!!preview?.approval;error.refresh();sendOptions?.refresh();};field.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing&&singleLineInput())e.preventDefault();};actions.append(action('Cancel','',close),makeSendOptions(review));actionsHost.append(actions);
+  const actions=make('div','terminal-actions'),review=action(phase==='preparing'?'Sending…':'Send','terminal-primary',submitReply);review.id='terminal-review';review.disabled=phase==='preparing'||!previewOK||!inputValid()||approvalBlocked();
+  field.oninput=()=>{text=field.value;count.textContent=new TextEncoder().encode(inputText()).length+' / 4096 bytes';review.disabled=!previewOK||!inputValid()||approvalBlocked();error.refresh();sendOptions?.refresh();};field.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing&&singleLineInput())e.preventDefault();};actions.append(action('Cancel','',close),makeSendOptions(review));actionsHost.append(actions);
  }else if(phase==='review'){
   scroll.append(make('p','terminal-compose-label','This message may already have arrived. Send again?'),make('pre','terminal-exact',prepared.text));
   const actions=make('div','terminal-actions');actions.append(action('Edit','',()=>{cancelIntent();phase='editing';render();}),action('Send again','terminal-primary terminal-confirm',send));actionsHost.append(actions);
