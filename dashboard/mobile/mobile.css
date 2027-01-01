@@ -2239,7 +2239,28 @@ html[data-color-theme=light] #phone-home #home-menu{--home-menu-plate:#f4ece0;--
 #phone-home #home-menu button[data-home=new]{color:var(--gold);font:600 18px var(--serif);min-height:56px}
 #home-actions button[data-home]:not([data-home=new]):after,#orbit-adjust:after{content:"›";font-size:21px}
 #home-menu small{margin-left:auto;color:var(--home-sub);max-width:58%;overflow:hidden;text-overflow:ellipsis}
-#home-menu :is([data-home=theme],[data-home=sound]) small{background:var(--sel);color:var(--gold);border-radius:20px;padding:5px 12px}
+#preferences{font:500 15px/1.3 system-ui;touch-action:pan-y}
+#phone-home #preferences :is([data-page],.pref-toggle){width:100%;min-height:50px;justify-content:flex-start;text-align:left;gap:12px}
+#preferences .home-menu-plate{position:static;margin:0;flex:none;width:28px;height:28px}
+#preferences .home-menu-icon{width:18px;height:18px}
+#preferences [data-page]::after{content:'›';font-size:20px}
+#preferences [data-page]:not(:has(small))::after{margin-left:auto}
+.pref-demo,.pref-row{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:50px}
+.pref-demo{border-bottom:1px solid var(--hair)}
+#phone-home #preferences .pref-demo .pref-toggle{width:44px;flex:none}
+.pref-toggle::after{content:'';width:44px;height:26px;border-radius:16px;flex:none;margin-left:auto;background:radial-gradient(circle at 13px,var(--home-sub) 9px,transparent 10px),var(--hair)}
+.pref-toggle[aria-checked=true]::after{background:radial-gradient(circle at 31px,var(--gold) 9px,transparent 10px),var(--sel)}
+.pref-options{display:flex;flex-wrap:wrap;justify-content:flex-end;margin-left:auto}
+#phone-home .pref-options button{min-width:44px;padding-inline:9px;font-size:14px;color:var(--home-sub)}
+#phone-home .pref-options [aria-pressed=true]{color:var(--gold);background:linear-gradient(var(--sel),var(--sel)) center/100% 30px no-repeat;border-radius:18px}
+.pref-row{flex-wrap:wrap;gap:0 6px;padding:4px 0}
+#preferences .pref-note,#preferences .push-copy small{display:block;max-width:none;color:var(--home-sub);font:13px/1.35 system-ui}
+#preferences :is(select,textarea){width:100%;min-height:44px;font:16px system-ui;color:inherit;background:var(--sel);border-radius:12px;padding:8px;border:0;margin:8px 0}
+#preferences .push-row{padding:10px 0;min-height:50px}
+#preferences .push-row input{height:44px;width:44px}
+#phone-home #preferences .push-inline button{width:100%;color:var(--gold)}
+#preferences .push-inline{font:13px/1.35 system-ui}
+#home-menu [data-home=sound] small{background:var(--sel);color:var(--gold);border-radius:20px;padding:5px 12px}
 #orbit-controls{height:auto;max-height:55%;padding-bottom:10px}
 #phone-home #orbit-done{margin-left:auto}
 .home-row{height:48px;display:flex;align-items:center;justify-content:space-between}

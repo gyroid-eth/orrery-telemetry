@@ -14,8 +14,11 @@ def tap(client, js, selector):
             js("Promise.all(document.querySelector('#home-menu').getAnimations().map(a=>a.finished))")
         if selector == '#mobile-theme':
             tap(client, js, '[data-home=settings]')
-            selector = '[data-home=theme]'
+            tap(client, js, '[data-page=display]')
+            selector = '[data-choice=light]'
         else:
+            if js("document.querySelector('[data-choice=light]')?.offsetWidth"):
+                tap(client, js, '#home-settings-back')
             if not js("document.querySelector('#home-settings').hidden"):
                 tap(client, js, '#home-settings-back')
             selector = '[data-home=resources]'

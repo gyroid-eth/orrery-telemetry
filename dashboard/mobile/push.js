@@ -29,17 +29,20 @@ function updateBells(name,value){
   if(b.dataset.agent!==name)return;b.classList.toggle('on',value.enabled&&value.finished);b.setAttribute('aria-pressed',String(value.enabled&&value.finished));
  });
 }
-function close(){if(panel){panel.close();panel.remove();panel=null;}agent='';}
+function close(){if(panel){panel.close?.();panel.remove();panel=null;}agent='';}
 const BUSY_MSG='This computer is busy loading agents. Wait a moment and try again.';
 const TIMEOUT_MSG='The request timed out. Try again.';
 const explain=code=>({device_limit:'This computer already has eight phones. Remove an unused phone before adding this one.',agent_limit:'Too many agents selected. Turn off an unused agent first.',agent_unavailable:'This agent is no longer available.',subscription_invalid:'This browser subscription is out of date. Disable it on this phone and enable again.',roster_timeout:BUSY_MSG,roster_unavailable:BUSY_MSG,request_timeout:TIMEOUT_MSG}[code]||'Could not update notifications. Check the connection and try again.');
 function draw(){
  if(!panel)return;panel.replaceChildren();
+ if(panel.tagName==="DIALOG"){
  const handle=make('div','push-handle'),head=make('div','push-head'),title=make('h2','','Agent notifications'),done=make('button','icon-button');
  done.title='Close notifications';done.setAttribute('aria-label',done.title);
  done.innerHTML='<svg class="mobile-icon" aria-hidden="true"><use href="#icon-close"/></svg>';
  done.type='button';done.onclick=close;head.append(title,done);panel.append(handle,head,make('p','push-agent',agent));
+ }
  const note=make('p','push-message',message);note.setAttribute('role','status');panel.append(note);
+ if(!available&&panel.tagName!=='DIALOG')return;
  if(!current.enabled){
   const enable=make('button','push-enable','Enable on this phone');enable.type='button';enable.disabled=busy||!available;enable.onclick=enablePhone;panel.append(enable);
  }else panel.append(make('p','push-enabled','✓ Enabled on this phone'));
@@ -51,9 +54,11 @@ function draw(){
  panel.append(make('p','push-footnote','Previews are off by default. Notifications pause while this computer sleeps.'));
  if(sub){const off=make('button','push-disable','Disable on this phone');off.type='button';off.disabled=busy;off.onclick=disablePhone;panel.append(off);}
 }
-async function open(name){
+async function open(name,host){
  close();agent=name;current=states.get(name)||defaults();sub=null;available=false;busy=true;message='Checking this phone…';
- panel=make('dialog','push-sheet');panel.setAttribute('aria-label','Agent notifications');document.body.append(panel);panel.addEventListener('cancel',e=>{e.preventDefault();close();});draw();panel.showModal();const own=panel;
+ if(host){panel=make('div','push-inline');host.append(panel);draw();}
+ else{panel=make('dialog','push-sheet');panel.setAttribute('aria-label','Agent notifications');document.body.append(panel);panel.addEventListener('cancel',e=>{e.preventDefault();close();});draw();panel.showModal();}
+ const own=panel;
  try{
   if(!supported()){message='Use Android Chrome over HTTPS to enable notifications.';return;}
   let v=await state(name);
@@ -102,5 +107,9 @@ function button(name){
  if(supported()&&!states.has(name))state(name).then(v=>updateBells(name,v.state)).catch(()=>{});return b;
 }
 new MutationObserver(()=>{if(panel)draw();}).observe(document.documentElement,{attributes:true,attributeFilter:['data-demo']});
-window.OrreryMobilePush={button,close};
+async function enabled(){
+ if(!supported())return null;
+ try{return !!(await localSubscription());}catch(_){return null;}
+}
+window.OrreryMobilePush={button,close,open,supported,enabled,closeInline(){if(panel?.classList.contains('push-inline'))close();}};
 })();

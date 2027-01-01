@@ -2122,6 +2122,7 @@ function closeHome(restore=true,immediate=false){
  const finish=()=>{
   if(sheetAnimation){sheetAnimation.cancel?.();sheetAnimation=null;}
   controls.hidden=more.hidden=$('#home-shade').hidden=true;
+  window.OrreryMobilePush?.closeInline();
   $('#home-actions').hidden=false;$('#home-settings').hidden=true;
   controls.classList.remove('workspace-sheet');
   if(wasWorkspace){
@@ -2334,9 +2335,6 @@ function syncPenSound(toggle=false){
  button.setAttribute('aria-checked',String(on));
  button.querySelector('small').textContent=on?'On':'Off';
 }
-function syncTheme(){
- homeAction('theme').querySelector('small').textContent=document.documentElement.dataset.colorTheme==='light'?'☀ Light':'☾ Dark';
-}
 function syncComputer(){
  const label=computerLabel();
  homeAction('computer').querySelector('small').textContent=label;
@@ -2359,18 +2357,128 @@ function morePage(title,parents=[returnToMore]){
  panelPage(title,parents);
  $('#orbit-back').focus({preventScroll:true});
 }
-function menuSettings(show){
- $('#home-actions').hidden=show;$('#home-settings').hidden=!show;
- homeParents=show?[()=>menuSettings(false)]:[];
- if(show){syncTheme();syncPenSound();}
- (show?$('#home-settings-back'):homeAction('settings')).focus();
+const prefs=$('#preferences'),prefBack=$('#home-settings-back');
+const prefIcons={
+ demo:'M3 12Q12 -2 21 12Q12 26 3 12M5 19L19 5',
+ display:'M12 4a8 8 0 1 0 .01 0M12 4v16',
+ voice:'M9 6a3 3 0 0 1 6 0v5a3 3 0 0 1-6 0ZM6 11a6 6 0 0 0 12 0M12 17v4',
+ notifications:'M6 10a6 6 0 0 1 12 0v4l2 3H4l2-3ZM10 20h4',
+ pen:'M5 19l1-5L16 4l4 4-10 10Z'
+};
+function prefButton(label,click){
+ const b=node('button','',label);b.type='button';b.onclick=click;return b;
 }
+function prefLink(key,label,value=''){
+ const b=prefButton(label,()=>menuSettings(key));
+ b.dataset.page=key;
+ if(prefIcons[key]){
+  const icon=node('span','home-menu-plate');
+  icon.innerHTML='<svg class="home-menu-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="'+prefIcons[key]+'"/></svg>';
+  b.prepend(icon);
+ }
+ if(value)b.append(node('small','',value));
+ prefs.append(b);return b;
+}
+function prefSwitch(label,on,set,parent=prefs){
+ const b=prefButton(parent===prefs?label:'',()=>{
+  const next=b.getAttribute('aria-checked')!=='true';
+  set(next);b.setAttribute('aria-checked',String(next));
+ });
+ b.className='pref-toggle';b.setAttribute('role','switch');b.setAttribute('aria-label',label);
+ b.setAttribute('aria-checked',String(on));parent.append(b);return b;
+}
+function prefChoices(label,options,value,set){
+ const row=node('div','pref-row'),group=node('div','pref-options');
+ row.append(node('span','',label),group);prefs.append(row);
+ group.setAttribute('role','group');group.setAttribute('aria-label',label);
+ for(const [key,text] of options){
+  const b=prefButton(text,()=>{
+   set(key);
+   for(const el of group.children)el.setAttribute('aria-pressed',String(el===b));
+  });
+  b.dataset.choice=key;b.setAttribute('aria-pressed',String(key===value));group.append(b);
+ }
+}
+const prefTitles={main:'Settings',demo:'Demo mode',display:'Display',voice:'Voice',notifications:'Notifications',pen:'Pen'};
+function menuSettings(page,from){
+ const show=!!page;
+ window.OrreryMobilePush?.closeInline();
+ $('#home-actions').hidden=show;$('#home-settings').hidden=!show;
+ prefs.replaceChildren();more.scrollTop=0;
+ homeParents=show?[()=>menuSettings(false)]:[];
+ if(!show){homeAction('settings').focus();return;}
+ if(page!=='main')homeParents.push(()=>menuSettings('main',page));
+ prefBack.nextElementSibling.textContent=prefTitles[page];
+ homeAction('sound').hidden=page!=='pen';
+ prefs.dataset.section=page;
+ const demo=window.OrreryMobileDemo,state=demo?.state,voice=window.OrreryReaderVoice?.preferences;
+ const theme=window.OrreryMobileTheme;
+ if(page==='main'){
+  if(state?.supported){
+   const row=node('div','pref-demo');
+   row.append(prefLink('demo','Demo mode'));prefs.append(row);
+   prefSwitch('Demo mode',state.computer||state.on===true,on=>demo.change({on}),row).disabled=state.computer;
+   if(state.computer)prefs.append(node('small','pref-note','On from this computer'));
+  }
+  prefLink('display','Display',theme.mode[0].toUpperCase()+theme.mode.slice(1));
+  if(voice&&window.OrreryMobileTerminal?.inputAvailable())prefLink('voice','Voice',({ja:'日本語',en:'English'})[voice.currentLanguage()]||'Auto');
+  const notifications=prefLink('notifications','Notifications');
+  window.OrreryMobilePush?.enabled().then(on=>{
+   if(notifications.isConnected&&on!=null)notifications.insertBefore(node('small','',on?'On':'Off'),null);
+  });
+  syncPenSound();prefLink('pen','Pen',homeAction('sound').querySelector('small').textContent);
+ }else if(page==='demo'){
+  prefSwitch('Hide URLs and file paths',!!state.locations,locations=>demo.change({locations}));
+  const label=node('label','pref-words','Also hide these words'),input=node('textarea');
+  input.rows=3;input.maxLength=16384;input.autocomplete='off';input.spellcheck=false;input.placeholder='Separate with commas or new lines';
+  input.value=(state.words||[]).join(', ');
+  input.onchange=()=>demo.change({words:[...new Set(input.value.split(/[,\n]/).map(w=>w.trim()).filter(w=>w.length>=2))]});
+  label.append(input);prefs.append(label);
+ }else if(page==='display'){
+  prefChoices('Theme',[['dark','Dark'],['light','Light'],['auto','Auto']],theme.mode,theme.set);
+ }else if(page==='voice'){
+  prefChoices('Language',[['auto','Auto'],['ja','日本語'],['en','English']],voice.currentLanguage()||'auto',voice.saveLanguage);
+  prefChoices('Interruption sensitivity',[['low','Low'],['standard','Std'],['high','High']],voice.currentSensitivity(),voice.saveSensitivity);
+  const slot=node('div');prefs.append(slot);
+  fetch('/view/voice/voices',{cache:'no-store'}).then(r=>r.ok?r.json():null).then(v=>{
+   if(slot.isConnected&&typeof v?.off==='boolean')prefSwitch('Scientist voices',voice.scientistVoices()??!v.off,voice.scientistVoices);
+  }).catch(()=>{});
+ }else if(page==='notifications'){
+  const push=window.OrreryMobilePush;
+  const agents=(snapshot?.agents||[]).filter(a=>!a.isRemote&&a.name&&!a.name.includes('@')&&!a.retired);
+  if(!push?.supported()||!agents.length)prefs.append(node('p','pref-note',!push?.supported()?'Notifications unavailable in this browser.':'No local agents available.'));
+  else{
+   const select=node('select'),host=node('div');
+   select.setAttribute('aria-label','Agent for work finished notifications');
+   for(const a of agents)select.append(node('option','',window.OrreryDemo?.on?OrreryDemo.mask(a.name):a.name));
+   select.onchange=()=>push.open(agents[select.selectedIndex].name,host);
+   prefs.append(select,host);select.onchange();
+  }
+ }else syncPenSound();
+ (from&&prefs.querySelector('[data-page="'+from+'"]')||prefBack).focus({preventScroll:true});
+}
+new MutationObserver(()=>{
+ if(!$('#home-settings').hidden&&prefs.dataset.section==='main'&&document.documentElement.dataset.demoSync==='ready'){
+  const b=prefs.querySelector('.pref-toggle'),state=window.OrreryMobileDemo.state;
+  if(!!b!==state.supported||b&&b.disabled!==state.computer)menuSettings('main');
+  else b?.setAttribute('aria-checked',String(state.computer||!!state.on));
+ }
+}).observe(document.documentElement,{attributes:true,attributeFilter:['data-demo-sync']});
+let prefStart;
+$('#home-settings').addEventListener('touchstart',e=>{
+ const p=e.touches[0];
+ prefStart=e.touches.length===1&&p.clientX-more.getBoundingClientRect().left<42?p:null;
+},{passive:true});
+$('#home-settings').addEventListener('touchend',e=>{
+ const p=e.changedTouches[0];
+ if(prefStart&&p.clientX-prefStart.clientX>55&&Math.abs(p.clientY-prefStart.clientY)<35)homeBack();
+ prefStart=null;
+},{passive:true});
 $('#home-settings-back').onclick=homeBack;
 more.onclick=e=>{
  const key=e.target.closest('button')?.dataset.home;
  if(!key)return;
- if(key==='settings'){menuSettings(true);return;}
- if(key==='theme'){$('#mobile-theme').click();syncTheme();return;}
+ if(key==='settings'){menuSettings('main');return;}
  if(key==='sound'){syncPenSound(true);return;}
  if(key==='computer'&&$('#switch-computer')){$('#switch-computer').click();closeHome();return;}
  if(key==='computer'){

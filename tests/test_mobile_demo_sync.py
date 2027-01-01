@@ -27,7 +27,8 @@ def test_desktop_demo_changes_mask_and_restore_without_losing_the_draft(phone):
     assert js("document.querySelector('#demo-probe').textContent")=='****** on ********* /Users/****/notes'
     assert js("document.querySelector('#demo-probe').title")=='********* ******'
     assert js("document.querySelector('#terminal-text').value")==raw
-    assert js("document.querySelector('.reader-image-thumb').src")==original_url
+    # Pasted images keep their draft slot but hide their preview during Demo.
+    assert js("document.querySelector('.reader-image .reader-file-mark')!==null && !document.querySelector('.reader-image-thumb')")
     js("const range=document.createRange();range.selectNodeContents(document.querySelector('#demo-probe'));getSelection().removeAllRanges();getSelection().addRange(range);window.copied='';const copy=new Event('copy',{bubbles:true,cancelable:true});Object.defineProperty(copy,'clipboardData',{value:{getData:()=>'',setData:(_,text)=>window.copied=text}});document.querySelector('#demo-probe').dispatchEvent(copy);getSelection().removeAllRanges()")
     assert js('copied')==raw
     state['demo']=dict(ON,words=['notes'])
@@ -220,3 +221,33 @@ def test_demo_outage_30s_hides_screen_and_keeps_conversation_open(phone):
     assert js("getComputedStyle(document.body).visibility") == 'visible'
     assert js("document.querySelector('#terminal-sheet').open") is True
     assert js("document.querySelector('#terminal-text').value") == 'Voice draft'
+
+
+def test_phone_demo_independent_and_fail_closed(phone):
+    if not os.environ.get('ORRERY_DEMO_BRIDGE_ROOT'):
+        pytest.skip('paired desktop scripts required')
+    _,js,wait,state=phone
+    js("""OrreryMobileTerminal.close();window.q=s=>document.querySelector(s);
+        q('#home-more').click();q('[data-home=settings]').click();
+        window.probe=document.createElement('p');probe.textContent='mira-node Orchid https://example.org/a';
+        document.body.append(probe)""")
+    wait("q('.pref-demo button[role=switch]')?.offsetWidth")
+    state['identity_error']=True
+    js("q('.pref-demo button[role=switch]').click()")
+    wait("document.documentElement.dataset.demoSync==='failed'")
+    assert js("getComputedStyle(probe).visibility==='hidden'")
+    state['identity_error']=False
+    js('OrreryMobileDemo.refresh()')
+    wait("OrreryDemo.on&&!probe.textContent.includes('mira')")
+    js("OrreryMobileDemo.change({words:['Orchid'],locations:true})")
+    wait("!probe.textContent.includes('Orchid')&&!probe.textContent.includes('example.org')")
+    state['demo_error']=True
+    js('OrreryMobileDemo.refresh()')
+    assert js("OrreryDemo.on&&!probe.textContent.includes('mira')")
+    state['demo_error']=False
+    state['demo']=ON
+    js('OrreryMobileDemo.change({on:false})')
+    wait("q('.pref-demo button[role=switch]').disabled&&OrreryDemo.on")
+    state['demo']=OFF
+    js('OrreryMobileDemo.refresh()')
+    wait("!OrreryDemo.on&&probe.textContent.includes('mira-node Orchid')")

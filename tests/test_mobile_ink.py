@@ -18,7 +18,7 @@ from test_mobile_show_files_browser import shown
 def test_wheel_sound_setting_and_reading(phone):
     _, js, wait, _ = phone
     js("""OrreryMobileTerminal.close();window.openSettings=()=>{
-          document.querySelector('#home-more').click();document.querySelector('[data-home=settings]').click();
+          document.querySelector('#home-more').click();document.querySelector('[data-home=settings]').click();document.querySelector('[data-page=pen]').click();
         };
         window.soundButton=document.querySelector('[data-home=sound]');
         window.soundValue=()=>[soundButton.querySelector('small').textContent,localStorage.getItem('orrery.pen.sound')];

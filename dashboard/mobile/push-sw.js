@@ -8,7 +8,8 @@ self.addEventListener('push',event=>{
  if(!value||!clean(value.title,192)||!clean(value.body,600)||typeof value.tag!=='string'||!/^[a-f0-9]{32}$/.test(value.tag))return;
  if(!sticker&&!model&&(typeof value.agent!=='string'||!/^[A-Za-z][A-Za-z0-9_-]{0,95}$/.test(value.agent)))return;
  const machine=value.machine??'';if(typeof machine!=='string'||machine&&!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(machine))return;
- event.waitUntil(self.registration.showNotification(value.title,{body:value.body,tag:value.tag,renotify:false,icon:'/icons/orbit-192.png',badge:'/icons/orbit-badge-96.png',data:model?{kind:'model'}:sticker?{kind:'sticker'}:{agent:value.agent+(machine&&'@'+machine)}}));
+ const show=masked=>self.registration.showNotification(masked?'ORRERY':value.title,{body:masked?'New notification':value.body,tag:value.tag,renotify:false,icon:'/icons/orbit-192.png',badge:'/icons/orbit-badge-96.png',data:model?{kind:'model'}:sticker?{kind:'sticker'}:{agent:value.agent+(machine&&'@'+machine)}});
+ event.waitUntil(self.caches?self.caches.has('orrery.mobile.demo-on').then(show,()=>show(true)):show(true));
 });
 self.addEventListener('notificationclick',event=>{
  event.notification.close();const agent=event.notification.data?.agent;

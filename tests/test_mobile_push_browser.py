@@ -222,6 +222,10 @@ def test_service_worker_only_notifies_and_clicks_same_origin(tmp_path):
       self.clients.matchAll=async()=>[];
       handlers.notificationclick({notification:{data,close(){}},waitUntil:p=>pending=p});await pending;
       assert.equal(opened.pop(),'https://fixture.example.ts.net:9443/');
+      self.caches={has:async key=>key==='orrery.mobile.demo-on'};
+      handlers.push({data:{json:()=>({title:'Agent',body:'Question',agent:'SampleAgent',tag:'e'.repeat(32)})},waitUntil:p=>pending=p});await pending;
+      const [title,opts]=shown.pop();assert.equal(title,'ORRERY');assert.equal(opts.body,'New notification');
+      assert.equal(opts.data.agent,'SampleAgent');
       console.log('worker delivery and same-origin click PASS');
     })().catch(e=>{console.error(e);process.exit(1)});
     """
@@ -353,3 +357,19 @@ def test_late_roster_of_another_computer_does_not_replace_what_was_opened_since(
         time.sleep(.5)
         assert js("OrreryMobileTerminal.current()")=='SampleAgent' and js("document.querySelector('#terminal-text').value")=='Unsent words'
     finally:fixture.close()
+
+
+def test_settings_notifications_share_reader_subscription(phone_push):
+    _,js,wait,click,env,calls=phone_push
+    js("""OrreryMobileTerminal.close();window.q=s=>document.querySelector(s);
+        q('#home-more').click();q('[data-home=settings]').click();
+        q('[data-page=notifications]').click()""")
+    wait("q('.push-inline .push-enable:not(:disabled)')!==null")
+    assert js("q('#preferences select').value")=='SampleAgent'
+    click('.push-enable')
+    wait("q('.push-enabled')!==null")
+    click('[data-setting=finished]')
+    wait("q('.push-message').textContent==='Saved for this phone.'")
+    js("q('#home-settings-back').click();q('#home-shade').click();OrreryMobileTerminal.open('SampleAgent')")
+    wait("q('.reader-push-bell')?.ariaPressed==='true'")
+    assert calls.count('save')==2

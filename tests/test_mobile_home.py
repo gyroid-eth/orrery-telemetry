@@ -24,10 +24,10 @@ def test_dock_and_more(phone):
     assert js("[...document.querySelectorAll('#home-menu [data-home]')].filter(b=>b.offsetWidth).map(b=>b.firstChild.textContent.trim())")==[
         '+ New agent', 'Find agent', 'Split view', 'Machine resources', 'Computer', 'Settings']
     js("tap('[data-home=settings]')")
-    js("window.was=document.documentElement.dataset.colorTheme;tap('[data-home=theme]')")
+    js("tap('[data-page=display]');window.was=document.documentElement.dataset.colorTheme;tap('[data-choice=light]')")
     wait("document.documentElement.dataset.colorTheme!==was")
-    assert js("q('[data-home=theme]').offsetWidth && !q('[data-home=settings]').offsetWidth")
-    js("tap('[data-home=theme]');tap('#home-shade')")
+    assert js("q('[data-choice=light]').offsetWidth && !q('[data-home=settings]').offsetWidth")
+    js("tap('[data-choice=dark]');tap('#home-shade')")
     assert js("q('#home-menu').hidden")
 
 
@@ -39,8 +39,11 @@ def test_home_settings_back_and_dismiss(phone):
     js("tap('#home-more');tap('[data-home=settings] .home-menu-plate')")
     wait("history.state?.orreryLayer===2 && document.activeElement===q('#home-settings-back')")
     assert js("q('#home-menu').scrollWidth===q('#home-menu').clientWidth")
-    js("tap('[data-home=sound]')")
-    assert js("q('[data-home=sound]').ariaChecked==='false' && q('[data-home=theme]').offsetWidth>0")
+    js("tap('[data-page=pen]');tap('[data-home=sound]')")
+    wait("history.state?.orreryLayer===3")
+    assert js("q('[data-home=sound]').ariaChecked==='false' && q('[data-home=sound]').offsetWidth>0")
+    js('history.back()')
+    wait("history.state?.orreryLayer===2&&document.activeElement===q('[data-page=pen]')")
     for back in ("history.back()", "tap('#home-settings-back')"):
         js(back)
         wait("history.state?.orreryLayer===1 && document.activeElement===q('[data-home=settings]')")
