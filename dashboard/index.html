@@ -436,6 +436,7 @@
   .netinfo b{color:var(--amber);font-weight:600}
 
   /* ── network view: 矩形多選択モード ─────────────────────────── */
+  a.sel-toggle{text-decoration:none;line-height:13px}
   .sel-toggle{font-family:"IBM Plex Mono";font-size:10.5px;letter-spacing:1.5px;
     color:var(--bone-dim);background:transparent;border:1px solid var(--line-soft);
     padding:5px 9px;cursor:pointer;transition:.12s;display:inline-flex;
@@ -5131,6 +5132,7 @@ initNetCtl();
    lands on NETWORK instead of a card grid that no longer exists. */
 let view='net';
 const treeLink=document.createElement('a');
+treeLink.className="sel-toggle";
 treeLink.textContent='Worktrees';
 treeLink.href='worktrees.html'+(window.AGENTSTACK_DEMO?'?demo=1':networkEmbed?'?embed=1':'');
 document.querySelector('#net .nettool').prepend(treeLink);
