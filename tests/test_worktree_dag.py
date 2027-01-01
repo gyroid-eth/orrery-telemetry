@@ -993,6 +993,24 @@ def test_direct_operations_are_local_only(repos, request_card, monkeypatch):
     assert peers.project(wire) == wire
 
 
+def test_demo_opens_masked_origins_without_exposing_hashes(phone):
+    js, wait = setup_graph(phone, """
+      graph.dag=[point('tip',['mid'],{checkouts:[{id,dirty:true,agents:[]}]}),
+                 point('mid',['base']),point('base',['deadbeef1234'])];
+      window.OrreryDemo={on:true,mask:t=>t.replace(/Private/g,'***')};
+      document.documentElement.dataset.demo='on';
+    """)
+    wait("!!q('.wd-status.wd-dirty') && !q('.wt-view').outerHTML.includes('Private')")
+    js("q('.wd-status.wd-dirty').click()")
+    assert js("q('.wd-origin').textContent") == 'Based on · *** tip ›'
+    js("q('.wd-origin').click()")
+    assert js("all('.wd-origin').map(e=>e.textContent)") == ['From · *** mid ›','Earlier · *** base ›']
+    js("q('.wd-origin').click()")
+    assert js("q('.wd-origin').textContent") == 'From · *** base ›'
+    js("q('.wd-origin').click()")
+    assert js("q('.wd-drawer').innerText.includes('From · …') && !q('.wd-git') && !/deadbeef|Private/.test(q('.wt-view').outerHTML)")
+
+
 def test_operation_labels_and_demo(phone):
     js, wait = setup_graph(phone, """
       const person=(name,kind)=>({name,id:name,kind,observed:now,observations:[{kind,at:now}]});

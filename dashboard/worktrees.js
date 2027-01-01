@@ -1119,6 +1119,7 @@ window.OrreryWorktrees = (() => {
           if(remote&&masked===plain)for(const t of n.checkouts||[])bindPeer(t,machine);
           if(masked===plain)points.set(n.oid,{...n,batch,peerRevision});
           else points.set(n.oid,{oid:n.oid,parents:n.parents,at:n.at,title:'…',refs:n.refs?.map(withheld),
+            originTitle:masked(n.task||n.title||n.refs?.[0]||'…'),
             checkouts:n.checkouts?.map(t=>({id:t.id,dirty:t.dirty,agents:[]}))});
         }
         const cursors=new Set(append?entry.cursors:[]);
@@ -1531,14 +1532,11 @@ window.OrreryWorktrees = (() => {
       }
       if(n.moreCheckouts)el.append(node('div','wd-meta','+'+n.moreCheckouts+' more checkouts'));
       if(masked!==plain||fictional)el.append(node('div','wd-meta','Reader unavailable in Demo'));
-      if(masked!==plain)return el;
-      const git=node('details','wd-git');
-      git.append(node('summary','','Git details'));
-      el.append(node('div','wd-meta',[n.status,masked(n.branch)].filter(Boolean).join(' · ')));
+      if(masked===plain)el.append(node('div','wd-meta',[n.status,masked(n.branch)].filter(Boolean).join(' · ')));
       if(interactive){
         const origin=(label,p,oid)=>{
-          const name=p?.label||p?.title||p?.branch||oid.slice(0,8);
-          const text=label+' · '+masked(name);
+          const name=masked===plain?p?.label||p?.title||p?.branch||oid.slice(0,8):p?.originTitle||'…';
+          const text=label+' · '+name;
           if(!p||edit){
             el.append(node('div','wd-meta',p?text:text+' · Not in this view'));
             return;
@@ -1565,6 +1563,9 @@ window.OrreryWorktrees = (() => {
           if(via&&!n.parents.includes(via.oid)&&n.links.indexOf(via)===i)origin('Earlier',via,via.oid);
         });
       }
+      if(masked!==plain)return el;
+      const git=node('details','wd-git');
+      git.append(node('summary','','Git details'));
       if(n.title&&n.title!==n.label)el.append(node('p','',masked(n.title)));
       for(const b of n.bases){
         const state=b.seen.has(n.oid)?'On ':b.gap?'Incomplete history · ':'Off ';
