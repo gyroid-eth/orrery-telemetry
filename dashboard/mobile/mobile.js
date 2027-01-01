@@ -4122,7 +4122,19 @@ async function storeAttachment(file,type,where,controller,prefix=relayPrefix){
 }
 // A sticker has no open Reader to refresh its 30-second pane choice.
 async function store(agent,prefix,controller,files,source,held,added,recipient={}){
- const ask=(operation,body,turn=controller)=>request(operation,body,turn,operation==='image'||operation==='file'?21000:10000,false,prefix);
+ // A Reader polling this pane can temporarily occupy its preview. Repeat only
+ // a read-only check on the same choice, never the upload or a new lookup.
+ async function ask(operation,body,turn=controller){
+  const read=()=>request(operation,body,turn,operation==='image'||operation==='file'?21000:10000,false,prefix);
+  try{return await read();}
+  catch(error){
+   if(operation!=='preview'&&body?.[operation]!==null)throw error;
+   if(turn!==controller||turn.signal.aborted||error.status!==503)throw error;
+   await new Promise(resolve=>setTimeout(resolve,350));
+   if(turn.signal.aborted)throw error;
+   return read();
+  }
+ }
  const {epoch}=await ask('',null);
  const {targets}=await ask('targets',{epoch,name:agent});
  if(targets.length!==1)throw Error('Recipient changed.');

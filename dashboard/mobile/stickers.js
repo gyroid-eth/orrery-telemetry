@@ -514,6 +514,7 @@ function parcel(r,frozen,changed){
     line.append(mark,label,drop);list.append(line);
    }
    p.busy?.rows(list);
+   if(p.busy?.jobs.some(job=>job.error))box.append(make('p','sticker-notice','Retry or tap × on the failed item to reply without it.'));
   }
   if(p.open&&!frozen){
    const from=make('div','reader-attachment-sources');from.setAttribute('role','group');from.setAttribute('aria-label','Choose an attachment source');
