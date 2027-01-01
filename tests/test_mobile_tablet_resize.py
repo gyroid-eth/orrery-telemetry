@@ -40,6 +40,23 @@ def controls(client, js):
     return touch
 
 
+@pytest.mark.parametrize("phone", [(1180,820)], indirect=True)
+def test_grip_scripted_focus_after_input(phone):
+    client, js, wait, _ = phone
+    touch = controls(client, js)
+    wait("q('#terminal-text')&&!q('#terminal-text').disabled")
+    js("""window.thickness=()=>getComputedStyle(grip,'::before').width;
+        q('#terminal-text').focus();grip.focus({preventScroll:true})""")
+    assert js("document.activeElement===grip && thickness()==='3px'")
+    client.call('Input.dispatchKeyEvent', type='keyDown', key='ArrowLeft', code='ArrowLeft')
+    client.call('Input.dispatchKeyEvent', type='keyUp', key='ArrowLeft', code='ArrowLeft')
+    assert js("thickness()") == '6px'
+    touch('Start')
+    wait("thickness()==='5px'")
+    touch('End')
+    wait("thickness()==='3px'")
+
+
 @pytest.mark.parametrize("phone", [(1180,820),(820,1180)], indirect=True)
 def test_resize_restore_reader(phone):
     client, js, wait, state = phone
@@ -182,7 +199,7 @@ def test_tablet_keyboard_and_rotation(phone):
     assert js("box('#graph-panel').width") == 340
     js("key('Home')")
     wait("!document.body.classList.contains('tablet-snapping')")
-    assert js("box('.mobile-sidebar').width") == 1144
+    wait("box('.mobile-sidebar').width===1144")
     js("restore.click()")
     wait("!document.body.classList.contains('tablet-snapping')")
     touch('Start')

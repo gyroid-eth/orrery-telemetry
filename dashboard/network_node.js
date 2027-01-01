@@ -264,25 +264,32 @@ function mountStateGlyph(glyph){
 }
 
 // The working ring repaints the graph the same way. Its copies turn below the graph, so names and
-// badges stay on top. The phone page times its rings itself and keeps them in the SVG.
+// badges stay on top. iOS uses this layer because foreignObject can paint at the origin.
 const RING_PAINT=['stroke','stroke-width','stroke-opacity','stroke-linecap','stroke-dasharray','fill','opacity','filter'];
 const ringGraphs=new WeakSet();
 function mountWorkRings(ring){
   const graph=ring.ownerSVGElement;
   if(!ring.isConnected||!graph?.matches('#gsvg')||ringGraphs.has(graph))return;
   const doc=graph.ownerDocument,view=doc.defaultView,items=new Map();
-  if(doc.body.classList.contains('mobile'))return;
+  const mobile=doc.body.classList.contains('mobile');
+  if(mobile&&!view.CSS.supports('-webkit-touch-callout','none'))return;
   ringGraphs.add(graph);
   const layer=doc.createElement('div');
   layer.className='miniorrery telemetry-physics state-layer ring-layer';
   layer.setAttribute('aria-hidden','true');
   graph.before(layer);
+  if(mobile){
+    const visibility=()=>layer.classList.toggle('backgrounded',doc.hidden);
+    doc.addEventListener('visibilitychange',visibility);
+    visibility();
+  }
   function sync(){
     // A replay tones the whole graph down; its rings stay in the graph.
     const live=new Set(doc.body.classList.contains('replay-on')?[]:graph.querySelectorAll('.node.act-work .motion-ring'));
     for(const [source,item] of items){
       if(live.has(source))continue;
       source.classList.remove('state-source');
+      if(mobile)delete source.workMotion;
       item.anchor.remove();
       items.delete(source);
     }
@@ -292,7 +299,11 @@ function mountWorkRings(ring){
     for(const source of live){
       if(!items.has(source)&&source.parentNode.getCTM()?.a)starts.set(source,view.getComputedStyle(source).opacity);
     }
-    for(const source of starts.keys())source.classList.add('state-source');
+    const times=new Map();
+    for(const source of starts.keys()){
+      if(mobile)times.set(source,source.getAnimations().find(a=>a.animationName==='motion-spin')?.currentTime);
+      source.classList.add('state-source');
+    }
     const placed=[];
     for(const source of live){
       const group=source.parentNode,m=group.getCTM();
@@ -313,6 +324,13 @@ function mountWorkRings(ring){
         copy.removeAttribute('class');
         motion.className='work-ring';
         svg.appendChild(copy);motion.appendChild(svg);anchor.appendChild(motion);layer.appendChild(anchor);
+        if(mobile){
+          source.workMotion=motion;
+          motion.dataset.ringAgentKey=source.parentNode.dataset.ringAgentKey;
+          motion.style.animationDuration=source.parentNode.style.getPropertyValue('--decode-spin')||'2.8s';
+          const time=times.get(source),spin=motion.getAnimations()[0];
+          if(spin&&Number.isFinite(time))spin.currentTime=time;
+        }
         items.set(source,item={anchor,svg,copy});
       }
       if(item.scale!==scale){
@@ -370,7 +388,10 @@ function renderLiveStateBubble(grp,actState){
   });
   glyph.textContent=question?'?':'!';
   bubble.appendChild(glyph);
-  grp.appendChild(bubble);
+  // Live updates can add the ring after the provider badge already exists.
+  const badge=grp.querySelectorAll('.provider-badge')[0];
+  if(badge)grp.insertBefore(bubble,badge);
+  else grp.appendChild(bubble);
   // Both renderers assemble detached groups before mounting them in this turn.
   if(typeof ResizeObserver!=='undefined'&&typeof MutationObserver!=='undefined')
     queueMicrotask(()=>mountStateGlyph(glyph));
@@ -492,16 +513,12 @@ function render(name,g,{selected=false,avatar=scientistOf,peerPortraitPrefix='/a
       const rad=g.running?8:g.deg>3?7:6;
       grp.appendChild(svgEl('circle',{class:'dot',r:rad}));
     }
+    renderLiveStateBubble(grp,g.actState);
     const engineProvider=providerKeyFor(g);
     if(engineProvider){
       const badge=providerBadge(engineProvider,NR*.72,NR*.72,14);
-      if(badge){
-        badge.insertBefore(svgEl('circle',{
-          class:'provider-seat-shadow',cy:1.5,r:7}),badge.firstChild);
-        grp.appendChild(badge);
-      }
+      if(badge)grp.appendChild(badge);
     }
-    renderLiveStateBubble(grp,g.actState);
     // The shared core lifts this text into the label layer, above every
     // medallion. Keep the normal label class-free so existing typography
     // selectors stay valid; the amber mark is reserved for a real identity

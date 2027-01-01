@@ -259,9 +259,14 @@
       summary(grid);
     }
   }
+  document.fonts?.addEventListener('loadingdone', () => {
+    for (const grid of document.querySelectorAll('.provider-grid')) fitSummary(grid);
+  });
+  let layout;
   function render() {
     if (!snapshot?.providers.length) {
       const message = snapshot === undefined ? 'Loading usage…' : 'Usage unavailable';
+      if (readings.textContent === message) return;
       readings.textContent = message;
       readTime.hidden = true;
       details.replaceChildren(element('p', '', message));
@@ -274,6 +279,8 @@
     // Wall time also accounts for browsers where the monotonic clock sleeps.
     const elapsed = Math.max(Date.now() - receivedAt.wall, performance.now() - receivedAt.mono);
     const now = snapshot.server_time + elapsed / 1000;
+    const html = document.documentElement;
+    const layoutKey = [html.lang, html.dataset?.colorTheme, window.navigator?.language];
     const items = [], sections = [], labels = [];
     left.clear();
     let oldest = Infinity, stale = false;
@@ -290,6 +297,7 @@
         : percent !== null ? Math.round(percent) + '%' : usd.format(entry.balance_usd);
       const item = element('span', 'usage-compact');
       item.dataset.provider = entry.provider;
+      item.classList.toggle('dial-hidden',hidden.has(entry.provider));
       const label = name + ' ' + value + (percent === null ? '' : ' remaining');
       item.title = main.state === 'unavailable' ? label
         : label + '. ' + observationLabel(main.state, main.observed_at, now);
@@ -303,8 +311,10 @@
       item.append(mark, element('b', '', value));
       item.style.setProperty('--usage-left', String(Number(clampPercent(percent ?? 0).toFixed(2))));
       applyState(item, main, percent, binding ? windowPacePct(binding, now, entry.provider) : null);
+      layoutKey.push(entry.provider, hidden.has(entry.provider), value, mark.dataset.dial, main.state, item.dataset.usageTier,
+        item.dataset.paceKnown, item.style.getPropertyValue('--usage-left'));
       items.push(item);
-      labels.push(item.title);
+      if(!hidden.has(entry.provider))labels.push(item.title);
       if (main.state !== 'unavailable') {
         oldest = Math.min(oldest, main.observed_at);
         stale ||= main.state === 'stale';
@@ -320,8 +330,23 @@
       readTime.dataset.state = stale ? 'stale' : 'available';
       readTime.textContent = observationLabel(readTime.dataset.state, oldest, now);
     }
-    readings.replaceChildren(...items);
-    cards();
+    const next = JSON.stringify(layoutKey);
+    // Age changes the tooltip and accessible name, but never the dial's width.
+    if (next === layout && items.length === readings.children.length) {
+      items.forEach((item, i) => {
+        if (readings.children[i].title === labels[i]) return;
+        readings.children[i].title = labels[i];
+        for (const cell of document.querySelectorAll('.provider-grid .provider-reading')) {
+          if (cell.dataset.provider !== item.dataset.provider) continue;
+          cell.title = labels[i];
+          cell.setAttribute('aria-label', labels[i]);
+        }
+      });
+    } else {
+      layout = next;
+      readings.replaceChildren(...items);
+      cards();
+    }
     details.replaceChildren(...sections);
     strip.setAttribute('aria-label', 'Provider usage. ' + labels.join('. '));
   }
@@ -366,7 +391,16 @@
     request = null;
   }
 
-  window.OrreryUsage = {summary, open};
+  const ringsKey='orrery.mobile.hidden-rings';
+  let hidden=new Set();
+  try { hidden=new Set(JSON.parse(localStorage.getItem(ringsKey)||'[]')); } catch (_) {}
+  function showRing(key,show){
+    if(show)hidden.delete(key);else hidden.add(key);
+    try { localStorage.setItem(ringsKey,JSON.stringify([...hidden])); } catch (_) {}
+    render();
+  }
+  window.OrreryUsage = {summary, open, showRing,
+    rings:()=>Object.entries(providers).map(([key,[name]])=>[key,name,!hidden.has(key)])};
   strip.addEventListener('click', () => open(strip));
   function open(button) {
     origin = button;

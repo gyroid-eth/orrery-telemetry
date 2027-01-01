@@ -139,6 +139,8 @@ def serve_reader(session=None, root=None):
                 if path.startswith('/view/peer-relay/') and 'peer_inventory' in state:
                     return self.send(state['peer_inventory'])
                 return self.send(state['inventory'])
+            if path == '/view/demo-identity':
+                return self.send(dict(users=['mira'],hosts=['mira-node']),status=503 if state.get('identity_error') else 200)
             if path == '/view/demo':
                 if state.get('demo_delay'):time.sleep(state['demo_delay'])
                 return self.send(state.get('demo',dict(version=1,supported=True,on=False,words=[],identity=None)), status=503 if state.get('demo_error') else 200)
@@ -263,6 +265,8 @@ def serve_reader(session=None, root=None):
                 if state.get('step_detail_gate'):
                     state['step_detail_gate'].wait(4)
                 return self.send(detail or dict(ok=False, error='detail_expired'), status=200 if detail else 410)
+            if path == '/portraits/photo/Curie.png':
+                return self.send(assets['/portraits/Curie.png'][0].read_bytes(),'image/png')
             if path == '/view/portrait' and state.get('portrait'):
                 return self.send(state['portrait'], 'image/png')
             if path == '/network.css':

@@ -136,22 +136,28 @@
       <button id="entry-done" class="icon-button" type="button" aria-label="Close time range" title="Close time range"><svg class="mobile-icon" aria-hidden="true"><use href="#icon-close"/></svg></button>
     </div>
   </div>
-  <nav id="home-tabs" class="home-glass" aria-label="Home">
-    <button id="home-orbit" aria-controls="orbit-controls" aria-expanded="false">Orbit</button>
-    <button id="home-trees">Worktrees</button>
-    <button id="home-activity">Activity</button>
+  <nav id="home-tabs" aria-label="Home">
+    <button id="home-orbit" aria-controls="orbit-controls" aria-expanded="false"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="6"/><ellipse cx="12" cy="12" rx="11" ry="3" transform="rotate(-30 12 12)"/></svg>Orbit</button>
+    <button id="home-trees"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="6" cy="5" r="2"/><circle cx="18" cy="6" r="2"/><circle cx="6" cy="19" r="2"/><path d="M6 7v10m0-1c0-6 12-1 12-8"/></svg>Worktrees</button>
+    <button id="home-activity"><svg aria-hidden="true"><use href="#icon-activity"/></svg>Activity</button>
   </nav>
   <button id="home-more" class="home-glass" aria-label="More" aria-expanded="false" aria-controls="home-menu">⋯</button>
   <div id="home-shade" hidden></div>
   <section id="home-menu" class="home-glass home-sheet" aria-label="More" hidden>
     <button class="home-handle" aria-label="Close"></button>
-    <button data-home="new">+ New agent</button>
-    <button data-home="find">Find agent<span class="home-menu-plate" aria-hidden="true"><svg class="home-menu-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="4.5"/><path d="m14 14 4 4"/></svg></span></button>
-    <button data-home="split">Split view<span class="home-menu-plate" aria-hidden="true"><svg class="home-menu-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4.5" y="5.5" width="15" height="13" rx="2"/><path d="M12 5.5v13"/></svg></span></button>
-    <button data-home="resources">Machine resources<span class="home-menu-plate" aria-hidden="true"><svg class="home-menu-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3.5 8 4.5v8L12 20.5 4 16V8z"/><path d="m4 8 8 4.5L20 8M12 12.5v8"/></svg></span></button>
-    <button data-home="computer">Computer <small></small><span class="home-menu-plate" aria-hidden="true"><svg class="home-menu-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="11" rx="2"/><path d="M12 16v3m-3.5 0h7"/></svg></span></button>
-    <button data-home="theme">Theme <small></small></button>
-    <button data-home="sound" role="switch">Pen wheel sound <small aria-hidden="true"></small></button>
+    <div id="home-actions">
+      <button data-home="new">+ New agent</button>
+      <button data-home="find">Find agent<span class="home-menu-plate" aria-hidden="true"><svg class="home-menu-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="4.5"/><path d="m14 14 4 4"/></svg></span></button>
+      <button data-home="split">Split view<span class="home-menu-plate" aria-hidden="true"><svg class="home-menu-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4.5" y="5.5" width="15" height="13" rx="2"/><path d="M12 5.5v13"/></svg></span></button>
+      <button data-home="resources">Machine resources<span class="home-menu-plate" aria-hidden="true"><svg class="home-menu-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3.5 8 4.5v8L12 20.5 4 16V8z"/><path d="m4 8 8 4.5L20 8M12 12.5v8"/></svg></span></button>
+      <button data-home="computer">Computer <small></small><span class="home-menu-plate" aria-hidden="true"><svg class="home-menu-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="11" rx="2"/><path d="M12 16v3m-3.5 0h7"/></svg></span></button>
+      <button data-home="settings" aria-controls="home-settings">Settings<span class="home-menu-plate" aria-hidden="true"><svg class="home-menu-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 4h4l.5 2 1.5.9 2-.5 2 3.4-1.5 1.4v1.6l1.5 1.4-2 3.4-2-.5-1.5.9-.5 2h-4l-.5-2-1.5-.9-2 .5-2-3.4 1.5-1.4v-1.6L4 9.8l2-3.4 2 .5 1.5-.9Z"/><circle cx="12" cy="12" r="3"/></svg></span></button>
+    </div>
+    <div id="home-settings" hidden>
+      <div class="home-row"><button id="home-settings-back">‹ Back</button><strong>Settings</strong></div>
+      <div id="preferences"></div>
+      <button hidden data-home="sound" class="pref-toggle" role="switch">Pen wheel sound <small hidden aria-hidden="true"></small></button>
+    </div>
   </section>
   <section id="orbit-controls" class="home-glass home-sheet" aria-label="Orbit controls" hidden>
     <button class="home-handle" aria-label="Close"></button>

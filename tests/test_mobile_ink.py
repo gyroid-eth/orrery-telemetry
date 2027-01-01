@@ -17,14 +17,16 @@ from test_mobile_show_files_browser import shown
 
 def test_wheel_sound_setting_and_reading(phone):
     _, js, wait, _ = phone
-    js("""OrreryMobileTerminal.close();window.moreButton=document.querySelector('#home-more');
+    js("""OrreryMobileTerminal.close();window.openSettings=()=>{
+          document.querySelector('#home-more').click();document.querySelector('[data-home=settings]').click();document.querySelector('[data-page=pen]').click();
+        };
         window.soundButton=document.querySelector('[data-home=sound]');
         window.soundValue=()=>[soundButton.querySelector('small').textContent,localStorage.getItem('orrery.pen.sound')];
-        moreButton.click()""")
+        openSettings()""")
     wait("soundButton.offsetWidth>0")
     assert js("soundValue()")==['On',None]
     js("""window.addEventListener('storage',e=>{if(e.key==='orrery.pen.sound')window.penValue=e.newValue});
-        soundButton.click();document.querySelector('#home-shade').click();moreButton.click()""")
+        soundButton.click();document.querySelector('#home-shade').click();openSettings()""")
     assert js("window.penValue")=='0'
     assert js("soundValue()")==['Off','0']
     js("""window.getStored=Storage.prototype.getItem;
@@ -32,9 +34,9 @@ def test_wheel_sound_setting_and_reading(phone):
           if(key==='orrery.pen.sound')throw new Error('unavailable');
           return getStored.call(this,key);
         };
-        document.querySelector('#home-shade').click();moreButton.click()""")
+        document.querySelector('#home-shade').click();openSettings()""")
     assert js("soundButton.disabled")
-    js("Storage.prototype.getItem=getStored;document.querySelector('#home-shade').click();moreButton.click()")
+    js("Storage.prototype.getItem=getStored;document.querySelector('#home-shade').click();openSettings()")
     assert js("!soundButton.disabled && soundValue()[0]==='Off'")
     js("soundButton.click()")
     assert js("soundValue()")==['On','1']

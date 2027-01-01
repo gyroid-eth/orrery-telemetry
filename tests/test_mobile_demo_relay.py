@@ -13,10 +13,11 @@ OFF=dict(version=1,on=False,words=[],identity=None)
 ON=dict(version=1,on=True,words=['Orchid'],identity=dict(users=['mira'],hosts=['mira-node']))
 
 
-@pytest.mark.parametrize('path',['/view/demo','/demo-mask.js','/demo-mode.js'])
+@pytest.mark.parametrize('path',['/view/demo','/view/demo-identity','/demo-mask.js','/demo-mode.js'])
 def test_new_routes_keep_owner_admission_and_head_does_not_fetch(path):
     calls=[]
     class Demo:
+        def identity(self):calls.append('identity');return ON['identity']
         def status(self):calls.append('state');return dict(OFF,supported=True)
         def asset(self,name):calls.append(name);return b'/* synthetic */'
     server=relay.make_server(relay.Config('owner@example.test','https://viewer.example.ts.net:9443'),store=Store(),demo_client=Demo(),test_port=0)
@@ -28,6 +29,7 @@ def test_new_routes_keep_owner_admission_and_head_does_not_fetch(path):
         assert status==200 and headers['Cache-Control']=='no-store'
         assert len(calls)==1
         if path=='/view/demo':assert json.loads(data)==dict(OFF,supported=True)
+        elif path=='/view/demo-identity':assert json.loads(data)==ON['identity']
         else:assert headers['Content-Type'].startswith('text/javascript') and data==b'/* synthetic */'
         assert request(port,path+'?path=/etc/passwd')[0]==404
         assert len(calls)==1

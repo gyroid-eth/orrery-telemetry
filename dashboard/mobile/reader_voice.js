@@ -64,6 +64,13 @@
   if(s.interrupted)parts.push(VOICE_INTERRUPTED);
   return ' '+marker+' · '+parts.join(' ')+']';
  }
+ function scientistVoices(value){
+  try{
+   if(value!==undefined)localStorage.setItem('orrery.mobile.scientists',value?'1':'0');
+   const saved=localStorage.getItem('orrery.mobile.scientists');
+   return saved===null?null:saved==='1';
+  }catch(_){return null}
+ }
  function create(reader){
   let session=null,dock,mic,placeMic,notice='',ended='',rang=0,details=false,rate=10,memory='',sensMemory='',unsent=[];
   function currentSensitivity(){
@@ -78,6 +85,7 @@
   function saveLanguage(value){
    try{localStorage.setItem(LANGUAGE_KEY,value);memory=''}catch(_){memory=value}
   }
+  window.OrreryReaderVoice.preferences={currentLanguage,currentSensitivity,saveSensitivity,saveLanguage,scientistVoices};
   function chooseLanguage(s,code){
    if(!valid(s)||!validLanguage(code))return;
    const changed=currentLanguage()!==code;
@@ -601,7 +609,7 @@
   function speaker(s){
    const {name,remote}=reader.speaker(),{off,own}=s.voices||{},demo=window.OrreryDemo;
    const base=name.split('@',1)[0];
-   if(off===true||!s.scientists?.length)return 'Preston';
+   if(!(scientistVoices()??(off!==true))||!s.scientists?.length)return 'Preston';
    // A choice is for an agent on this machine. Another may have the same name.
    const chosen=remote||name!==base||!Array.isArray(own)?null:own.find(row=>row?.[0]===base)?.[1];
    if(!chosen&&demo?.on&&demo.mask?.(base)!==base)return 'Preston';

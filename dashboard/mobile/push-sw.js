@@ -1,5 +1,22 @@
 /* Notification delivery only: deliberately no fetch handler or offline cache. */
 'use strict';
+// Classic workers must import dependencies during installation.
+try{importScripts('/demo-mask.js');}catch(_){/* Demo delivery falls back to a generic alert. */}
+async function display(value,machine,sticker,model){
+ const key='orrery.mobile.demo-on';
+ if(model||!await self.caches.has(key))return value;
+ if(sticker)return {title:'ORRERY',body:'Reply needed'};
+ const rules=await (await self.caches.match('/demo-push-rules',{cacheName:key})).json();
+ if(!Array.isArray(rules.hosts)||!Array.isArray(rules.words))throw Error('Demo settings unavailable');
+ const reply=value.title.endsWith(' — Reply needed');
+ const approval=value.body==='Approval requested';
+ const body=reply?(approval?'Approval requested':'Question'):machine?'Work finished':'';
+ // Preserve the server's existing mask; never rebuild a title from a raw route.
+ const name=value.title.split(' — ')[0].split('@')[0];
+ const local=self.OrreryDemoMask.create(rules).mask(value.agent);
+ const label=local.length===name.length?[...name].map((c,i)=>local[i]==='*'?'*':c).join(''):'Agent';
+ return {title:label+(machine?'@'+'*'.repeat(machine.length):'')+(reply?' — Reply needed':' — Work finished'),body};
+}
 self.addEventListener('push',event=>{
  let value;try{value=event.data.json();}catch(_){return;}
  const clean=(s,n)=>typeof s==='string'&&Array.from(s).length<=n&&!/[\p{Cc}\p{Cs}]/u.test(s);
@@ -8,7 +25,8 @@ self.addEventListener('push',event=>{
  if(!value||!clean(value.title,192)||!clean(value.body,600)||typeof value.tag!=='string'||!/^[a-f0-9]{32}$/.test(value.tag))return;
  if(!sticker&&!model&&(typeof value.agent!=='string'||!/^[A-Za-z][A-Za-z0-9_-]{0,95}$/.test(value.agent)))return;
  const machine=value.machine??'';if(typeof machine!=='string'||machine&&!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(machine))return;
- event.waitUntil(self.registration.showNotification(value.title,{body:value.body,tag:value.tag,renotify:false,icon:'/icons/orbit-192.png',badge:'/icons/orbit-badge-96.png',data:model?{kind:'model'}:sticker?{kind:'sticker'}:{agent:value.agent+(machine&&'@'+machine)}}));
+ const show=({title,body})=>self.registration.showNotification(title,{body,tag:value.tag,renotify:false,icon:'/icons/orbit-192.png',badge:'/icons/orbit-badge-96.png',data:model?{kind:'model'}:sticker?{kind:'sticker'}:{agent:value.agent+(machine&&'@'+machine)}});
+ event.waitUntil(self.caches?display(value,machine,sticker,model).catch(()=>({title:'ORRERY',body:'New notification'})).then(show):show(value));
 });
 self.addEventListener('notificationclick',event=>{
  event.notification.close();const agent=event.notification.data?.agent;

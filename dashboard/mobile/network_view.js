@@ -167,7 +167,14 @@ class NetworkView{
    const saved=JSON.parse(localStorage.getItem('orrery.mobile.network')||'{}');
    for(const[k,p]of Object.entries(core.parameters))if(typeof saved[k]==='number'&&Number.isFinite(saved[k]))this.params[k]=Math.max(p.min,Math.min(p.max,saved[k]));
   }catch(_){}
-  core.createDefs(this.svg);this.initControls();this.initPointers();
+  core.createDefs(this.svg);
+  this.ios=window.CSS?.supports('-webkit-touch-callout','none');
+  if(this.ios){
+   const marker=this.svg.querySelector('#mk-c').cloneNode(true);
+   marker.id='mk-c-soft';this.svg.querySelector('defs').appendChild(marker);
+   this.net.classList.add('ios-graph');
+  }
+  this.initControls();this.initPointers();
   this.comets=new window.OrreryMobileComets.MailComets(this);
   window.addEventListener('toggle',e=>{
    if(!e.target.matches?.('#terminal-sheet,.sticker-deck'))return;
@@ -323,7 +330,9 @@ class NetworkView{
   const measured=g.actState==='work'&&Number.isFinite(g.decodeTps)&&g.decodeTps>0;
   const u=measured?Math.min(1,Math.max(0,Math.log2(g.decodeTps/4)/6)):0;
   const spin=measured?(4.60-4.10*u).toFixed(2)+'s':'';
-  const ring=spin!==node.style.getPropertyValue('--decode-spin')?node.querySelector('.motion-ring'):null;
+  const source=spin!==node.style.getPropertyValue('--decode-spin')?node.querySelector('.motion-ring'):null;
+  const ring=source?.workMotion||source;
+  const defaultSpin='2.8s';
   const animation=ring?.getAnimations?.().find(animation=>animation.animationName==='motion-spin');
   const oldDuration=animation?.effect?.getTiming().duration;
   const time=animation?.currentTime;
@@ -338,6 +347,7 @@ class NetworkView{
    node.style.removeProperty('--decode-ring-glow');
   }
 
+  if(source?.workMotion)ring.style.animationDuration=spin||defaultSpin;
   if(!Number.isFinite(time)||!Number.isFinite(oldDuration)||oldDuration<=0)return;
   // Flush the new CSS timing and keep the same fraction of the rotation.
   if(!ring.getAnimations().includes(animation))return;
@@ -566,10 +576,10 @@ class NetworkView{
  }
  captureWorkingRingPhases(){
   const phases=new Map();
-  for(const animation of this.svg.getAnimations?.({subtree:true})||[]){
+  for(const animation of this.net.getAnimations?.({subtree:true})||[]){
    if(animation.animationName!=='motion-spin')continue;
    const effect=animation.effect;
-   const agent=effect?.target?.closest('.node')?.dataset.ringAgentKey;
+   const agent=effect?.target?.closest('[data-ring-agent-key]')?.dataset.ringAgentKey;
    const duration=effect?.getTiming().duration;
    const time=animation.currentTime;
    if(agent&&Number.isFinite(time)&&Number.isFinite(duration)&&duration>0){
@@ -600,6 +610,7 @@ class NetworkView{
  }
  rebuild(){
   if(!this.snapshot)return;
+  if(this.preview)this.applyView();
   const agents=new Map(this.agents.map(a=>[a.name,a]));
   let names=[...agents.keys()];
   if(this.mode==='focus'){
@@ -654,6 +665,7 @@ class NetworkView{
         node.appendChild(text);
       },
     });
+    window.AGENTSTACK_DEMO?.preferFace?.(node.querySelector('image.pimg'),name);
     const hit=document.createElementNS('http://www.w3.org/2000/svg','circle');hit.setAttribute('class','mobile-node-hit');hit.setAttribute('r','24');node.prepend(hit);
     node.setAttribute('tabindex','0');node.setAttribute('role','button');
     node.setAttribute('aria-label',(this.mode==='focus'&&name!==this.selected?'Focus on ':'Open Reader for ')+label+(g.roleLabel?' · '+g.roleLabel:''));
@@ -809,7 +821,7 @@ class NetworkView{
   }
   const home=document.getElementById('phone-home').getBoundingClientRect();
   const top=Math.max(home.top+60,...Array.from(document.querySelectorAll('.phone-saturn,.sticker-pill.auto-slot'),e=>e.getBoundingClientRect().bottom+10));
-  const bottom=Math.min(home.bottom-86,...['orbit-entry','home-notice'].map(id=>document.getElementById(id).getBoundingClientRect().top-8).filter(y=>y>0));
+  const bottom=Math.min(home.bottom,...['home-tabs','orbit-entry','home-notice'].map(id=>document.getElementById(id).getBoundingClientRect().top-8).filter(y=>y>0));
   const fitBottom=this.panelTop!=null?this.panelTop-12:bottom;
   if(!size.w||fitBottom<=top)return;
   this.phoneBounds={top,bottom,labels};
@@ -825,7 +837,27 @@ class NetworkView{
   if(view)this.view=view;
   this.applyView();
  }
+ // Transform the already painted map and its rotating rings together. Rebase
+ // before the visible rectangle runs out of the 20% margin on any side.
+ moveView(next,touch){
+  const base=this.preview||this.view;
+  this.view=next;this.userView=true;
+  if(!this.ios||!touch||this.draggedNodes.size)return this.applyView();
+  const {w,h}=this.dimensions(),scale=next.k/base.k;
+  const x=(base.vx-next.vx)*next.k,y=(base.vy-next.vy)*next.k;
+  if(scale>2||x>w*.2*scale||y>h*.2*scale||x+w*1.2*scale<w||y+h*1.2*scale<h)return this.applyView();
+  this.preview=base;
+  this.net.classList.add('graph-preview');
+  const transform=`translate3d(${x}px,${y}px,0) scale(${scale})`;
+  this.svg.style.transform=transform;
+  for(const layer of this.net.querySelectorAll('.state-layer'))layer.style.transform=transform;
+ }
  applyView(){
+  if(this.preview){
+   this.preview=null;this.net.classList.remove('graph-preview');
+   this.svg.style.transform='';
+   for(const layer of this.net.querySelectorAll('.state-layer'))layer.style.removeProperty('transform');
+  }
   const {w,h}=this.dimensions(),v=this.view;
   this.viewport={w,h};
   const box=`${v.vx.toFixed(2)} ${v.vy.toFixed(2)} ${(w/v.k).toFixed(2)} ${(h/v.k).toFixed(2)}`;
@@ -989,20 +1021,54 @@ class NetworkView{
  }
  initPointers(){
   const draggedNodes=this.draggedNodes,bgPointers=this.bgPointers;
-  let bgPan=null,pinch=null;
+  let bgPan=null,pinch=null,firstTouch=null;
+  const panel=document.getElementById('graph-panel')||this.svg;
+  const overlays='#orbit-sentence,#home-tabs,#home-more,#home-notice,body > header';
+  const roots=[panel,...document.querySelectorAll(overlays)];
+  const onGraph=target=>panel.contains(target)||(!panel.hidden&&target.closest?.(overlays));
+  const listen=(type,fn,options=true)=>{
+   for(const root of roots)root.addEventListener(type,fn,options);
+  };
+  // Include controls over the map, but leave single-finger scrolling and taps alone.
+  const blockZoom=e=>{
+   if(e.touches.length===2&&[...e.touches].every(t=>onGraph(t.target))&&!panel.classList.contains('wt-active'))e.preventDefault();
+  };
+  for(const type of ['touchstart','touchmove'])listen(type,blockZoom,{capture:true,passive:false});
+  for(const type of ['pointerup','pointercancel'])listen(type,e=>{
+   if(firstTouch?.id===e.pointerId)firstTouch=null;
+  },true);
   const bgGeometry=()=>{const[a,b]=[...bgPointers.values()];return{d:Math.hypot(a.x-b.x,a.y-b.y),x:(a.x+b.x)/2,y:(a.y+b.y)/2};};
   const highlight=name=>{if(name!==this.highlighted)this.highlightLinks(name);};
   const capture=id=>{try{this.svg.setPointerCapture(id);}catch(_){}};
   this.cancelPointers=()=>{
-   bgPointers.clear();bgPan=pinch=null;
+   if(this.preview)this.applyView();
+   bgPointers.clear();bgPan=pinch=firstTouch=null;
    this.releaseNode();highlight('');
   };
-  this.svg.addEventListener('pointerdown',e=>{
-   if(e.button!==0)return;
+  listen('pointerdown',e=>{
+   if(e.button!==0||!onGraph(e.target))return;
+   if(this.preview)this.applyView();
+   const inside=this.svg.contains(e.target);
+   let joining=false;
+   if(e.pointerType==='touch'&&!panel.classList.contains('wt-active')){
+    // A removed control may never receive pointerup.
+    if(e.isPrimary||!firstTouch)firstTouch={id:e.pointerId,x:e.clientX,y:e.clientY};
+    else if(!pinch){
+     const {id,x,y}=firstTouch;
+     firstTouch=null;
+     // A drag already underway keeps its independent second grab.
+     if(!draggedNodes.get(id)?.moved){
+      if(draggedNodes.has(id))this.releaseNode();
+      if(!bgPointers.has(id))bgPointers.set(id,{x,y});
+      capture(id);joining=true;
+     }
+    }
+   }
+   if(!inside&&!joining)return;
    const target=e.target.closest('.node'),nodeName=target?.dataset.name;
    // A touch's compatibility mousedown can hit a different node after rebuild.
    if(this.mode==='focus'&&nodeName&&nodeName!==this.selected)e.preventDefault();
-   const grabbed=nodeName&&!this.pickNode?this.map.get(nodeName):null;
+   const grabbed=!joining&&nodeName&&!this.pickNode?this.map.get(nodeName):null;
    if(grabbed){
     if(this.isNodeDragged(nodeName))return;
     const wp=this.screenToWorld(e.clientX,e.clientY);
@@ -1022,7 +1088,7 @@ class NetworkView{
    capture(e.pointerId);
    if(bgPointers.size===2){
     const g=bgGeometry(),r=this.svg.getBoundingClientRect();
-    pinch={d:g.d,k:this.view.k,wx:this.view.vx+(g.x-r.left)/this.view.k,wy:this.view.vy+(g.y-r.top)/this.view.k};
+    pinch={r,d:g.d,k:this.view.k,wx:this.view.vx+(g.x-r.left)/this.view.k,wy:this.view.vy+(g.y-r.top)/this.view.k};
     bgPan=null;this.userView=true;
     if(!draggedNodes.size)highlight('');
     return;
@@ -1030,7 +1096,7 @@ class NetworkView{
    if(bgPointers.size!==1)return;
    bgPan={id:e.pointerId,x:e.clientX,y:e.clientY,vx:this.view.vx,vy:this.view.vy,node:nodeName||'',edge,moved:false};
    if(!draggedNodes.size)highlight(nodeName||'');
-  });
+  },true);
   this.svg.addEventListener('pointermove',e=>{
    const held=draggedNodes.get(e.pointerId);
    if(held){
@@ -1058,14 +1124,15 @@ class NetworkView{
    }
    bg.x=e.clientX;bg.y=e.clientY;
    if(pinch&&bgPointers.size===2){
-    const g=bgGeometry(),r=this.svg.getBoundingClientRect(),k=Math.max(.3,Math.min(4,pinch.k*g.d/(pinch.d||1)));
-    this.view={k,vx:pinch.wx-(g.x-r.left)/k,vy:pinch.wy-(g.y-r.top)/k};this.userView=true;this.applyView();return;
+    const g=bgGeometry(),r=pinch.r,k=Math.max(.3,Math.min(4,pinch.k*g.d/(pinch.d||1)));
+    this.moveView({k,vx:pinch.wx-(g.x-r.left)/k,vy:pinch.wy-(g.y-r.top)/k},e.pointerType==='touch');return;
    }
    if(!bgPan||e.pointerId!==bgPan.id)return;
    const dx=e.clientX-bgPan.x,dy=e.clientY-bgPan.y;
    if(!bgPan.moved&&Math.hypot(dx,dy)<=5)return;
    bgPan.moved=true;this.userView=true;
-   this.view.vx=bgPan.vx-dx/this.view.k;this.view.vy=bgPan.vy-dy/this.view.k;this.applyView();
+   const k=this.view.k;
+   this.moveView({k,vx:bgPan.vx-dx/k,vy:bgPan.vy-dy/k},e.pointerType==='touch');
   });
   const end=e=>{
    const held=draggedNodes.get(e.pointerId);
@@ -1085,6 +1152,7 @@ class NetworkView{
     return;
    }
    if(!bgPointers.has(e.pointerId))return;
+   if(this.preview)this.applyView();
    this.pointerEnded=performance.now();bgPointers.delete(e.pointerId);
    if(pinch){if(bgPointers.size<2){pinch=null;bgPan=null;}return;}
    if(!bgPan||bgPan.id!==e.pointerId)return;

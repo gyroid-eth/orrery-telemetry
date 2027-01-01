@@ -819,7 +819,7 @@ def test_desktop_browser_keeps_native_pdf_iframe(pdf_browser):
 def test_pdf_pinch_zoom_and_demo_mode(pdf_browser):
     pdf_bytes = make_text_pdf(2, title_prefix='Pinch Demo')
     state = _make_state(pdf_bytes, label='pinch.pdf')
-    state['demo'] = dict(version=1, supported=True, on=True, words=['SampleAgent'], identity=None)
+    state['demo'] = dict(version=1, supported=True, on=True, words=['SampleAgent'], identity=dict(users=['sample'], hosts=['sample-host']))
     with serve_pdf_reader(state) as url:
         ctx, page, errors, csp_errors = _new_page(pdf_browser, url, width=390, height=844, theme='dark')
         try:

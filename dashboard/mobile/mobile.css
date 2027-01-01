@@ -501,6 +501,18 @@ html[data-color-theme=light] .machine-badge-shape{color:color-mix(in srgb,var(--
 .mobile #net .node .mobile-node-hit{fill:transparent;stroke:none;pointer-events:all}.mobile #net .node[role=button]>text{pointer-events:all}
 .mobile .sr-only,.mobile .conversation-table>.conversation-status{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0}
 .mobile #gsvg{touch-action:none}
+.mobile #net.graph-preview :is(#gsvg,.state-layer){
+  transform-origin:0 0;overflow:visible;clip-path:inset(-20%);
+}
+/* WebKit allocates a transparency group for each translucent line. Keep
+   highlighted and firing lines on the original, brighter marker. */
+.mobile #net.ios-graph .edge:not(.spawn,.hl,.hot,.firing,.edge-hit:hover + .edge){
+  opacity:1;stroke-opacity:.22;marker-end:url(#mk-c-soft)
+}
+.mobile #net.ios-graph.focus .edge:not(.spawn,.hl,.hot,.firing,.edge-hit:hover + .edge){stroke-opacity:.06}
+/* Match the shared marker's .55 fill and .55 opacity times the line alpha. */
+.mobile #net.ios-graph #mk-c-soft path{fill-opacity:.55;opacity:.121}
+.mobile #net.ios-graph.focus #mk-c-soft path{opacity:.033}
 /* While the map repaints anyway, keep spinning rings in the SVG paint.
    Separate composited rings split the zoomed map into overlapping tiles. */
 .mobile #net:is(.view-moving,.node-dragging) #gsvg .motion-ring{will-change:contents}
@@ -999,7 +1011,8 @@ html.graph-fullscreen #settings{z-index:40}
 .mobile #message-body{font:12px/1.9 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;max-width:100%;margin:0;padding:0;background:none;border:0;color:var(--ink);user-select:text}
 /* Use the mobile baseline for every working ring. Measured rings also glow. */
 .mobile #net .spin-slot .motion-ring{width:100%;height:100%}
-.mobile:has(#terminal-sheet[open],.sticker-deck[open]) #gsvg *{animation-play-state:paused}
+.mobile:has(#terminal-sheet[open],.sticker-deck[open]) :is(#gsvg *,.ring-layer .work-ring),
+.mobile #net .ring-layer.backgrounded .work-ring{animation-play-state:paused}
 @property --decode-spin{syntax:'<time>';inherits:true;initial-value:2.8s}
 .mobile #net .node.act-work .motion-ring{
   animation-duration:var(--decode-spin,2.8s);
@@ -1097,8 +1110,8 @@ html[data-color-theme=light] .mobile .conversation-tabs button[aria-selected=tru
 .conversation{position:relative;--reader-sans:'IBM Plex Sans','IBM Plex Sans JP',system-ui,sans-serif}
 /* A sideways swipe here switches tabs. Left to the browser, it goes back or forward in history. */
 .conversation-list,#terminal-output{touch-action:pan-y pinch-zoom}
-.conversation-list{--reader-text-size:13px}
-@media(max-width:420px){.conversation-list{--reader-text-size:12.5px}}
+.conversation-list{--reader-text-size:calc(13px * var(--reader-scale,1))}
+@media(max-width:420px){.conversation-list{--reader-text-size:calc(12.5px * var(--reader-scale,1))}}
 .conversation-list>*{flex:none}
 .mobile .conversation-older{align-self:center;border:1px solid var(--hair);border-radius:6px;background:none;color:var(--ink-dim);font:10px var(--mono);padding:7px 11px}
 .conversation-bubble{max-width:86%;padding:9px 11px;border-radius:12px;font:12px/1.65 var(--mono);color:var(--ink);overflow-wrap:anywhere}
@@ -1845,7 +1858,7 @@ html[data-color-theme=light] .mobile .conversation-preview{border-color:var(--th
  box-shadow:inset 0 1px 0 var(--hi,rgb(255 245 215/.17)),0 6px 20px var(--shade,rgb(0 0 0/.24))}
 html[data-color-theme=light] .mobile .sticker-pill{--paper:#FFF9EB;--number:#794909;
  --glass:rgb(255 249 235/.92);--rim:rgb(121 73 9/.24);--hi:rgb(255 255 255/.75);--shade:rgb(67 43 13/.12)}
-.mobile .sticker-pill{position:fixed;inset:auto var(--gap) max(calc(94px + env(safe-area-inset-bottom)),var(--clear,0px)) auto;
+.mobile .sticker-pill{position:fixed;inset:auto var(--gap) max(calc(var(--home-dock,74px) + 20px + env(safe-area-inset-bottom)),var(--clear,0px)) auto;
  width:max-content;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;
  scroll-margin:calc(env(safe-area-inset-top) + 6px) calc(env(safe-area-inset-right) + 6px) calc(env(safe-area-inset-bottom) + 6px) calc(env(safe-area-inset-left) + 6px);
  z-index:72;display:flex;max-width:calc(100% - 2 * var(--gap));
@@ -2137,7 +2150,8 @@ html[data-color-theme=light] :is(.phone-layout,.tablet-layout,.workspace-mode){-
 .phone-layout :is(.sidebar-head,.mobile-header-actions,#usage-read-time,#usage-strip>.mobile-icon),
 .mobile.phone-layout #mobile-main>.workspace-divider.workspace-home-divider,
 .phone-layout #mobile-main[data-mobile-view=graph]>.mobile-sidebar{display:none}
-.phone-layout #mobile-main[data-mobile-view=activity] .mobile-sidebar{padding:calc(var(--top) + 52px) 8px calc(var(--bottom) + 86px)}
+.phone-layout{--home-dock:52px;--dock-side:max(clamp(8px,calc(25vw - 72px),18px),env(safe-area-inset-left),env(safe-area-inset-right))}
+.phone-layout #mobile-main[data-mobile-view=activity] .mobile-sidebar{padding:calc(var(--top) + 52px) 8px calc(var(--bottom) + var(--home-dock) + 8px)}
 .mobile:has(.wt-view:not([hidden]) .wt-turn) .sticker-pill.auto-slot :is(.sticker-summary,[title="Collapse"]){display:none}
 .mobile.phone-layout:has(.wt-view:not([hidden]) .wt-turn)>.sticker-pill.auto-slot{top:calc(var(--top) + 8px)!important}
 /* The Worktrees search control occupies the second row. Keep the sticker
@@ -2146,7 +2160,7 @@ html[data-color-theme=light] :is(.phone-layout,.tablet-layout,.workspace-mode){-
  padding-right:calc(var(--side) + 52px + 8px);--dial-gap-min:2px}
 .phone-layout .wt-small .wt-current{grid-template-rows:20px 24px;padding-block:0}
 .phone-layout .wt-small .wt-current .wt-pick{min-height:20px;font:13.5px/18px system-ui}
-.phone-layout .wt-view{top:calc(var(--top) + 52px);bottom:calc(var(--bottom) + 78px);padding-top:0}
+.phone-layout .wt-view{top:calc(var(--top) + 52px);bottom:calc(var(--bottom) + var(--home-dock));padding-top:0}
 .phone-layout #net .edge-count{opacity:0}
 .phone-layout #net.focus .edge-count.hl{opacity:.86;font-size:10px;stroke-width:1.5px;pointer-events:none}
 .phone-layout>header{position:fixed;inset:var(--top) 0 auto;z-index:5;pointer-events:none;flex-wrap:nowrap;min-height:56px;padding:0 var(--side)}
@@ -2157,6 +2171,9 @@ html[data-color-theme=light] .phone-layout>header .mobile-brand img{mix-blend-mo
 .mobile.phone-layout #usage-strip{flex:1 1 auto;width:auto;margin-left:0;pointer-events:auto}
 .phone-layout #usage-readings{justify-content:flex-end;column-gap:clamp(var(--dial-gap-min,4px),20% - 24px,14px);height:44px}
 .phone-layout #usage-strip .usage-compact{flex:none}
+:is(.phone-layout,.tablet-layout) #usage-readings>.dial-hidden{display:none}
+:is(.phone-layout,.tablet-layout) #usage-readings:has(.dial-hidden):not(:has(.usage-compact:not(.dial-hidden)))::after{content:"Usage";color:var(--home-sub)}
+#preferences .pref-row small{display:block;max-width:none;color:var(--home-sub);font-size:12px}
 .phone-layout #usage-strip .usage-compact b{display:none}
 .phone-layout #usage-strip .usage-mark{width:20px;height:20px}
 .phone-layout #usage-strip .usage-logo{width:10px;height:10px}
@@ -2188,15 +2205,19 @@ html[data-color-theme=light] .phone-layout>header .mobile-brand img{mix-blend-mo
 #phone-home:has(.home-sheet:not([hidden])) :is(#home-tabs,#home-more,#home-notice){display:none}
 body.mobile:has(dialog[open]:not(.wr-menu,.tablet-layout.tablet-folded #terminal-sheet)) #phone-home :is(#home-tabs,#home-more,#home-notice),
 body.mobile:not(.workspace-orbit-open):has(#mobile-main.workspace-picking,.workspace-picker[open]) #phone-home{display:none!important}
-#home-tabs{display:grid;grid-template-columns:64fr 94fr 80fr;bottom:18px;left:var(--side);right:calc(var(--side) + 68px);height:56px;padding:4px;color:var(--home-sub);touch-action:none}
-#phone-home #home-tabs button{font:600 clamp(12px,3.85vw,15px)/20px var(--serif,Georgia),serif;letter-spacing:.018em;isolation:isolate}
+#home-tabs{position:absolute;pointer-events:auto;display:grid;grid-template-columns:auto auto auto;bottom:0;left:var(--dock-side);right:calc(var(--dock-side) + 44px);height:var(--home-dock);color:var(--home-sub);touch-action:none}
+#home-tabs:before{content:"";position:absolute;inset:0 -44px calc(-1 * var(--bottom)) 0;border-top:1px solid var(--hair);pointer-events:none}
+#home-tabs:has(#home-orbit[aria-pressed=true]):before{left:calc(-1 * var(--dock-side));width:100vw;background:var(--bg)}
+#phone-home #home-tabs button{min-width:44px;gap:clamp(3px,1.3vw,6px);font:600 12.5px/18px var(--serif,Georgia),serif}
+#home-tabs svg{width:clamp(16px,5.2vw,20px);height:20px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;pointer-events:none}
+.phone-layout #phone-home #home-more{bottom:0;right:var(--dock-side);width:44px;height:var(--home-dock);color:var(--home-sub);background:none;box-shadow:none;backdrop-filter:none;font:600 19px system-ui}
 #phone-home #home-more{bottom:18px;right:var(--side);width:56px;height:56px;color:var(--gold);font:700 23px system-ui}
 #phone-home [aria-pressed=true]{color:var(--gold)}
-#home-tabs [aria-pressed=true]:before,.pair [aria-pressed=true]:before{content:"";position:absolute;inset:2px;z-index:-1;border-radius:22px;background:var(--sel);box-shadow:inset 0 0 0 .5px var(--rim)}
+.pair [aria-pressed=true]:before{content:"";position:absolute;inset:2px;z-index:-1;border-radius:22px;background:var(--sel);box-shadow:inset 0 0 0 .5px var(--rim)}
 #home-activity.has-notice:after,#home-more.has-warning:after{content:"";position:absolute;top:6px;right:6px;width:6px;height:6px;border-radius:50%;background:var(--warn)}
 #phone-home .home-needs{color:var(--warn);width:100%;justify-content:start}
 #phone-home #home-notice button:first-child:after{content:"›";margin-left:auto;padding-right:12px}
-#phone-home #home-notice{bottom:86px;inset-inline:var(--side);height:56px;display:flex;border-radius:18px;padding-left:14px}
+#phone-home #home-notice{bottom:calc(var(--home-dock) + 8px);inset-inline:var(--side);height:56px;display:flex;border-radius:18px;padding-left:14px}
 #phone-home #home-notice button:first-child{flex:1;min-width:0;justify-content:start;text-align:left;gap:10px}
 #home-notice span{min-width:0}
 #home-notice strong,#home-notice small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:14px}
@@ -2213,13 +2234,43 @@ body.mobile:not(.workspace-orbit-open):has(#mobile-main.workspace-picking,.works
 #phone-home #home-menu{padding:32px 18px 12px;--home-menu-plate:rgb(244 200 117/.10);--home-menu-plate-rim:rgb(244 200 117/.24);--home-menu-ink:#e6c68d}
 html[data-color-theme=light] #phone-home #home-menu{--home-menu-plate:#f4ece0;--home-menu-plate-rim:rgb(107 86 58/.14);--home-menu-ink:#6b563a}
 #phone-home #home-menu button[data-home]{width:100%;min-height:50px;justify-content:space-between;white-space:nowrap}
-#phone-home #home-menu button[data-home]:is([data-home=find],[data-home=split],[data-home=resources],[data-home=computer]){padding-left:38px}
+#phone-home #home-actions button[data-home]:not([data-home=new]){padding-left:38px}
+#home-settings .home-row{justify-content:center}
+#phone-home #home-settings-back:not(.keyboard-focus):focus-visible{outline:none}
+#phone-home #home-settings-back{position:absolute;left:8px;padding-inline:10px}
 #home-menu .home-menu-plate{position:absolute;left:0;top:50%;display:grid;place-items:center;width:26px;height:26px;margin-top:-13px;border-radius:50%;background:var(--home-menu-plate);box-shadow:inset 0 0 0 .75px var(--home-menu-plate-rim)}
 #home-menu .home-menu-icon{width:24px;height:24px;fill:none;stroke:var(--home-menu-ink);stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round;overflow:visible}
 #phone-home #home-menu button[data-home=new]{color:var(--gold);font:600 18px var(--serif);min-height:56px}
-#home-menu button[data-home]:not([data-home=theme],[data-home=sound],[data-home=new]):after,#orbit-adjust:after{content:"›";font-size:21px}
+#home-actions button[data-home]:not([data-home=new]):after,#orbit-adjust:after{content:"›";font-size:21px}
 #home-menu small{margin-left:auto;color:var(--home-sub);max-width:58%;overflow:hidden;text-overflow:ellipsis}
-#home-menu :is([data-home=theme],[data-home=sound]) small{background:var(--sel);color:var(--gold);border-radius:20px;padding:5px 12px}
+#preferences{font:500 15px/1.3 system-ui;touch-action:pan-y}
+#phone-home #preferences :is([data-page],.pref-toggle){width:100%;min-height:50px;justify-content:flex-start;text-align:left;gap:12px}
+#preferences .home-menu-plate{position:static;margin:0;flex:none;width:28px;height:28px}
+#preferences .home-menu-icon{width:18px;height:18px}
+#preferences [data-page]::after{content:'›';font-size:20px}
+#preferences [data-page]:not(:has(small))::after{margin-left:auto}
+.pref-demo,.pref-row{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:50px}
+.pref-demo{border-bottom:1px solid var(--hair)}
+#phone-home #preferences .pref-demo .pref-toggle{width:44px;flex:none}
+.pref-toggle::after{content:'';width:44px;height:26px;border-radius:16px;flex:none;margin-left:auto;background:radial-gradient(circle at 13px,var(--home-sub) 9px,transparent 10px),var(--hair)}
+.pref-toggle[aria-checked=true]::after{background:radial-gradient(circle at 31px,var(--gold) 9px,transparent 10px),var(--sel)}
+.pref-options{display:flex;flex-wrap:wrap;justify-content:flex-end;margin-left:auto}
+#phone-home .pref-options button{min-width:44px;padding-inline:9px;font-size:14px;color:var(--home-sub)}
+#phone-home .pref-options [aria-pressed=true]{color:var(--gold);background:var(--sel);border-radius:16px}
+.pref-row{flex-wrap:wrap;gap:0 6px;padding:4px 0}
+#preferences .pref-note,#preferences .push-copy small{display:block;max-width:none;color:var(--home-sub);font:13px/1.35 system-ui}
+#preferences :is(select,textarea){width:100%;min-height:44px;font:16px system-ui;color:inherit;background:var(--sel);border-radius:12px;padding:8px;border:0;margin:8px 0}
+#preferences .push-row{padding:10px 0;min-height:50px}
+#preferences .push-row input{height:44px;width:44px}
+#phone-home #preferences .push-inline button{width:100%;color:var(--gold)}
+#preferences .push-inline{font:13px/1.35 system-ui}
+#preferences .push-inline :is(.push-copy strong,.push-enabled,.push-enable,.push-disable){font:500 15px/1.3 system-ui}
+#preferences .push-inline :is(.push-message,.push-footnote){font:13px/1.4 system-ui;color:var(--home-sub)}
+#preferences .push-inline .push-enable{margin:0}
+#preferences .push-inline .push-row:has([data-setting=finished]){border:0;padding-bottom:0}
+#preferences .push-inline select{margin:0 0 6px}
+#preferences .push-inline .push-row:has(input:disabled){opacity:.75}
+#preferences .push-inline .push-footnote{padding:8px 0}
 #orbit-controls{height:auto;max-height:55%;padding-bottom:10px}
 #phone-home #orbit-done{margin-left:auto}
 .home-row{height:48px;display:flex;align-items:center;justify-content:space-between}
@@ -2241,7 +2292,8 @@ html[data-color-theme=light] #phone-home #home-menu{--home-menu-plate:#f4ece0;--
  font:13px/18px system-ui;font-variant-numeric:tabular-nums;color:var(--home-text);--wash:rgb(21 19 16/.88)}
 [data-color-theme=light] #orbit-entry{--wash:rgb(255 249 235/.92)}
 #phone-home:has(.home-sheet:not([hidden])) #orbit-entry,body:has(dialog[open]:not(.tablet-layout.tablet-folded #terminal-sheet)) #orbit-entry{display:none}
-#phone-home:has(#orbit-entry:not([hidden])) #home-notice{bottom:calc(94px + var(--entry-height,44px))}
+.phone-layout #orbit-entry{bottom:calc(var(--home-dock) + 8px);font-size:12.5px}
+#phone-home:has(#orbit-entry:not([hidden])) #home-notice{bottom:calc(var(--home-dock) + 16px + var(--entry-height,44px))}
 #orbit-sentence,#orbit-inline{display:flex;align-items:center;justify-content:center;min-height:44px}
 #orbit-sentence{width:max-content;max-width:100%;margin:auto;touch-action:none}
 #orbit-sentence:before,#orbit-inline:before{content:"";position:absolute;inset:7px 0;background:var(--wash);z-index:-1;box-shadow:0 0 12px 5px var(--wash);filter:blur(4px)}
@@ -2456,9 +2508,9 @@ html[data-demo=on] .tablet-layout .mobile-brand::after{top:-4px}
 .tablet-layout :is(.tablet-grip,.tablet-restore):focus{outline:none}
 .tablet-layout :is(.tablet-grip,.tablet-restore):focus-visible::before,
 .tablet-layout .tablet-grip:active::before{box-shadow:0 0 0 6px var(--sel),0 0 0 7px var(--gold)}
-.tablet-layout .tablet-grip:not(:focus-visible)::before{
+.tablet-layout .tablet-grip:not(.dragging,.keyboard-focus:focus-visible)::before{
  width:3px;height:48px;background:color-mix(in srgb,var(--ink) 36%,transparent);box-shadow:none}
-.tablet-layout .tablet-grip.dragging:not(:focus-visible)::before{
+.tablet-layout .tablet-grip.dragging::before{
  width:5px;height:60px;background:var(--gold);box-shadow:0 0 0 4px var(--sel)}
 .tablet-layout .tablet-snap{left:50%;transform:translate(-50%,-50%);pointer-events:none;
  padding:12px 20px;border:1px solid var(--rim);border-radius:24px;background:var(--glass);font:18px var(--serif)}
@@ -2466,8 +2518,8 @@ body:not(.tablet-layout) :is(.tablet-grip,.tablet-restore,.tablet-snap){display:
 @media(orientation:portrait),(max-width:915px){
  .tablet-layout :is(.tablet-grip,.tablet-restore){width:136px;height:44px;left:50%;right:auto;top:auto;transform:translateX(-50%)}
  .tablet-layout :is(.tablet-grip,.tablet-restore)::before{width:66px;height:6px}
- .tablet-layout .tablet-grip:not(:focus-visible)::before{width:48px;height:3px}
- .tablet-layout .tablet-grip.dragging:not(:focus-visible)::before{width:60px;height:5px}
+ .tablet-layout .tablet-grip:not(.dragging,.keyboard-focus:focus-visible)::before{width:48px;height:3px}
+ .tablet-layout .tablet-grip.dragging::before{width:60px;height:5px}
  .tablet-layout .tablet-grip{bottom:calc(var(--rail) + var(--bottom) - 22px);cursor:row-resize}
  .tablet-layout #terminal-sheet .tablet-grip{bottom:calc(var(--reader) - 22px);right:auto}
  .tablet-layout .tablet-restore{bottom:var(--bottom)}

@@ -413,12 +413,8 @@
   pointer-events: none;
 }
 
-:is(#net, .miniorrery.telemetry-physics) .node .provider-seat-shadow {
-  fill: rgba(0, 0, 0, .45);
-}
-
 :is(#net, .miniorrery.telemetry-physics) .node .provider-seat {
-  fill: rgba(17, 19, 25, .9);
+  fill: #111319;
   stroke: rgba(255, 255, 255, .14);
   stroke-width: .8;
 }
@@ -765,11 +761,6 @@ html[data-color-theme="light"] :is(#net, .miniorrery.telemetry-physics) .node .a
 html[data-color-theme="light"] :is(#net, .miniorrery.telemetry-physics) .node .provider-seat {
   fill: var(--panel, #fdfcf8);
   stroke: var(--hair, rgba(37, 35, 31, .26));
-}
-
-html[data-color-theme="light"] :is(#net, .miniorrery.telemetry-physics) .node .provider-seat-shadow {
-  fill: var(--ink, #25231f);
-  opacity: .09;
 }
 
 html[data-color-theme="light"] :is(#net, .miniorrery.telemetry-physics) .node .provider-local {

@@ -8,7 +8,7 @@ from test_mobile_graph_updates import graph
 def start(js, wait):
     js("OrreryMobileTerminal.close();window.q=s=>document.querySelector(s);"
        "window.tap=s=>q(s).click();window.panel=q('#orbit-controls')")
-    wait("q('#home-tabs').offsetHeight===56")
+    wait("q('#home-tabs').offsetHeight>=44")
 
 
 def test_dock_and_more(phone):
@@ -21,13 +21,48 @@ def test_dock_and_more(phone):
     assert js("!q('#activity').hidden")
     js("tap('#home-orbit');tap('#home-more')")
     assert js("q('.wt-view').hidden&&panel.hidden")
-    assert js("[...document.querySelectorAll('#home-menu [data-home]')].map(b=>b.firstChild.textContent.trim())")==[
-        '+ New agent', 'Find agent', 'Split view', 'Machine resources', 'Computer', 'Theme', 'Pen wheel sound']
-    js("window.was=document.documentElement.dataset.colorTheme;tap('[data-home=theme]')")
+    assert js("[...document.querySelectorAll('#home-menu [data-home]')].filter(b=>b.offsetWidth).map(b=>b.firstChild.textContent.trim())")==[
+        '+ New agent', 'Find agent', 'Split view', 'Machine resources', 'Computer', 'Settings']
+    js("tap('[data-home=settings]')")
+    js("tap('[data-page=display]');window.was=document.documentElement.dataset.colorTheme;tap('[data-choice=light]')")
     wait("document.documentElement.dataset.colorTheme!==was")
-    assert js("!q('#home-menu').hidden")
-    js("tap('[data-home=theme]');tap('#home-shade')")
+    assert js("q('[data-choice=light]').offsetWidth && !q('[data-home=settings]').offsetWidth")
+    js("tap('[data-choice=dark]');tap('#home-shade')")
     assert js("q('#home-menu').hidden")
+
+
+@pytest.mark.parametrize("phone", [(320, 700), (1112, 834)], indirect=True)
+def test_home_settings_back_and_dismiss(phone):
+    client, js, wait, _ = phone
+    js("OrreryMobileTerminal.close();window.q=s=>document.querySelector(s);window.tap=s=>q(s).click()")
+    wait("q('#home-more').offsetWidth && !history.state?.orreryLayer")
+    js("tap('#home-more');tap('[data-home=settings] .home-menu-plate')")
+    wait("history.state?.orreryLayer===2 && document.activeElement===q('#home-settings-back')")
+    assert js("q('#home-menu').scrollWidth===q('#home-menu').clientWidth")
+    js("window.backButton=q('#home-settings-back');backButton.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}))")
+    assert js("getComputedStyle(backButton).outlineStyle==='none'")
+    js("backButton.dispatchEvent(new KeyboardEvent('keydown',{key:'Tab',bubbles:true}))")
+    assert js("getComputedStyle(backButton).outlineStyle==='solid'")
+    js("tap('[data-page=pen]');tap('[data-home=sound]')")
+    wait("history.state?.orreryLayer===3")
+    assert js("q('[data-home=sound]').ariaChecked==='false' && q('[data-home=sound]').offsetWidth>0")
+    js('history.back()')
+    wait("history.state?.orreryLayer===2&&document.activeElement===q('[data-page=pen]')")
+    for back in ("history.back()", "tap('#home-settings-back')"):
+        js(back)
+        wait("history.state?.orreryLayer===1 && document.activeElement===q('[data-home=settings]')")
+        client.call('Input.dispatchKeyEvent', type='keyDown', key='Enter', text='\r')
+        client.call('Input.dispatchKeyEvent', type='keyUp', key='Enter')
+        wait("history.state?.orreryLayer===2 && document.activeElement===q('#home-settings-back')")
+    js("tap('#home-shade')")
+    wait("!history.state?.orreryLayer && document.activeElement===q('#home-more')")
+    js("tap('#home-more')")
+    wait("q('[data-home=settings]').offsetWidth && !q('[data-home=sound]').offsetWidth")
+    js("tap('[data-home=settings]');Promise.all(q('#home-menu').getAnimations().map(a=>a.finished))")
+    x, y = js("(()=>{const r=q('#home-menu .home-handle').getBoundingClientRect();return [r.x+r.width/2,r.y+16]})()")
+    for event, dy in [('touchStart', 0), ('touchMove', 50), ('touchEnd', None)]:
+        client.call('Input.dispatchTouchEvent', type=event, touchPoints=[] if dy is None else [dict(x=x,y=y+dy)])
+    wait("q('#home-menu').hidden && !history.state?.orreryLayer && document.activeElement===q('#home-more')")
 
 
 @pytest.mark.parametrize("phone", [(390, 844), (1180, 820)], indirect=True)
@@ -47,8 +82,8 @@ def test_home_menu_option_b_icons_and_layout(phone):
           const rect=e=>e.getBoundingClientRect();
           const textLeft=b=>{const r=document.createRange();r.selectNodeContents(b.firstChild);
             return r.getBoundingClientRect().left};
-          const sheet=q('#home-menu'),newRow=q('[data-home=new]'),themeRow=q('[data-home=theme]');
-          const rows=['find','split','resources','computer'].map(key=>{
+          const sheet=q('#home-menu'),newRow=q('[data-home=new]');
+          const rows=['find','split','resources','computer','settings'].map(key=>{
             const b=q('#home-menu [data-home='+key+']'),plate=b.querySelector('.home-menu-plate'),
               svg=b.querySelector('svg'),small=b.querySelector('small');
             const range=document.createRange();range.selectNodeContents(b.firstChild);
@@ -65,13 +100,13 @@ def test_home_menu_option_b_icons_and_layout(phone):
               smallLines:small?smallRange.getClientRects().length:1,
               chevron:getComputedStyle(b,'::after').content};
           });
-          return {axis:rect(newRow).left,newText:textLeft(newRow),themeText:textLeft(themeRow),
+          return {axis:rect(newRow).left,newText:textLeft(newRow),
             sheetLeft:rect(sheet).left,sheetOverflow:sheet.scrollWidth-sheet.clientWidth,
             docOverflow:document.documentElement.scrollWidth-innerWidth,rows};
         })()""")
-        assert data['rows'] and [row['key'] for row in data['rows']] == ['find', 'split', 'resources', 'computer']
+        assert [row['key'] for row in data['rows']] == ['find', 'split', 'resources', 'computer', 'settings']
         assert abs(data['axis'] - (data['sheetLeft'] + 18)) <= .5
-        assert abs(data['newText'] - data['axis']) <= .5 and abs(data['themeText'] - data['axis']) <= .5
+        assert abs(data['newText'] - data['axis']) <= .5
         assert data['sheetOverflow'] <= 0 and data['docOverflow'] <= 0
         for row in data['rows']:
             assert abs(row['left'] - data['axis']) <= .5, row
@@ -416,7 +451,7 @@ def test_new_agent_top_edge_opens_form(phone):
     assert not state.get('spawn_requests')
 
 
-@pytest.mark.parametrize('phone', [(320, 720), (360, 800), (390, 867)], indirect=True)
+@pytest.mark.parametrize('phone', [(320, 720), (360, 800), (390, 867), (411, 880)], indirect=True)
 def test_home_picker_and_selected_tab_clearance(phone):
     client, js, wait, state = phone
     state['usage'] = quotas()
@@ -428,7 +463,8 @@ def test_home_picker_and_selected_tab_clearance(phone):
         window.pill=()=>q('.sticker-pill');
         window.hit=e=>e.contains(document.elementFromPoint(rect(e).left+rect(e).width/2,rect(e).top+rect(e).height/2))""")
     wait("pill()?.offsetWidth===52")
-    assert js("!q('#home-tabs svg')")
+    assert js("""q('#home-tabs').querySelectorAll('svg[aria-hidden=true]').length===3 &&
+        [...q('#home-tabs').children,q('#home-more')].every(b=>hit(b)&&rect(b).width>=44&&rect(b).height>=44)""")
     positions = js("[...q('#home-tabs').children].map(b=>rect(b).left)")
     for tab in ('trees', 'activity', 'orbit'):
         js(f"tap('#home-{tab}')")
@@ -437,7 +473,7 @@ def test_home_picker_and_selected_tab_clearance(phone):
           const b=q('#home-tabs [aria-pressed=true]'), r=document.createRange();
           r.selectNodeContents(b.lastChild);
           const box=rect(b), text=rect(r);
-          return [text.left-box.left-2,box.right-text.right-2]
+          return [rect(b.firstChild).left-box.left,box.right-text.right]
         })()""")
         assert js("[...q('#home-tabs').children].map(b=>rect(b).left)") == positions
         assert min(gaps) >= 4 and abs(gaps[0]-gaps[1]) < 2, gaps
@@ -461,7 +497,7 @@ def test_home_picker_and_selected_tab_clearance(phone):
     wait("q('.workspace-picker').open")
     assert js("!q('#phone-home').getClientRects().length")
     js("tap('[aria-label=\"Close agent picker\"]')")
-    wait("document.activeElement===q('#home-more') && q('#home-tabs').offsetHeight===56")
+    wait("document.activeElement===q('#home-more') && q('#home-tabs').offsetHeight>=44")
 
     x, y = js("[rect(pill()).left+22,rect(pill()).top+22]")
     for kind, dx, dy in [('mousePressed', 0, 0), ('mouseMoved', -100, 200), ('mouseReleased', -100, 200)]:
@@ -469,6 +505,35 @@ def test_home_picker_and_selected_tab_clearance(phone):
                     button='left', buttons=int(kind!='mouseReleased'), clickCount=1)
     wait("localStorage.getItem('orrery.mobile.sticker-spot') && !pill().classList.contains('auto-slot')")
     assert js("rect(pill()).top>180")
+
+
+@pytest.mark.parametrize('phone', [(390, 844), (1112, 834)], indirect=True)
+def test_reader_more_survives_late_terminal_targets(phone):
+    client, js, wait, _ = phone
+    js("OrreryMobileTerminal.close()")
+    wait("!document.querySelector('#terminal-sheet').open")
+    js("""window.q=s=>document.querySelector(s);
+        const send=window.fetch;
+        window.fetch=async (...args)=>{
+            const response=await send(...args);
+            if(String(args[0]).endsWith('/view/terminal/targets'))
+                await new Promise(resolve=>window.finishTargets=resolve);
+            return response;
+        };
+        window.opening=OrreryMobileTerminal.open('SampleAgent');void 0""")
+    wait("!!window.finishTargets && !!q('[data-id=question]')")
+    point = js("""(()=>{const r=q('.reader-more').getBoundingClientRect();
+        return {x:r.x+r.width/2,y:r.y+r.height/2}})()""")
+    client.call('Emulation.setTouchEmulationEnabled', enabled=True)
+    client.call('Input.dispatchTouchEvent', type='touchStart', touchPoints=[point])
+    client.call('Input.dispatchTouchEvent', type='touchEnd', touchPoints=[])
+    wait("!!q('#reader-tools:popover-open .reader-push-bell')")
+    # Lose the notification action while the menu is open. Keep only current actions.
+    js("OrreryMobilePush.button=()=>null;finishTargets();opening")
+    assert js("!q('#reader-tools .reader-push-bell')")
+    assert js("!!q('#reader-tools:popover-open [data-tab=terminal]:enabled')")
+    js("q('#reader-tools [data-tab=terminal]').click()")
+    wait("!!q('#terminal-output') && !q('#reader-tools:popover-open')")
 
 
 def test_single_pane_first_frame_and_unavailable(phone):
@@ -897,7 +962,7 @@ def test_more_actions_return_to_tab(phone, tab):
         'resources': ('#model-sheet', "tap('#model-close')"),
         'find': ('#graph-search', "q('#agent-search').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))"),
         'computer': ('.home-address', "tap('#orbit-done')"),
-        'theme': ('#home-menu', "tap('#home-shade')"),
+        'settings': ('#home-settings', "tap('#home-shade')"),
     }
     for action, (selector, close) in actions.items():
         for method in (close, 'history.back()'):
@@ -906,7 +971,7 @@ def test_more_actions_return_to_tab(phone, tab):
             js(f"tap('[data-home={action}]')")
             wait(f"q('{selector}')?.offsetWidth>0 && history.state?.orreryLayer>0")
             js(method)
-            if action == 'computer' and method == 'history.back()':
+            if action in ('computer', 'settings') and method == 'history.back()':
                 wait("!q('#home-menu').hidden && panel.hidden")
                 js(method)
             wait(f"!q('{selector}')?.offsetWidth && q('#home-{tab}').ariaPressed==='true' && q('#home-menu').hidden && panel.hidden && (history.state?.orreryLayer||0)==={int(tab=='activity')}")
@@ -992,3 +1057,56 @@ def test_sheet_close_icons(phone):
     wait("q('#orbit-done').offsetWidth === 44 && q('#orbit-done').offsetHeight === 44")
     js("tap('#orbit-done')")
     wait("!q('#orbit-done').offsetWidth")
+
+
+@pytest.mark.parametrize('phone',[(320,700),(390,844),(411,867),(1180,820)],indirect=True)
+def test_device_display_preferences(phone):
+    _,js,wait,state=phone
+    state['usage']=quotas()
+    js("OrreryMobileTerminal.close();window.q=s=>document.querySelector(s);window.tap=s=>q(s).click()")
+    wait("q('#home-more').offsetWidth && !history.state?.orreryLayer")
+    js("tap('#home-more');tap('[data-home=settings]');tap('[data-page=display]')")
+    wait("history.state?.orreryLayer===3 && !!q('[data-choice=photo]')")
+    js("""tap('[data-choice=auto]');tap('[aria-label="Increase text size"]');
+        tap('[data-choice=photo]');tap('[data-page=rings]')""")
+    wait("history.state?.orreryLayer===4")
+    js("tap('#preferences [role=switch]');history.back()")
+    wait("q('[data-page=rings]')===document.activeElement")
+    assert js("q('#home-menu').scrollWidth===q('#home-menu').clientWidth")
+    js("location.reload()")
+    wait("document.querySelectorAll('#usage-readings .usage-compact').length===5")
+    js("OrreryMobileTerminal.close();window.q=s=>document.querySelector(s);window.tap=s=>q(s).click()")
+    wait("q('#home-more').offsetWidth && !history.state?.orreryLayer")
+    assert js("OrreryMobileTheme.textSize()===110 && OrreryMobileTheme.mode==='auto'")
+    assert js("!q('#usage-readings .usage-compact').offsetWidth && q('#usage-details').children.length===5")
+    js("tap('#home-more');tap('[data-home=settings]');tap('[data-page=display]')")
+    wait("!!q('[data-choice=photo]')")
+    assert js("q('[data-choice=photo]').ariaPressed==='true' && q('[data-page=rings] small').textContent==='4 of 5'")
+
+
+def test_display_switches_existing_face_and_voice(phone):
+    _,js,wait,_=phone
+    start(js,wait)
+    js("""window.pic=new Image();pic.src='/portraits/Curie.png';
+        AGENTSTACK_DEMO.attachPortraitFallback(pic,'SampleCurie',()=>pic.remove());document.body.append(pic);
+        tap('#home-more');tap('[data-home=settings]');tap('[data-page=display]')""")
+    wait("!!q('[data-choice=photo]')")
+    js("tap('[data-choice=photo]')")
+    wait("pic.src.endsWith('/portraits/photo/Curie.png') && pic.naturalWidth>0")
+    js("tap('[data-choice=pixel]');tap('#home-settings-back');tap('[data-page=voice]')")
+    assert js("pic.src.endsWith('/portraits/Curie.png')")
+    js("tap('[data-choice=ja]');tap('[data-choice=high]')")
+    assert js("OrreryReaderVoice.preferences.currentLanguage()==='ja' && OrreryReaderVoice.preferences.currentSensitivity()==='high'")
+
+
+def test_unchanged_values_follow_settings_immediately(phone):
+    _,js,wait,state=phone
+    state['usage']=quotas()
+    js("location.reload()")
+    wait("document.querySelectorAll('#usage-readings .usage-compact').length===5")
+    start(js,wait)
+    js("""tap('#home-more');tap('[data-home=settings]');tap('[data-page=display]');
+        tap('[data-page=rings]');window.dial=()=>q('#usage-readings [data-provider=claude]');
+        window.visible=()=>dial().offsetWidth>0;window.toggle=()=>tap('#preferences [aria-label=Claude]')""")
+    assert js("""(()=>{const states=[visible()];toggle();states.push(visible());toggle();
+        states.push(visible());return states})()""")==[True,False,True]

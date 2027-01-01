@@ -670,6 +670,15 @@ class DemoClient:
             raise ValueError('demo_disabled_state')
         return dict(value,supported=True)
 
+    def identity(self):
+        def decode(raw):
+            source=json.loads(raw)
+            if not isinstance(source,dict):raise ValueError('demo_identity')
+            identity={key:source.get(key) for key in ('users','hosts')}
+            self._decode_status(json.dumps(dict(version=1,on=True,words=[],identity=identity)))
+            return identity
+        return self.upstream._read('/telemetry/identity','application/json',32768,decode=decode)
+
     def asset(self,path):
         if path not in self.ASSETS:raise ValueError('demo_asset')
         return self.upstream._read(self.ASSETS[path],('text/javascript','application/javascript'),128*1024)
@@ -1153,11 +1162,12 @@ class Handler(BaseHTTPRequestHandler):
             try:self._send(200,self.server.mobile_upstream.edge_messages(a,b,int(limit)))
             except (OSError,ValueError,TypeError):self._send(503,{'ok':False,'error':'edge_unavailable'})
             return
-        if self.path=='/view/demo' or self.path in DemoClient.ASSETS:
+        if self.path in {'/view/demo','/view/demo-identity'} or self.path in DemoClient.ASSETS:
             if self.command=='HEAD':self._send(200,b'');return
             try:
                 if self.path=='/view/demo':
                     self._send(200,self.server.mobile_demo.status())
+                elif self.path=='/view/demo-identity':self._send(200,self.server.mobile_demo.identity())
                 else:self._send(200,self.server.mobile_demo.asset(self.path),'text/javascript; charset=utf-8')
             except (OSError,ValueError,TypeError):self._send(503,{'ok':False,'error':'demo_unavailable'})
             return
@@ -1429,6 +1439,20 @@ class Handler(BaseHTTPRequestHandler):
             return
         if parts.path=='/reader-pane' and parts.query:
             self._send(404,{'ok':False,'error':'not_found'});return
+        if parts.path.startswith('/portraits/photo/'):
+            # Only bundled stems. Never proxy a client-supplied agent or filesystem path.
+            stem=parts.path.removeprefix('/portraits/photo/').removesuffix('.png')
+            asset=self.server.mobile_assets.get('/portraits/'+stem+'.png')
+            if not asset or not re.fullmatch('[A-Za-z]+',stem) or parts.path!='/portraits/photo/'+stem+'.png':
+                self._send(404,{'error':'not_found'});return
+            try:
+                data=Upstream(self.server.mobile_config.cockpit_port)._read(
+                    '/telemetry/portrait?v=4&name='+stem+'&hi=1','image/png',512*1024)
+                if not png_image(data):raise ValueError('portrait_format')
+                self._send(200,data,'image/png',cache_control=PORTRAIT_CACHE_CONTROL)
+            except (OSError,ValueError):
+                self._send(503,{'error':'portrait_unavailable'})
+            return
         asset=self.server.mobile_assets.get(parts.path)
         graph_asset=GRAPH_EFFECTS_ASSETS.get(parts.path)
         if asset is None and graph_asset is None:

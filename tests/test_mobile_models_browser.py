@@ -12,7 +12,16 @@ def tap(client, js, selector):
         if js("document.querySelector('#home-menu').hidden"):
             tap(client, js, '#home-more')
             js("Promise.all(document.querySelector('#home-menu').getAnimations().map(a=>a.finished))")
-        selector = '[data-home=resources]' if selector == '#model-open' else '[data-home=theme]'
+        if selector == '#mobile-theme':
+            tap(client, js, '[data-home=settings]')
+            tap(client, js, '[data-page=display]')
+            selector = '[data-choice=light]'
+        else:
+            if js("document.querySelector('[data-choice=light]')?.offsetWidth"):
+                tap(client, js, '#home-settings-back')
+            if not js("document.querySelector('#home-settings').hidden"):
+                tap(client, js, '#home-settings-back')
+            selector = '[data-home=resources]'
     x, y = js("""(()=>{
       const el=document.querySelector(%s);
       el.scrollIntoView({block:'nearest'});

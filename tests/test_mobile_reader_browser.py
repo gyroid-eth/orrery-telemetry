@@ -8,6 +8,30 @@ import pytest
 from mobile_reader_browser import AREA, MAIL_MARKDOWN, assert_mail_markdown, fail_snapshot_fetch, phone  # noqa: F401
 
 
+@pytest.mark.parametrize('phone', [(390, 844), (1112, 834)], indirect=True)
+def test_identical_conversation_poll_skips_layout(phone):
+    _, js, wait, state = phone
+    # Let the initial ResizeObserver, theme and fonts settle before comparing polls.
+    js("window.firstPoll=OrreryMobileConversation.voiceHistoryAt();OrreryMobileConversation.refresh()")
+    wait("OrreryMobileConversation.voiceHistoryAt()>firstPoll")
+    js("""window.reads=0;
+        const list=document.querySelector('[data-id=question]').parentElement;
+        const getter=Object.getOwnPropertyDescriptor(Element.prototype,'scrollHeight').get;
+        Object.defineProperty(list,'scrollHeight',{get(){reads++;return getter.call(this)}});
+        window.again=()=>{reads=0;window.last=OrreryMobileConversation.voiceHistoryAt();OrreryMobileConversation.refresh()};
+        again()""")
+    wait("OrreryMobileConversation.voiceHistoryAt()>last")
+    assert js("reads") == 0
+    state['events'][-1]['text'] += '…'
+    js("again()")
+    wait("OrreryMobileConversation.voiceHistoryAt()>last")
+    assert js("reads") > 0  # Same ID, edited content still takes the normal path.
+    state['events'].append(dict(state['events'][-1], id='reply', text='Next'))
+    js("again()")
+    wait("document.querySelector('[data-id=reply]')!==null")
+    assert js("reads") > 0
+
+
 def capture_reader_poll(js, wait):
     # Run the real scheduled callback without sleeping through each 13s cycle.
     js("""(() => {

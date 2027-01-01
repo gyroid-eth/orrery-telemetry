@@ -565,7 +565,7 @@ def test_closed_sticker_draft_and_background_model_switch_show_warning_bar(tmp_p
 
 def test_demo_mode_on_still_auto_reloads(tmp_path):
     with _serve_phone(tmp_path) as (origin, state):
-        state["demo"] = {"version": 1, "supported": True, "on": True, "words": ["Sample"], "identity": "demo"}
+        state["demo"] = {"version": 1, "supported": True, "on": True, "words": ["Sample"], "identity": {"users": ["sample"], "hosts": ["sample-host"]}}
         with _open_tab(origin) as (_, js, wait):
             wait("window.__testBundleVersion==='v1' && document.documentElement.dataset.demoSync==='ready'")
             state["set_bundle"]("v2")

@@ -100,6 +100,12 @@ def test_reader_orbit_gestures(phone):
         assert js("sheet.matches(':modal')")
         return
     wait("sheet.open&&!sheet.matches(':modal')&&!!pick()")
+    assert js("""(()=>{
+      const header=document.querySelector('body > header'),usage=header.querySelector('#usage-strip');
+      const allowed=(...targets)=>usage.dispatchEvent(Object.assign(
+        new Event('touchstart',{bubbles:true,cancelable:true}),{touches:targets.map(target=>({target}))}));
+      return allowed(usage)&&allowed(usage,sheet)&&!allowed(usage,header)&&!allowed(usage,svg);
+    })()""")
     js('new Promise(resolve=>setTimeout(resolve,300))')
     x, y = js("(()=>{let r=svg.getBoundingClientRect();return [r.x+70,r.y+70]})()")
 
