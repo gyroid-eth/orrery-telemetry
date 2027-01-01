@@ -103,8 +103,8 @@ def _store(path, entries):
             out.write(raw)
             out.flush()
             out.close()
-            os.replace(out.name, path)
             with _admission:
+                os.replace(out.name, path)
                 _settings_generation += 1
         finally:
             Path(out.name).unlink(missing_ok=True)
@@ -1037,7 +1037,9 @@ def read(path, allowed_roots, agents, *, managed=None, history=None, runtime=Non
         result = _read(path, roots, agents, managed=managed, history=history, runtime=runtime, export=export)
         # A preference write can land between selecting rows and stamping
         # files. Never let that earlier list carry the new revision.
-        if generation != _settings_generation and "revision" in result[1]:
+        with _admission:
+            superseded = generation != _settings_generation
+        if superseded and "revision" in result[1]:
             result[1]["revision"] = _id("superseded", generation, result[1]["revision"])
     except BaseException as error:
         flight.set_exception(error)
