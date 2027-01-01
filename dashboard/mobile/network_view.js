@@ -665,6 +665,7 @@ class NetworkView{
         node.appendChild(text);
       },
     });
+    window.AGENTSTACK_DEMO?.preferFace?.(node.querySelector('image.pimg'),name);
     const hit=document.createElementNS('http://www.w3.org/2000/svg','circle');hit.setAttribute('class','mobile-node-hit');hit.setAttribute('r','24');node.prepend(hit);
     node.setAttribute('tabindex','0');node.setAttribute('role','button');
     node.setAttribute('aria-label',(this.mode==='focus'&&name!==this.selected?'Focus on ':'Open Reader for ')+label+(g.roleLabel?' · '+g.roleLabel:''));

@@ -297,6 +297,7 @@
         : percent !== null ? Math.round(percent) + '%' : usd.format(entry.balance_usd);
       const item = element('span', 'usage-compact');
       item.dataset.provider = entry.provider;
+      item.classList.toggle('dial-hidden',hidden.has(entry.provider));
       const label = name + ' ' + value + (percent === null ? '' : ' remaining');
       item.title = main.state === 'unavailable' ? label
         : label + '. ' + observationLabel(main.state, main.observed_at, now);
@@ -313,7 +314,7 @@
       layoutKey.push(entry.provider, value, mark.dataset.dial, main.state, item.dataset.usageTier,
         item.dataset.paceKnown, item.style.getPropertyValue('--usage-left'));
       items.push(item);
-      labels.push(item.title);
+      if(!hidden.has(entry.provider))labels.push(item.title);
       if (main.state !== 'unavailable') {
         oldest = Math.min(oldest, main.observed_at);
         stale ||= main.state === 'stale';
@@ -390,7 +391,16 @@
     request = null;
   }
 
-  window.OrreryUsage = {summary, open};
+  const ringsKey='orrery.mobile.hidden-rings';
+  let hidden=new Set();
+  try { hidden=new Set(JSON.parse(localStorage.getItem(ringsKey)||'[]')); } catch (_) {}
+  function showRing(key,show){
+    if(show)hidden.delete(key);else hidden.add(key);
+    try { localStorage.setItem(ringsKey,JSON.stringify([...hidden])); } catch (_) {}
+    render();
+  }
+  window.OrreryUsage = {summary, open, showRing,
+    rings:()=>Object.entries(providers).map(([key,[name]])=>[key,name,!hidden.has(key)])};
   strip.addEventListener('click', () => open(strip));
   function open(button) {
     origin = button;

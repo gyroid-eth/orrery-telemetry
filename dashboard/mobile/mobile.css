@@ -1110,8 +1110,8 @@ html[data-color-theme=light] .mobile .conversation-tabs button[aria-selected=tru
 .conversation{position:relative;--reader-sans:'IBM Plex Sans','IBM Plex Sans JP',system-ui,sans-serif}
 /* A sideways swipe here switches tabs. Left to the browser, it goes back or forward in history. */
 .conversation-list,#terminal-output{touch-action:pan-y pinch-zoom}
-.conversation-list{--reader-text-size:13px}
-@media(max-width:420px){.conversation-list{--reader-text-size:12.5px}}
+.conversation-list{--reader-text-size:calc(13px * var(--reader-scale,1))}
+@media(max-width:420px){.conversation-list{--reader-text-size:calc(12.5px * var(--reader-scale,1))}}
 .conversation-list>*{flex:none}
 .mobile .conversation-older{align-self:center;border:1px solid var(--hair);border-radius:6px;background:none;color:var(--ink-dim);font:10px var(--mono);padding:7px 11px}
 .conversation-bubble{max-width:86%;padding:9px 11px;border-radius:12px;font:12px/1.65 var(--mono);color:var(--ink);overflow-wrap:anywhere}
@@ -2171,6 +2171,9 @@ html[data-color-theme=light] .phone-layout>header .mobile-brand img{mix-blend-mo
 .mobile.phone-layout #usage-strip{flex:1 1 auto;width:auto;margin-left:0;pointer-events:auto}
 .phone-layout #usage-readings{justify-content:flex-end;column-gap:clamp(var(--dial-gap-min,4px),20% - 24px,14px);height:44px}
 .phone-layout #usage-strip .usage-compact{flex:none}
+:is(.phone-layout,.tablet-layout) #usage-readings>.dial-hidden{display:none}
+:is(.phone-layout,.tablet-layout) #usage-readings:has(.dial-hidden):not(:has(.usage-compact:not(.dial-hidden)))::after{content:"Usage";color:var(--home-sub)}
+#preferences .pref-row small{display:block;max-width:none;color:var(--home-sub);font-size:12px}
 .phone-layout #usage-strip .usage-compact b{display:none}
 .phone-layout #usage-strip .usage-mark{width:20px;height:20px}
 .phone-layout #usage-strip .usage-logo{width:10px;height:10px}
@@ -2252,7 +2255,7 @@ html[data-color-theme=light] #phone-home #home-menu{--home-menu-plate:#f4ece0;--
 .pref-toggle[aria-checked=true]::after{background:radial-gradient(circle at 31px,var(--gold) 9px,transparent 10px),var(--sel)}
 .pref-options{display:flex;flex-wrap:wrap;justify-content:flex-end;margin-left:auto}
 #phone-home .pref-options button{min-width:44px;padding-inline:9px;font-size:14px;color:var(--home-sub)}
-#phone-home .pref-options [aria-pressed=true]{color:var(--gold);background:linear-gradient(var(--sel),var(--sel)) center/100% 30px no-repeat;border-radius:18px}
+#phone-home .pref-options [aria-pressed=true]{color:var(--gold);background:var(--sel);border-radius:16px}
 .pref-row{flex-wrap:wrap;gap:0 6px;padding:4px 0}
 #preferences .pref-note,#preferences .push-copy small{display:block;max-width:none;color:var(--home-sub);font:13px/1.35 system-ui}
 #preferences :is(select,textarea){width:100%;min-height:44px;font:16px system-ui;color:inherit;background:var(--sel);border-radius:12px;padding:8px;border:0;margin:8px 0}

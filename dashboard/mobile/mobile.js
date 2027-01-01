@@ -200,7 +200,28 @@ window.AGENTSTACK_DEMO={
  },
  localPortraitURL
 };
+const faceKey='orrery.mobile.faces',portraits=new WeakMap();
+let photos=false;
+try{photos=localStorage.getItem(faceKey)==='photo';}catch(_){}
+function preferFace(img,name){
+ const key=window.OrreryNetworkNode?.scientistOf?.(name);
+ if(!img||!key)return;
+ const attr=img.localName==='image'?'href':'src';
+ const original=img.getAttribute(attr),photo='/portraits/photo/'+key+'.png';
+ function paint(){
+  const next=photos?photo:original;
+  if(img.getAttribute(attr)!==next)img.setAttribute(attr,next);
+ }
+ img.addEventListener('error',e=>{
+  if(img.getAttribute(attr)!==photo)return;
+  e.stopImmediatePropagation();img.setAttribute(attr,original);
+ },true);
+ portraits.set(img,paint);
+ if(photos)paint();
+}
+window.AGENTSTACK_DEMO.preferFace=preferFace;
 function attachPortraitFallback(img,agentName,onFinalError){
+ preferFace(img,agentName);
  img.onerror=()=>{
   const fallback=img.dataset.portraitFallback!=='1'?window.AGENTSTACK_DEMO?.portraitFallbackURL?.(agentName):null;
   const current=img.getAttribute?.('src')||img.src||'';
@@ -382,7 +403,7 @@ function face(a,initialLength=2,url=window.AGENTSTACK_DEMO.portraitURL){
  const targetName=a.qualified_name||a.name;
  const wrap=node('span','face'),img=node('img');img.loading='lazy';img.decoding='async';img.src=url(targetName);img.alt='';
  const missing=()=>{img.remove();wrap.prepend(node('span','initials',label.slice(0,initialLength)));};
- if((img.getAttribute('src')||img.src||'').startsWith('/portraits/'))img.onerror=missing;
+ if((img.getAttribute('src')||img.src||'').startsWith('/portraits/')){img.onerror=missing;preferFace(img,targetName);}
  else attachPortraitFallback(img,targetName,missing);
  wrap.appendChild(img);
  const badge=window.OrreryNetworkNode.providerMark(a);if(badge)wrap.appendChild(badge);
@@ -2387,9 +2408,9 @@ function prefSwitch(label,on,set,parent=prefs){
  b.className='pref-toggle';b.setAttribute('role','switch');b.setAttribute('aria-label',label);
  b.setAttribute('aria-checked',String(on));parent.append(b);return b;
 }
-function prefChoices(label,options,value,set){
+function prefChoices(label,options,value,set,host=prefs){
  const row=node('div','pref-row'),group=node('div','pref-options');
- row.append(node('span','',label),group);prefs.append(row);
+ row.append(node('span','',label),group);host.append(row);
  group.setAttribute('role','group');group.setAttribute('aria-label',label);
  for(const [key,text] of options){
   const b=prefButton(text,()=>{
@@ -2399,7 +2420,7 @@ function prefChoices(label,options,value,set){
   b.dataset.choice=key;b.setAttribute('aria-pressed',String(key===value));group.append(b);
  }
 }
-const prefTitles={main:'Settings',demo:'Demo mode',display:'Display',voice:'Voice',notifications:'Notifications',pen:'Pen'};
+const prefTitles={rings:'Usage rings',main:'Settings',demo:'Demo mode',display:'Display',voice:'Voice',notifications:'Notifications',pen:'Pen'};
 function menuSettings(page,from){
  const show=!!page;
  window.OrreryMobilePush?.closeInline();
@@ -2408,6 +2429,7 @@ function menuSettings(page,from){
  homeParents=show?[()=>menuSettings(false)]:[];
  if(!show){homeAction('settings').focus();return;}
  if(page!=='main')homeParents.push(()=>menuSettings('main',page));
+ if(page==='rings')homeParents.push(()=>menuSettings('display','rings'));
  prefBack.nextElementSibling.textContent=prefTitles[page];
  homeAction('sound').hidden=page!=='pen';
  prefs.dataset.section=page;
@@ -2424,7 +2446,7 @@ function menuSettings(page,from){
   if(voice&&window.OrreryMobileTerminal?.inputAvailable())prefLink('voice','Voice',({ja:'日本語',en:'English'})[voice.currentLanguage()]||'Auto');
   const notifications=prefLink('notifications','Notifications');
   window.OrreryMobilePush?.enabled().then(on=>{
-   if(notifications.isConnected&&on!=null)notifications.insertBefore(node('small','',on?'On':'Off'),null);
+   if(notifications.isConnected&&on!=null)notifications.append(node('small','',on?'On':'Off'));
   });
   syncPenSound();prefLink('pen','Pen',homeAction('sound').querySelector('small').textContent);
  }else if(page==='demo'){
@@ -2436,6 +2458,32 @@ function menuSettings(page,from){
   label.append(input);prefs.append(label);
  }else if(page==='display'){
   prefChoices('Theme',[['dark','Dark'],['light','Light'],['auto','Auto']],theme.mode,theme.set);
+  let size=theme.textSize();
+  const row=node('div','pref-row'),label=node('span','','Text size'),steps=node('div','pref-options');
+  label.append(node('small','','Conversations'));
+  const less=prefButton('A−',()=>resize(size-10)),reset=prefButton('',()=>resize(100)),plus=prefButton('A+',()=>resize(size+10));
+  less.setAttribute('aria-label','Decrease text size');plus.setAttribute('aria-label','Increase text size');
+  reset.title='Reset text size';
+  function resize(value){
+   size=theme.textSize(value);reset.textContent=size+'%';less.disabled=size===90;plus.disabled=size===150;
+  }
+  steps.append(less,reset,plus);row.append(label,steps);prefs.append(row);resize();
+  const faces=node('div');prefs.append(faces);
+  // Old or disconnected hosts may have no high-resolution portrait set.
+  const sample=new Image();
+  sample.onload=()=>{
+   if(!faces.isConnected)return;
+   prefChoices('Agent faces',[['pixel','Pixel'],['photo','Photo']],photos?'photo':'pixel',choice=>{
+    photos=choice==='photo';
+    try{localStorage.setItem(faceKey,choice);}catch(_){}
+    for(const img of document.querySelectorAll('img,image.pimg'))portraits.get(img)?.();
+   },faces);
+  };
+  sample.src='/portraits/photo/Curie.png';
+  const rings=window.OrreryUsage?.rings();
+  if(rings)prefLink('rings','Usage rings',rings.filter(r=>r[2]).length+' of '+rings.length);
+ }else if(page==='rings'){
+  for(const [key,name,on] of window.OrreryUsage.rings())prefSwitch(name,on,show=>window.OrreryUsage.showRing(key,show));
  }else if(page==='voice'){
   prefChoices('Language',[['auto','Auto'],['ja','日本語'],['en','English']],voice.currentLanguage()||'auto',voice.saveLanguage);
   prefChoices('Interruption sensitivity',[['low','Low'],['standard','Std'],['high','High']],voice.currentSensitivity(),voice.saveSensitivity);

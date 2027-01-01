@@ -4032,3 +4032,20 @@ def test_attachment_body_timeout_is_per_read(monkeypatch, peer, operation):
                 response.read()
                 assert response.status == (400 if stall else 200)
                 assert calls == ([] if stall else [data])
+
+
+def test_photo_uses_only_static_scientist_stems(reader,monkeypatch):
+    from test_portraits import _fixture_png
+    port,_=reader
+    calls=[]
+    def photo(self,path,mime,limit):
+        calls.append(path)
+        return _fixture_png()
+    monkeypatch.setattr(relay.Upstream,'_read',photo)
+    for bad in ['UnknownAgent.png','../Curie.png','Curie.png?name=Other','%2e%2e.png']:
+        assert request(port,'/portraits/photo/'+bad)[0] in (403,404)
+    assert not calls
+    status,headers,data=request(port,'/portraits/photo/Curie.png')
+    assert status==200 and data==_fixture_png()
+    assert headers['Cache-Control']==relay.PORTRAIT_CACHE_CONTROL
+    assert calls==['/telemetry/portrait?v=4&name=Curie&hi=1']

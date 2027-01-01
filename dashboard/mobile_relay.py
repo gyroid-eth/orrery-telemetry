@@ -1439,6 +1439,20 @@ class Handler(BaseHTTPRequestHandler):
             return
         if parts.path=='/reader-pane' and parts.query:
             self._send(404,{'ok':False,'error':'not_found'});return
+        if parts.path.startswith('/portraits/photo/'):
+            # Only bundled stems. Never proxy a client-supplied agent or filesystem path.
+            stem=parts.path.removeprefix('/portraits/photo/').removesuffix('.png')
+            asset=self.server.mobile_assets.get('/portraits/'+stem+'.png')
+            if not asset or not re.fullmatch('[A-Za-z]+',stem) or parts.path!='/portraits/photo/'+stem+'.png':
+                self._send(404,{'error':'not_found'});return
+            try:
+                data=Upstream(self.server.mobile_config.cockpit_port)._read(
+                    '/telemetry/portrait?v=4&name='+stem+'&hi=1','image/png',512*1024)
+                if not png_image(data):raise ValueError('portrait_format')
+                self._send(200,data,'image/png',cache_control=PORTRAIT_CACHE_CONTROL)
+            except (OSError,ValueError):
+                self._send(503,{'error':'portrait_unavailable'})
+            return
         asset=self.server.mobile_assets.get(parts.path)
         graph_asset=GRAPH_EFFECTS_ASSETS.get(parts.path)
         if asset is None and graph_asset is None:

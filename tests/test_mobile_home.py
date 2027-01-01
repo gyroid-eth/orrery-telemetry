@@ -1053,3 +1053,43 @@ def test_sheet_close_icons(phone):
     wait("q('#orbit-done').offsetWidth === 44 && q('#orbit-done').offsetHeight === 44")
     js("tap('#orbit-done')")
     wait("!q('#orbit-done').offsetWidth")
+
+
+@pytest.mark.parametrize('phone',[(320,700),(390,844),(411,867),(1180,820)],indirect=True)
+def test_device_display_preferences(phone):
+    _,js,wait,state=phone
+    state['usage']=quotas()
+    js("OrreryMobileTerminal.close();window.q=s=>document.querySelector(s);window.tap=s=>q(s).click()")
+    wait("q('#home-more').offsetWidth && !history.state?.orreryLayer")
+    js("tap('#home-more');tap('[data-home=settings]');tap('[data-page=display]')")
+    wait("history.state?.orreryLayer===3 && !!q('[data-choice=photo]')")
+    js("""tap('[data-choice=auto]');tap('[aria-label="Increase text size"]');
+        tap('[data-choice=photo]');tap('[data-page=rings]')""")
+    wait("history.state?.orreryLayer===4")
+    js("tap('#preferences [role=switch]');history.back()")
+    wait("q('[data-page=rings]')===document.activeElement")
+    assert js("q('#home-menu').scrollWidth===q('#home-menu').clientWidth")
+    js("location.reload()")
+    wait("document.querySelectorAll('#usage-readings .usage-compact').length===5")
+    js("OrreryMobileTerminal.close();window.q=s=>document.querySelector(s);window.tap=s=>q(s).click()")
+    wait("q('#home-more').offsetWidth && !history.state?.orreryLayer")
+    assert js("OrreryMobileTheme.textSize()===110 && OrreryMobileTheme.mode==='auto'")
+    assert js("!q('#usage-readings .usage-compact').offsetWidth && q('#usage-details').children.length===5")
+    js("tap('#home-more');tap('[data-home=settings]');tap('[data-page=display]')")
+    wait("!!q('[data-choice=photo]')")
+    assert js("q('[data-choice=photo]').ariaPressed==='true' && q('[data-page=rings] small').textContent==='4 of 5'")
+
+
+def test_display_switches_existing_face_and_voice(phone):
+    _,js,wait,_=phone
+    start(js,wait)
+    js("""window.pic=new Image();pic.src='/portraits/Curie.png';
+        AGENTSTACK_DEMO.attachPortraitFallback(pic,'SampleCurie',()=>pic.remove());document.body.append(pic);
+        tap('#home-more');tap('[data-home=settings]');tap('[data-page=display]')""")
+    wait("!!q('[data-choice=photo]')")
+    js("tap('[data-choice=photo]')")
+    wait("pic.src.endsWith('/portraits/photo/Curie.png') && pic.naturalWidth>0")
+    js("tap('[data-choice=pixel]');tap('#home-settings-back');tap('[data-page=voice]')")
+    assert js("pic.src.endsWith('/portraits/Curie.png')")
+    js("tap('[data-choice=ja]');tap('[data-choice=high]')")
+    assert js("OrreryReaderVoice.preferences.currentLanguage()==='ja' && OrreryReaderVoice.preferences.currentSensitivity()==='high'")

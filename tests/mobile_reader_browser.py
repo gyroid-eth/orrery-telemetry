@@ -265,6 +265,8 @@ def serve_reader(session=None, root=None):
                 if state.get('step_detail_gate'):
                     state['step_detail_gate'].wait(4)
                 return self.send(detail or dict(ok=False, error='detail_expired'), status=200 if detail else 410)
+            if path == '/portraits/photo/Curie.png':
+                return self.send(assets['/portraits/Curie.png'][0].read_bytes(),'image/png')
             if path == '/view/portrait' and state.get('portrait'):
                 return self.send(state['portrait'], 'image/png')
             if path == '/network.css':
