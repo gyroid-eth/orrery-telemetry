@@ -86,6 +86,49 @@ def tap(client, js, selector):
         client.call('Input.dispatchMouseEvent', type=kind, x=x, y=y, button='left', clickCount=1)
 
 
+@pytest.mark.skipif(not os.getenv('VISUAL_BRIDGE'), reason='shared speech module required')
+@pytest.mark.parametrize('phone', [(393,852),(820,1180)], indirect=True)
+def test_read_whole_reply(phone):
+    _,js,wait,state=phone
+    js((Path(os.environ['VISUAL_BRIDGE'])/'conversation_pdf_speech.js').read_text())
+    js("""window.spoken=[];
+      window.OrreryPdfSpeech={...OrreryPdfSpeech,controls:null,
+        makePlayer:()=>({newRun(){},listen(){},stop(){},state:()=>({})}),
+        read:async({viewer,signal})=>{
+          window.readSignal=signal;
+          for(let i=1;i<=viewer.pageCount();i++)spoken.push(viewer.body(i).text);
+          return new Promise(()=>{});
+        }}""")
+    story='夜の森で。'*2000
+    state['file_preview']=dict(ok=True,kind='reply',text=story+'\n\n`/log` を送ります\n\n```js\nsecret()\n```\n\n[End](https://example.com)')
+    state['events'].append(dict(id='story',kind='text',role='assistant',text=story[:100],ts='',truncated=True,reply_ref='a'*32))
+    js("OrreryMobileConversation.refresh()")
+    wait("!!document.querySelector('[data-id=story] .read-reply')")
+    js("window.speak=document.querySelector('[data-id=story] .read-reply');window.idleColor=getComputedStyle(speak).color;speak.click()")
+    wait("spoken.length>0")
+    words=js("spoken.join('')")
+    assert words.startswith(story) and words.endswith('End') and 'secret' not in words and 'https:' not in words
+    assert '/log を送ります' in words
+    assert js("idleColor===getComputedStyle(document.querySelector('.conversation-reply-actions')).color && idleColor!==getComputedStyle(speak.querySelector('path')).fill")
+    assert js("speak.title")=='Stop reading'
+    assert js("document.querySelector('.read-bar').getBoundingClientRect().bottom<=document.querySelector('.reader-input-bar').getBoundingClientRect().top")
+    js("speak.click()")
+    assert js("readSignal.aborted && speak.title==='Read reply'")
+    js("speak.click()")
+    wait("!readSignal.aborted")
+    js("OrreryMobileTerminal.close()")
+    assert js("!readSignal.aborted")
+    js("OrreryMobileTerminal.open('SampleAgent')")
+    wait("!!document.querySelector('.conversation>.read-bar')")
+    assert js("!readSignal.aborted")
+    js("readerPlayback.abort()")
+    state['file_preview']=dict(ok=False,error='preview_expired')
+    wait("!!document.querySelector('[data-id=story] .read-reply')")
+    js("spoken.length=0;document.querySelector('[data-id=story] .read-reply').click()")
+    wait("document.querySelector('.read-bar')?.textContent.includes('Full reply unavailable')")
+    assert js("spoken.length")==0
+
+
 @pytest.mark.parametrize('phone', [dict(block_quota=True)], indirect=True)
 def test_read_selection(phone):
     client, js, wait, state = phone
@@ -106,6 +149,8 @@ def test_read_selection(phone):
             a=document.querySelector('.reader-selection-reference')?.getBoundingClientRect();
             return a&&Math.abs(b.top-a.top)<2&&b.left>=a.right&&b.left-a.right<=10})()""",2)
     assert js("spoken") == []
+    # Let the resize and selection layout finish before pressing the moving button.
+    js("new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done(true))))")
     tap(client, js, '.read-selection')
     wait('spoken.length')
     assert js("document.querySelector('.read-bar').offsetHeight===62 && CSS.highlights.has('reader-passage')")

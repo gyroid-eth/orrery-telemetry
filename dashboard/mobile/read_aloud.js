@@ -53,10 +53,12 @@ function compactPdf(host,signal){
  },{once:true});
 }
 // Load the connected computer's own player only after a reading gesture.
-export async function play({bar,note,exit,signal,getViewer,selection=false,agent}){
+export async function play({bar,note,exit,signal,getViewer,selection=false,agent,reply=false}){
  if(!window.OrreryPdfSpeech)await import('/view/voice/player.js');
  if(signal.aborted)return;
- const api=window.OrreryPdfSpeech,viewer=getViewer(api,signal);
+ const api=window.OrreryPdfSpeech,viewer=await getViewer(api,signal);
+ if(signal.aborted)return;
+ if(!viewer){note.textContent='Full reply unavailable.';return;}
  if(!selection)compactPdf(bar.parentElement,signal);
  // Join already prepared sentences to reduce background source changes.
  const player=api.makePlayer({joined:30});
@@ -222,6 +224,7 @@ export async function play({bar,note,exit,signal,getViewer,selection=false,agent
    pause.title=paused?'Resume':'Pause';pause.setAttribute('aria-label',pause.title);
   }
   if(finished&&ended){
+   if(reply&&!message){exit.click();return;}
    release();
    note.textContent=message||'Reading finished.';bar.replaceChildren(note,pause,exit);
    pause.onclick=()=>{

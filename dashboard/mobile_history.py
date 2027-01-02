@@ -16,6 +16,7 @@ only as a plain PNG (IHDR, PLTE, IDAT and IEND chunks) within side, pixel and by
 from __future__ import annotations
 
 import base64
+import hashlib
 from collections import OrderedDict
 from contextlib import contextmanager
 import http.client
@@ -713,7 +714,8 @@ class HistoryClient:
         forward = before is not None and before.startswith(FORWARD)
         if before is not None:
             query['after' if forward else 'before'] = before.removeprefix(FORWARD)
-        status, raw = self._get('/telemetry/conversation?' + urlencode(query))
+        encoded_query = urlencode(query)
+        status, raw = self._get('/telemetry/conversation?' + encoded_query)
         if status != 200:
             error = raw.get('error') if isinstance(raw, dict) else None
             raise HistoryUnavailable(error if isinstance(error, str) else 'history_unavailable',
@@ -722,6 +724,19 @@ class HistoryClient:
             raw, lambda ref: self._issue_ref(name, ref),
             (lambda ref: self._issue_ref(name, ref, kind='diff')) if details else None,
             issue_detail=(lambda ref: self._issue_ref(name, ref, kind='detail')) if details else None)
+        # Trade a few preview bytes for a stable handle. Never cache the full
+        # reply or displace older rows from the bounded polling response.
+        replies = {e['id']: e for e in events if e['kind'] == 'text' and e['role'] == 'assistant'
+                   and e['truncated'] and e.get('variant') != 'update'}
+        if replies:
+            for row in raw['events'][-200:]:
+                if not isinstance(row, dict) or not isinstance(row.get('id'), str):
+                    continue
+                event = replies.get(row['id'])
+                if event and not row.get('truncated') and isinstance(row.get('text'), str):
+                    digest = hashlib.sha256(row['text'].encode('utf-8', 'replace')).digest()
+                    event['reply_ref'] = self._issue_ref(name, ('reply', encoded_query, row['id'], digest))
+                    event['text'] = event['text'][:-48]
         issued = self._issue_token(name, older) if older is not None else None
         provider = raw.get('provider') if raw.get('provider') in {'codex', 'claude', 'dsh', 'hermes', 'antigravity'} else ''
         result = {'ok': True, 'agent': name, 'provider': provider, 'events': events,
@@ -892,6 +907,18 @@ class HistoryClient:
         if isinstance(cockpit_ref, tuple):
             if html:
                 raise HistoryUnavailable('preview_type_denied')
+            if cockpit_ref[0] == 'reply':
+                _, query, event_id, digest = cockpit_ref
+                status, page = self._get('/telemetry/conversation?' + query)
+                if status == 200 and isinstance(page, dict) and page.get('ok') is True and isinstance(page.get('events'), list):
+                    for row in page['events'][-200:]:
+                        if (isinstance(row, dict) and row.get('id') == event_id and row.get('kind') == 'text'
+                                and row.get('role') == 'assistant' and not row.get('truncated')
+                                and row.get('variant') != 'update' and isinstance(row.get('text'), str)):
+                            text, cut = _text(row['text'], 256 * 1024)
+                            if not cut and hashlib.sha256(text.encode()).digest() == digest:
+                                return dict(ok=True, kind='reply', text=text)
+                raise LookupError('preview_expired')
             if cockpit_ref[0] == 'expand':
                 return self._sticker_grant(name, cockpit_ref)
             if cockpit_ref[0] == 'full':

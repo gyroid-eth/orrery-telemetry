@@ -346,19 +346,27 @@ function readButton(label){
  svg.append(path);b.append(svg);
  return b;
 }
-async function listen(host,source,getViewer,range){
+async function listen(host,source,getViewer,range,reply){
  stopReading();
  const audioHost=playbackHost();
  audioHost.readerPlayback?.abort();
- const control=reading=new AbortController(),signal=control.signal;
+ const control=new AbortController(),signal=control.signal;
+ if(!reply)reading=control;
+ else{
+  reply.paint(true);reply.onclick=()=>control.abort();
+  signal.addEventListener('abort',()=>reply.paint(false));
+ }
  audioHost.readerPlayback=control;
  const bar=make('div','read-bar'),note=make('span','','Preparing…'),exit=previewButton('','close','Stop reading');
+ if(reply)control.replyBar=bar;
  note.setAttribute('role','status');
- exit.title='Stop reading';exit.setAttribute('aria-label',exit.title);exit.onclick=stopReading;
+ exit.title='Stop reading';exit.setAttribute('aria-label',exit.title);exit.onclick=()=>control.abort();
  bar.append(note,exit);host.prepend(bar);
  const observer=new MutationObserver(()=>{if(!source.isConnected||!bar.isConnected)control.abort();});
- observer.observe(host,{childList:true,subtree:true});
- host.addEventListener('close',()=>control.abort(),{signal});
+ if(!reply){
+  observer.observe(host,{childList:true,subtree:true});
+  host.addEventListener('close',()=>control.abort(),{signal});
+ }
  signal.addEventListener('abort',()=>{
   if(audioHost.readerPlayback===control)delete audioHost.readerPlayback;
   if(reading===control)reading=null;
@@ -373,7 +381,7 @@ async function listen(host,source,getViewer,range){
  }
  try{
   const {play}=await import('/read_aloud.js');
-  if(!signal.aborted)await play({bar,note,exit,signal,getViewer,selection:!!range,agent:name});
+  if(!signal.aborted)await play({bar,note,exit,signal,getViewer,selection:!!range||!!reply,agent:name,reply:!!reply});
  }catch{
   if(signal.aborted)return;
   CSS.highlights?.delete('reader-passage');
@@ -1302,6 +1310,34 @@ function messageCopy(text,owner=null){
  };
  holder.append(button);return holder;
 }
+function replySpeaker(e){
+ const b=readButton('Read reply'),path=b.querySelector('path'),speaker=path.getAttribute('d');
+ const start=()=>{
+  const {prefix,key}=source();
+  listen(root,null,async(api,signal)=>{
+   let text=e.text;
+   if(e.truncated){
+    if(!e.reply_ref)return null;
+    const res=await fetch(prefix+'/view/conversation/preview?name='+encodeURIComponent(key)+'&ref='+encodeURIComponent(e.reply_ref),{signal,cache:'no-store'});
+    const full=res.ok&&await res.json();
+    if(!full.ok||full.kind!=='reply'||!full.text?.startsWith(text))return null;
+    text=full.text;
+   }
+   const doc=make('div');
+   markdown().renderDocument(text,doc);
+   return api.textViewer(api.markdownBlocks(doc).map(({text})=>({text})));
+  },null,b);
+ };
+ b.className='read-reply';b.onclick=start;
+ b.paint=active=>{
+  b.title=active?'Stop reading':'Read reply';b.setAttribute('aria-label',b.title);
+  path.setAttribute('d',active?'M5 5h14v14H5z':speaker);
+  b.style.color=active?'var(--amber)':'';
+  path.style.fill=active?'currentColor':'';
+  if(!active)b.onclick=start;
+ };
+ return b;
+}
 function row(e){
  if(e.kind==='tool'){const r=make('div','conversation-tool');r.append(make('span','conversation-tool-label',e.text));r.dataset.id=e.id;if(Array.isArray(e.mail))e.mail.forEach(m=>r.append(mailCard(m,e.ts,e.markdown_images)));return r;}
  if(e.kind==='mail'){const r=make('div','conversation-mails');r.dataset.id=e.id;e.mail.forEach(m=>r.append(mailCard(m,e.ts,e.markdown_images)));return r;}
@@ -1342,7 +1378,11 @@ function row(e){
   }
  }
  // A progress update is no reply, and copying a shortened one would look complete.
- if(e.role==='assistant'&&e.variant!=='update'&&!e.truncated)r.append(messageCopy(e.text));
+ if(e.role==='assistant'&&e.variant!=='update'){
+  const actions=make('div','conversation-reply-actions');
+  if(!e.truncated)actions.append(messageCopy(e.text));
+  actions.append(replySpeaker(e));r.append(actions);
+ }
  if(command||e.role==='assistant')window.OrreryReaderReplyMotion?.enhanceCopies?.(r);
 
  if(Array.isArray(e.mail))e.mail.forEach(m=>r.append(mailCard(m,e.ts,e.markdown_images)));
@@ -3284,6 +3324,9 @@ function mount(n,options={}){
  relayPrefix=(typeof options?.relayPrefix==='string'&&options.relayPrefix)?options.relayPrefix:(useRemote?target.relayPrefix:'');
  machineSlug=(typeof options?.machine?.slug==='string'&&options.machine.slug)?options.machine.slug:(typeof options?.machineSlug==='string'&&options.machineSlug)?options.machineSlug:(useRemote?target.machineSlug:'');
  root=make('div','conversation');root.id='conversation';
+ // The reply belongs to the player, not the row or the open agent.
+ const bar=playbackHost().readerPlayback?.replyBar;
+ if(bar?.ownerDocument===document)root.append(bar);
  status=make('p','conversation-status','Loading the record…');status.setAttribute('role','status');
  olderButton=make('button','conversation-older','Show older');olderButton.type='button';olderButton.hidden=true;olderButton.onclick=loadOlder;
  list=make('div','conversation-list');list.tabIndex=-1;list.setAttribute('aria-label','Conversation record for '+baseName);

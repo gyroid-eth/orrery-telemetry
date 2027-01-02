@@ -31,7 +31,8 @@ def test_only_a_whole_reply_has_it():
         row('shell','user','<bash-input>ls</bash-input>'),row('one','assistant',whole),row('two','assistant','Done.')]);
       const root=C.mount('Vega');body.append(root);await settle();
       const holders=named(root,'conversation-reply-copy');
-      assert.deepEqual(holders.map(n=>n.parent.dataset.id),['one','two']);
+      assert.deepEqual(holders.map(n=>n.parent.parent.dataset.id),['one','two']);
+      assert.deepEqual(named(root,'read-reply').map(n=>n.parent.parent.dataset.id),['cut','one','two']);
       const button=holders[0].children[0];assert.equal(button.getAttribute('aria-label'),'Copy reply');
       const reset=()=>{const [id,timer]=[...timers].find(([,t])=>t.ms===1800);timers.delete(id);timer.f();};
       await button.onclick();assert.deepEqual([copied,button.textContent],[[whole],'Copied']);reset();assert.equal(button.textContent,'Copy');

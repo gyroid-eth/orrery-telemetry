@@ -1531,11 +1531,13 @@ html[data-demo="on"] .reader-bar::after{
 .conversation-code-language{flex:1}.mobile .conversation-code-copy,.mobile .conversation-table-copy,.mobile .conversation-output-toggle,.mobile .conversation-dismiss{border:0;background:none;color:var(--ink-dim);font:9.5px var(--mono);min-height:28px;padding:3px 5px;text-transform:uppercase}
 /* Copy a whole reply. It takes the space under the last line and the 14px gap, so no row grows; only a file chip there needs room. */
 .conversation-bubble.assistant{position:relative}
-.conversation-reply-copy~.conversation-files{margin-bottom:10px}
+.conversation-reply-actions~.conversation-files{margin-bottom:10px}
 /* Two things begin inside that gap and need room of their own: the touches of a sticker question, from 10px above its row, and the input bar, at the end of the record. Hidden rows can stand between: Codex marks the end of one turn and the start of the next. */
-.conversation-bubble:has(>.conversation-reply-copy):has(+.conversation-sticker-reply,+[hidden]+.conversation-sticker-reply,+[hidden]+[hidden]+.conversation-sticker-reply){margin-bottom:10px}
-.conversation-bubble:has(>.conversation-reply-copy):not(:has(~:not([hidden]))){margin-bottom:14px}
-.conversation-reply-copy{position:absolute;left:0;bottom:-14px;color:var(--ink-dim);user-select:none;-webkit-user-select:none}
+.conversation-bubble:has(>.conversation-reply-actions):has(+.conversation-sticker-reply,+[hidden]+.conversation-sticker-reply,+[hidden]+[hidden]+.conversation-sticker-reply){margin-bottom:10px}
+.conversation-bubble:has(>.conversation-reply-actions):not(:has(~:not([hidden]))){margin-bottom:14px}
+.conversation-reply-actions{position:absolute;left:0;bottom:-14px;color:var(--ink-dim);user-select:none;-webkit-user-select:none;display:flex;align-items:center;gap:6px}
+.mobile .conversation-reply-actions .read-reply{display:grid;place-items:center;width:36px;height:24px;min-height:24px;padding:0;color:inherit;background:none;border:0}
+.read-reply svg{width:18px;height:18px}
 /* Keep the control outside the words, the voice badge and the next sticker's touch area. */
 .conversation-list .conversation-bubble.user:has(>.conversation-message-copy){position:relative;margin-bottom:24px}
 .conversation-message-copy{position:absolute;right:0;top:100%;color:var(--ink-dim);user-select:none;-webkit-user-select:none}

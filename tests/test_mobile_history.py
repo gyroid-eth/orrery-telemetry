@@ -258,6 +258,23 @@ def test_mobile_reader_preserves_assistant_update_variant():
     assert 'PRIVATE_SIGNATURE' not in json.dumps(events)
 
 
+def test_full_reply_is_lazy_scoped_and_checked_again():
+    story = '夜の森で。' * 2000
+    rows = [event(i, text=story) for i in range(36)]
+    with cockpit(lambda q: (200, dict(ok=True, events=rows))) as port:
+        client = history.HistoryClient(port)
+        page = client.page('Vega')
+        assert len(page['events']) == len(history.project_page(dict(ok=True, events=rows))[0])
+        ref = page['events'][-1]['reply_ref']
+        assert 'reply_ref' not in page['events'][-2]
+        assert client.preview('Vega', ref)['text'] == story
+        with pytest.raises(LookupError):
+            client.preview('Other', ref)
+        rows[-1]['text'] += '続き'
+        with pytest.raises(LookupError):
+            client.preview('Vega', ref)
+
+
 def test_page_bounds_event_count_text_and_serialized_bytes():
     with cockpit(lambda q: (200, {'ok': True, 'events': [event(i) for i in range(300)], 'has_older': False})) as port:
         page = history.HistoryClient(port).page('Vega')
@@ -670,9 +687,11 @@ def test_recorded_html_stays_text_and_tables_are_built_as_dom():
       const root=C.mount('Vega');body.append(root);await settle();
       const tags=new Set(root.all().map(e=>e.tagName));
       for(const bad of ['IMG','SCRIPT','A','IFRAME','B','I'])assert.ok(!tags.has(bad),bad);
-      // Markdown tables build one fixed Copy icon. Recorded SVG stays literal.
-      const icons=root.all().filter(e=>e.tagName==='SVG');assert.equal(icons.length,1);
-      const [copy]=icons;assert.equal(copy.parent.tagName,'BUTTON');
+      // Only the fixed table Copy and reply speaker icons. Recorded SVG stays literal.
+      const icons=root.all().filter(e=>e.tagName==='SVG');assert.equal(icons.length,2);
+      const [copy,speaker]=icons;assert.equal(copy.parent.tagName,'BUTTON');
+      assert.equal(speaker.parent.className,'read-reply');
+      assert.deepEqual(speaker.attrs,{viewBox:'0 0 24 24',class:'mobile-icon','aria-hidden':'true'});
       assert.equal(copy.parent.className,'cockpit-control conversation-table-copy');
       assert.deepEqual(copy.attrs,{viewBox:'0 0 16 16',width:'16',height:'16',fill:'none',stroke:'currentColor',
         'stroke-width':'1.4','stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':'true'});
@@ -843,7 +862,7 @@ def test_sheet_opens_on_conversation_and_sends_only_through_the_reviewed_termina
       assert.equal(q('.terminal-exact'),null,'a reply skips the manual confirmation');
       assert.deepEqual(calls.filter(c=>c.op==='commit').length,1);
       assert.deepEqual(pend,[{text:'synthetic line',origin:{top:0,right:viewWidth,width:viewWidth},
-        beforeCommit:true,accepted:true}]);
+        beforeCommit:true,accepted:true,commitMs:undefined}]);
       context.OrreryMobileTerminal.close();assert.ok(unmounts>=1);assert.equal(q('#conversation'),null);
     ''')
 
