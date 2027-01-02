@@ -290,6 +290,66 @@ def test_timeout_partial_result_not_cached():
         assert third[0]["agent"] == "AgentA"
 
 
+def test_tidied_exp_merge_recovery_and_mixed_branch_rejection():
+    """Deleted exp/<Name> merges recover unambiguous commits; mixed/foreign/early/feat stay empty."""
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td).resolve()
+        root, rt, now = base / "allowed", base / "runtime", int(time.time())
+        root.mkdir()
+        rt.mkdir(mode=0o700)
+        repo = root / "r"
+        _git(root, "init", "-q", "-b", "main", str(repo), ts=now - 10 * 86400)
+        _commit(repo, {"README.md": "0\n"}, "Base", now - 10 * 86400)
+        db_path = base / "s.sqlite3"
+        db = _new_db(db_path, str(repo), now, [
+            (1, "SampleTuring", "codex-cli", "gpt-5.3-codex", "Remove legacy path"),
+            (2, "SampleCurie", "claude-code", "claude-opus-4-6", "Parser cache"),
+        ])
+        db.close()
+
+        # 1. Clean tidied-up exp/SampleTuring (worktree removed + branch deleted) -> recover!
+        wt1 = root / "wt-clean"
+        _git(repo, "worktree", "add", "-q", "-b", "exp/SampleTuring", str(wt1), "main", ts=now - 3600)
+        sha_clean = _commit(wt1, {"old.py": "1\n"}, "Legacy cleanup", now - 3500, author="SampleTuring")
+        _git(repo, "merge", "--no-ff", "-qm", "Merge branch 'exp/SampleTuring'", "exp/SampleTuring", ts=now - 3400)
+        _git(repo, "worktree", "remove", "--force", str(wt1))
+        _git(repo, "branch", "-D", "exp/SampleTuring")
+
+        # 2. Mixed branch: SampleTuring + OtherPerson -> BOTH must stay empty!
+        wt2 = root / "wt-mixed"
+        _git(repo, "worktree", "add", "-q", "-b", "exp/SampleTuring", str(wt2), "main", ts=now - 3200)
+        sha_mix_a = _commit(wt2, {"m1.py": "1\n"}, "Turing part", now - 3100, author="SampleTuring")
+        sha_mix_b = _commit(wt2, {"m2.py": "1\n"}, "Other part", now - 3000, author="OtherPerson")
+        _git(repo, "merge", "--no-ff", "-qm", "Merge branch 'exp/SampleTuring'", "exp/SampleTuring", ts=now - 2900)
+        _git(repo, "worktree", "remove", "--force", str(wt2))
+        _git(repo, "branch", "-D", "exp/SampleTuring")
+
+        # 3. Foreign registered author on exp/SampleTuring -> must stay empty!
+        wt3 = root / "wt-foreign"
+        _git(repo, "worktree", "add", "-q", "-b", "exp/SampleTuring", str(wt3), "main", ts=now - 2700)
+        sha_foreign = _commit(wt3, {"f.py": "1\n"}, "Curie commit", now - 2600, author="SampleCurie")
+        _git(repo, "merge", "--no-ff", "-qm", "Merge branch 'exp/SampleTuring'", "exp/SampleTuring", ts=now - 2500)
+        _git(repo, "worktree", "remove", "--force", str(wt3))
+        _git(repo, "branch", "-D", "exp/SampleTuring")
+
+        # 4. Non-exp branch (feat/other) -> must stay empty!
+        wt4 = root / "wt-feat"
+        _git(repo, "worktree", "add", "-q", "-b", "feat/other", str(wt4), "main", ts=now - 2300)
+        sha_feat = _commit(wt4, {"x.py": "1\n"}, "Feat work", now - 2200, author="SampleTuring")
+        _git(repo, "merge", "--no-ff", "-qm", "Merge branch 'feat/other'", "feat/other", ts=now - 2100)
+        _git(repo, "worktree", "remove", "--force", str(wt4))
+        _git(repo, "branch", "-D", "feat/other")
+
+        dbf = lambda: sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        bf_fn = lambda c, pl, r, d: bf.load(dbf, str(repo), c, pl, r, d, now=now)
+        bf_fn.exp_merges = lambda c, pl, ns, d: bf.exp_merges(dbf, str(repo), c, pl, ns, d)
+        nodes = _graph_via_worktrees_read(root, rt, repo, bf_fn)
+        assert [a["name"] for a in nodes[sha_clean].get("actors", [])] == ["SampleTuring"]
+        assert nodes[sha_clean].get("task") == "Remove legacy path"
+        for empty_sha in (sha_mix_a, sha_mix_b, sha_foreign, sha_feat):
+            assert not nodes[empty_sha].get("actors"), f"{empty_sha[:8]} must stay empty"
+
+
 if __name__ == "__main__":
     for fn in (
         test_end_to_end_worktrees_read_no_keyerror,
@@ -298,6 +358,7 @@ if __name__ == "__main__":
         test_second_open_uses_stamp_cache_without_reading_rows,
         test_peer_export_and_windows_backslash,
         test_timeout_partial_result_not_cached,
+        test_tidied_exp_merge_recovery_and_mixed_branch_rejection,
     ):
         fn()
         print("PASS:", fn.__name__)

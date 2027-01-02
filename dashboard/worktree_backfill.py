@@ -304,3 +304,46 @@ def load(db_factory, project: str, common: Path, place, roots: tuple[Path, ...],
             while len(_cache) > 32:
                 _cache.popitem(last=False)
     return [dict(r) for r in out_rows]
+
+
+def exp_merges(db_factory, project: str, common: Path, place, nodes: list[dict], deadline: float) -> list[dict]:
+    """Last-resort recovery for deleted exp/<Name> merges with unambiguous single-author side history."""
+    cands = [(m[1], m[1][4:], n["parents"][0], n["parents"][1]) for n in nodes
+             if len(n.get("parents") or ()) == 2 and (m := history._BRANCH.fullmatch(n.get("title") or ""))
+             and m[1].startswith("exp/") and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", m[1][4:])]
+    if not cands or not db_factory or not project or time.monotonic() >= deadline - 0.05:
+        return []
+    try:
+        with db_factory() as db:
+            db.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
+            roster = db.execute("SELECT a.id, a.name, a.program, a.model, a.task_description, a.inception_ts "
+                                "FROM agents a JOIN projects p ON p.id=a.project_id "
+                                "WHERE p.human_key=? AND a.program!='peer-mail'", (project,)).fetchall()
+    except (sqlite3.Error, OSError, ValueError, RuntimeError):
+        return []
+    by_name = {r[1]: r for r in roster}
+    attributed = {n["oid"]: {a["name"] for a in n.get("actors", ())} for n in nodes if n.get("actors")}
+    repo_hash, out, seen = _actors.repo_key(common), [], set()
+    for branch, name, p1, p2 in cands:
+        if name not in by_name or time.monotonic() >= deadline - 0.05:
+            continue
+        aid, _, program, model, desc, inception = by_name[name]
+        born, others = _epoch(inception), set(by_name) - {name}
+        try:
+            raw = history._git(place, deadline, "log", "--no-notes", "-z", "--format=%H%x00%ct%x00%an", "-n", "65", p2, "^" + p1, "--")
+        except wt._errors:
+            continue
+        parts = raw.removesuffix("\0").split("\0") if raw else []
+        side = [(parts[i], int(parts[i + 1]), parts[i + 2]) for i in range(0, len(parts) - 2, 3) if history._SHA.fullmatch(parts[i])]
+        if not side or len(side) > 64 or len({a for _, _, a in side}) != 1 or side[0][2] in others:
+            continue
+        if any(ts < born or attributed.get(oid, set()) - {name} for oid, ts, _ in side):
+            continue
+        task = _title("", desc)
+        for oid, ts, _ in side:
+            if oid not in attributed and oid not in seen:
+                seen.add(oid)
+                row = _actors._row({"repo": repo_hash, "place": _actors._digest(repo_hash, branch), "branch": branch, "head_sha": oid},
+                                   project, aid, name, "reserved", ts, program or "", model or "")
+                out.append({**row, "resolved": True, **({"task": task} if task else {})})
+    return out

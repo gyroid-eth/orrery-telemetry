@@ -684,6 +684,10 @@ def read(src, token, entries, runtime, deadline, *, git_actors=False, backfill=N
     if evidence:
         enriched, suppressed = _enrich_evidence(src, evidence, [n["oid"] for n in nodes], deadline)
         _actors(nodes, enriched, src, by_commit, boxes, suppressed)
+    if (not src.export or git_actors) and (exp_fn := getattr(backfill, "exp_merges", None)):
+        if extra := exp_fn(src.common, src.place, nodes, deadline):
+            _actors(nodes, extra, src, by_commit, boxes)
+            enriched.extend(extra)
     enriched_tasks = defaultdict(set)
     for r in enriched:
         if r.get("task") and r.get("resolved") and r.get("head_sha"):

@@ -1424,6 +1424,20 @@ def _worktree_backfill(common, place, roots, deadline):
     return worktree_backfill.load(_db, project, common, place, roots, deadline)
 
 
+def _worktree_exp_merges(common, place, nodes, deadline):
+    project = _project_key()
+    if not project:
+        return []
+    if __package__:
+        from . import worktree_backfill
+    else:
+        import worktree_backfill
+    return worktree_backfill.exp_merges(_db, project, common, place, nodes, deadline)
+
+
+_worktree_backfill.exp_merges = _worktree_exp_merges
+
+
 def _worktree_history(deadline):
     """Read only recent local hints, never enrich the entire stopped roster."""
     project = _project_key()
