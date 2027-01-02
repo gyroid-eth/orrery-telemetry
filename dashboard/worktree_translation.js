@@ -73,7 +73,8 @@
       if(selected && selected===pending && paused){
         const reason={permission:'Check credentials or workspace access.',catalog:'Check the model list.',
           inference:'Model request failed.',format:'Invalid translation received.'};
-        note.textContent+=' · '+reason[paused]+(paused==='permission'?' Paused for 10 minutes.':' Paused for 1 minute.');
+        note.textContent+=paused==='workspace'?' · This connection is unavailable for these workspaces.':
+          ' · '+reason[paused]+(paused==='permission'?' Paused for 10 minutes.':' Paused for 1 minute.');
       }
       for(const m of group.models){
         const row=tag('label',phone?'spawn-model-choice':'model-choice');
@@ -138,7 +139,7 @@
     const lang=navigator.language.split('-')[0];
     if(!['ja','en'].includes(lang))return;
     const ja=lang==='ja';
-    let selected='',retry=0,sequence=0,disposed=false;
+    let selected='',retry=0,sequence=0,disposed=false,opened;
     const channel=window.BroadcastChannel?new BroadcastChannel(changes):null;
     async function sync(event){
       if(event)retry=0;
@@ -156,8 +157,9 @@
     if(channel)channel.onmessage=sync;
     const saved = new Map(), visible = new Map(), labels = new WeakMap();
     let busy = false, timer, detail;
-    function display(el,{title,select}){
-      const value=saved.get(title);
+    const identity=n=>JSON.stringify([n.group.key,n.oid,n.label]);
+    function display(el,{key,select}){
+      const value=saved.get(key);
       if(!value || !el.isConnected)return;
       el.textContent=value;
       select.setAttribute('aria-label',value);
@@ -178,21 +180,22 @@
     async function batch() {
       if (!active() || busy || !selected || retry > Date.now()) return;
       const id=selected;
-      const titles = new Map(), sources = new Map();
-      for (const [el,{oid,title,group}] of visible) {
-        if (!el.isConnected || saved.has(title)) continue;
-        titles.set(title,oid);
-        for (const s of group.sources) sources.set(s.key,s.remote?null:[s.repo.id,s.token]);
+      const titles = new Map();
+      for (const [el,{key,n}] of visible) {
+        if (!el.isConnected || saved.has(key)) continue;
+        titles.set(key,n);
         if (titles.size === 40) break;
       }
       if (!titles.size) return;
-      const rows = Array.from(titles, ([title,oid])=>[oid,title]);
+      const nodes=[...titles.values()];
+      const rows=nodes.map(n=>[n.oid,n.label]);
+      const sources=nodes.map(n=>n.batches.map(b=>b.localSource).filter(Boolean));
       busy = true;
       try {
-        const out=await post(url,{op:'batch',translate:lang,rows,id,sources:[...sources.values()]});
+        const out=await post(url,{op:'batch',translate:lang,rows,id,sources});
         if(id!==selected || disposed)return;
         if (!Array.isArray(out) || out.length !== rows.length) throw Error();
-        rows.forEach(([,title],i)=>saved.set(title,out[i]||''));
+        nodes.forEach((n,i)=>saved.set(identity(n),out[i]||''));
         if(active())detail?.();
         if(active())for(const [el,info] of visible)display(el,info);
       } catch {
@@ -204,7 +207,11 @@
       }
     }
     return {
-      sync,
+      open(session){
+        if(opened===session)return;
+        opened=session;
+        sync();
+      },
       dispose(){ disposed=true; channel?.close(); window.removeEventListener(changes,sync); },
       reset() { observer.disconnect(); visible.clear(); clearTimeout(timer); detail=null; },
       detail(n,drawer) {
@@ -214,7 +221,8 @@
           const text=link.textContent;
           const start=text.indexOf(' · ')+3;
           link.style.cssText='white-space:nowrap;overflow:hidden;text-overflow:ellipsis';
-          return ()=>{const value=saved.get(text.slice(start,-2));if(value)link.textContent=text.slice(0,start)+value+' ›';};
+          const parent=n.parents.map(oid=>n.group.points.get(oid)).find(p=>p?.label===text.slice(start,-2));
+          return ()=>{const value=parent&&saved.get(identity(parent));if(value)link.textContent=text.slice(0,start)+value+' ›';};
         });
         detail=()=>origins.forEach(update=>update());
         detail();
@@ -225,7 +233,7 @@
         heading.replaceChildren(current,original);
         detail=()=>{
           origins.forEach(update=>update());
-          const value=saved.get(n.label);
+          const value=saved.get(identity(n));
           if(!value)return;
           current.textContent=value;
           current.title=value;
@@ -240,11 +248,12 @@
             n.boxes.some(t=>t.manual || (t.remote && t.title === s)) ||
             (ja ? /[ぁ-んァ-ン一-龯]/.test(s) || !/[a-z]+ [a-z]+/i.test(s)
                 : !/[ぁ-んァ-ン一-龯]/.test(s))) return;
-        if (label && !saved.has(s)) {
-          labels.set(label,{oid:n.oid,title:s,select,group:n.group});
+        const key=identity(n);
+        if (label && !saved.has(key)) {
+          labels.set(label,{key,n,select});
           observer.observe(label);
         }
-        return saved.get(s)||'';
+        return saved.get(key)||'';
       }
     };
   };

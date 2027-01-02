@@ -215,19 +215,26 @@ def batch(runtime, route, lang, rows, *, retranslate=False, now=time.time):
     import fcntl
     with (open(Path(runtime)/f'title-{lang}.lock', 'a') as lock,
           closing(sqlite3.connect(Path(runtime)/'title-translations.sqlite', timeout=1)) as db, db):
-        fcntl.flock(lock, fcntl.LOCK_EX)
         db.execute('CREATE TABLE IF NOT EXISTS translations (lang, digest, route, value, '
                    'PRIMARY KEY(lang,digest,route))')
         db.execute('CREATE TABLE IF NOT EXISTS failures (route PRIMARY KEY, until_time, reason)')
         values, missing = {}, {}
-        for title, digest in zip(titles, digests):
-            hit = db.execute('SELECT value FROM translations WHERE lang=? AND digest=? '
-                             'AND (route=? OR ?) ORDER BY (route=?) DESC, rowid DESC LIMIT 1',
-                             (lang, digest, key, not retranslate, key)).fetchone()
-            if hit:
-                values[digest] = hit[0]
-            else:
-                missing[digest] = title
+        def lookup():
+            missing.clear()
+            for title, digest in zip(titles, digests):
+                if digest in values:
+                    continue
+                hit = db.execute('SELECT value FROM translations WHERE lang=? AND digest=? '
+                                 'AND (route=? OR ?) ORDER BY (route=?) DESC, rowid DESC LIMIT 1',
+                                 (lang, digest, key, not retranslate, key)).fetchone()
+                if hit:
+                    values[digest] = hit[0]
+                else:
+                    missing[digest] = title
+        lookup()
+        if missing:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            lookup()  # Another viewer may have filled these while we waited.
         if missing:
             if db.execute('SELECT 1 FROM failures WHERE route=? AND until_time>?', (key, now())).fetchone():
                 raise ValueError('translation_paused')
@@ -291,7 +298,7 @@ def _choices(routes):
     return result
 
 
-def translate(runtime, fields, discover, folders=lambda: ()):
+def translate(runtime, fields, discover, folders=lambda provider, rows: None):
     """Only server-selected routes may send data. A stale tab cannot change the destination."""
     if not isinstance(fields, dict):
         return 400, {}
@@ -309,7 +316,7 @@ def translate(runtime, fields, discover, folders=lambda: ()):
             db.execute('CREATE TABLE IF NOT EXISTS cloud_choice (id PRIMARY KEY, provider, model)')
             if op == 'choices':
                 db.execute('CREATE TABLE IF NOT EXISTS failures (route PRIMARY KEY, until_time, reason)')
-                paused = db.execute('SELECT reason FROM failures WHERE route=? AND until_time>?',
+                paused = db.execute("SELECT reason FROM failures WHERE route=? AND (until_time>? OR reason='workspace')",
                                     (selected, time.time())).fetchone()
                 return 200, dict(selected=selected, groups=_choices(discover()), paused=paused[0] if paused else '')
             if op == 'select':
@@ -334,7 +341,21 @@ def translate(runtime, fields, discover, folders=lambda: ()):
                                for v,limit in zip(r,(64,240))) for r in rows)):
             return 400, {}
         if cloud and cloud[0] in VERIFIED_HTTP:
-            route = Route(*cloud, folders=folders())
+            allowed = folders(cloud[0], rows)
+            route = Route(*cloud, folders=tuple(set(allowed.values())) if allowed else ())
+            if allowed is not None:
+                result = [None]*len(rows)
+                with closing(sqlite3.connect(path, timeout=1)) as db, db:
+                    if not allowed:
+                        db.execute("INSERT INTO failures VALUES (?,0,'workspace') "
+                                   "ON CONFLICT(route) DO UPDATE SET until_time=0, reason='workspace' "
+                                   "WHERE until_time<=?", (selected,time.time()))
+                        return 200, result
+                    db.execute("DELETE FROM failures WHERE route=? AND reason='workspace'", (selected,))
+                values = batch(runtime, route, lang, [rows[i] for i in allowed])
+                for i, value in zip(allowed, values):
+                    result[i] = value
+                return 200, result
         else:
             route = next((r for r in discover() if r.key == selected), None)
         if not route:

@@ -1,6 +1,59 @@
 from dashboard import worktree_translation as wt
 
 
+def test_workspace_mixture(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import json
+    from dashboard import server, worktree_dag as dag
+    route = wt.Route('deepseek', 'sample-flash')
+    allowed, blocked = tmp_path/'inside', tmp_path/'outside'
+    allowed.mkdir()
+    blocked.mkdir()
+    cfg = tmp_path/'manifest.json'
+    cfg.write_text(json.dumps(dict(enabled=True,backends={'deepseek':dict(
+        allowed_workspaces=[str(allowed.resolve())])})))
+    monkeypatch.setenv('AGENTSTACK_MANAGED_SPAWN_CONFIG', str(cfg))
+    monkeypatch.setattr(server, '_spawn_roots', lambda:[])
+    monkeypatch.setattr(server, '_worktree_root', lambda:None)
+    def grant(repo, folder):
+        src=dag.Source(((),None),False,folder,SimpleNamespace(folder=folder),{'id':repo},None,{})
+        token=dag._grant(src)
+        return [[repo,token]]
+    rows=[['1','Allowed title'],['2','Outside title'],['3','Peer title'],
+          ['4','Allowed title']]
+    inside=grant('one',allowed)
+    outside=grant('two',blocked)
+    sources=[inside,outside,[],outside]
+    sent=[]
+    def request(route, lang, titles):
+        assert route.folders==(str(allowed),)
+        sent.extend(titles)
+        return ['許可された題']
+    monkeypatch.setattr(wt,'_request',request)
+    def api(op,start=0):
+        body=dict(op=op,id=route.key,translate='ja',rows=rows[start:],sources=sources[start:])
+        return wt.translate(tmp_path,body,lambda:[route],
+            lambda provider,items:server._translation_folders(body,provider,items))
+    assert api('select')[0]==200
+    assert api('batch',1)==(200,[None]*3)
+    assert not sent and api('choices')[1]['paused']=='workspace'
+    for _ in range(2):
+        assert api('batch')==(200,['許可された題',None,None,None])
+    assert sent==['Allowed title'] and not api('choices')[1]['paused']
+
+
+def test_cached_titles_skip_translation_lock(tmp_path, monkeypatch):
+    import fcntl
+    route=wt.Route('local', 'small')
+    rows=[['abc','Repair index']]
+    monkeypatch.setattr(wt,'_request',lambda *_:['索引を直す'])
+    assert wt.batch(tmp_path,route,'ja',rows)==['索引を直す']
+    def blocked(*args):
+        raise AssertionError('Cache hit waited for another translation')
+    monkeypatch.setattr(fcntl,'flock',blocked)
+    assert wt.batch(tmp_path,route,'ja',rows)==['索引を直す']
+
+
 def test_overlapping_viewers(tmp_path):
     import subprocess
     import sys

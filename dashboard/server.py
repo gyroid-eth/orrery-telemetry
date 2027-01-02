@@ -16113,20 +16113,37 @@ def _spawn_picker_fields(has_native: bool) -> dict:
     }
 
 
-def _translation_folders(fields):
+def _translation_folders(fields, provider, rows):
+    native = _standard_catalog_module().thin_launcher().native_connections
+    doc = native.read_manifest(os.environ.get('AGENTSTACK_MANAGED_SPAWN_CONFIG') or '')
+    _, spec = native.resolve_connection(doc, provider)
+    if 'allowed_workspaces' not in spec:
+        return None
     sources = fields.get('sources')
-    if not isinstance(sources, list) or len(sources) > 80:
-        return ()
+    if not isinstance(sources, list) or len(sources) != len(rows):
+        return {}
     scope = worktrees._scope(_spawn_roots(), _worktree_root())
-    folders = set()
-    for pair in sources:
-        if not isinstance(pair, list) or len(pair) != 2 or not all(isinstance(s,str) for s in pair):
-            return ()
-        src = worktrees._dag().resolve(scope, False, *pair)
-        if not src:
-            return ()
-        folders.add(str(src.place.folder))
-    return tuple(folders)
+    allowed, checks = {}, {}
+    for index, pairs in enumerate(sources):
+        if not isinstance(pairs, list):
+            continue
+        for pair in pairs:
+            if not isinstance(pair, list) or len(pair)!=2 or not all(isinstance(s,str) for s in pair):
+                continue
+            src = worktrees._dag().resolve(scope, False, *pair)
+            if not src:
+                continue
+            folder = str(src.place.folder)
+            if folder not in checks:
+                try:
+                    native.require_workspace(doc, provider, folder)
+                    checks[folder] = True
+                except (OSError, ValueError):
+                    checks[folder] = False
+            if checks[folder]:
+                allowed[index] = folder
+                break
+    return allowed
 
 
 def _title_routes(module, catalog=False):
@@ -22447,7 +22464,8 @@ class Handler(BaseHTTPRequestHandler):
                     import worktree_translation
                 code, result = worktree_translation.translate(
                     RUNTIME_DIR, fields, lambda: _title_routes(worktree_translation,
-                        fields.get('op') in ('choices', 'select')), lambda: _translation_folders(fields))
+                        fields.get('op') in ('choices', 'select')),
+                    lambda provider, rows: _translation_folders(fields, provider, rows))
             elif isinstance(fields, dict) and "repos" in fields:
                 code, result = self._repo_picker(fields)
             else:

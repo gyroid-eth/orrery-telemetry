@@ -1109,6 +1109,7 @@ window.OrreryWorktrees = (() => {
         else if(token!==source.token)entry.consumed.add(token);
         // Keep each date-ordered response distinct, including Load earlier.
         const batch=new Map(page.dag.map((n,i)=>[n.oid,i]));
+        batch.localSource=remote?null:[source.repo.id,token];
         batch.shallow=page.shallow;
         for(const n of page.dag){
           if(remote)for(const t of n.checkouts||[])bindPeer(t,machine);
@@ -2095,6 +2096,7 @@ window.OrreryWorktrees = (() => {
       const sources=graphSources();
       list.classList.toggle('wd-enabled',!!sources.length);
       if(sources.length){
+        translation?.open(session);
         const rows=old>0?[...history.querySelectorAll('.wd-row')]:[];
         const middle=old>0&&pane.getBoundingClientRect().top+pane.clientHeight/2;
         const row=rows.find(r=>r.getBoundingClientRect().bottom>=middle);
@@ -2171,7 +2173,6 @@ window.OrreryWorktrees = (() => {
     }
     async function refresh(signal,force=false){
       if(signal.aborted)return;
-      translation?.sync();
       clearTimeout(timer);
       if(!edit){
         retry=false;
