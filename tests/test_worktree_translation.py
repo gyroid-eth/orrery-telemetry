@@ -431,3 +431,95 @@ def test_specialized_model_returns_plain_lines(monkeypatch):
         'First','Second']
     with pytest.raises(ValueError, match='wrong_translation_language'):
         wt._request(wt.Route('local','lfm-enjp','http://localhost'), 'en', titles)
+
+
+def test_cached_titles_return_without_waiting_for_misses(tmp_path, monkeypatch):
+    import json
+    import subprocess
+    import time
+    from pathlib import Path
+
+    route = wt.Route('local', 'small')
+    rows = [['1', 'Cached title'], ['2', 'Fresh title']]
+    # Seed only the first title in cache.
+    monkeypatch.setattr(wt, '_request', lambda *_: ['訳済みの題'])
+    assert wt.batch(tmp_path, route, 'ja', [rows[0]]) == ['訳済みの題']
+
+    def slow_request(_, lang, titles):
+        assert titles == ['Fresh title']
+        time.sleep(0.35)
+        return ['新しい題']
+
+    monkeypatch.setattr(wt, '_request', slow_request)
+    assert wt.translate(tmp_path, dict(op='select', id=route.key), lambda: [route])[0] == 200
+    t0 = time.monotonic()
+    assert wt.translate(tmp_path, dict(op='batch', id=route.key, translate='ja', rows=rows, cache_only=True),
+                        lambda: [route]) == (200, ['訳済みの題', None])
+    assert time.monotonic() - t0 < 0.15
+
+    # Verify JS shows the cached title immediately before the slow miss request finishes
+    # on both desktop (/api/worktrees) and phone (/view/worktrees) endpoints.
+    js_path = Path(__file__).resolve().parents[1] / 'dashboard/worktree_translation.js'
+    script = r"""
+const fs = require('fs');
+const code = fs.readFileSync(process.argv[1], 'utf8');
+async function run(endpoint) {
+  const events = [];
+  let t0 = 0;
+  let ioCb = null;
+  class IO { constructor(cb){ ioCb = cb; } observe(){} disconnect(){} }
+  const makeEl = (id) => ({
+    id, isConnected: true, textContent: id === '1' ? 'Cached title' : 'Fresh title',
+    classList: { toggle(){} }, setAttribute(){},
+  });
+  const el1 = makeEl('1'), el2 = makeEl('2');
+  const orig = el1.textContent;
+  Object.defineProperty(el1, 'textContent', {
+    get(){ return this._t ?? orig; },
+    set(v){ this._t = v; events.push({id:'1', v, ms: Date.now() - t0}); },
+  });
+  const orig2 = el2.textContent;
+  Object.defineProperty(el2, 'textContent', {
+    get(){ return this._t ?? orig2; },
+    set(v){ this._t = v; events.push({id:'2', v, ms: Date.now() - t0}); },
+  });
+  const window = {
+    addEventListener(){}, removeEventListener(){}, dispatchEvent(){},
+    BroadcastChannel: null,
+  };
+  const navigator = { language: 'ja-JP' };
+  const AbortSignal = { timeout(){ return undefined; } };
+  const fetch = async (url, opts) => {
+    const body = JSON.parse(opts.body);
+    if (body.op === 'state') return { ok: true, json: async () => ({ selected: 'local:small' }) };
+    if (body.op === 'batch' && body.cache_only) {
+      return { ok: true, json: async () => body.rows.map(([id]) => id === '1' ? '訳済みの題' : null) };
+    }
+    if (body.op === 'batch') {
+      await new Promise(r => setTimeout(r, 350));
+      return { ok: true, json: async () => body.rows.map(([id]) => id === '1' ? '訳済みの題' : '新しい題') };
+    }
+    throw new Error('unexpected ' + JSON.stringify(body));
+  };
+  const fn = new Function('window','navigator','AbortSignal','fetch','IntersectionObserver','document', code);
+  fn(window, navigator, AbortSignal, fetch, IO, { createElement: () => ({}) });
+  const tr = window.worktreeTranslation(endpoint, () => {}, () => true);
+  tr.open('s1');
+  await new Promise(r => setTimeout(r, 10));
+  const node = (oid, label) => ({ group:{key:'g'}, oid, label, branch:'b', refs:new Set(), boxes:[], batches:[] });
+  tr.text(node('1','Cached title'), el1, el1);
+  tr.text(node('2','Fresh title'), el2, el2);
+  t0 = Date.now();
+  ioCb([{target:el1, isIntersecting:true, intersectionRatio:1}, {target:el2, isIntersecting:true, intersectionRatio:1}]);
+  await new Promise(r => setTimeout(r, 600));
+  const cachedHit = events.find(e => e.id === '1' && e.v === '訳済みの題');
+  const freshHit = events.find(e => e.id === '2' && e.v === '新しい題');
+  if (!cachedHit || !freshHit || cachedHit.ms >= 260 || freshHit.ms < 400) {
+    throw new Error(endpoint + ' bad timings: ' + JSON.stringify({cachedHit, freshHit, events}));
+  }
+}
+Promise.all([run('/api/worktrees'), run('/view/worktrees')]).then(() => console.log('OK'));
+"""
+    proc = subprocess.run(['node', '-e', script, str(js_path)], capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+    assert 'OK' in proc.stdout

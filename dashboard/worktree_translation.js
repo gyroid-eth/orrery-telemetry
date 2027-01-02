@@ -193,10 +193,23 @@
       const sources=nodes.map(n=>n.batches.map(b=>b.localSource).filter(Boolean));
       busy = true;
       try {
-        const out=await post(url,{op:'batch',translate:lang,rows,id,sources});
+        // Paint cached titles immediately before waiting for uncached LLM requests.
+        const cached=await post(url,{op:'batch',translate:lang,rows,id,sources,cache_only:true});
         if(id!==selected || disposed)return;
-        if (!Array.isArray(out) || out.length !== rows.length) throw Error();
-        nodes.forEach((n,i)=>saved.set(identity(n),out[i]||''));
+        if (!Array.isArray(cached) || cached.length !== rows.length) throw Error();
+        const missIdx=[];
+        cached.forEach((value,i)=>{
+          if(value)saved.set(identity(nodes[i]),value);
+          else missIdx.push(i);
+        });
+        if(active())detail?.();
+        if(active())for(const [el,info] of visible)display(el,info);
+        if(!missIdx.length)return;
+        const missRows=missIdx.map(i=>rows[i]),missSources=missIdx.map(i=>sources[i]);
+        const out=await post(url,{op:'batch',translate:lang,rows:missRows,id,sources:missSources});
+        if(id!==selected || disposed)return;
+        if (!Array.isArray(out) || out.length !== missRows.length) throw Error();
+        missIdx.forEach((idx,j)=>saved.set(identity(nodes[idx]),out[j]||''));
         if(active())detail?.();
         if(active())for(const [el,info] of visible)display(el,info);
       } catch {

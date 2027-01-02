@@ -249,7 +249,7 @@ def running_models(native, url, kind, *, key=None):
             yield Route('local', mid, base)
 
 
-def batch(runtime, route, lang, rows, *, now=time.time):
+def batch(runtime, route, lang, rows, *, now=time.time, cache_only=False):
     """Only called for an explicitly enabled route. One request for visible misses."""
     if lang not in ('en', 'ja') or not 1 <= len(rows) <= 40:
         raise ValueError('invalid_request')
@@ -278,6 +278,8 @@ def batch(runtime, route, lang, rows, *, now=time.time):
                 else:
                     missing[digest] = title
         lookup()
+        if cache_only:
+            return [values.get(d) for d in digests]
         if missing:
             fcntl.flock(lock, fcntl.LOCK_EX)
             lookup()  # Another viewer may have filled these while we waited.
@@ -383,7 +385,9 @@ def translate(runtime, fields, discover, folders=lambda provider, rows: None):
         if op != 'batch' or not selected or fields.get('id') != selected:
             return 409, {}
         lang, rows = fields.get('translate'), fields.get('rows')
-        if (lang not in ('ja','en') or not isinstance(rows, list) or not 1 <= len(rows) <= 40
+        cache_only = fields.get('cache_only', False)
+        if (type(cache_only) is not bool or lang not in ('ja','en') or not isinstance(rows, list)
+                or not 1 <= len(rows) <= 40
                 or any(not isinstance(r, list) or len(r) != 2 or
                        not all(isinstance(v,str) and 0 < len(v) <= limit and v.isprintable()
                                for v,limit in zip(r,(64,240))) for r in rows)):
@@ -393,14 +397,17 @@ def translate(runtime, fields, discover, folders=lambda provider, rows: None):
             route = Route(*cloud, folders=tuple(set(allowed.values())) if allowed else ())
             if allowed is not None:
                 result = [None]*len(rows)
-                with closing(sqlite3.connect(path, timeout=1)) as db, db:
-                    if not allowed:
-                        db.execute("INSERT INTO failures VALUES (?,0,'workspace') "
-                                   "ON CONFLICT(route) DO UPDATE SET until_time=0, reason='workspace' "
-                                   "WHERE until_time<=?", (selected,time.time()))
-                        return 200, result
-                    db.execute("DELETE FROM failures WHERE route=? AND reason='workspace'", (selected,))
-                values = batch(runtime, route, lang, [rows[i] for i in allowed])
+                if not allowed:
+                    if not cache_only:
+                        with closing(sqlite3.connect(path, timeout=1)) as db, db:
+                            db.execute("INSERT INTO failures VALUES (?,0,'workspace') "
+                                       "ON CONFLICT(route) DO UPDATE SET until_time=0, reason='workspace' "
+                                       "WHERE until_time<=?", (selected,time.time()))
+                    return 200, result
+                if not cache_only:
+                    with closing(sqlite3.connect(path, timeout=1)) as db, db:
+                        db.execute("DELETE FROM failures WHERE route=? AND reason='workspace'", (selected,))
+                values = batch(runtime, route, lang, [rows[i] for i in allowed], cache_only=cache_only)
                 for i, value in zip(allowed, values):
                     result[i] = value
                 return 200, result
@@ -409,6 +416,6 @@ def translate(runtime, fields, discover, folders=lambda provider, rows: None):
             route = next((r for r in routes if r.key == selected), None)
         if not route:
             return 409, dict(error='model_unavailable')
-        return 200, batch(runtime, route, lang, rows)
+        return 200, batch(runtime, route, lang, rows, cache_only=cache_only)
     except (OSError, ValueError, sqlite3.Error, ImportError, subprocess.SubprocessError) as exc:
         return 503, dict(error='translation_paused' if str(exc)=='translation_paused' else 'translation_failed')
