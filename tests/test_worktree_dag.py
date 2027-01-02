@@ -1005,7 +1005,7 @@ def test_contributor_drawer(phone):
       graph.older="older";graph.more="more";
       graph.dag.push(point("visit",[],{actors:[graph.dag[0].actors[2]]}),point("none",[]));
     """)
-    assert js("row('Private base').innerText.includes('One +1')")
+    assert js("row('Private base').title") == "One · Local, Two · Local"
     assert js("row('Private visit').innerText.includes('Visited only')")
     assert js("""(()=>{
       const empty=row('Private none'), mark=empty.querySelector('.wd-unknown');
@@ -1296,6 +1296,44 @@ def test_mobile_peer_reader_uses_qualified_target(phone):
     assert any('/peer-relay/node-b/view/' in url for url in state['get_calls'])
 
 
+@pytest.mark.parametrize("phone", [(393,844),(300,800),(820,1180)], indirect=True)
+def test_branch_faces(phone):
+    js, wait = setup_graph(phone, """
+      const rail=innerWidth===300;
+      if(rail)document.documentElement.classList.add('wt-rail');
+      const later=window.setTimeout;
+      let tick;
+      window.setTimeout=(fn,ms,...args)=>{
+        if(ms===30000&&String(fn).includes('refresh(signal')){tick=fn;return 0;}
+        return later(fn,ms,...args);
+      };
+      const actors=['MintCurie','SkyEuler','RoseFermi','TinyBell','GrayBohr','GoldGauss']
+        .map((name,i)=>({id:name,name,kind:'reserved',state:i===1?'work':i===3?'ask':'wait',harness_kind:'codex'}));
+      graph.dag=[1,2,4,6].map(i=>point('p'+i,['base'],{refs:['topic'+i],actors:actors.slice(0,i)}))
+        .concat(point('base',['a','b'],{pr:42,actors:[...actors,{...actors[0],id:'other'}]}),point('a',[]),point('b',[]));
+    """)
+    js("""const pane=q('.wt-view');
+      pane.style.cssText='position:fixed;inset:0;width:100vw!important;max-width:none!important';
+      const item=i=>row('Private p'+i), width=()=>item(1).querySelector('.wd-label').offsetWidth""")
+    wait("item(6) && pane.classList.contains('wt-small')===(innerWidth<730)")
+    assert js("""[2,4,6].every(i=>{
+      const r=item(i),who=r.querySelector('.wd-who'),count=Math.min(i,rail?3:innerWidth===393?5:4);
+      return r.offsetHeight===(rail?40:44)&&r.querySelector('.wd-label').offsetWidth===width()&&
+        r.querySelectorAll('.wt-face').length===count&&!who.querySelector('button')&&
+        who.getAttribute('aria-label')===r.title&&r.title.split(', ').length===i&&
+        r.title.startsWith(i===2?'SkyEuler':'TinyBell · Local, SkyEuler')&&
+        who.textContent===(i>count?'+'+(i-count):innerWidth===820&&i===2?'SkyEuler':'');
+    })""")
+    assert js("""row('Private base').title.split(', ').length===6 &&
+      row('Private base').querySelector('.wd-status').textContent.includes('#42')""")
+    js("const pics=item(6).querySelector('.wd-others'),run=tick;tick=null;local.revision='2';void run()")
+    wait("!!tick")
+    js("new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done(true))))")
+    assert js("item(6).querySelector('.wd-others')===pics")
+    js("pics.click()")
+    wait("!!q('.wd-drawer')")
+
+
 MERGED_BRANCH = """
   const actor=(name,kind='reserved',observed=now)=>({name,id:name,kind,observed,program:'codex'});
   graph.dag=[
@@ -1320,7 +1358,7 @@ MERGED_BRANCH = """
 @pytest.mark.parametrize("phone", [(390,844),(1440,900)], indirect=True)
 def test_merge_list_actors_across_machines(phone):
     js, wait = setup_graph(phone, MERGED_BRANCH)
-    wait("mergeRow()?.innerText.includes('BlueNewton +1')")
+    wait("mergeRow()?.title.includes('GreenEuler')")
     assert js("!mergeRow().querySelector('.wd-unknown') && !q('.wd-drawer')")
     wide = js("innerWidth>1000")
     if wide:
@@ -1328,7 +1366,8 @@ def test_merge_list_actors_across_machines(phone):
         # the shared desktop presentation at its actual list breakpoint.
         js("q('.wt-view').style.cssText='width:1000px!important;max-width:none!important'")
         wait("!q('.wt-view').classList.contains('wt-small')")
-    assert js("mergeRow().querySelectorAll('.wt-face').length") == (2 if wide else 1)
+    assert js("mergeRow().querySelectorAll('.wt-face').length") == 2
+    assert js("mergeRow().title") == "BlueNewton · Local, GreenEuler · other"
     assert js("row('Update examples').innerText.includes('Writer')")
     assert js("calls.filter(u=>u.includes('page=')).length") == 2
     js("mergeRow().click()")
@@ -1365,7 +1404,7 @@ def test_merge_list_side_merge_preserves_direct_evidence(phone):
         point('right',['fork'],{actors:[actor('Direct'),actor('Guest','visited'),actor('Author')]}),
         point('fork',['base'],{actors:[actor('Shared')]}));
     """)
-    assert js("row('Side merge').innerText.includes('Direct +1')")
+    assert js("row('Side merge').title") == "Direct · Local, Author · Local"
     js("row('Side merge').click()")
     assert js("all('.wd-record strong').map(e=>e.textContent).sort()") == ['Author','Direct','Guest']
     assert js("!all('.wd-git .wd-meta').some(e=>e.textContent.startsWith('Direct')&&e.textContent.includes('Observed on merged branch'))")

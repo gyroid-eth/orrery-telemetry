@@ -1819,6 +1819,7 @@ window.OrreryWorktrees = (() => {
       const drawer=history.querySelector('.wd-drawer');
       const keep=drawer&&(drawer.classList.contains('wd-out')?!picked:drawer.drawerKey===picked)?drawer:null;
       const scroll=keep?.scrollTop;
+      const priorFaces=new Map([...history.querySelectorAll('.wd-others')].map(el=>[el.closest('.wd-row').anchorKey,el]));
       if(!keep)drawerJob?.abort();
       hideGraphCard();
       clearAll(keep);
@@ -1984,7 +1985,10 @@ window.OrreryWorktrees = (() => {
         const when=n.dirty?'':new Date(n.at*1000).toTimeString().slice(0,5);
         if(!small)row.append(node('span','wd-when',when));
         const faces=node('span','wd-faces'),copy=node('span','wd-copy'),meta=node('span','wd-meta');
-        const all=displayPeople(n.people),people=all.filter(a=>a.kind!=='visited'||a.reservation);
+        const all=displayPeople(n.people),seen=new Set();
+        const people=all.filter(a=>a.kind!=='visited'||a.reservation)
+          .sort((a,b)=>workRank(a)-workRank(b))
+          .filter(a=>!seen.has(keyOf(a))&&seen.add(keyOf(a)));
         if(!all.length)faces.append(node('span','wd-unknown'));
         else if(!people.length)meta.append(node('span','wd-who','Visited only'));
         for(const a of (people.length?people:all).slice(0,small?1:2))faces.append(readerFace(a,true));
@@ -1997,7 +2001,24 @@ window.OrreryWorktrees = (() => {
         if(phone&&/[a-z]/i.test(label.textContent)&&!/[^\x20-\x7e]/.test(label.textContent))label.classList.add('wd-latin');
         if(small&&when)meta.append(node('span','wd-when',when));
         if(n.showSha)meta.append(node('span','wd-sha',n.oid.slice(0,8)));
-        if(people.length)meta.append(node('span','wd-who',people[0].name+(people.length>1?' +'+(people.length-1):'')));
+        const lead=small?1:2;
+        if(people.length>1){
+          const extra=people.slice(lead,rail||renderedWidth<340?3:small?5:4);
+          const names=people.map(agentName).join(', ');
+          const signature=JSON.stringify([names,extra.map(a=>[a.name,a.state,a.harness_kind,a.provider,a.model,a.locality])]);
+          let group=priorFaces.get(n.key);
+          if(group?.signature!==signature){
+            group=extra.length?node('span','wd-who wd-others'):node('span','wd-who',people[0].name);
+            group.signature=signature;
+            group.setAttribute('role','img');
+            group.setAttribute('aria-label',names);
+            for(const a of extra)group.append(face(a,true));
+            const rest=people.length-lead-extra.length;
+            if(rest)group.append(node('span','','+'+rest));
+          }
+          row.title=names;
+          meta.append(group);
+        }else if(people.length)meta.append(node('span','wd-who',people[0].name));
         if(!small&&n.branch&&n.branch!==n.label&&!(n.branch.startsWith('exp/')&&n.boxes.some(t=>t.dirty&&t.branch===n.branch)))
           meta.append(node('span','wd-ref',n.branch));
         if(n.moreCheckouts&&!n.dirty)meta.append(node('span','wd-more-checkouts','+'+n.moreCheckouts));
