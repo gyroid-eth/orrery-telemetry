@@ -1,6 +1,90 @@
 from dashboard import worktree_translation as wt
 
 
+def test_registered_keyed_local(tmp_path, monkeypatch):
+    from dashboard import title_translation_worker as worker
+    from hooks import native_server_models as native
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    import json
+    import threading
+    import pytest
+
+    calls, reads = [], []
+    active = ['fixture-chat']
+    class Fake(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def respond(self, payload):
+            assert self.headers['Authorization']=='Bearer offline-fixture'
+            assert 'x-opencode-session' not in self.headers
+            calls.append(self.path)
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(json.dumps(payload).encode())
+
+        def do_GET(self):
+            self.respond({'models':[{'model':mid} for mid in active]})
+
+        def do_POST(self):
+            body=json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            assert body['model']=='fixture-chat'
+            assert 'Repair index' in body['messages'][0]['content']
+            self.respond({'choices':[{'message':{'content':'["索引を直す"]'}}]})
+
+    manifest=tmp_path/'config.json'
+    def isolated(provider, **fields):
+        return worker.run(dict(manifest=str(manifest),provider=provider,**fields))
+    monkeypatch.setattr(wt,'_worker',isolated)
+    monkeypatch.setattr(worker.llm_secret_reader,'read_ref',lambda ref: reads.append(ref) or 'offline-fixture')
+    with HTTPServer(('127.0.0.1',0),Fake) as http:
+        thread=threading.Thread(target=http.serve_forever)
+        thread.start()
+        try:
+            ref=dict(store='secret-service',attributes={'sample':'value'})
+            spec=dict(kind='strata',model_source='server',credential_ref=ref,
+                      urls=['http://127.0.0.1:'+str(http.server_port)+'/v1'])
+            doc=dict(enabled=True,backends={'sample':spec})
+            manifest.write_text(json.dumps(doc))
+            def discover(model=None):
+                return wt.keyed_routes(doc,native,model)
+            route=next(discover())
+            assert reads==[ref]
+            def api(op):
+                return wt.translate(tmp_path,dict(op=op,id=route.key,translate='ja',url='invalid',
+                                    rows=[['abc','Repair index']]),discover)
+            assert api('select')[0]==200
+            assert api('batch')==(200,['索引を直す'])
+            before=(len(reads),len(calls))
+            assert api('batch')==(200,['索引を直す'])
+            assert before==(len(reads),len(calls))
+            active.clear()
+            with pytest.raises(ValueError, match='model_not_running'):
+                wt._request(route,'ja',['Repair index'])
+            assert calls.count('/v1/chat/completions')==1
+            active.append('offline-fixture')
+            assert not list(discover())
+            active[:]=['fixture-chat']
+            spec['allowed_workspaces']=[]
+            manifest.write_text(json.dumps(doc))
+            count=len(reads)
+            with pytest.raises(ValueError,match='unavailable_connection'):
+                wt._request(route,'ja',['Repair index'])
+            assert len(reads)==count
+            del spec['allowed_workspaces']
+            spec['urls']=['https://example.invalid']
+            manifest.write_text(json.dumps(doc))
+            with pytest.raises(ValueError,match='unavailable_connection'):
+                wt._request(route,'ja',['Repair index'])
+            assert api('batch')[0]==409
+            spec['allowed_workspaces']=[]
+            assert not list(discover())
+            assert b'offline-fixture' not in (tmp_path/'title-translations.sqlite').read_bytes()
+        finally:
+            http.shutdown()
+            thread.join()
+
+
 def test_workspace_mixture(tmp_path, monkeypatch):
     from types import SimpleNamespace
     import json
@@ -260,7 +344,8 @@ def test_cli_only_gets_titles(tmp_path, monkeypatch):
 
 def test_running_only():
     from types import SimpleNamespace
-    def inventory(url, timeout):
+    def inventory(url, timeout, key=None):
+        assert key is None
         return {
             '/api/ps': {'models':[{'model':'small'}]},
             '/api/v1/models': {'models':[{'type':'llm','key':'small','loaded_instances':[{}]},
@@ -277,7 +362,8 @@ def test_registered_server(monkeypatch):
     url = 'https://fixture.invalid'
     spec = dict(model_source='server', credential_ref={'store':'none'}, urls=[url])
     doc = dict(enabled=True, backends={'sample':spec})
-    def probe(endpoint, timeout):
+    def probe(endpoint, timeout, key=None):
+        assert key is None
         assert endpoint.startswith(url+'/')
         if endpoint.endswith('/running'):
             return {'running':[{'model':'chat','state':'ready'},{'model':'idle','state':'starting'}]}

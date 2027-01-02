@@ -16146,9 +16146,13 @@ def _translation_folders(fields, provider, rows):
     return allowed
 
 
-def _title_routes(module, catalog=False):
+def _title_routes(module, catalog=False, keyed_model=None):
     """Reuse the New agent model sources and launch paths, without starting an agent."""
     if sys.platform == 'win32':
+        return
+    document, native, servers = _keyless_model_servers()
+    if keyed_model:
+        yield from module.keyed_routes(document, native, keyed_model)
         return
     claude = claude_models_mod.child_cli_path()
     codex = codex_models.resolve_launcher().binary
@@ -16159,9 +16163,9 @@ def _title_routes(module, catalog=False):
         yield from module.cli_routes(dict(providers=[provider]), {'claude': claude})
     if codex:
         yield from module.cli_routes(dict(providers=[codex_models.provider_catalog()]), {'codex': codex})
-    document, native, servers = _keyless_model_servers()
     if catalog:
         yield from module.cloud_routes(document)
+        yield from module.keyed_routes(document, native)
     yield from module.local_routes(native, servers, document)
 
 
@@ -22463,8 +22467,8 @@ class Handler(BaseHTTPRequestHandler):
                 except ModuleNotFoundError:
                     import worktree_translation
                 code, result = worktree_translation.translate(
-                    RUNTIME_DIR, fields, lambda: _title_routes(worktree_translation,
-                        fields.get('op') in ('choices', 'select')),
+                    RUNTIME_DIR, fields, lambda model=None: _title_routes(worktree_translation,
+                        fields.get('op') in ('choices', 'select'), model),
                     lambda provider, rows: _translation_folders(fields, provider, rows))
             elif isinstance(fields, dict) and "repos" in fields:
                 code, result = self._repo_picker(fields)

@@ -36,10 +36,8 @@ def _deepseek(doc, spec):
         native_server_models.model_id(mid) for mid in models]
 
 
-def _chat(base, key, model, prompt, *, go=False):
-    data = json.dumps(dict(model=model, stream=False, messages=[
-        dict(role='user', content=prompt)])).encode()
-    req = Request(base+'/chat/completions', data=data, headers={
+def _post(url, key, body, *, go=False):
+    req = Request(url, data=json.dumps(body).encode(), headers={
         'Authorization': 'Bearer '+key, 'Content-Type': 'application/json',
         'User-Agent': connections.GO_HTTP_USER_AGENT})
     if go:
@@ -48,7 +46,42 @@ def _chat(base, key, model, prompt, *, go=False):
         raw = response.read(262145)
     if len(raw) > 262144:
         raise ValueError('response_too_large')
+    return response.status, raw
+
+
+def _chat(base, key, model, prompt, *, go=False):
+    body = dict(model=model, stream=False, messages=[dict(role='user', content=prompt)])
+    _, raw = _post(base+'/chat/completions', key, body, go=go)
     return json.loads(json.loads(raw)['choices'][0]['message']['content'])
+
+
+def _local(doc, job, stage):
+    from dashboard import worktree_translation as wt
+    name = job['connection']
+    _, spec = connections.resolve_connection(doc, name)
+    for connection, base in wt.keyed_servers(doc, native_server_models):
+        if name != connection:
+            continue
+        if 'titles' in job:
+            if wt.Route('local', job['model'], base, connection=name).key != job['selected']:
+                continue
+        elif native_server_models.url_key(base) != job['server']:
+            continue
+        key = llm_secret_reader.read_ref(spec['credential_ref'])
+        stage(21)
+        active = wt.active_models(native_server_models, base, key=key)
+        if 'titles' not in job:
+            return _checked(key, [r.model for r in active])
+        route = next((r for r in active if r.model == job['model']), None)
+        if not route:
+            raise ValueError('model_not_running')
+        stage(22)
+        def post(url, body, timeout):
+            response = _post(url, key, body)
+            stage(23)
+            return response
+        return _checked(key, wt._request(route, job['lang'], job['titles'], post=post))
+    raise ValueError('unavailable_connection')
 
 
 def run(job, stage=lambda code: None):
@@ -56,6 +89,8 @@ def run(job, stage=lambda code: None):
     if not doc.get('enabled'):
         raise ValueError('disabled')
     provider = job['provider']
+    if provider == 'local':
+        return _local(doc, job, stage)
     kind, spec = connections.resolve_connection(doc, provider)
     if kind != 'deepseek':
         raise ValueError('invalid_provider')
@@ -87,6 +122,10 @@ def run(job, stage=lambda code: None):
             stage(23)
             raise
     stage(23)
+    return _checked(key, models)
+
+
+def _checked(key, models):
     if not isinstance(models, list) or any(not isinstance(s, str) or key in s for s in models):
         raise ValueError('invalid_result')
     return models
