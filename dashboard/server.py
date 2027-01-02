@@ -20074,8 +20074,10 @@ def _mtls_peer_relay(
         if connected is not None:
             connected(conn.sock)
         headers: dict[str, str] = {"Connection": "close"}
-        if relay_path == worktree_peers.EXPORT and req_headers.get("X-Orrery-Worktree-Tasks") == "1":
-            headers["X-Orrery-Worktree-Tasks"] = "1"
+        if relay_path == worktree_peers.EXPORT:
+            for key in ("X-Orrery-Worktree-Tasks", worktree_peers.ACTORS):
+                if req_headers.get(key) == "1":
+                    headers[key] = "1"
         if method == "POST":
             payload = body_bytes if body_bytes is not None else b""
             headers["Content-Type"] = "application/json"
@@ -21793,7 +21795,8 @@ class Handler(BaseHTTPRequestHandler):
                 if not target:
                     return self._send(400, b'{}', "application/json")
                 code, payload = worktrees.read(target, _spawn_roots(), _worktree_agents,
-                    managed=_worktree_root(), history=_worktree_history, runtime=RUNTIME_DIR, export=exporting)
+                    managed=_worktree_root(), history=_worktree_history, runtime=RUNTIME_DIR, export=exporting,
+                    git_actors=exporting and self.headers.get(worktree_peers.ACTORS) == "1")
                 if exporting and code == 200:
                     payload = worktree_peers.project(payload, tasks=self.headers.get("X-Orrery-Worktree-Tasks") == "1")
                 elif code == 200 and target == "/api/worktrees":

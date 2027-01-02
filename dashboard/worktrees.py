@@ -723,7 +723,7 @@ def _list(scope, sources, active, deadline, entries, roster, export, inventory, 
             result[-1]["dag"] = _dag().issue(scope, export, common, place, repo, pr_key, trees, owners=tuple(
                 a["_owner"] for a in roster if a.get("_owner") and not export), launches=tuple(
                 (a["name"], a["session_action_revision"], a["_actor"], a["created"])
-                for a in roster if a.get("_actor") and not export))
+                for a in roster if a.get("_actor")))
         if inventory and base:
             pending.extend((t, place, base, rows[t["id"]][3], snapshot)
                            for i, t in enumerate(trees[:12]) if i < 6 or t["agents"])
@@ -1017,10 +1017,10 @@ _settings_generation = 0
 
 
 def read(path, allowed_roots, agents, *, managed=None, history=None, runtime=None, export=False,
-         picks=None, menu=False):
+         picks=None, menu=False, git_actors=False):
     if picks is not None or menu or path not in ("/api/worktrees", "/api/worktrees/revision"):
         return _read(path, allowed_roots, agents, managed=managed, history=history, runtime=runtime,
-                     export=export, picks=picks, menu=menu)
+                     export=export, picks=picks, menu=menu, git_actors=git_actors)
     # Share only overlapping identical displays. Action checks and picker
     # transactions never join a display, nor can they reuse a completed one.
     roots = tuple(allowed_roots)
@@ -1054,7 +1054,7 @@ def read(path, allowed_roots, agents, *, managed=None, history=None, runtime=Non
 
 
 def _read(path, allowed_roots, agents, *, managed=None, history=None, runtime=None, export=False,
-          picks=None, menu=False):
+          picks=None, menu=False, git_actors=False):
     if export and path == "/api/worktrees/inventory":
         return 400, {}
     page = re.fullmatch(r"/api/worktrees/history\?repo=([0-9a-f]{32})&page=([0-9a-f]{32})", path)
@@ -1098,7 +1098,7 @@ def _read(path, allowed_roots, agents, *, managed=None, history=None, runtime=No
                     return 403, {}
                 return agents.reader(dag.reader)
             if dag:
-                return _dag().read(dag, page[2], entries, runtime, deadline)
+                return _dag().read(dag, page[2], entries, runtime, deadline, git_actors=git_actors)
             if detail:
                 return _detail(detail[1], scope, agents, deadline, entries)
             roster = list(agents())

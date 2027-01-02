@@ -15,6 +15,8 @@ else:
 EXPORT = "/api/worktrees/export"
 PEERS = "/api/worktrees/peers"
 HEADER = "X-Orrery-Worktrees-Export"
+ACTORS = "X-Orrery-Worktree-Actors"
+_KINDS = "visited|reserved|committed|merged|picked|applied|rebased|reverted"
 LIMIT = 512 * 1024
 _PARAMS = r"(?:\?repo=([a-f0-9]{32})(?:&(before|page|entry)=([a-f0-9]{32}))?)?"
 _pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="worktree-peer")
@@ -71,22 +73,25 @@ def _rows(rows, maximum):
     return rows
 
 
-def _person(row, tasks=False):
+def _person(row, tasks=False, *, graph=False):
     agent = dict(name=_string(row["name"], r"[A-Za-z0-9_-]{1,128}"))
     for field in ("program", "provider", "locality", "harness_kind"):
         value = row.get(field)
         if value and _text(value) and re.fullmatch(r"[\w.-]{1,40}", value):
             agent[field] = value
     if "kind" in row:
+        kinds = _KINDS if graph else "visited|reserved"
         if type(row.get("observed")) is int and 0 < row["observed"] < 2**40:
             agent.update(observed=row["observed"], role=_text(row.get("role")))
         if row.get("observations"):
-            agent["observations"] = [dict(kind=_string(o["kind"], "visited|reserved"), at=o["at"],
+            agent["observations"] = [dict(kind=_string(o["kind"], kinds), at=o["at"],
                                           branch=_branch(o.get("branch")))
                                      for o in _rows(row["observations"], 6)
                                      if type(o.get("at")) is int and 0 < o["at"] < 2**40]
-        agent.update(id=_id(row["id"]), kind=_string(row["kind"], "visited|reserved"))
+        agent.update(id=_id(row["id"]), kind=_string(row["kind"], kinds))
     else:
+        if graph and "actorId" in row:
+            agent["actorId"] = _id(row["actorId"])
         if tasks:
             if "waiting" in row and (row["waiting"] is None or
                                      type(row["waiting"]) is int and 0 <= row["waiting"] < 2**31):
@@ -185,7 +190,7 @@ def _graph(data, tasks):
         if n.get("limitation") in ("shallow", "limit", "unavailable", "timeout"):
             row["limitation"] = n["limitation"]
         if "actors" in n:
-            row["actors"] = [_person(a) for a in _rows(n["actors"], 32)]
+            row["actors"] = [_person(a, graph=True) for a in _rows(n["actors"], 32)]
         if "checkouts" in n:
             if type(n.get("moreCheckouts")) is int and 0 < n["moreCheckouts"] < 2**31:
                 row["moreCheckouts"] = n["moreCheckouts"]
@@ -195,7 +200,7 @@ def _graph(data, tasks):
                     id=wt._id("graph", t["id"]) if "revision" in t else _id(t["id"]),
                     branch=_branch(t.get("branch")), title=_text(t.get("title")),
                     dirty=t["dirty"] if type(t.get("dirty")) is bool else None,
-                    agents=[_person(a, tasks) for a in _rows(t["agents"], 128)]))
+                    agents=[_person(a, tasks, graph=True) for a in _rows(t["agents"], 128)]))
                 if tasks and t.get("manual") is True:
                     row["checkouts"][-1]["manual"] = True
         result["dag"].append(row)
@@ -362,8 +367,11 @@ def _fetch(cfg, name, suffix, deadline, timed, relay):
     if timeout <= 0:
         return "unavailable"
     try:
+        headers = {"X-Orrery-Worktree-Tasks": "1"}
+        if "&page=" in suffix:
+            headers[ACTORS] = "1"
         status, mime, raw, *_ = timed(timeout, lambda connected: relay(
-            cfg, cfg["peers"][name], "GET", EXPORT+suffix, EXPORT, {"X-Orrery-Worktree-Tasks": "1"}, None, timeout, connected=connected))
+            cfg, cfg["peers"][name], "GET", EXPORT+suffix, EXPORT, headers, None, timeout, connected=connected))
         if status in (400, 404, 405) and suffix.startswith(("?menu=", "?folders=")):
             return "unsupported"
         if status != 200 or len(raw) > LIMIT or mime.partition(";")[0] != "application/json":

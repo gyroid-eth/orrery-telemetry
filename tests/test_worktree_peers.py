@@ -198,6 +198,16 @@ def test_origin_identity():
 
 
 def test_full_peer_loopback(repos, request_card, tmp_path_factory, peer_dashboards, monkeypatch):
+    from dashboard import worktree_git_ops
+    runtime = tmp_path_factory.mktemp("peer-operations").resolve()
+    runtime.chmod(0o700)
+    monkeypatch.setattr(server, "RUNTIME_DIR", str(runtime))
+    main = repos[1]
+    oid = git(main, "rev-parse", "HEAD").decode().strip()
+    location = dict(repo=worktree_actors.repo_key(main / ".git"), place=KEY, branch=None, head_sha=oid)
+    operation = worktree_actors._row(location, "/fixture", 71, "SampleCurie", "committed",
+                                    int(time.time()), "codex", "PrivateModel")
+    worktree_git_ops.save(runtime, [operation])
     roster = server._roster_response_body
     def with_question(*args):
         body = json.loads(roster(*args))
@@ -216,6 +226,24 @@ def test_full_peer_loopback(repos, request_card, tmp_path_factory, peer_dashboar
             assert read("/revision")["revision"] == catalog["revision"]
             assert not catalog["status"] and len(catalog["activities"]) == 2
             assert any(a.get("waiting") == 2 for t in catalog["activities"] for a in t["agents"])
+            repo = next(r for r in catalog["repos"] if r["name"] == "launch")
+            token, = repo["graphs"].values()
+            page = read("?repo="+repo["id"]+"&page="+token)
+            head = next(n for n in page["dag"] if n["oid"] == oid)
+            actor, = head["actors"]
+            assert actor["name"] == "SampleCurie" and actor["kind"] == "committed"
+            assert actor["observations"][0]["kind"] == "committed"
+            assert not any(word in json.dumps(page) for word in ("PrivateModel", "reader", "revision", operation["actor"]))
+            # An older consumer asks for tasks but cannot validate Git operation kinds.
+            export = "/v1/relay"+peers.EXPORT
+            headers = {"X-Orrery-Worktree-Tasks": "1"}
+            code, listing = _request(src, dst, "GET", export, headers=headers)
+            assert code == 200
+            old = next(r for r in listing["repos"] if r["name"] == "launch")
+            code, legacy = _request(src, dst, "GET", export+"?repo="+old["id"]+"&page="+old["dag"], headers=headers)
+            assert code == 200 and peers.project(legacy, tasks=True) == legacy
+            assert not next(n for n in legacy["dag"] if n["oid"] == oid).get("actors")
+            assert "actorId" not in json.dumps(legacy)
             path = "?repo="+catalog["repos"][0]["id"]
             events = read(path)
             assert read(path+"&page="+events["page"])["events"]
@@ -426,7 +454,10 @@ def test_fanout_and_references(monkeypatch):
     called = []
     def relay(cfg, peer, method, path, target, headers, body, timeout, **kwargs):
         assert (1.5 < timeout <= 3 if "?repo=" in path else timeout <= 1.5)
-        assert target == peers.EXPORT and headers == {"X-Orrery-Worktree-Tasks": "1"} and not body
+        expected = {"X-Orrery-Worktree-Tasks": "1"}
+        if "&page=" in path:
+            expected[peers.ACTORS] = "1"
+        assert target == peers.EXPORT and headers == expected and not body
         name = next(k for k,v in cfg["peers"].items() if v is peer)
         called.append(name)
         assert name != "mail"

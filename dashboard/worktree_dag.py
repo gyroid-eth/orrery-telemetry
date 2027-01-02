@@ -113,8 +113,8 @@ def _catalog(src, refs, checkouts, entries, snapshot, observations, deadline, ro
         uid = wt._id(src.common, item.folder, branch)
         tree = src.trees.get(uid, {})
         agents = tree.get("agents", []) if tree.get("head") == sha[:10] else []
+        agents = [dict(a) for a in agents]
         if agents and not src.export:
-            agents = [dict(a) for a in agents]
             for agent in agents:
                 owners = [o for o in src.owners if o[1] == agent["name"] and o[5] == agent.get("revision")]
                 if len(owners) == 1:
@@ -323,7 +323,7 @@ def _inspect(src, evidence, deadline, stamp):
     return result
 
 
-def read(src, token, entries, runtime, deadline):
+def read(src, token, entries, runtime, deadline, *, git_actors=False):
     roots, managed = src.scope
     roots = roots + (managed,) if managed else roots
     if wt._locate(src.place.folder, roots) != (src.place, src.common):
@@ -336,7 +336,9 @@ def read(src, token, entries, runtime, deadline):
             return 409, {}
     snapshot = wt.prs.lookup(src.key) if src.key else None
     evidence = history._observations(runtime, src.common)[2] if runtime else []
-    # Keep the peer schema unchanged: legacy projections reject new kinds.
+    # Legacy validators reject the entire page for a new kind or extra field.
+    if src.export and not git_actors:
+        src = replace(src, launches=())
     by_commit = defaultdict(list)
     if runtime:
         if __package__:
@@ -346,7 +348,7 @@ def read(src, token, entries, runtime, deadline):
         operations = worktree_git_ops.read(runtime, src.common)
         for op in operations:
             by_commit[op["head_sha"]].append(op)
-        if not src.export:
+        if not src.export or git_actors:
             evidence = operations + evidence
     if src.inspect:
         return 200, dict(v=2, page=token, dag=[_inspect(src, evidence, deadline, stamp)],
