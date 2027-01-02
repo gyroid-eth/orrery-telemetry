@@ -224,6 +224,9 @@ html[data-color-theme=light] .wt-view .wt-work{color:#196096}
 .wh-pill.gold .wh-pill-dot{color:var(--gold)}
 .wd-body{position:relative;isolation:isolate}
 .wd-date{display:flex;align-items:center;flex-wrap:wrap;gap:8px;min-height:28px;font-weight:600}
+.wd-group{color:var(--ink-dim);font-size:13px}
+.wd-group.wd-active{color:var(--amber)}
+.wt-view:not(.wt-small) .wd-group{padding-left:336px}
 .wd-extra{--wt-size:28px;--wt-mark:12px}
 .wd-extra .wt-pick{overflow-wrap:anywhere}
 .wt-view .wd-fold{padding:0;min-height:28px}

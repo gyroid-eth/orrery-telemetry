@@ -325,7 +325,14 @@ window.OrreryWorktrees = (() => {
       return parts.join(' ');
     }
     const personal = t => ['mail','role','name'].includes(t.source);
+    const workRank=a=>({ask:0,question:0,work:1})[a.state]??2;
+    const workStates=['Needs you','Working','Idle','Uncommitted'];
+    function workTitle(t,a,subject){
+      return ((t.manual||t.source==='manual')&&t.title)||a.task||subject||a.role?.trim()||
+        ((t.sourceTree||t.source==='pr')&&t.title!==t.branch&&t.title)||a.subject||'Untitled work';
+    }
     const activityTitle = (t, a) => personal(t) ? a.subject || a.role || a.name :
+      (t.branch?.startsWith('exp/')||t.source==='commit')?workTitle(t,a):
       a.prefer_role && a.role && t.source!=='manual' ? a.role : titleOf(t);
     function card(t, repo, person) {
       const box = node('div','wt-detail');
@@ -408,7 +415,7 @@ window.OrreryWorktrees = (() => {
       const target=supplement?.target||active;
       const scope=supplement?.scope;
       const rows=currentRows(scope);
-      const rank=a=>({ask:0,question:0,work:1})[a.state]??2;
+      const rank=workRank;
       const priority=({a,repo})=>rank(a)===2?4:(repo.id?0:2)+rank(a);
       rows.sort((x,y)=>priority(x)-priority(y));
       const head=node('h3','','Active now');
@@ -1192,7 +1199,11 @@ window.OrreryWorktrees = (() => {
           if(page.root===raw.oid)n.refs.add(page.base);
           for(const ref of raw.refs||[])n.refs.add(ref);
           for(const t of raw.checkouts||[]){
-            const agents=t.agents.map(a=>({...a,checkout:t.id,peerRevision:raw.peerRevision,repo:s.repo.id,machine:s.machine,remote:s.remote}));
+            const agents=t.agents.map(a=>{
+              const live=roster?.get(keyOf({name:a.name,machine:s.remote?s.machine:''}));
+              return {...a,role:live?.role||a.role,state:live&&status.has(live.state)?live.state:a.state,
+                checkout:t.id,peerRevision:raw.peerRevision,repo:s.repo.id,machine:s.machine,remote:s.remote};
+            });
             n.boxes.push({...t,sourceTree:t,agents,remote:s.remote,machine:s.machine});
             for(const a of agents)n.people.set(s.machine+'/'+(a.actorId||'live:'+a.name),{...a,repo:s.repo.id});
           }
@@ -1338,11 +1349,17 @@ window.OrreryWorktrees = (() => {
           merge?'Merged'+(n.pr&&!n.state?' · #'+n.pr:''):
           n.children.length>1?'Branch point':'Commit';
         for(const t of n.boxes)if(t.dirty||unborn){
-          const agent=t.agents.length===1&&t.agents[0];
-          const role=agent&&t.branch==='exp/'+agent.name&&(agent.role?.trim()||'Working');
+          const agents=[...t.agents].sort((a,b)=>workRank(a)-workRank(b));
+          const lead=agents[0];
+          // Only this checkout's own tip can describe its work. A shared
+          // ancestor's first subject would label every branch the same.
+          const subject=tip&&!n.uncertain&&!merge&&!n.pr&&n.parents.length===1&&
+            n.boxes.length===1&&!n.moreCheckouts&&t.branch&&[...n.refs].every(ref=>ref===t.branch)&&n.title;
+          const label=lead?workTitle(t,agents.find(a=>a.task)||lead,subject):
+            t.title||t.branch||'First changes';
           jobs.push({...n,key:n.key+':'+t.machine+t.id,dirty:true,merge:false,tip:false,
-            branch:t.branch||'',label:(t.manual&&t.title)||t.agents.find(a=>a.task)?.task||t.title||role||t.branch||'First changes',status:unborn?'First changes':'Uncommitted',
-            boxes:[t],people:new Map(t.agents.map(a=>[a.name,a])),machines:new Set([t.machine]),
+            branch:t.branch||'',label,rank:lead?workRank(lead):3,status:unborn?'First changes':'Uncommitted',
+            boxes:[t],people:new Map(agents.map(a=>[a.name,a])),machines:new Set([t.machine]),
             parents:unborn?[]:[n.oid],at:Math.floor(Date.now()/1000),count:0,fork:unborn?null:n});
         }
         if(!unborn)jobs.push(n);
@@ -1363,7 +1380,7 @@ window.OrreryWorktrees = (() => {
       }
       // Kahn order keeps children above their parents even with clock skew.
       const pool=jobs.filter(n=>!n.incoming),order=[];
-      const compare=(a,b)=>a.at-b.at||b.key.localeCompare(a.key);
+      const compare=(a,b)=>(b.rank??4)-(a.rank??4)||a.at-b.at||b.key.localeCompare(a.key);
       pool.sort(compare);
       while(pool.length){
         const n=pool.pop();n.index=order.length;order.push(n);
@@ -1814,6 +1831,9 @@ window.OrreryWorktrees = (() => {
       const selected=graphFilter?groups.filter(g=>g.key===graphFilter):groups.filter(g=>g.jobs.length).slice(0,2);
       const single=selected.length===1;
       const order=graphOrder(selected.flatMap(g=>g.jobs));
+      const loose=order.filter(n=>n.rank===3);
+      const reveal=!!query||expanded.has('unassigned');
+      if(loose.length)graphLimit=Math.max(graphLimit,loose[loose.length-1].index+1,loose.length+100);
       if(lastKey)graphLimit=Math.max(graphLimit,order.findIndex(n=>n.key===lastKey)+1);
       const selectedRow=order.find(n=>n.key===picked);
       if(selectedRow)graphLimit=Math.max(graphLimit,selectedRow.index+1);
@@ -1832,9 +1852,11 @@ window.OrreryWorktrees = (() => {
       headerSlot.replaceChildren(head);
       if(restoreToggle)searchToggle.focus();
       const overflow=new Map(),shown=[],daily=new Map();
-      for(const n of order.slice(0,graphLimit)){
+      const page=order.slice(0,graphLimit);
+      for(const n of page){
         n.day=localDay(new Date(n.at*1000));
         if(!daily.has(n.day))daily.set(n.day,[]);
+        if(n.rank===3&&!reveal)continue;
         if(n.crowded)overflow.set(n.day,(overflow.get(n.day)||0)+1);
         else daily.get(n.day).push(n);
       }
@@ -1871,6 +1893,15 @@ window.OrreryWorktrees = (() => {
           render();
         });
         fold.setAttribute('aria-expanded',String(!folded));bar.append(fold);
+        if(!query&&loose.length&&day===loose[0].day){
+          const more=button('wt-more wd-unassigned',reveal?'Hide unassigned':loose.length+' more branches',()=>{
+            expanded.delete(key);
+            if(reveal)expanded.delete('unassigned');else expanded.add('unassigned');
+            render();
+          });
+          more.setAttribute('aria-expanded',String(reveal));
+          bar.append(more);
+        }
         for(const g of byDay.get(day)||[])bar.append(button('wt-more',g.repo.name+' · '+g.jobs.length,()=>switchRepo(g)));
         byDay.delete(day);
         if(overflow.has(day))bar.append(button('wt-more',overflow.get(day)+' more branches',()=>{
@@ -1914,16 +1945,25 @@ window.OrreryWorktrees = (() => {
         else show();
       }
       const reset=()=>{hideGraphCard();trace(shown.find(n=>n.key===picked));};
-      const toggle=n=>{if(picked===n.key)return closeDrawer();opening=picked=n.key;render();};
+      const toggle=n=>{
+        if(picked===n.key)return closeDrawer();
+        if(n.rank===3)expanded.add('unassigned');
+        opening=picked=n.key;
+        render();
+      };
       function bind(el,n,focus=el){
         el.onpointerenter=e=>preview(n,e);el.onpointerleave=reset;
         focus.onfocus=e=>preview(n,e);focus.onblur=reset;
         el.onkeydown=e=>{if(e.key==='Escape')reset();};
       }
-      let previousDay;
-      for(const n of order.slice(0,graphLimit)){
+      let previousDay,previousRank;
+      for(const n of page){
         if(previousDay!==n.day){dateRow(n.day);previousDay=n.day;}
-        if(n.crowded||expanded.has('fold:'+n.day))continue;
+        if(n.crowded||expanded.has('fold:'+n.day)||(n.rank===3&&!reveal))continue;
+        if(n.dirty&&previousRank!==n.rank){
+          box.append(node('div','wd-date wd-group'+(n.rank<2?' wd-active':''),workStates[n.rank]));
+          previousRank=n.rank;
+        }
         shown.push(n);
         const row=n.row=node('div','wd-row'),open=n.key===picked;
         row.anchorKey=n.key;
@@ -1933,7 +1973,7 @@ window.OrreryWorktrees = (() => {
         row.onclick=()=>toggle(n);
         row.append(select);
         bind(row,n,select);
-        const when=n.dirty?(n.people.size?'Now':''):new Date(n.at*1000).toTimeString().slice(0,5);
+        const when=n.dirty?'':new Date(n.at*1000).toTimeString().slice(0,5);
         if(!small)row.append(node('span','wd-when',when));
         const faces=node('span','wd-faces'),copy=node('span','wd-copy'),meta=node('span','wd-meta');
         const all=displayPeople(n.people),people=all.filter(a=>a.kind!=='visited'||a.reservation);
@@ -1945,10 +1985,11 @@ window.OrreryWorktrees = (() => {
         if(small&&when)meta.append(node('span','wd-when',when));
         if(n.showSha)meta.append(node('span','wd-sha',n.oid.slice(0,8)));
         if(people.length)meta.append(node('span','wd-who',people[0].name+(people.length>1?' +'+(people.length-1):'')));
-        if(!small&&n.branch&&n.branch!==n.label)meta.append(node('span','wd-ref',n.branch));
+        if(!small&&n.branch&&n.branch!==n.label&&!(n.branch.startsWith('exp/')&&n.boxes.some(t=>t.dirty&&t.branch===n.branch)))
+          meta.append(node('span','wd-ref',n.branch));
         if(n.moreCheckouts&&!n.dirty)meta.append(node('span','wd-more-checkouts','+'+n.moreCheckouts));
-        if(['ask','question'].includes(people[0]?.state)&&!small)meta.append(activity(people[0]));
-        const state=n.dirty?n.status:n.boxes.some(t=>t.agents.some(a=>a.state==='work'))?'Working':
+        if(!n.dirty&&['ask','question'].includes(people[0]?.state)&&!small)meta.append(activity(people[0]));
+        const state=n.dirty?'':n.boxes.some(t=>t.agents.some(a=>a.state==='work'))?'Working':
           n.state==='OPEN'?'PR #'+n.pr+' open':
           n.state==='MERGED'||n.status.startsWith('Merged')?'Merged'+(n.pr?' · #'+n.pr:''):'';
         const st=node('span','wd-status '+(n.dirty?'wd-dirty':n.group.gold?'gold':'silver'),state);
@@ -2009,7 +2050,7 @@ window.OrreryWorktrees = (() => {
       reset();
       if(!order.length&&!extra.childElementCount&&!sources.some(s=>!graphs.has(s.key)||graphs.get(s.key).busy))
         history.append(node('div','wt-proof',query?'No matching changes':'No changes to show'));
-      if(order.length>graphLimit)history.append(button('wt-more','Show more',()=>{graphLimit+=100;render();}));
+      if(order.length>page.length)history.append(button('wt-more','Show more',()=>{graphLimit+=100;render();}));
       const earlier=[];
       for(const s of sources){
         const entry=graphs.get(s.key);
@@ -2026,9 +2067,11 @@ window.OrreryWorktrees = (() => {
       }));
       return shown;
     }
-    let renderedWidth;
+    let renderedWidth,pressed,pendingRender;
     function render(pulse){
       if(!session||disposed||edit)return;
+      if(pressed){pendingRender=true;return;}
+      pendingRender=false;
       const old=pane.scrollTop;
       const anchor=old>0&&[...history.querySelectorAll(".wh-row")].find(r=>r.getBoundingClientRect().bottom>=pane.getBoundingClientRect().top);
       const y=anchor&&anchor.getBoundingClientRect().top;
@@ -2182,6 +2225,7 @@ window.OrreryWorktrees = (() => {
       clearAll();
     }
     function stop(pauseRail=false){
+      pressed=pendingRender=false;
       if(picker){picker.close();picker.remove();picker=null;}
       drawerJob?.abort();hideGraphCard();picked='';
       if(pauseRail){
@@ -2232,6 +2276,15 @@ window.OrreryWorktrees = (() => {
       disposed=true;stop();forget();life.abort();sizes.disconnect();pane.remove();toggle.remove();
     }
     const opts={signal:life.signal};
+    // Replacing a row between pointerdown and click would lose the tap.
+    pane.addEventListener('pointerdown',e=>{
+      if(e.isPrimary&&e.target.closest('.wd-body'))pressed=true;
+    },opts);
+    function releasePress(){
+      pressed=false;
+      if(pendingRender)redraw();
+    }
+    for(const type of ['pointerup','pointercancel','blur'])window.addEventListener(type,releasePress,opts);
     pane.addEventListener('scroll',hideGraphCard,opts);
     switchTo(false);
     search.oninput=findRows;

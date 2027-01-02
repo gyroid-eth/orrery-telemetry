@@ -143,7 +143,8 @@ def test_graph_view(phone, repos, request_card):
     };
     q('.wt-switch button:last-child').click()""")
     wait("!!q('.wd-dirty')")
-    assert js("q('.wd-status.wd-dirty').textContent") == "Uncommitted"
+    assert js("q('.wd-group').textContent") == "Needs you"
+    assert js("!q('.wd-status.wd-dirty').textContent")
     assert js("!!q('.wd-edge') && !!q('.wd-point') && !q('.wh-row')")
     assert js("q('.wd-body').innerText.includes('Merged')")
     js("const row=q('.wd-status.wd-dirty').closest('.wd-row').querySelector('.wd-select');row.focus()")
@@ -284,7 +285,7 @@ def test_dirty_link_skips_folded_day_without_following_merge_side(phone):
         point('head',['base','side'],{pr:7,at:now-86400,checkouts:[
           {id,dirty:true,branch:'Draft',agents:[]} ]})];
     """)
-    js("all('.wd-fold')[1].click()")
+    js("q('.wd-unassigned').click();all('.wd-fold')[1].click()")
     assert js("all('.wd-edge').length===1 && q('.wd-edge').getAttribute('stroke-dasharray')==='3 3'")
     js("q('.wd-row').click()")
     assert js("all('.wd-origin').map(e=>e.textContent)") == ['Based on · Private head ›','Earlier · Private base ›']
@@ -324,7 +325,8 @@ def test_uncommitted_ring_and_missing_parent(phone):
     if js("innerWidth===1440"):
         js("q('.wt-view').style.cssText='width:1000px!important;max-width:none!important'")
         wait("!q('.wt-view').classList.contains('wt-small')")
-    assert js("q('.wd-status.wd-dirty').textContent==='Uncommitted'")
+    js("q('.wd-unassigned').click()")
+    assert js("q('.wd-group').textContent==='Uncommitted'")
     assert js("all('.wd-point').map(g=>[...g.children].map(e=>Number(e.getAttribute('r'))))") == [
         [5.5], [4], [5, 2.3], [3], [4]]
     assert js("all('.wd-edge[stroke-dasharray=\"3 3\"]').length===1")
@@ -454,12 +456,68 @@ def test_graph_job_titles_and_distinct_commits(phone):
         point('middle',['base'],{checkouts:[{id:'d',branch:'topic',agents:[]}]}),
         point('tip',['middle']));
     """)
-    assert js("row('Review').innerText.includes('Now') && !!row('exp/custom')")
+    assert js("!!row('Review') && !row('exp/custom') && !row('exp/Old')")
+    js("q('.wd-unassigned').click()")
     assert js("!row('exp/Old').innerText.includes('Now')")
     assert js("!row('exp/Old').querySelector('.wd-when')")
-    assert js("!!row('Working')")
+    assert js("!!row('Untitled work')")
     assert js("!!row('Private tip') && !!row('Private middle')")
     assert js("all('.wd-sha').map(e=>e.textContent).sort().join()") == "11111111,22222222"
+
+
+@pytest.mark.parametrize("phone", [(393,844),(820,1180),(1440,900),(280,844)], indirect=True)
+def test_grouped_jobs_and_unassigned_branches(phone):
+    js, wait = setup_graph(phone, """
+      const job=(name,state,role,task)=>({id:name,dirty:true,branch:'exp/'+name,
+        agents:state?[{name,state,role,task}]:[]});
+      const jobs=[job('First','work','Build'),job('Second','wait','Check'),
+        job('Third','ask','Initial','Review'),{...job('Fourth','work','Initial','Plan'),manual:true,title:'Chosen'}];
+      graph.dag[0].title='Common subject';
+      graph.dag[0].checkouts=jobs;
+      graph.dag.push(point('own',['base'],{title:'Own subject',refs:['exp/Fifth'],
+        checkouts:[job('Fifth','work','Fallback')]}));
+      remote.repos=[{...repo,graphs:{other:id}}];
+      peer={...graph,dag:[point('base',[],{checkouts:[job('Sixth','question','Reply'),
+        ...Array.from({length:14},(_,i)=>job('Past'+i)),{...job('Custom'),branch:'study/preview'}]})]};
+      repo.trees=[{...job('Seventh','work','Packaging'),title:'Common subject',source:'commit'}];
+      if(innerWidth===280)document.documentElement.classList.add('wt-rail');
+    """)
+    if js("innerWidth===1440"):
+        js("q('.wt-view').style.cssText='width:1000px!important;max-width:none!important'")
+        wait("!q('.wt-view').classList.contains('wt-small')")
+    assert js("all('.wd-group').map(e=>e.textContent)") == ['Needs you','Working','Idle']
+    assert js("all('.wd-label').slice(0,6).map(e=>e.textContent).sort()") == [
+        'Build','Check','Chosen','Own subject','Reply','Review']
+    assert js("q('.wt-current .wt-pick').textContent") == 'Packaging'
+    assert js("q('.wd-unassigned').textContent==='15 more branches' && !row('study/preview')")
+    assert js("!q('.wd-body').innerText.includes('exp/') && !q('.wd-body').innerText.includes('Uncommitted')")
+    js("q('.wd-unassigned').click()")
+    assert js("all('.wd-point.wd-dirty').length===21 && !!row('study/preview')")
+    js("q('.wd-unassigned').click();row('Check').click()")
+    assert js("q('.wd-drawer').innerText.includes('Uncommitted · exp/Second')")
+
+
+def test_state_refresh_does_not_replace_pressed_row(phone):
+    js, wait = setup_graph(phone, """
+      let tick;
+      const later=window.setTimeout;
+      window.setTimeout=(fn,ms,...args)=>{
+        if(ms===30000&&String(fn).includes('refresh(signal')){tick=fn;return 0;}
+        return later(fn,ms,...args);
+      };
+      const agent={name:'Sample',role:'Review',state:'work'};
+      graph.dag[0].checkouts=[{id,branch:'exp/Sample',agents:[agent],dirty:true}];
+    """)
+    wait("!!tick && !!row('Review')")
+    js("""const held=row('Review');
+      held.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,isPrimary:true}));
+      agent.state='wait';local.revision='2';
+      const run=tick;tick=null;void run()""")
+    wait("!!tick")
+    js("new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done(true))))")
+    assert js("held.isConnected && q('.wd-group').textContent==='Working'")
+    js("window.dispatchEvent(new PointerEvent('pointerup'));held.click()")
+    wait("q('.wd-group')?.textContent==='Idle' && q('.wd-drawer')?.innerText.includes('Review')")
 
 
 def test_checkout_titles_keep_their_owner(phone):
@@ -1034,6 +1092,7 @@ def test_mobile_row_conversation(phone, remote, kind, running):
       window.fetch=(u,o)=>u.includes('page=archive')?
         Promise.resolve(Response.json({messages:[{role:'user',text:'Stored message'}]})):
         u.includes('/worktrees/detail?')?Promise.resolve(Response.json(tree)):workRequest(u,o);
+      if(kind==='now'&&!running)q('.wd-unassigned').click();
       const target=q('.wd-row');""")
     if not running:
         assert js("!target.querySelector('.wt-reader')")
@@ -1332,6 +1391,7 @@ def test_opens_origin_links_and_git_details(phone):
       graph.dag=[point('tip',['mid'],{task:'Sensitive task',checkouts:[{id,dirty:true,agents:[]}]}),
                  point('mid',['base'],{title:'Sensitive title'}),point('base',['deadbeef1234'])];
     """)
+    js("q('.wd-unassigned').click()")
     wait("!!q('.wd-status.wd-dirty')")
     js("q('.wd-status.wd-dirty').click()")
     assert js("q('.wd-origin').textContent") == 'Based on · Sensitive task ›'
