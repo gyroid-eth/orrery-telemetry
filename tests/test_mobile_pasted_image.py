@@ -620,8 +620,8 @@ def test_pasted_pixels(room, box, expected, size):
 
 
 @pytest.mark.skipif(not os.getenv('VISUAL_BRIDGE'), reason='VISUAL_BRIDGE required for pen')
-@pytest.mark.parametrize('phone,count', [((390,844),1),((820,1180),2)], indirect=['phone'])
-def test_pasted_line_receipt(room,count):
+@pytest.mark.parametrize('phone,count,summary', [((390,844),1,False),((393,852),1,True),((820,1180),2,True)], indirect=['phone'])
+def test_pasted_line_receipt(room,count,summary):
     import base64
     import io
     import struct
@@ -635,17 +635,33 @@ def test_pasted_line_receipt(room,count):
     note=dict(id='e'*48,box=[0,0,10000,10000],comment='',lines=[stroke])
     js("window.entry=shared[0];entry.rev++;entry.notes="+json.dumps([note])+";enqueue('set',entry)")
     wait("document.querySelector('.reader-image-thumb')?.src.startsWith('data:')")
-    if count==2:
+    if summary:
         js("""const field=document.querySelector('#terminal-text');field.value='First words';
               field.dispatchEvent(new Event('input'))""")
     js("document.querySelector('#terminal-review').click()")
     wait("!document.querySelector('.reader-image-thumb')")
     wire=state['draft']
     assert wire.count('[image:')==count+1 and wire.index('Note 1:')<wire.index('[image:')
-    assert wire.startswith('Overall: "First words" | Overall attachments:' if count==2 else 'Overall attachments:')
+    assert wire.startswith('Overall: "First words" | Overall attachments:' if summary else 'Overall attachments:')
     assert 'Annotated page 1 · ' in wire and 'Read the handwritten marks and numbered comments.' in wire
     assert len(uploads(state))==count+1
     assert Image.open(io.BytesIO(base64.b64decode(uploads(state)[-1]['image']))).size==(240,120)
+    wait("!!document.querySelector('.conversation-pending[data-state=accepted]')")
+    assert ' | Note 1: ' in wire and ' | Instruction: ' in wire and '\n' not in wire
+    assert js("document.querySelector('.conversation-pending .sent-notes details div').textContent") == wire
+    js("window.previousRow=document.querySelector('[data-id=question]')")
+    state['provider'] = 'claude'
+    state['events'].append(history.project_event(dict(id='compact', kind='system', role='system',
+        text='Context compacted', ts='2027-01-02T02:31:31.903Z')))
+    js("OrreryMobileConversation.refresh()")
+    wait("!!document.querySelector('[data-id=compact]')")
+    state['events'].extend([
+        history.project_event(dict(id='inkreceipt', kind='text', role='user', queue_attachment=True,
+            text=wire, ts='2027-01-02T02:31:15.697Z')),
+        dict(id='answer', kind='text', role='assistant', text='Done', ts='2027-01-02T02:31:37.775Z')])
+    js("OrreryMobileConversation.refresh()")
+    wait("!!document.querySelector('[data-id=answer]')")
+    assert js("previousRow.isConnected && !document.querySelector('.conversation-pending')")
 
 
 @pytest.mark.skipif(not os.getenv('VISUAL_BRIDGE'), reason='VISUAL_BRIDGE required for ink')

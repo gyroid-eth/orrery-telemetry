@@ -1382,6 +1382,45 @@ def test_markdown_file_preview_renders_and_downloads_edited_source(phone):
     assert len([path for path in state['get_calls'] if '/view/conversation/preview?' in path]) == 1
 
 
+@pytest.mark.parametrize('phone', [(393, 852)], indirect=True)
+@pytest.mark.parametrize('skew', [-5000, 5000])
+def test_pending_mid_turn_attachment_before_seen_tool(phone, skew):
+    from dashboard.mobile_history import project_event
+
+    _, js, wait, state = phone
+    text = "Check the circled word [image: '/workspace/.orrery-input-images/" + 'a'*32 + ".png']"
+    js(f"""window.realNow = Date.now;
+        Date.now = () => realNow() + {skew};
+        const field = document.querySelector('#terminal-text');
+        field.value = {json.dumps(text)};
+        field.dispatchEvent(new Event('input'));
+        document.querySelector('#terminal-review').click()""")
+    wait("!!document.querySelector('.conversation-pending[data-state=accepted]')")
+    sent = js("realNow()")
+
+    def stamp(offset):
+        return js(f"new Date({sent + offset}).toISOString()")
+
+    state['events'].append(dict(id='compact', kind='tool', role='assistant', text='Context compacted', ts=stamp(-2000)))
+    js("OrreryMobileConversation.refresh()")
+    wait("!!document.querySelector('[data-id=compact]')")
+    # Enqueue and remove are separate queue events. Only the queued_command
+    # attachment reaches the phone, with the original prompt timestamp.
+    state['events'].append(dict(id='work', kind='tool', role='assistant', text='Reading', ts=stamp(9000)))
+    js("OrreryMobileConversation.refresh()")
+    wait("!!document.querySelector('[data-id=work]')")
+    receipt = dict(kind='text', role='user', text=text, queue_attachment=True)
+    for key, offset in [('prior', -3000), ('delivered', 100)]:
+        state['events'].insert(-1, project_event(dict(receipt, id=key, ts=stamp(offset))))
+        js("OrreryMobileConversation.refresh()")
+        wait(f"!!document.querySelector('[data-id={key}]')")
+        pending = js("document.querySelector('.conversation-pending')?.textContent")
+        if offset < 0:
+            assert 'Sent to terminal' in pending
+        else:
+            assert pending is None
+
+
 def test_pending_shell_matching_and_dismiss_keep_focus(phone):
     _, js, wait, state = phone
     state['events'].append(dict(id='old-shell', kind='text', role='user', text='<bash-input>echo ok</bash-input>', ts=''))

@@ -2851,7 +2851,7 @@ function settleJoinedImages(event){
  if(!Number.isFinite(ts)||!event.text.includes('[image: '))return;
  for(const [i,first] of pending.entries()){
   // A joined record can keep the first send's timestamp.
-  if(!first.choice||first.attachments.length||ts<Math.floor(first.at/1000)*1000)continue;
+  if(!first.choice||first.attachments.length||ts<Math.floor((first.commitMs??first.at)/1000)*1000)continue;
   let text='',images=false;
   for(let j=i;j<pending.length;j++){
    const p=pending[j],files=p.attachments;
@@ -2990,13 +2990,20 @@ function append(page,replySince){
  if(!detached&&fresh.some(e=>e.shown&&e.files?.length))panel?.look?.();
  const lastKnown=page.findLastIndex(e=>seen.has(e.id));
  for(const item of pending){
-  // A refresh can fill holes before the old tail. They were never new sends.
-  for(let i=0;i<lastKnown;i++)if(!seen.has(page[i].id))item.before.add(page[i].id);
+  // A queued prompt can arrive behind tool output seen since this send.
+  // Only accept backfills after the send-time tail with a fresh timestamp.
+  const tail=page.findIndex(e=>e.id===item.tailId);
+  // The destination relay stamps the send before paste, on the history clock.
+  const sent=item.commitMs??item.at;
+  const current=e=>Date.parse(e.ts)>=(/\.\d+/.test(e.ts)?sent:Math.floor(sent/1000)*1000);
+  for(let i=0;i<lastKnown;i++){
+   const e=page[i];
+   if(!seen.has(e.id)&&(tail<0||i<=tail||!current(e)))item.before.add(e.id);
+  }
   if(!item.awaitingBaseline)continue;
   // When sending from a detached Terminal, the first Reader page can
   // include an older submission with exactly the same text.
-  const earliest=Math.floor(item.at/1000)*1000;
-  for(const event of page)if(!(Date.parse(event.ts)>=earliest))item.before.add(event.id);
+  for(const event of page)if(!current(event))item.before.add(event.id);
   item.awaitingBaseline=false;
  }
  const motion=follow&&replySince!==null&&replyMotion();
@@ -3415,8 +3422,9 @@ function finishPending(item,accepted,queueAction=null){
  }else keepPending(p=>p!==item);
  const landings=settlePending();renderPending();restore();flyLandings(landings);
 }
-function addPending(text,origin,display,at,queueAction){
- const item=beginPending(text,origin,display,true,at);if(item)finishPending(item,true,queueAction);
+function addPending(text,origin,display,at,queueAction,commitMs){
+ const item=beginPending(text,origin,display,true,at);
+ if(item){item.commitMs=commitMs;finishPending(item,true,queueAction);}
 }
 function unmount(){
  displayedPoll=null;

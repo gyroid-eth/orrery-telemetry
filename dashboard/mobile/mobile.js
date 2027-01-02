@@ -4649,7 +4649,7 @@ async function nativeQueueRequest(action,p,choice,controller){
   if(action==='queue')p.queueId=result.queueId;
   else if(result.state==='accepted'&&result.queueId!==p.queueId)return 'unknown';
   if(action==='queue'&&result.state==='refused')p.error=result.error;
-  if(action==='queue'&&(p.voiceSend||p.converse)&&p.pending)p.pending.commitMs=result.commit_received_ms;
+  if(action==='queue')(p.pending??p).commitMs=result.commit_received_ms;
   return ['accepted','refused'].includes(result.state)?result.state:'unknown';
  }catch(error){return error.status===403?'refused':'unknown';}
 }
@@ -4863,9 +4863,7 @@ async function send(voiceSend=false){
    if(g!==generation||!sheet.open||document.hidden)return;
    phase=queued;showSendReceipt(p);return;
   }
-  if((p.voiceSend||p.converse)&&p.pending){
-   p.pending.commitMs=result.commit_received_ms;
-  }
+  (p.pending??p).commitMs=result.commit_received_ms;
   if(p.voiceSend||p.mode==='steer')p.error=result.error;
   phase=result.state==='accepted'?'accepted':result.state==='refused'||result.state==='cancelled'||result.state==='expired'?'refused':'unknown';
   showSendReceipt(p);
@@ -4942,7 +4940,7 @@ function showSendReceipt(p){
   // The verified record remains authoritative. The local copy only shows
   // this send while terminal confirmation and the matching record arrive.
   if(p.pending)reader?.finishPending(p.pending,accepted,queueAction);
-  else if(accepted&&!p.question)reader?.addPending(p.text,p.origin,p.display,p.at,queueAction);
+  else if(accepted&&!p.question)reader?.addPending(p.text,p.origin,p.display,p.at,queueAction,p.commitMs);
   if(accepted&&p.converse&&p.pending){reader.voiceTyped(p.pending);voice.follow(p.pending);}
   if(accepted)window.OrreryReaderReplyMotion?.acknowledge(q('.reader-bar h2'));
  }
