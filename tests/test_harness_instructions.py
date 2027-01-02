@@ -38,19 +38,23 @@ def test_rendered_helper_commands_use_installed_executables():
 
 @pytest.mark.parametrize('instance', [False, True], ids=['project', 'instance'])
 @pytest.mark.parametrize('provider', ['claude', 'codex', 'gemini', 'harness'])  # dsh and Hermes share harness
-def test_every_agent_is_asked_to_acknowledge_a_task_from_mail(provider, instance):
+def test_every_agent_gets_mail_and_task_title_guidance(provider, instance):
     template = (ROOT / 'claude/CLAUDE.md').read_bytes() if provider == 'claude' else SHARED
     if instance and provider in ('claude', 'codex'):
         catalog = json.loads((ROOT / 'bin/lib/instruction_templates.json').read_bytes())
         template = renderer._instance_provider_template(catalog, provider, template)
     block = renderer.render(provider, template, '/fixture/install', '/fixture/project', instance=instance)
+    reservations = block.lower().split(b'## file reservations', 1)[1].split(b'\n## ', 1)[0]
+    assert block.count(renderer._TASK_TITLE) == 1 and renderer._TASK_TITLE.lower() in reservations
+    assert b"shared, no paths or secrets" in block and b"tell children which language" in block
     assert block.count(b'\nWhen starting a task from Mail, call `acknowledge_message` once.\n') == 1
 
 
 def test_native_task_rules_are_short_and_omit_orrery_child_creation_procedures():
     output = render()
     # A compact launch document, without changing native helper capabilities.
-    assert len(output.split()) < 1000
+    # Keep the original budget plus the single shared title sentence.
+    assert len(renderer.before_task_titles(output).split()) < 1000
     assert not any(command in output for command in (
         b'agentstack-preregister-child', b'spawn_child.sh', b'### 3. Raw/direct connection after shell registration',
         b'## Deterministic daemon development'))
@@ -105,7 +109,8 @@ def test_native_harnesses_render_auto_release_guidance(tmp_path, monkeypatch, pr
     assert b'about 90 seconds after the last successful `Write` or `Edit` regardless of TTL' in guidance
     assert b'reserve the file again before editing it after a pause' in guidance
     assert (b'releases the entire legacy glob reservation covering that file' in guidance) == (not instance)
-    assert len(output.split()) < 1000
+    assert output.count(renderer._TASK_TITLE) == 1
+    assert len(renderer.before_task_titles(output).split()) < 1000
 
 
 def test_neutral_identity_and_all_shared_sections_are_kept_byte_for_byte():

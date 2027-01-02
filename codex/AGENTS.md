@@ -160,6 +160,8 @@ that same identity; do not substitute a new name.
 
 ## File reservations — REQUIRED before editing
 
+Use `Task: <short goal in the user's language>` as the first reservation `reason` (shared, no paths or secrets) and tell children which language.
+
 Claude agents have a PreToolUse reservation guard. Codex `apply_patch` has the
 same guard only when the current optional ORRERY plugin is installed, enabled,
 and its hooks have been reviewed and approved by the human in `/hooks`.

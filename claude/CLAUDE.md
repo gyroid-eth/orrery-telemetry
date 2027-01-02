@@ -152,6 +152,8 @@ route.
 
 ## File Reservations
 
+Use `Task: <short goal in the user's language>` as the first reservation `reason` (shared, no paths or secrets) and tell children which language.
+
 Before editing files under the actual workspace or an explicit shared root,
 use the same connection route selected above to reserve the specific paths you plan to touch. The Claude `PreToolUse`
 hook blocks an unreserved `Edit`/`Write` under a protected root.

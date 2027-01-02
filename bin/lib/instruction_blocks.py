@@ -114,6 +114,7 @@ def harness_template(shared, *, instance=False):
         start = template.index(b'## File reservations')
         end = template.index(b'## Messaging Other Agents', start)
         template = template[:start] + instance_reservations + b'\n' + template[end:]
+    template = _with_task_titles(template, shared)
     def include(match):
         start, end = match.group(1), match.group(2)
         if shared.splitlines().count(start) != 1 or shared.splitlines().count(end) != 1:
@@ -156,9 +157,23 @@ def render(provider, template, install, project, renderer=CURRENT_RENDERER, *, i
     return BEGIN[provider] + b'\n' + body + (b'' if body.endswith(b'\n') else b'\n') + END + b'\n'
 
 
+_TASK_TITLE = b"Use `Task: <short goal in the user's language>` as the first reservation `reason` (shared, no paths or secrets) and tell children which language.\n\n"
+
+
+def before_task_titles(template):
+    return template.replace(_TASK_TITLE, b"", 1)
+
+
+def _with_task_titles(template, shared):
+    # Native and instance blocks have their own reservation sections.
+    if _TASK_TITLE not in shared or _TASK_TITLE in template:
+        return template
+    return re.sub(rb'(?im)^## File reservations[^\n]*\n\n', rb'\g<0>' + _TASK_TITLE, template, count=1)
+
+
 def before_acknowledge_rule(template):
     """The managed layout before the line on acknowledging a task from Mail."""
-    return (template.replace(b'When starting a task from Mail, call `acknowledge_message` once.\n\n', b'', 1)
+    return (before_task_titles(template).replace(b'When starting a task from Mail, call `acknowledge_message` once.\n\n', b'', 1)
             .replace(' — act on it directly.'.encode(),
                      ' — the whole message is there.\n  Act on it directly; a fetch is wasted.'.encode(), 1))
 
@@ -176,6 +191,7 @@ def previous_sticker_templates(template):
     Without it, the trial wording, the wording before `close=true`, and the
     wording before `agentstack-sticker` for raw/direct agents.
     """
+    template = before_task_titles(template)
     intro = b'## Reading Notifications\n\n'
     previous = template.replace(intro, intro + b'A mail notification injected into your session comes in three shapes. Read\nthe shape before deciding whether to call `fetch_inbox`:\n\n', 1)
     asked = b'## Asking the user\n\nWhen asking the user to choose or act, call `send_sticker` once if available (non-sensitive summary only). Always ask in chat, even on failure.\n\n'
@@ -259,6 +275,7 @@ def _instance_provider_template(catalog, provider, project_template):
 
 
 def _with_current_reservations(template, provider, project_template):
+    template = _with_task_titles(template, project_template)
     if provider == 'codex':
         guard = (b'Doctor reports missing,', b'Before you Edit/Write')
         template = _replace_section(template, guard, project_template[_section_slice(project_template, guard)])
@@ -700,7 +717,7 @@ class Engine:
                                                   *self.previous_instance_templates,
                                                   *(old for base in live_and_prior
                                                     for old in previous_sticker_templates(base))))
-                      for template in dict.fromkeys((known, before_acknowledge_rule(known), before_find_guidance(known)))]
+                      for template in dict.fromkeys((known, before_task_titles(known), before_acknowledge_rule(known), before_find_guidance(known)))]
                      if provider == self.provider else [])
         for item in self.catalog:
             if item['provider'] != provider:
