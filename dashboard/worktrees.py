@@ -1017,10 +1017,10 @@ _settings_generation = 0
 
 
 def read(path, allowed_roots, agents, *, managed=None, history=None, runtime=None, export=False,
-         picks=None, menu=False, git_actors=False):
+         picks=None, menu=False, git_actors=False, backfill=None):
     if picks is not None or menu or path not in ("/api/worktrees", "/api/worktrees/revision"):
         return _read(path, allowed_roots, agents, managed=managed, history=history, runtime=runtime,
-                     export=export, picks=picks, menu=menu, git_actors=git_actors)
+                     export=export, picks=picks, menu=menu, git_actors=git_actors, backfill=backfill)
     # Share only overlapping identical displays. Action checks and picker
     # transactions never join a display, nor can they reuse a completed one.
     roots = tuple(allowed_roots)
@@ -1054,7 +1054,7 @@ def read(path, allowed_roots, agents, *, managed=None, history=None, runtime=Non
 
 
 def _read(path, allowed_roots, agents, *, managed=None, history=None, runtime=None, export=False,
-          picks=None, menu=False, git_actors=False):
+          picks=None, menu=False, git_actors=False, backfill=None):
     if export and path == "/api/worktrees/inventory":
         return 400, {}
     page = re.fullmatch(r"/api/worktrees/history\?repo=([0-9a-f]{32})&page=([0-9a-f]{32})", path)
@@ -1098,7 +1098,8 @@ def _read(path, allowed_roots, agents, *, managed=None, history=None, runtime=No
                     return 403, {}
                 return agents.reader(dag.reader)
             if dag:
-                return _dag().read(dag, page[2], entries, runtime, deadline, git_actors=git_actors)
+                return _dag().read(dag, page[2], entries, runtime, deadline,
+                                   git_actors=git_actors, backfill=backfill)
             if detail:
                 return _detail(detail[1], scope, agents, deadline, entries)
             roster = list(agents())

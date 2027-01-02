@@ -551,7 +551,7 @@ def _inspect(src, evidence, deadline, stamp):
     return result
 
 
-def read(src, token, entries, runtime, deadline, *, git_actors=False):
+def read(src, token, entries, runtime, deadline, *, git_actors=False, backfill=None):
     roots, managed = src.scope
     roots = roots + (managed,) if managed else roots
     if wt._locate(src.place.folder, roots) != (src.place, src.common):
@@ -578,6 +578,20 @@ def read(src, token, entries, runtime, deadline, *, git_actors=False):
             by_commit[op["head_sha"]].append(op)
         if not src.export or git_actors:
             evidence = operations + evidence
+    if backfill is not None and (not src.export or git_actors):
+        try:
+            bf_rows, bf_tasks, _ = backfill(src.common, src.place, roots, deadline)
+        except Exception:
+            bf_rows, bf_tasks = [], {}
+        if bf_rows:
+            covered = {(r["actor"], r.get("place"), r.get("head_sha")) for r in evidence}
+            evidence = evidence + [
+                r for r in bf_rows
+                if (r["actor"], r.get("place"), r.get("head_sha")) not in covered
+            ]
+        for oid, title in bf_tasks.items():
+            if title and oid not in by_commit:
+                by_commit[oid].append({"task": title})
     if src.inspect:
         return 200, dict(v=2, page=token, dag=[_inspect(src, evidence, deadline, stamp)],
                          root=None, base="HEAD", older=None, more=None)
@@ -665,9 +679,14 @@ def read(src, token, entries, runtime, deadline, *, git_actors=False):
                 keep.add(n["oid"])
         nodes = [n for n in nodes if n["oid"] in keep]
 
+    enriched = []
     if evidence:
         enriched, suppressed = _enrich_evidence(src, evidence, [n["oid"] for n in nodes], deadline)
         _actors(nodes, enriched, src, by_commit, boxes, suppressed)
+    enriched_tasks = defaultdict(set)
+    for r in enriched:
+        if r.get("task") and r.get("head_sha"):
+            enriched_tasks[r["head_sha"]].add(r["task"])
     if titles is None:
         titles = _pr_titles(src.place, deadline, nodes)
     costs = 0
@@ -698,6 +717,10 @@ def read(src, token, entries, runtime, deadline, *, git_actors=False):
             n.pop("task", None)
             if len(goals) == 1:
                 n["task"] = goals.pop()
+        elif "task" not in n and len(n.get("actors") or ()) == 1:
+            tset = enriched_tasks.get(oid)
+            if tset and len(tset) == 1:
+                n["task"] = next(iter(tset))
         if len(n["parents"]) > 1:
             n["inspect"] = _grant(replace(src, inspect=(oid, tuple(n["parents"]), n["at"])))
         size = len(json.dumps(n)) + 2

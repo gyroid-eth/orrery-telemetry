@@ -1412,6 +1412,17 @@ def _action_launch_revision(fields, births):
     return hashlib.sha256(json.dumps([fields, *(births[pid] for pid in fields[3:5])]).encode()).hexdigest()
 
 
+def _worktree_backfill(common, place, roots, deadline):
+    project = _project_key()
+    if not project:
+        return [], {}, {}
+    if __package__:
+        from . import worktree_backfill
+    else:
+        import worktree_backfill
+    return worktree_backfill.load(_db, project, common, place, roots, deadline)
+
+
 def _worktree_history(deadline):
     """Read only recent local hints, never enrich the entire stopped roster."""
     project = _project_key()
@@ -21797,7 +21808,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(400, b'{}', "application/json")
                 code, payload = worktrees.read(target, _spawn_roots(), _worktree_agents,
                     managed=_worktree_root(), history=_worktree_history, runtime=RUNTIME_DIR, export=exporting,
-                    git_actors=exporting and self.headers.get(worktree_peers.ACTORS) == "1")
+                    git_actors=exporting and self.headers.get(worktree_peers.ACTORS) == "1",
+                    backfill=_worktree_backfill)
                 if exporting and code == 200:
                     payload = worktree_peers.project(payload, tasks=self.headers.get("X-Orrery-Worktree-Tasks") == "1")
                 elif code == 200 and target == "/api/worktrees":
