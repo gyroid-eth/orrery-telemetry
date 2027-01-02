@@ -133,7 +133,11 @@ html[data-color-theme=light] [data-usage-tier=good] { --usage-value:var(--accent
 .model-host svg{flex:none;width:18px;height:18px}
 .model-host span{color:var(--ink-dim);text-align:right}
 .model-item{padding:6px 0 9px;border-bottom:1px dashed var(--hair)}
-.model-row{min-height:48px}
+.model-row{min-height:52px}
+.model-row button:disabled,.model-row button[aria-disabled=true]{opacity:.42;cursor:default}
+.model-status-active{color:var(--amber)}
+.model-status-error{color:var(--theme-status-alert,var(--alert,#d2685e))}
+.model-warn{color:var(--amber)}
 .model-gpu{margin-top:4px;font-size:13px;font-variant-numeric:tabular-nums}
 .model-gpu span:last-child{min-width:36px;text-align:right}
 .model-gpu i{background:color-mix(in srgb,var(--ink) 15%,transparent);height:4px;border-radius:4px;flex:1}

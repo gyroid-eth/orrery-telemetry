@@ -16,9 +16,25 @@
 
 ## ローカルモデルの操作
 
-通常は既存の Local 接続から対応する操作を検出します。管理用プログラムを使う場合は、モデルのある PC でダッシュボードの起動環境に次のように設定し、再起動します。実行ファイルは絶対パスで指定します。設定中は直接の HTTP 検出を使いません。解除するには変数を削除して再起動します。
+鍵の要らない Local 接続（llama.cpp ルーター、llama-swap、Ollama）は、設定ファイルなしで **Machine resources** から一覧・Load・Unload が動きます（Ollama は `/api/tags` と `/api/ps` で自動判別し、導入済みモデルだけを表示します）。
 
-Ollama 1 台なら、[Python 標準ライブラリだけで動く例](../examples/ollama_control.py)を次の 1 行で使えます。Python とスクリプトのパスは実際の絶対パスに置き換えてください。
+自作の起動スクリプトやモデルの組を操作したい場合は、モデルのある PC の実行環境に `model-profiles.json`（通常は `~/.agentstack/runtime/model-profiles.json`）を置きます。最小構成は次の 4 項目（`name`・`id`・`load`・`unload`）だけです。命令は絶対パスの引数配列で書き、shell を通しません。
+
+```json
+{"provider":"studio","models":[{"name":"Harbor","id":"harbor-8b",
+ "load":["/opt/bin/modelctl","start","harbor-8b"],
+ "unload":["/opt/bin/modelctl","stop","harbor-8b"]}]}
+```
+
+必要に応じて `gpus`・`members`（組）・`exclusive`（同時入れ替え）・`estimate_seconds`・`previous_seconds`・`before_load`・`on_stop`・`status`（JSON 読み取り命令）・`check`（終了 0 で稼働、`stopped_codes` で停止）を追加できます。直接検出・`model-profiles.json`・`ORRERY_MODEL_COMMAND` は同じ一覧に並び、同じ接続に重複がある場合は `ORRERY_MODEL_COMMAND` を優先し、同一操作の二重定義は無効と明示します。
+
+**エージェントへの依頼例**: 「この PC の Harbor を ORRERY に追加して。今の接続と起動・停止コマンドを確認し、設定案と止まる物を見せて。実行はしないで。」
+
+### 既存の `ORRERY_MODEL_COMMAND` を使う場合
+
+管理用プログラムを使う場合は、モデルのある PC でダッシュボードの起動環境に次のように設定し、再起動します。実行ファイルは絶対パスで指定します。別接続の直接検出とは併用でき、同じ接続では `ORRERY_MODEL_COMMAND` を優先します（故障時に別経路へ切り替えません）。解除するには変数を削除して再起動します。
+
+Ollama 1 台を外部命令として動かす場合は、[Python 標準ライブラリだけで動く例](../examples/ollama_control.py)も使えます。Python とスクリプトのパスは実際の絶対パスに置き換えてください。
 
 ```sh
 export ORRERY_MODEL_COMMAND='["/usr/bin/python3", "/opt/orrery-telemetry/examples/ollama_control.py"]'

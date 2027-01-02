@@ -94,7 +94,7 @@ try:
     from dashboard import codex_speeds, decode_rate
     from dashboard import model_controller
     from dashboard.network_similarity import similarity
-    from dashboard import chrome_readiness, codex_models, conversation_usage, find_all, mail_signals, provider_stalls, human_wait, harness_runtime, harness_helpers, harness_context, harness_activity, exit_after_turn, dsh_history, hermes_gateways, hermes_history, mobile_stickers, model_loading, spawn_failure, terminal_state, turn_outcome, turn_stalls
+    from dashboard import chrome_readiness, codex_models, conversation_usage, find_all, mail_signals, provider_stalls, human_wait, harness_runtime, harness_helpers, harness_context, harness_activity, exit_after_turn, dsh_history, hermes_gateways, hermes_history, mobile_stickers, model_loading, model_profiles, spawn_failure, terminal_state, turn_outcome, turn_stalls
     from dashboard.display_cache import (
         _DisplayBusy, _DisplayReuse, _TimedReuse, _VersionedDisplayCache, directory_identity, file_version,
     )
@@ -126,6 +126,7 @@ except ModuleNotFoundError:  # direct `python dashboard/server.py`
     import hermes_history
     import mobile_stickers
     import model_loading
+    import model_profiles
     import model_controller
     import spawn_failure
     import terminal_state
@@ -15553,7 +15554,7 @@ def _has_model_inventory():
     # Native Windows cannot import the POSIX launcher used by both backends.
     if sys.platform == "win32":
         return False
-    if model_controller.enabled():
+    if model_controller.enabled() or model_profiles.has_profiles(RUNTIME_DIR):
         return True
     _, _, servers = _keyless_model_servers()
     return bool(servers)
@@ -15568,7 +15569,26 @@ def _builtin_model_request(request):
     return model_loading.builtin_controller(servers, native, labels)(request)
 
 
+def _extra_model_request(request, exclude=()):
+    document, native, servers = _keyless_model_servers()
+    filtered = {k: v for k, v in servers.items() if k not in exclude}
+    labels = {p: s.get("label") for p, s in document.get("backends", {}).items()
+              if isinstance(s, dict) and isinstance(s.get("label"), str)}
+    direct = model_loading.builtin_controller(filtered, native, labels)(request) if filtered else []
+    return model_profiles.read_and_merge(direct, RUNTIME_DIR, native, exclude=exclude)
+
+
+def _dispatch_model_request(command, route):
+    if route == "profile":
+        _, native, _ = _keyless_model_servers()
+        return model_profiles.execute(command, RUNTIME_DIR, native)
+    return _builtin_model_request(command)
+
+
 model_controller._fallback = _builtin_model_request
+model_controller._default_fallback = _builtin_model_request
+model_controller._extra = _extra_model_request
+model_controller._dispatch = _dispatch_model_request
 
 
 def model_load_payload(name=None, *, check=False):
@@ -15585,7 +15605,8 @@ def model_load_payload(name=None, *, check=False):
     if name is None:
         result = {}
         command_on = model_controller.enabled()
-        if not command_on and not servers:
+        profiles_on = model_profiles.has_profiles(RUNTIME_DIR)
+        if not command_on and not profiles_on and not servers:
             return {"loads": []}
         try:
             # Read servers BEFORE agent activity so newly-started work is never missed.
@@ -15607,21 +15628,24 @@ def model_load_payload(name=None, *, check=False):
             result["job"] = model_controller.job_status(() if check else result["inventory"])
         except (ValueError, KeyError, AttributeError, TypeError):
             return {"loads": [], "failed": True, "job": model_controller.job_status()}
-        if command_on:
-            result["loads"] = [dict(provider=s["provider"], url_index=m["url_index"], id=m["id"],
-                                    elapsed=m["elapsed"], phase="loading")
-                               for s in result["inventory"] for m in s["models"] if m["phase"] == "loading"]
-        else:
-            answered = {(e["provider"], e["url_index"]): servers[e["provider"], e["url_index"]]
-                        for e in entries if not e.get("unavailable") and (e["provider"], e["url_index"]) in servers}
-            result["loads"] = [] if check else _model_loads.listing(answered)
-            by_load = {(row["provider"], row["url_index"], row["id"]): row for row in result["loads"]}
-            for host in result["inventory"]:
-                for model in host["models"]:
-                    if (hit := by_load.get((host["provider"], model["url_index"], model["id"]))):
-                        model["elapsed"] = hit.get("elapsed")
-                        if hit.get("estimate") is not None:
-                            model["estimate"] = hit["estimate"]
+        answered = {(e["provider"], e["url_index"]): servers[e["provider"], e["url_index"]]
+                    for e in entries if not e.get("unavailable") and not e.get("_external")
+                    and e.get("kind") in (None, "llama-swap") and (e["provider"], e["url_index"]) in servers}
+        loads = [] if check else _model_loads.listing(answered)
+        by_load = {(row["provider"], row["url_index"], row["id"]): row for row in loads}
+        for host in result["inventory"]:
+            for model in host["models"]:
+                key = (host["provider"], model["url_index"], model["id"])
+                if (hit := by_load.get(key)):
+                    model["elapsed"] = hit.get("elapsed")
+                    if hit.get("estimate") is not None:
+                        model["estimate"] = hit["estimate"]
+                elif model["phase"] == "loading":
+                    row = dict(provider=host["provider"], url_index=model["url_index"], id=model["id"],
+                               elapsed=model["elapsed"], phase="loading")
+                    loads.append(row)
+                    by_load[key] = row
+        result["loads"] = loads
         return result
     launch = _model_launch(name)
     key, model = launch.get("url_key"), launch.get("model")

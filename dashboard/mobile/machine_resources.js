@@ -8,6 +8,10 @@ const hosts=new Map();
 const unknown='Controller unavailable. Result unknown.';
 const join=parts=>parts.filter(Boolean).join(' · ');
 const names=model=>model.users.map(user=>join([user.name,user.state]));
+const modelTitle=model=>model.name||model.id;
+const approx=s=>Number.isFinite(s)&&s>0?(s>=60?'about '+Math.round(s/60)+' min':'about '+Math.round(s)+'s'):'';
+const gpuCount=model=>model.slots?.length?model.slots.length+(model.slots.length===1?' GPU':' GPUs'):'';
+const gpuList=slots=>!slots?.length?'':slots.length===1?' on GPU '+slots[0]:' on GPUs '+slots.slice(0,-1).join(', ')+' and '+slots.at(-1);
 const viewing=()=>sheet.open&&!document.hidden;
 let review=null,hideNotice,shownReceipt;
 
@@ -57,6 +61,9 @@ function gpuReading(gpu,index){
 function endpoint(host,action){
  return (host.key?'/view/peer-relay/'+encodeURIComponent(host.key)+'/api/':'/view/')+'model-'+action;
 }
+function serversForJob(data,srv){
+ return data?.inventory?.find(s=>s.provider===srv[0]&&s.url_index===srv[1]);
+}
 function invalidate(host){
  host.read?.abort();
  host.read=null;
@@ -96,27 +103,47 @@ function showReview(host,server,model,row,trigger,place){
  const panel=element('div','model-review');
  const plan=model.review;
  review=null;
- const where=' on '+place;
- panel.append(element('strong','',(plan.operation==='load'?'Load ':'Unload ')+model.id+where+'?'));
- const line=text=>panel.append(element('div','',text));
- if(plan.drops){
-  if(!plan.drops.length)line('No models removed.');
-  for(const id of plan.drops){
-   const target=server.models.find(item=>item.id===id);
-   if(!target)return;
-   line(join(['Unload '+id,target.slots.length&&'GPU '+target.slots.join(', ')]));
-   names(target).forEach(line);
-  }
- }else if(plan.drops_unknown){
-  line('Affected models unknown. Any loaded model on this server may be unloaded.');
-  for(const user of plan.waiting||[])line(user+' · waiting');
- }else line('Affected models unknown.');
- if(plan.previous>0)line('Last time · '+plan.previous+'s');
- if(plan.drops?.length)line(plan.restore?'Restore by loading again.':'No confirmed restore path.');
- if(plan.inflight_unknown)line('This server does not report active requests. External activity cannot be checked.');
- line(caution);
- if(server.users_unknown)panel.append(element('strong','','Users unknown'));
- if(plan.drops?.length||plan.drops_unknown||server.users_unknown)line('Waiting agents may reload a model.');
+ const setup=Boolean(plan.estimate||plan.note||plan.stop_notes?.length);
+ const line=(text,cls)=>panel.append(element('div',cls||'',text));
+ if(setup){
+  if(plan.drops){
+   if(!plan.drops.length)line('No models removed.');
+   else{
+    const stopped=plan.drops.map(id=>{const t=server.models.find(item=>item.id===id);return t?modelTitle(t):id;});
+    const slots=[...new Set(plan.drops.flatMap(id=>server.models.find(item=>item.id===id)?.slots||[]))].sort((a,b)=>a-b);
+    const wait=plan.drops.flatMap(id=>names(server.models.find(item=>item.id===id)||{users:[]}));
+    line('Stops '+stopped.join(', ')+gpuList(slots)+(wait.length?' ('+wait.join(', ')+')':''));
+   }
+  }else if(plan.drops_unknown){
+   const wait=(plan.waiting||[]).map(u=>u+' · waiting');
+   line('Affected models unknown.'+(wait.length?' ('+wait.join(', ')+')':''));
+  }else line('Affected models unknown.');
+  const warns=[...(plan.stop_notes||[]).map(n=>n.text),plan.note].filter(Boolean);
+  if(warns.length)line(warns.join(' '),'model-warn');
+  const timing=[plan.estimate&&('About '+approx(plan.estimate).replace(/^about /,'')),plan.previous>0&&(plan.estimate?'last '+plan.previous+'s':'Last time · '+plan.previous+'s')].filter(Boolean).join(' · ');
+  if(timing)line(timing);
+ }else{
+  const where=' on '+place;
+  panel.append(element('strong','',(plan.operation==='load'?'Load ':'Unload ')+modelTitle(model)+where+'?'));
+  if(plan.drops){
+   if(!plan.drops.length)line('No models removed.');
+   for(const id of plan.drops){
+    const target=server.models.find(item=>item.id===id);
+    if(!target)return;
+    line(join(['Unload '+modelTitle(target),target.slots.length&&'GPU '+target.slots.join(', ')]));
+    names(target).forEach(line);
+   }
+  }else if(plan.drops_unknown){
+   line('Affected models unknown. Any loaded model on this server may be unloaded.');
+   for(const user of plan.waiting||[])line(user+' · waiting');
+  }else line('Affected models unknown.');
+  if(plan.previous>0)line('Last time · '+plan.previous+'s');
+  if(plan.drops?.length)line(plan.restore?'Restore by loading again.':'No confirmed restore path.');
+  if(plan.inflight_unknown)line('This server does not report active requests. External activity cannot be checked.');
+  line(caution);
+  if(server.users_unknown)panel.append(element('strong','','Users unknown'));
+  if(plan.drops?.length||plan.drops_unknown||server.users_unknown)line('Waiting agents may reload a model.');
+ }
  const actions=element('div','model-actions');
  const back=button('Back',()=>{
   panel.remove();
@@ -146,12 +173,18 @@ function render(host){
  // An unacknowledged write cannot be identified from the current job.
  if(ownText&&job&&!same&&(!own.ticket||host.pending||own.message===unknown))
   content.append(element('div','model-note',join([label,ownText])));
- const targetModel=job?.model||(same&&own.model);
+ const targetSrv=job?.server&&serversForJob(data,job.server);
+ const targetRow=targetSrv?.models?.find(m=>m.id===job?.model);
+ const targetModel=(targetRow&&modelTitle(targetRow))||job?.model||(same&&own.model);
  const message=job?join([targetModel,job.message,running&&job.elapsed+'s']):ownText;
  if(message){
-  if(busy)status.append(element('i','model-orbit'));
+  if(busy){status.className='model-status-active';status.append(element('i','model-orbit'));}
+  else if(job?.phase==='error')status.className='model-status-error';
   status.append(join([label,message]));
-  if(!busy)for(const d of job?.differences||[])status.append(element('div','',join([d.model,d.reason])));
+  if(!busy)for(const d of job?.differences||[]){
+   const dm=targetSrv?.models.find(m=>m.id===d.model);
+   status.append(element('div','',join([dm?modelTitle(dm):d.model,d.reason])));
+  }
   content.append(status);
  }
  const servers=data?.inventory||[];
@@ -165,7 +198,7 @@ function render(host){
   const siblings=servers.filter(s=>(s.label||s.provider)===name);
   const index=new Set(siblings.map(s=>s.url_index)).size===siblings.length?server.url_index:siblings.indexOf(server);
   const suffix=siblings.length>1?' · '+(index+1):'';
-  const place=join([name+suffix,label&&'via '+label]);
+  const place=join([name+suffix,server.gpu_label,label&&'via '+label]);
   const title=element('b');
   const icon=entry.querySelector('svg').cloneNode(true);
   title.append(icon,place);
@@ -179,28 +212,37 @@ function render(host){
    const item=element('div','model-item'),row=element('div','model-row'),info=element('div');
    const plan=model.review;
    const target=running&&job.server?.[0]===server.provider&&job.server?.[1]===server.url_index&&job.model===model.id;
+   const gpuMeta=(!server.gpus.length||(model.phase==='idle'&&!target))?gpuCount(model):'';
+   const estMeta=approx(model.estimate);
    let phase={ready:'Ready',idle:'Not loaded',loading:'Loading'}[model.phase]||'Unknown';
    if(!busy&&model.phase==='idle'&&!plan)phase=model.no_action_reason==='manual_load_unsupported'?
     'Manual load unsupported':'No Load · reason unknown';
-   if(target)phase=job.message;
+   if(target)phase=(gpuMeta||estMeta)?join([gpuMeta,estMeta]):job.message;
    const elapsed=target?job.elapsed:model.elapsed;
    const loading=target||model.phase==='loading';
-   if(loading&&Number.isFinite(elapsed))phase+=' '+elapsed+'s';
+   if(loading&&!(target&&(gpuMeta||estMeta))&&Number.isFinite(elapsed))phase+=' '+elapsed+'s';
    const duplicate=plan?.blocked==='Agent working or activity unknown.'&&model.users.some(u=>u.state==='working');
    const reason=!duplicate&&plan?.blocked;
-   const state=element('div',model.users.length?'model-ready':'',join([phase,...names(model),reason]));
-   if(loading)state.prepend(element('i','model-orbit'));
-   info.append(element('strong','',model.id),state);
+   let subText=join([phase,...names(model),reason]);
+   if(!target&&model.phase==='ready'&&(gpuMeta||estMeta))subText=join(['Ready',gpuMeta,estMeta,...names(model),reason]);
+   else if(!target&&model.phase==='idle'&&(gpuMeta||estMeta))subText=join([gpuMeta,estMeta,...names(model),reason]);
+   const state=element('div',model.phase==='ready'&&(gpuMeta||estMeta||model.users.length)?'model-ready':'',subText);
+   if(loading&&!(target&&(gpuMeta||estMeta)))state.prepend(element('i','model-orbit'));
+   info.append(element('strong','',modelTitle(model)),state);
    row.append(info);
-   if(!busy&&plan?.token&&!plan.blocked){
+   if(!target&&plan?.token&&!plan.blocked){
     const action=button(plan.operation==='load'?'Load':'Unload',()=>showReview(host,server,model,item,action,place));
+    if(busy){action.disabled=true;action.setAttribute('aria-disabled','true');}
     row.append(action);
    }
    item.append(row);
-   if(model.phase==='idle'){idle.push(item);continue;}
-   for(const n of new Set(model.slots)){
-    assigned.add(n);
-    item.append(gpuReading(server.gpus[n],n));
+   if(model.phase==='idle'&&!target){idle.push(item);continue;}
+   if(server.gpus.length){
+    for(const n of new Set(model.slots)){
+     if(!server.gpus[n])continue;
+     assigned.add(n);
+     item.append(gpuReading(server.gpus[n],n));
+    }
    }
    if(model.phase==='unknown'&&!target)other.push(item);
    else section.append(item);

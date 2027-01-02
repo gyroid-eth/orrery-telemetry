@@ -77,7 +77,7 @@ POST の Origin は、検証済み Host に対応する固定 origin とだけ�
 | POST | `/api/peer-relay/<machine>/api/agent-role` | `{name, role}` | 接続先の role を保存または解除（API 73） |
 | GET | `/api/peer-relay/<machine>/api/machine-resources` | なし | 接続先の負荷と自動化ブラウザー（`machine_resources: true`） |
 | POST | `/api/peer-relay/<machine>/api/machine-resources/browsers/close` | `{id}` | 接続先の自動化ブラウザーへの終了要求（`machine_resources: true`） |
-| GET | `/api/peer-relay/<machine>/api/model-inventory` | なし | 接続先のローカルモデル一覧と利用状況（`ORRERY_MODEL_COMMAND` 設定時は直接 HTTP 検出を無効化し併用不可） |
+| GET | `/api/peer-relay/<machine>/api/model-inventory` | なし | 接続先のローカルモデル一覧と利用状況（直接検出・`model-profiles.json`・`ORRERY_MODEL_COMMAND` を併用可。同一接続では `ORRERY_MODEL_COMMAND` を優先） |
 | POST | `/api/peer-relay/<machine>/api/model-control` | `{token}` | 接続先のローカルモデルの載せる・降ろす要求（512 byte 上限） |
 | GET | `/api/peer-relay/<machine>/voice/status` | `X-Orrery-Voice: 1`（WebSocket・`orrery-voice-v1`） | 接続先の音声リレー状態（loopback・`Origin` なし） |
 | GET | `/api/peer-relay/<machine>/voice/ws` | `X-Orrery-Voice: 1`（WebSocket・`orrery-voice-v1`） | 接続先の音声 WebSocket 中継（loopback・`Origin` なし） |

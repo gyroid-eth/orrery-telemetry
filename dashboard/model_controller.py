@@ -18,6 +18,9 @@ _lock = threading.Lock()
 _cache = None
 _next = 0.
 _fallback = None
+_default_fallback = None
+_extra = None
+_dispatch = None
 
 
 def enabled():
@@ -93,9 +96,38 @@ def read():
         if time.monotonic() >= _next:
             previous, _cache = _cache, None
             try:
-                entries = invoke({"operation":"status"})
-                _validate(entries)
-                _cache = _retain_names(entries, previous)
+                external = []
+                ext_keys = set()
+                if enabled():
+                    prev_ext = [e for e in (previous or []) if e.get("_external")]
+                    try:
+                        entries = invoke({"operation": "status"})
+                        _validate(entries)
+                        external = _retain_names(entries, prev_ext)
+                        for entry in external:
+                            entry["_external"] = True
+                            ext_keys.add((entry["provider"], entry["url_index"]))
+                    except (OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.SubprocessError):
+                        external = _retain_names(None, prev_ext)
+                        for entry in external:
+                            entry["_external"] = True
+                            ext_keys.add((entry["provider"], entry["url_index"]))
+                use_extra = _extra is not None and (enabled() or _fallback is _default_fallback)
+                if use_extra:
+                    prev_extra = [e for e in (previous or []) if not e.get("_external")]
+                    try:
+                        extra_entries = _extra({"operation": "status"}, exclude=ext_keys)
+                        _validate(extra_entries)
+                        extra_entries = _retain_names(extra_entries, prev_extra)
+                    except (OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.SubprocessError):
+                        extra_entries = _retain_names(None, prev_extra)
+                    _cache = [*external, *extra_entries]
+                elif enabled():
+                    _cache = external
+                else:
+                    entries = invoke({"operation": "status"})
+                    _validate(entries)
+                    _cache = _retain_names(entries, previous)
             except (OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.SubprocessError):
                 _cache = _retain_names(None, previous)
             finally:
@@ -134,15 +166,23 @@ def inventory(servers, native, users, *, unknown=False, check=False):
             for (route, name), agents in users.items():
                 if name in aliases and (key is None or route in (None, key)):
                     matched.extend(user for user in agents if user not in matched)
-            models.append(dict(id=identity, url_index=target, phase=phase if phase in ('ready','loading','idle') else 'unknown',
-                               elapsed=number(row.get('elapsed')),
-                               slots=[n for n in row.get('slots', []) if type(n) is int and 0 <= n < 128],
-                               users=matched))
+            item = dict(id=identity, url_index=target, phase=phase if phase in ('ready','loading','idle') else 'unknown',
+                        elapsed=number(row.get('elapsed')),
+                        slots=[n for n in row.get('slots', []) if type(n) is int and 0 <= n < 128],
+                        users=matched)
+            if (name := label(row.get('name'), '')):
+                item['name'] = name
+            if (est := number(row.get('estimate'))) is not None and est > 0:
+                item['estimate'] = est
+            models.append(item)
         gpus = [dict(label=label(g.get('label'), ''), **{k:number(g.get(k)) for k in ('used','total','util')})
                 for g in entry.get('gpus', [])]
-        result.append(dict(provider=provider, url_index=index, models=models, gpus=gpus,
-                           label=label(entry.get('label'),provider), inflight=number(entry.get('inflight')),
-                           users_unknown=not keys or any(m['url_index'] not in keys for m in models)))
+        server_row = dict(provider=provider, url_index=index, models=models, gpus=gpus,
+                          label=label(entry.get('label'),provider), inflight=number(entry.get('inflight')),
+                          users_unknown=not keys or any(m['url_index'] not in keys for m in models))
+        if (gpu_lbl := label(entry.get('gpu_label'), '')):
+            server_row['gpu_label'] = gpu_lbl
+        result.append(server_row)
         if entry.get('unavailable'):
             result[-1].update(unavailable=True, inflight=None)
         raw_entries.append(entry)
@@ -169,13 +209,14 @@ def receipts():
 
 
 def writable():
-    return enabled() or _fallback is not None
+    return enabled() or _fallback is not None or _extra is not None
 
 
 def _reviews(raw, server, keys, unknown, check, *, users=None, all_ready=()):
     """A controller must declare the complete eviction set and guard its revision."""
     models = server['models']
     by_id = {m['id']: m for m in models}
+    raw_by_id = {r['id']: r for r in raw['models']}
     revision = raw.get('revision')
     server_keys = {keys[m['url_index']] for m in models if m['url_index'] in keys}
     unmatched = []
@@ -184,7 +225,11 @@ def _reviews(raw, server, keys, unknown, check, *, users=None, all_ready=()):
             unmatched.extend(u for u in agents if u not in all_ready and u not in unmatched)
     for model, row in zip(models, raw['models']):
         op = {'ready':'unload', 'idle':'load'}.get(model['phase'])
-        spec = row.get(op)
+        conflict = label(row.get('conflict'), '')
+        spec = row.get(op) if op else None
+        if conflict and op:
+            model['review'] = dict(operation=op, drops=None, blocked=conflict)
+            continue
         if not op or not isinstance(spec, dict):
             if op == 'load' and raw.get('kind') == 'llama-swap' and not enabled():
                 model['no_action_reason'] = 'manual_load_unsupported'
@@ -223,6 +268,18 @@ def _reviews(raw, server, keys, unknown, check, *, users=None, all_ready=()):
             reason = 'Agent working or activity unknown.'
         review = dict(operation=op, drops=drops, blocked=reason,
                       previous=number(spec.get('previous_seconds')), restore=spec.get('restore') == 'reload')
+        if (est := number(spec.get('estimate_seconds'))) is not None and est > 0:
+            review['estimate'] = est
+        if (note := spec.get('note')) and isinstance(note, str) and note.isprintable() and len(note) <= 160:
+            review['note'] = note
+        stop_notes = []
+        for d in (drops or ()):
+            raw_drop = raw_by_id.get(d, {})
+            text = raw_drop.get('on_stop')
+            if isinstance(text, str) and text.isprintable() and 0 < len(text) <= 160:
+                stop_notes.append({'id': d, 'name': by_id[d].get('name') or d, 'text': text})
+        if stop_notes:
+            review['stop_notes'] = stop_notes
         if inflight_unknown:
             review['inflight_unknown'] = True
         if drops_unknown:
@@ -237,7 +294,14 @@ def _reviews(raw, server, keys, unknown, check, *, users=None, all_ready=()):
                 evidence.append(sorted(unmatched, key=lambda u: (u['name'], u['state'])))
             review['token'] = hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest()
             if check:
-                review['_command'] = command
+                internal = dict(command)
+                if spec.get('_route'):
+                    internal['_route'] = spec['_route']
+                if spec.get('_direct_revision'):
+                    internal['revision'] = spec['_direct_revision']
+                if spec.get('_config_hash'):
+                    internal['_config_hash'] = spec['_config_hash']
+                review['_command'] = internal
         model['review'] = review
 
 
@@ -338,9 +402,13 @@ def _apply(token, snapshot):
             return update('error', 'Activity or impact changed. Review again.')
         before, command = plans[0]
         op = command['operation']
+        route = command.pop('_route', None)
         update(op, 'Loading' if op == 'load' else 'Unloading', model=command['model'],
                server=(before['provider'], before['url_index']))
-        answer = invoke(command, timeout=360)
+        if _dispatch is not None and (route == 'profile' or (route == 'direct' and _fallback is _default_fallback)):
+            answer = _dispatch(command, route)
+        else:
+            answer = invoke(command, timeout=360)
         if not isinstance(answer, dict) or answer.get('ok') is not True:
             reason = answer.get('reason') if isinstance(answer, dict) else None
             return update('error', {

@@ -695,7 +695,7 @@ def test_direct_router_load_blocks_other_working_model_and_allows_eviction(monke
         httpd.shutdown(); httpd.server_close(); thread.join(timeout=5)
 
 
-@pytest.mark.parametrize('kind', ['single', 'ollama', 'lmstudio', 'unknown'])
+@pytest.mark.parametrize('kind', ['single', 'lmstudio', 'unknown'])
 def test_direct_ignores_unsupported_servers_and_never_posts(monkeypatch, kind):
     import http.server
     posts = []
@@ -776,7 +776,7 @@ def test_unconfigured_and_keyed_servers_stay_silent_and_command_wins(monkeypatch
     assert not server._has_model_inventory()
     assert server.model_load_payload() == {'loads': []}
 
-    # When ORRERY_MODEL_COMMAND is configured, builtin controller is never used.
+    # Separate connections coexist: external command owns ('other', 1000000) while direct handles ('shop', 0).
     manifest.write_text(json.dumps({'backends': {
         'shop': {'model_source': 'server', 'urls': [URL], 'credential_ref': {'store': 'none'}}}}))
     order = []
@@ -784,8 +784,11 @@ def test_unconfigured_and_keyed_servers_stay_silent_and_command_wins(monkeypatch
     for attr, val in [('_cache', None), ('_next', 0)]:
         monkeypatch.setattr(c, attr, val)
     monkeypatch.setenv('ORRERY_MODEL_COMMAND', '[]')
-    monkeypatch.setattr(server.model_loading, 'builtin_controller',
-                        lambda *a, **kw: pytest.fail('builtin controller must not be used'))
+    seen_servers = []
+    def fake_builtin(servers, *a, **kw):
+        seen_servers.append(dict(servers))
+        return lambda req: []
+    monkeypatch.setattr(server.model_loading, 'builtin_controller', fake_builtin)
     def fake_cmd(req, **kw):
         order.append('server')
         return [dict(provider='other', url_index=1000000, busy=False, revision='r1',
@@ -794,7 +797,17 @@ def test_unconfigured_and_keyed_servers_stay_silent_and_command_wins(monkeypatch
     monkeypatch.setattr(server, '_model_users', lambda: (order.append('users') or {}))
     payload = server.model_load_payload()
     assert order == ['server', 'users']
+    assert seen_servers == [{('shop', 0): URL}]
     assert payload['inventory'][0]['models'][0]['review']['blocked'] == 'Agent activity unknown.'
+
+    # Same connection: external command wins and direct HTTP is excluded.
+    seen_servers.clear()
+    monkeypatch.setattr(c, 'invoke', lambda req, **kw: [dict(
+        provider='shop', url_index=0, unavailable=True, models=[])])
+    c._next = 0.0
+    same_payload = server.model_load_payload()
+    assert seen_servers == []
+    assert same_payload['inventory'][0]['unavailable'] is True
 
 
 def test_direct_one_hanging_server_keeps_other_within_relay_deadline(monkeypatch):

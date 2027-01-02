@@ -26,6 +26,7 @@ ROUTER_STATES = frozenset({'unloaded', 'loading', 'loaded', 'sleeping', 'downloa
 _state_lock = threading.Lock()
 _unsupported = {}
 _known = set()
+_kinds = {}
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -98,20 +99,64 @@ def _parse_router(payload, native):
     return ('llama-cpp-router', models) if models else None
 
 
+def _ollama_names(payload, native):
+    rows = payload.get('models') if isinstance(payload, dict) else None
+    if not isinstance(rows, list) or not all(isinstance(r, dict) and isinstance(r.get('name'), str) for r in rows):
+        return None
+    names = []
+    for row in rows:
+        try:
+            names.append(native.model_id(row['name']))
+        except ValueError:
+            continue
+    return sorted(set(names))
+
+
+def _parse_ollama(tags, ps, native):
+    installed = _ollama_names(tags, native)
+    loaded = _ollama_names(ps, native)
+    if installed is None or loaded is None:
+        return None
+    loaded_set = set(loaded)
+    models = []
+    for mid in installed:
+        if mid in loaded_set:
+            models.append(dict(id=mid, phase='ready', unload=dict(drops=[mid], inflight_unknown=True)))
+        else:
+            impact = dict(drops_unknown=True) if loaded_set else dict(drops=[])
+            models.append(dict(id=mid, phase='idle', load=dict(inflight_unknown=True, **impact)))
+    return 'ollama', models, hashlib.sha256(json.dumps([installed, loaded]).encode()).hexdigest()[:16]
+
+
 def _probe_one(provider, index, url, label, native, *, honor_unsupported=True):
     key = native.url_key(url)
     with _state_lock:
         if honor_unsupported and time.monotonic() < _unsupported.get(key, 0.0):
             return None, None
         seen_known = key in _known
+        hint = _kinds.get(key)
     base = native.api_base(url).removesuffix('/v1')
+    revision = None
     try:
-        with ThreadPoolExecutor(max_workers=3) as pool:
-            f_run = pool.submit(_get_json, base + '/running', native)
-            f_v1 = pool.submit(_get_json, base + '/v1/models', native)
-            f_mod = pool.submit(_get_json, base + '/models', native)
-            rbody, lbody, mbody = f_run.result(), f_v1.result(), f_mod.result()
-        parsed = _parse_swap(rbody, lbody, native) or _parse_router(mbody, native)
+        with ThreadPoolExecutor(max_workers=5) as pool:
+            if hint == 'llama-swap':
+                f_run, f_v1 = pool.submit(_get_json, base + '/running', native), pool.submit(_get_json, base + '/v1/models', native)
+                parsed = _parse_swap(f_run.result(), f_v1.result(), native)
+            elif hint == 'llama-cpp-router':
+                parsed = _parse_router(pool.submit(_get_json, base + '/models', native).result(), native)
+            elif hint == 'ollama':
+                f_tags, f_ps = pool.submit(_get_json, base + '/api/tags', native), pool.submit(_get_json, base + '/api/ps', native)
+                parsed = _parse_ollama(f_tags.result(), f_ps.result(), native)
+            else:
+                parsed = None
+            if parsed is None:
+                f_run = pool.submit(_get_json, base + '/running', native)
+                f_v1 = pool.submit(_get_json, base + '/v1/models', native)
+                f_mod = pool.submit(_get_json, base + '/models', native)
+                f_tags = pool.submit(_get_json, base + '/api/tags', native)
+                f_ps = pool.submit(_get_json, base + '/api/ps', native)
+                rbody, lbody, mbody, tbody, pbody = f_run.result(), f_v1.result(), f_mod.result(), f_tags.result(), f_ps.result()
+                parsed = _parse_swap(rbody, lbody, native) or _parse_router(mbody, native) or _parse_ollama(tbody, pbody, native)
     except (ValueError, KeyError, TypeError, AttributeError):
         parsed = None
     if parsed is None:
@@ -120,12 +165,17 @@ def _probe_one(provider, index, url, label, native, *, honor_unsupported=True):
         with _state_lock:
             _unsupported[key] = time.monotonic() + UNSUPPORTED_SECONDS
         return None, None
-    kind, models = parsed
+    if len(parsed) == 3:
+        kind, models, revision = parsed
+    else:
+        kind, models = parsed
     with _state_lock:
         _known.add(key)
+        _kinds[key] = kind
         _unsupported.pop(key, None)
     return kind, dict(provider=provider, url_index=index, label=label, kind=kind,
-                      revision=_revision(models), busy=any(m['phase'] == 'loading' for m in models),
+                      revision=revision or _revision(models),
+                      busy=any(m['phase'] == 'loading' for m in models),
                       models=models, gpus=[])
 
 
@@ -190,6 +240,37 @@ def builtin_controller(servers, native, labels=None):
             if not (isinstance(parsed, dict) and parsed.get('success') is True):
                 return {'ok': False}
             return _wait_router_load(base, model, native) if op == 'load' else {'ok': True}
+        if kind == 'ollama' and op in ('load', 'unload'):
+            row = next((m for m in entry['models'] if m['id'] == model), None)
+            if row is None:
+                return {'ok': False, 'reason': 'model_not_found'}
+            if op not in row or request.get('drops') != row[op].get('drops'):
+                return {'ok': False, 'reason': 'changed'}
+            try:
+                body = {'model': model} if op == 'load' else {'model': model, 'keep_alive': 0}
+                status, _ = _post(base + '/api/generate', body,
+                                  timeout=LOAD_TIMEOUT if op == 'load' else UNLOAD_TIMEOUT)
+            except HTTPError as error:
+                if error.code == 404:
+                    return {'ok': False, 'reason': 'model_not_found'}
+                return {'ok': False, 'reason': 'load_failed' if op == 'load' else 'server_unavailable'}
+            except (URLError, OSError, ValueError):
+                return {'ok': False, 'reason': 'server_unavailable'}
+            if status != 200:
+                return {'ok': False, 'reason': 'load_failed' if op == 'load' else 'server_unavailable'}
+            if op == 'load':
+                loaded = _ollama_names(_get_json(base + '/api/ps', native), native)
+                if loaded is None:
+                    return {'ok': False, 'reason': 'server_unavailable'}
+                return {'ok': True} if model in loaded else {'ok': False, 'reason': 'load_failed'}
+            deadline = time.monotonic() + min(UNLOAD_TIMEOUT, 50)
+            while True:
+                loaded = _ollama_names(_get_json(base + '/api/ps', native), native)
+                if loaded is not None and model not in loaded:
+                    return {'ok': True}
+                if time.monotonic() >= deadline:
+                    return {'ok': False, 'reason': 'busy'}
+                time.sleep(0.3)
         return {'ok': False}
 
     return invoke

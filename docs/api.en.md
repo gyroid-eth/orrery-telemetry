@@ -76,7 +76,7 @@ with HTTP 400. A media-type mismatch is HTTP 415, a cross-origin POST is HTTP 40
 | POST | `/api/peer-relay/<machine>/api/agent-role` | `{name, role}` | save or clear a peer agent's role (API 73) |
 | GET | `/api/peer-relay/<machine>/api/machine-resources` | none | read peer pressure and automation browsers (`machine_resources: true`) |
 | POST | `/api/peer-relay/<machine>/api/machine-resources/browsers/close` | `{id}` | request peer automation browser termination (`machine_resources: true`) |
-| GET | `/api/peer-relay/<machine>/api/model-inventory` | none | read peer local model inventory and usage (when `ORRERY_MODEL_COMMAND` is set, direct HTTP detection is disabled and cannot be mixed) |
+| GET | `/api/peer-relay/<machine>/api/model-inventory` | none | read peer local model inventory and usage (direct discovery, `model-profiles.json`, and `ORRERY_MODEL_COMMAND` coexist; on the same connection `ORRERY_MODEL_COMMAND` takes priority) |
 | POST | `/api/peer-relay/<machine>/api/model-control` | `{token}` | request peer local model load or unload (512-byte limit) |
 | GET | `/api/peer-relay/<machine>/voice/status` | `X-Orrery-Voice: 1` (WebSocket, `orrery-voice-v1`) | peer voice relay status (loopback, no `Origin`) |
 | GET | `/api/peer-relay/<machine>/voice/ws` | `X-Orrery-Voice: 1` (WebSocket, `orrery-voice-v1`) | peer voice WebSocket relay (loopback, no `Origin`) |
