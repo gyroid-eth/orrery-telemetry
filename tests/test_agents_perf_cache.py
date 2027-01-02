@@ -2113,21 +2113,24 @@ def test_six_hundred_stopped_agents_reuse_cards_and_read_settings_once(roster_wo
             # The parsed settings are shared by file version across builds.
             assert not config_reads
 
-        calls.clear()
-        start = time.perf_counter()
-        rotation = json.loads(server._AgentsAnswer(30, live_first=True, rotation=True).body("live"))
-        rotation_elapsed = time.perf_counter() - start
-        assert len(rotation["agents"]) == 8 and len(rotation["retired"]) == 540
-        assert calls == [True] * 8
+        rotation_elapsed = []
+        for _ in range(3):
+            calls.clear()
+            start = time.perf_counter()
+            rotation = json.loads(server._AgentsAnswer(30, live_first=True, rotation=True).body("live"))
+            rotation_elapsed.append(time.perf_counter() - start)
+            assert len(rotation["agents"]) == 8 and len(rotation["retired"]) == 540
+            assert calls == [True] * 8
 
     assert min(warm_elapsed) < min(0.6, cold_elapsed * 0.8)
-    assert rotation_elapsed < min(warm_elapsed)
+    # Compare best of three with best of three: one slow sample on a shared runner is not a regression.
+    assert min(rotation_elapsed) < min(warm_elapsed)
     if os.environ.get("ORRERY_PROFILE_AGENTS") == "1":
         for message in caplog.messages:
             if "/api/agents refresh" in message:
                 print(message)
         print(f"cold={cold_elapsed * 1000:.1f}ms warm={min(warm_elapsed) * 1000:.1f}ms "
-              f"rotation={rotation_elapsed * 1000:.1f}ms")
+              f"rotation={min(rotation_elapsed) * 1000:.1f}ms")
         with cProfile.Profile() as profile:
             server._AgentsAnswer(30).body("")
         pstats.Stats(profile).strip_dirs().sort_stats("cumulative").print_stats(36)

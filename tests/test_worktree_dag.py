@@ -538,6 +538,42 @@ def test_graph_immediate_reopen_and_late_response(phone):
     assert js("!q('.wt-view').textContent.includes('Fresh')")
 
 
+@pytest.mark.parametrize("errors", [[503], [503, 503], [403]])
+def test_list_retries_once_before_clearing(phone, errors):
+    js, wait = setup_graph(phone, """
+      const later=window.setTimeout;
+      let poll, resume, attempts=0;
+      window.setTimeout=(fn,ms,...args)=>{
+        if(ms===30000&&String(fn).includes('refresh(signal')){poll=fn;return 0;}
+        if(ms===2000&&attempts){resume=fn;return 0;}
+        return later(fn,ms,...args);
+      };
+    """)
+    js(f"const errors={errors}")
+    js("""const ok=window.fetch;
+      window.fetch=async (url,opts)=>{
+        if(['/view/worktrees','/view/worktrees/revision'].includes(url)){
+          const status=errors[attempts++];
+          if(status)return new Response(null,{status});
+        }
+        return ok(url,opts);
+      };
+      row('Private base').click();const paper=q('.wd-drawer');
+      graph.dag[0].title='Recovered';
+      const run=poll;poll=null;void run()""")
+    if errors[0] == 503:
+        wait("!!resume")
+        assert js("attempts===1 && paper.isConnected && !!row('Private base')")
+        js("resume()")
+    wait("!!poll")
+    if errors == [503]:
+        wait("!!row('Recovered')")
+        assert js("paper.isConnected && attempts===2")
+    else:
+        wait("!q('.wd-row') && q('.wt-view').innerText.includes('Worktrees unavailable')")
+        assert js("attempts") == len(errors)
+
+
 def test_reopen_expires_without_a_background_timer(phone):
     js, wait = setup_graph(phone, "")
     js("""q('.wt-switch button:first-child').click();
@@ -1128,26 +1164,122 @@ def test_questions_preserve_other_activity_and_rows(phone):
     assert js("!!q('.wt-turn') && held.isConnected && Math.abs(held.getBoundingClientRect().top-y)<1")
 
 
-def test_desktop_demo_waiting_row(phone):
+@pytest.mark.parametrize('machine', ['', 'peer'])
+def test_desktop_commit_actor_opens_current_roster_generation(phone, machine):
     _, js, wait, _ = phone
-    setup_graph(phone, """local.unassigned=[{name:'River',state:'ask',waiting:1,revision:'current',role:'Review'}]""")
+    setup_graph(phone, """graph.dag[0].actors=[
+      {name:'River',id:'one',kind:'committed',observed:now,reader:'archive'}];""")
+    if machine:
+        js("remote.repos=[{...repo,graphs:{peer:id}}];peer=graph;local.repos=[]")
+    js("""q('.wt-switch button:first-child').click();
+      const mobileFetch=window.fetch,host=document.body.appendChild(document.createElement('div')),opened=[];
+      window.fetch=(u,o)=>mobileFetch(u.replace('/api/worktrees','/view/worktrees'),o);
+      const view=OrreryWorktrees.mount({host,toolbar:host.appendChild(document.createElement('nav')),
+        rail:true,change:()=>{},jump:(name,el,m,v)=>opened.push([name,m,v])});
+      host.querySelector('.wt-view').style.cssText='position:fixed;inset:0;width:300px;height:520px';
+      const agent={name:'River',machine:'MACHINE',state:'work',role:'Review'};
+      view.roster([agent],7);view.switchTo(true)""".replace('MACHINE', machine))
+    wait("!!host.querySelector('.wd-select')")
+    js("host.querySelector('.wd-select').click()")
+    wait("!!host.querySelector('button.wd-person')")
+    assert js("""const go=host.querySelector('button.wd-person');
+      go.querySelector('.wt-face').click();go.innerText.includes('Working')""")
+    assert js("opened") == [['River', machine, 7]]
+    js("view.roster([{...agent,machine:'other'}],8);go.click()")
+    assert js("opened.length===1")
+    if machine:
+        assert js("!!host.querySelector('div.wd-person')")
+    else:
+        assert js("host.querySelector('.wd-person').title.startsWith('Read conversation')")
+    js("view.dispose()")
+
+
+def test_desktop_live_person_combines_controls_not_evidence(phone):
+    _, js, wait, _ = phone
+    setup_graph(phone, """graph.dag[0].actors=[
+      {name:'River',id:'one',kind:'committed',observed:now,reader:'archive1'},
+      {name:'River',id:'two',kind:'reserved',observed:now,reader:'archive2'}];""")
+    js("""q('.wt-switch button:first-child').click();
+      const mobileFetch=window.fetch,host=document.body.appendChild(document.createElement('div'));
+      window.fetch=(u,o)=>mobileFetch(u.replace('/api/worktrees','/view/worktrees'),o);
+      const view=OrreryWorktrees.mount({host,toolbar:host.appendChild(document.createElement('nav')),
+        rail:true,change:()=>{},jump:()=>{}});
+      host.querySelector('.wt-view').style.cssText='position:fixed;inset:0;width:300px;height:520px';
+      view.roster([{name:'River',machine:'',state:'work',role:'Review'}],1);view.switchTo(true)""")
+    wait("!!host.querySelector('.wd-select')")
+    js("host.querySelector('.wd-select').click()")
+    wait("!!host.querySelector('button.wd-person')")
+    assert js("""const git=host.querySelector('.wd-git');git.open=true;
+      host.querySelectorAll('.wd-record').length===1 && git.innerText.includes('Committed') &&
+      git.innerText.includes('Reservation recorded')""")
+    js("view.roster([],2)")
+    assert js("host.querySelectorAll('button.wd-person[title^=\"Read conversation\"]').length") == 2
+    js("view.dispose()")
+
+
+def test_desktop_archived_person_reads_full_width(phone):
+    _, js, wait, _ = phone
+    setup_graph(phone, """graph.dag[0].actors=[
+      {name:'River',id:'one',kind:'visited',reader:'archive'},
+      {name:'Hill',id:'two',kind:'visited'}];""")
+    js("""q('.wt-switch button:first-child').click();
+      const mobileFetch=window.fetch,host=document.body.appendChild(document.createElement('div'));
+      let reads=0;
+      window.fetch=(u,o)=>u.endsWith('page=archive')?(reads++,Promise.resolve(Response.json({
+        messages:[{role:'user',text:'Sample history'}]}))):mobileFetch(u.replace('/api/worktrees','/view/worktrees'),o);
+      const view=OrreryWorktrees.mount({host,toolbar:host.appendChild(document.createElement('nav')),
+        rail:true,change:()=>{}});
+      host.querySelector('.wt-view').style.cssText='position:fixed;inset:0;width:300px;height:520px';
+      view.switchTo(true)""")
+    wait("!!host.querySelector('.wd-select')")
+    js("""host.querySelector('.wd-select').click();
+      const people=host.querySelector('.wd-records'),read=people.querySelector('button.wd-person');
+      read.click()""")
+    wait("read.ariaExpanded==='true'")
+    assert js("""const log=people.querySelector('.wd-log');
+      read.title.startsWith('Read conversation · River') && people.querySelectorAll('button').length===1 &&
+      log.innerText.includes('Sample history') && log.offsetWidth===people.clientWidth &&
+      read.offsetWidth<log.offsetWidth""")
+    js("read.click()")
+    wait("read.ariaExpanded==='false' && !log.offsetWidth")
+    js("read.click()")
+    wait("log.open && reads===1")
+    js("view.dispose()")
+
+
+@pytest.mark.parametrize('demo', [False, True])
+def test_desktop_detail_origin_and_people(phone, demo):
+    setup_graph(phone, """const person={name:'River',state:'ask',waiting:1,revision:'current'};
+      repo.trees=graph.dag[0].checkouts=[{id,branch:'topic',revision:'rev',agents:[person],title:'Sample'}];
+      graph.dag[0].parents=['first','second'];
+      graph.dag.push(point('first',[]),point('second',[]));""")
+    _, js, wait, _ = phone
     js("""q('.wt-switch button:first-child').click();
       const mobileFetch=window.fetch;
-      window.fetch=(u,o)=>mobileFetch(u.replace('/api/worktrees','/view/worktrees'),o);
-      window.OrreryDemo={on:true,mask:()=>'(hidden)'};
-      document.documentElement.dataset.demo='on';
+      window.fetch=(u,o)=>u.includes('/detail?')?Promise.resolve(Response.json({agents:[person]})):
+        mobileFetch(u.replace('/api/worktrees','/view/worktrees'),o);
       const host=document.body.appendChild(document.createElement('div')),opened=[];
       const view=OrreryWorktrees.mount({host,toolbar:host.appendChild(document.createElement('nav')),
-        rail:true,change:()=>{},jump:(name,el,m,v)=>opened.push([name,v])});
-      host.querySelector('.wt-view').style.cssText='position:fixed;inset:0;width:280px;height:420px';
-      view.roster(local.unassigned,7);view.switchTo(true)""")
-    wait("!!host.querySelector('.wt-current')")
-    assert js("!host.querySelector('.wt-current').outerHTML.includes('River')")
-    for i, cls in enumerate(('wt-who', 'wt-reader'), 1):
-        js(f"host.querySelector('.wt-current .{cls}').click()")
+        rail:true,change:()=>{},jump:name=>opened.push(name)});
+      host.querySelector('.wt-view').style.cssText='position:fixed;inset:0;width:300px;height:520px'""")
+    if demo:
+        js("window.OrreryDemo={on:true,mask:()=>'(hidden)'};document.documentElement.dataset.demo='on'")
+    js("view.roster([person],1);view.switchTo(true)")
+    wait("!!host.querySelector('.wd-select')")
+    js("host.querySelector('.wd-select').click()")
+    wait("!!host.querySelector('.wd-desktop button.wd-person')")
+    assert js("""const paper=host.querySelector('.wd-drawer');
+      paper.querySelectorAll('.wd-origin').length===2 && !paper.querySelector('.wd-talk')""")
+    if demo:
+        assert js("!paper.outerHTML.includes('River')")
+    else:
+        assert js("""paper.querySelector('.wd-git').textContent.includes('Present in checkout') &&
+          paper.querySelector('.wd-origin').nextSibling.nextSibling.matches('.wt-title')""")
+    for i, cls in enumerate(('.wt-face', 'strong'), 1):
+        js(f"paper.querySelector('.wd-person {cls}').click()")
         wait(f"opened.length==={i}")
-    assert js("opened") == [['River', 7], ['River', 7]]
-    js("view.dispose()")
+    assert js("opened") == ['River', 'River']
+    js("view.render();view.dispose()")
 
 
 def test_demo_regular_activity_keeps_face(phone):
@@ -1179,13 +1311,16 @@ def test_mail_rail_restores_repo_and_scroll(phone):
       view.switchTo(true)""")
     wait("railPane.querySelectorAll('.wd-row').length>=30")
     assert js("""!railPane.querySelector('.wt-turns') &&
-      railPane.querySelector('.wt-current .wt-state').innerText==='Needs you'""")
-    js("railPane.querySelector('.wt-current .wt-reader').click()")
-    wait("opened==='River'")
+      !railPane.querySelector('.wt-current,.wd-extra') && !railPane.innerText.includes('River')""")
     assert js("""const filter=railPane.querySelector('.wh-filter');
       filter.selectedIndex=1;filter.dispatchEvent(new Event('change'));
       railPane.scrollTop=240;const y=railPane.scrollTop;
       paused=true;view.sync();view.sync();y>0&&!view.editing""")
     js("paused=false;view.sync()")
     wait("railPane.querySelector('.wh-filter')?.selectedIndex===1 && railPane.scrollTop===y")
+    js("""inventory={repos:[{id,name:'Sample',trees:[{id:'extra',title:'Unloaded branch',agents:[]}]}]};
+      railPane.querySelector('.wt-search-toggle').click();
+      const field=railPane.querySelector('.wt-search');
+      field.value='Unloaded';field.dispatchEvent(new Event('input'))""")
+    wait("railPane.querySelector('.wd-extra .wt-pick')?.innerText.includes('Unloaded branch')")
     js("view.dispose()")

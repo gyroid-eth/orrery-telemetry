@@ -165,7 +165,9 @@ def serve_reader(session=None, root=None):
             if path == '/view/message' and state['mail']:
                 return self.send(dict(event=state['mail'], subject='Fixture subject', body=state.get('message_body','Fixture message body'), subject_truncated=False, body_truncated=False))
             if path == '/view/mail' and (state['mail'] or state.get('mail_page')):
-                return self.send(dict(window='day', direction='both', events=state.get('mail_page') or [state['mail']],
+                if 'preview=1' in self.path and state.get('legacy_mail'):
+                    return self.send({}, status=400)
+                return self.send(dict(window='day', scope=snapshot['timeline']['scope'], direction='both', events=state.get('mail_page') or [state['mail']],
                                       next_cursor=state.get('mail_next')))
             if path == '/view/history':
                 return self.send(dict(enabled=state.get('history_enabled', True)))

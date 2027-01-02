@@ -44,6 +44,35 @@ def test_mail_edges_open_from_real_touch_even_over_a_parent_line(phone,mail,spaw
         assert not any(url.startswith('/view/mail?') for url in state['get_calls'])
 
 
+def test_pair_older_response_preserves_shared_message_sheet(phone):
+    _, js, wait, state = phone
+    graph(js, wait, state, 2)
+    event = dict(key='a'*32, source='Agent0', target='Agent1', kind='to', event_at=time.time())
+    state.update(mail=event, mail_next='c'*32)
+    js("""window.q=s=>document.querySelector(s);
+          const originalFetch=window.fetch;
+          window.fetch=async (url,opts)=>{
+            const response=await originalFetch(url,opts);
+            if(String(url).startsWith('/view/mail?') && String(url).includes('cursor='))
+              await new Promise(resolve=>window.releaseOlder=resolve);
+            return response;
+          };
+          testNetwork.onMailPair('Agent0','Agent1')""")
+    wait("!!q('#pair-events .mail-toggle') && !q('#pair-older').disabled")
+    older = dict(event, key='b'*32, event_at=event['event_at']-60)
+    state.update(mail_page=[older], mail_next=None)
+    js("q('#pair-older').click()")
+    wait("!!window.releaseOlder")
+    js("q('#pair-events .mail-toggle').click()")
+    wait("q('#message-body').textContent.includes('Fixture message body')")
+    state.update(mail=older, message_body='Older message body')
+    js("releaseOlder()")
+    wait("!q('#pair-newer').disabled")
+    js("q('#pair-events .mail-toggle').click()")
+    assert js("!!q('#pair-events #message-sheet[open]')")
+    wait("q('#message-body').textContent.includes('Older message body')")
+
+
 def test_roles_use_the_existing_renderer_and_update_without_relayout(phone):
     client,js,wait,state=phone
     graph(js,wait,state)
@@ -367,15 +396,15 @@ def test_message_reader_replaces_mail_layers(phone, via_pair):
     client.call('Emulation.setTouchEmulationEnabled', enabled=True)
     if via_pair:
         js('testNetwork.onMailPair("OtherAgent","SampleAgent")')
-        tap_mail_target(client, js, wait, '#pair-events .mail-route')
+        tap_mail_target(client, js, wait, '#pair-events .mail-toggle')
     else:
         if width == 390:
             tap_mail_target(client, js, wait, '#home-activity')
             wait("!!document.querySelector('#mobile-main[data-mobile-view=activity]')")
-        tap_mail_target(client, js, wait, '#events .activity-mail')
+        tap_mail_target(client, js, wait, '#events .activity-mail .mail-toggle')
     wait("document.querySelector('#message-body').textContent.includes('Fixture message body')")
     side = 2 if via_pair else 1
-    tap_mail_target(client, js, wait, f'.terminal-mail-person:nth-child({side}) .terminal-entry')
+    tap_mail_target(client, js, wait, f'.expanded .activity-person:nth-of-type({side})')
     wait("!!document.querySelector('#terminal-sheet[open] [data-id=question]')")
     assert js("""!document.querySelector('#message-sheet[open],#pair-sheet[open],.terminal-mail-people')
         && !document.querySelector('#pair-events').childElementCount
@@ -408,10 +437,10 @@ def test_mail_only_remote_detail_keeps_machine(phone, side):
     client.call('Emulation.setTouchEmulationEnabled', enabled=True)
     tap_mail_target(client, js, wait, '#home-activity')
     wait("!!document.querySelector('#mobile-main[data-mobile-view=activity]')")
-    tap_mail_target(client, js, wait, '[data-event="'+event['key']+'"]')
+    tap_mail_target(client, js, wait, '[data-event="'+event['key']+'"] .mail-toggle')
     wait("document.querySelector('#message-subject').textContent==='Peer message'")
     idx = 0 if side=='From' else 1
-    selector = '.terminal-mail-person:nth-child('+str(idx+1)+') .terminal-entry'
+    selector = '.expanded .activity-person:nth-of-type('+str(idx+1)+')'
     tap_mail_target(client, js, wait, selector)
     assert not js("document.querySelector('#terminal-sheet').open")
     assert not js("document.querySelector('#message-sheet').open")

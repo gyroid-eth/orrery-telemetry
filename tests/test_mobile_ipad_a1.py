@@ -13,8 +13,8 @@ def test_message_reopens_same_reader_but_keeps_refused_switch(phone):
     js("""window.draft=q('#terminal-text');
         draft.value='Unsent';draft.dispatchEvent(new Event('input'));
         message.showModal();
-        OrreryMobileTerminal.mail({source:'SampleAgent',target:'OtherAgent'});
-        window.buttons=message.querySelectorAll('.terminal-mail-person .terminal-entry')""")
+        window.buttons=['SampleAgent','OtherAgent'].map(name=>OrreryMobileTerminal.mail(name));
+        message.append(...buttons)""")
     assert js("buttons.length===2 && [...buttons].every(b=>!b.disabled)")
     js("buttons[1].click()")
     assert js("message.matches(':modal') && OrreryMobileTerminal.current()==='SampleAgent'")

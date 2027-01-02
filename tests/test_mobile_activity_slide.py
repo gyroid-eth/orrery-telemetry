@@ -31,6 +31,87 @@ def page(phone):
     return touch
 
 
+@pytest.mark.parametrize('phone', [(360,800), (390,844), (820,640)], indirect=True)
+def test_inline_activity_refresh_and_grouping(phone):
+    client, js, wait, state = phone
+    page(phone)
+    timeline = state['snapshot']['timeline']
+    timeline['states'] = [dict(name=name, to=to, observed_at=time.time()-i)
+                          for i,(name,to) in enumerate([('Peer','work'),('SampleAgent','ask'),('Peer','wait')])]
+    state['mail'] = timeline['mail'][0]
+    state['mail_page'] = [dict(e, subject='Status update', excerpt='First line') for e in timeline['mail']]
+    js("OrreryMobileAgents.refresh();if(innerWidth<740)q('#home-activity').click()")
+    wait("!!q('.mail-excerpt') && !!q('.state-count')")
+    assert js("q('.status-line .name').textContent==='SampleAgent'")
+    js("q('.state-count').click()")
+    assert js("q('.state-history').childElementCount===2 && !q('.state-history').hidden")
+    js("q('[data-kind=state]').click()")
+    assert js("document.querySelectorAll('.status-line').length===3")
+    js("q('[data-kind=mail]').click();q('#activity').scrollTop=18;window.startY=q('.mail-route').getBoundingClientRect().top;q('.mail-toggle').click()")
+    wait("q('#message-body').textContent.includes('Fixture message body')")
+    assert js("q('.mail-route').getBoundingClientRect().top===startY && !q('#message-sheet').matches(':modal')")
+    assert js("innerWidth<740 || !!q('#net').offsetHeight")
+    js("window.kept=q('#message-body').firstChild;window.row=q('.expanded')")
+    timeline['mail'].insert(0,dict(state['mail'],key='f'*32,event_at=time.time()+10))
+    js('OrreryMobileAgents.refresh()')
+    wait("document.querySelectorAll('.activity-mail').length===33")
+    assert js("q('.expanded')===row && q('#message-body').firstChild===kept && Math.abs(row.getBoundingClientRect().top-startY)<1")
+    js("row.click()")
+    assert js("!q('#message-sheet').open")
+    assert len([url for url in state['get_calls'] if url.startswith('/view/message?') and 'mode=subject' not in url]) == 1
+
+
+@pytest.mark.parametrize('phone', [(360,800)], indirect=True)
+def test_all_limits_people_without_hiding_reviews_or_mail(phone):
+    _, js, wait, state = phone
+    page(phone)
+    snap = state['snapshot']
+    names = ['Person'+str(i) for i in range(25)]
+    changes = snap['timeline']['states'] = [
+        dict(name=name, observed_at=time.time()-i, to='work') for i,name in enumerate(names)]
+    changes[-2]['to'], changes[-1]['to'] = 'ask', 'question'
+    snap['agents'] = [dict(snap['agents'][0],name=e['name'],act_state=e['to']) for e in changes]
+    state['mail_page'] = [dict(e,subject='Long subject '*5,excerpt='First line') for e in snap['timeline']['mail']]
+    js("q('#home-activity').click();window.polling=OrreryMobileAgents.refresh()")
+    wait("!!q('.more-states') && !!q('.mail-title')")
+    assert js("[...document.querySelectorAll('.status-line .name')].map(n=>n.textContent)") == names[-2:]+names[:1]
+    assert js("q('.more-states').textContent.startsWith('+22') && document.querySelectorAll('.activity-mail')[2].getBoundingClientRect().bottom<=q('#activity').getBoundingClientRect().bottom")
+    assert js("!q('#attention').offsetHeight")
+    js("q('[data-kind=mail]').click()")
+    assert js("q('#attention .activity-person').offsetWidth>0 && !q('#attention .icon-button') && document.querySelectorAll('.activity-mail')[3].getBoundingClientRect().bottom<=q('#activity').getBoundingClientRect().bottom")
+    js("q('[data-kind=all]').click();q('.more-states').click()")
+    changes[0]['to']='wait'
+    js("window.polling=OrreryMobileAgents.refresh()")
+    wait("q('.status-line:not(.review) .event-state').textContent==='Now waiting'")
+    assert js("document.querySelectorAll('.status-line').length===25 && q('.more-states').ariaExpanded==='true'")
+    js("q('.more-states').click()")
+    changes[0]['to']=changes[1]['to']='ask'
+    js("window.polling=OrreryMobileAgents.refresh()")
+    wait("document.querySelectorAll('.status-line.review').length===4")
+    js("q('[data-kind=state]').click()")
+    assert js("document.querySelectorAll('.status-line').length===25 && !q('.more-states') && q('#attention').offsetHeight")
+    # One request predates the period and the other changed since the last observation.
+    changes.pop()
+    changes[-1]['to']='question'
+    js("q('[data-kind=all]').click();window.polling=OrreryMobileAgents.refresh()")
+    wait("document.querySelectorAll('#attention .attention-row:not([hidden])').length===2")
+    js("q('#attention .event-state').click()")
+    assert js("q('#agent-filter').textContent.startsWith('Person23') && q('#attention').offsetHeight>0")
+
+
+def test_legacy_preview_rejection_is_cached(phone):
+    _, js, wait, state = phone
+    page(phone)
+    state.update(legacy_mail=True,mail=state['snapshot']['timeline']['mail'][0])
+    js("q('#home-activity').click()")
+    wait("settled('activity') && !!q('.mail-compact')")
+    js("OrreryMobileAgents.refresh()")
+    js("OrreryMobileAgents.refresh()")
+    js("q('.mail-compact').click()")
+    wait("q('#message-body').textContent.includes('Fixture message body')")
+    assert len([url for url in state['get_calls'] if 'preview=1' in url])==1
+
+
 def test_activity_tabs_and_scroll(phone):
     client, js, wait, state = phone
     touch = page(phone)
@@ -176,10 +257,15 @@ def test_activity_demo(phone):
         pytest.skip('paired desktop scripts required')
     _, js, wait, state = phone
     page(phone)
+    event = state['snapshot']['timeline']['mail'][0]
+    state.update(mail=event, mail_page=[dict(event,subject='SampleAgent status',excerpt='From SampleAgent')],message_body='Hello SampleAgent')
     state['demo'] = dict(version=1, supported=True, on=True, words=['SampleAgent'],
                          identity=dict(users=['SampleAgent'], hosts=['sample-host']))
     js('OrreryMobileDemo.refresh()')
     wait("window.OrreryDemo?.on && document.documentElement.dataset.demoSync==='ready'")
     js("q('#home-activity').click()")
     wait("settled('activity')")
+    wait("!!q('.mail-title')")
+    js("q('.mail-toggle').click()")
+    wait("q('#message-body').innerText.includes('Hello')")
     assert js("!document.querySelector('.mobile-sidebar').innerText.includes('SampleAgent')")

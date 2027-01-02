@@ -1,4 +1,4 @@
-/* View-only reader: metadata lists, explicit single-message disclosure, no offline bodies. */
+/* View-only reader: bounded Activity previews, explicit full-message disclosure, no offline bodies. */
 (function(){
 'use strict';
 // Keep IME candidate keys out of shortcuts in both the shell and Reader panes.
@@ -646,7 +646,6 @@ function setGraphSearch(open){
  search.hidden=!open;toggle.setAttribute('aria-expanded',String(open));
  if(open)$('#agent-search').focus({preventScroll:true});
 }
-const stateIcons={work:'working',wait:'waiting',ask:'review',question:'review',finished:'finished',gone:'stopped',retired:'retired',idle:'idle'};
 /* Other machines' Mail and observed status changes in the activity list. */
 const remoteMail={active:false,events:[],states:[],statesTruncated:false,cursors:{},errors:{},history:[],sources:[],machinesKey:'',window:null,at:0,generation:0,controller:null,loading:false};
 function remoteMailMachines(){
@@ -683,10 +682,47 @@ function remoteMailConnected(machine){
  const state=machine?.connection?.state||machine?.state;
  return !state||state==='connected';
 }
+// A legacy reader rejects preview=1. Probe again after an upgrade or, for
+// peers without a version, after a short negative cache expires.
+const legacyMail=new Map();
+function oldReader(prefix,machine){
+ const old=legacyMail.get(prefix);
+ return old&&old.version===machine?.version&&old.until>Date.now();
+}
+async function activityPage(prefix,query,signal,machine){
+ const read=q=>fetch(prefix+'/view/mail?'+q,{signal,cache:'no-store',credentials:'same-origin'});
+ if(oldReader(prefix,machine))return read(query);
+ const response=await read(query+'&preview=1');
+ if(response.status!==400)return response;
+ legacyMail.set(prefix,{version:machine?.version,until:Date.now()+300000});
+ return query.has('shadow')||query.has('cursor')?read(query):response;
+}
+let localPreview=null;
+async function previewLatest(){
+ if(mailPage||!snapshot.timeline.mail.length||oldReader(''))return;
+ const {timeline,window:period}=snapshot;
+ const key=JSON.stringify([period,timeline.scope,timeline.mail.map(e=>e.key)]);
+ if(localPreview?.key===key&&Date.now()-localPreview.at<300000)return;
+ localPreview?.controller.abort();
+ const controller=new AbortController(),request={controller,key,at:Date.now(),events:localPreview?.events||new Map()};
+ localPreview=request;
+ const timeout=setTimeout(()=>controller.abort(),8000);
+ try{
+  const response=await activityPage('',new URLSearchParams({window:period}),controller.signal);
+  if(!response.ok)throw Error('No previews');
+  const data=await response.json();
+  if(localPreview!==request)return;
+  if(document.hidden){localPreview=null;return;}
+  if(data.window!==period||data.scope!==timeline.scope||!Array.isArray(data.events))throw Error('Page changed');
+  request.events=new Map(data.events.map(e=>[e.key,e]));
+  refreshActivityRows();
+ }catch(_){if(localPreview===request)localPreview=null;}
+ finally{clearTimeout(timeout);}
+}
 async function remoteMailLoad(mode='latest'){
  if(!snapshot)return;
  const machines=remoteMailMachines();
- if(!machines.length){remoteMail.active=false;remoteMail.events=[];remoteMail.states=[];remoteMail.statesTruncated=false;remoteMail.cursors={};remoteMail.errors={};remoteMail.history=[];return;}
+ if(!machines.length){remoteMail.active=false;remoteMail.events=[];remoteMail.states=[];remoteMail.statesTruncated=false;remoteMail.cursors={};remoteMail.errors={};remoteMail.history=[];return previewLatest();}
  const sources=[{key:'local',prefix:'',machine:null},...machines.map(m=>({key:'m:'+remoteMailKey(m),prefix:'/view/peer-relay/'+encodeURIComponent(remoteMailKey(m)),machine:m}))];
  const machinesKey=sources.map(s=>s.key).join('|'),sameWindow=remoteMail.window===snapshot.window;
  if(remoteMail.loading&&mode!=='latest')return;
@@ -699,7 +735,7 @@ async function remoteMailLoad(mode='latest'){
  if(mode==='older')remoteMail.history.push({events:remoteMail.events,cursors:{...remoteMail.cursors}});
  const generation=++remoteMail.generation;remoteMail.controller?.abort();
  const controller=new AbortController();remoteMail.controller=controller;remoteMail.loading=true;
- if(mode==='latest'){remoteMail.sources=sources;remoteMail.events=[];remoteMail.states=[];remoteMail.statesTruncated=false;remoteMail.cursors={};remoteMail.errors={};remoteMail.history=[];}
+ // Publish a refresh atomically so other renders never see a transient empty list.
  const cursors=mode==='latest'?{}:{...remoteMail.cursors},fetched=[],fetchedStates=[],errors={},timeout=setTimeout(()=>controller.abort(),8000);
  let statesTruncated=false;
  try{
@@ -710,7 +746,7 @@ async function remoteMailLoad(mode='latest'){
     const query=new URLSearchParams({window:snapshot.window});
     if(mode==='older'&&cursors[source.key])query.set('cursor',cursors[source.key]);
     query.set('shadow','1');
-    const response=await fetch(source.prefix+'/view/mail?'+query,{signal:controller.signal,cache:'no-store',credentials:'same-origin'});
+    const response=await activityPage(source.prefix,query,controller.signal,source.machine);
     const data=await response.json();
     if(!response.ok||data.window!==snapshot.window||!Array.isArray(data.events))throw Error('unavailable');
     cursors[source.key]=data.next_cursor||null;
@@ -736,9 +772,10 @@ async function remoteMailLoad(mode='latest'){
    }catch(_){errors[source.key]='unavailable';cursors[source.key]=null;}
   }));
   if(generation!==remoteMail.generation||document.hidden)return;
-  remoteMail.active=true;remoteMail.window=snapshot.window;remoteMail.machinesKey=machinesKey;remoteMail.at=Date.now();
+  remoteMail.controller=null;
+  remoteMail.sources=sources;remoteMail.active=true;remoteMail.window=snapshot.window;remoteMail.machinesKey=machinesKey;remoteMail.at=Date.now();
   remoteMail.cursors=cursors;remoteMail.errors=errors;
-  remoteMail.events=[...remoteMail.events,...fetched].sort((x,y)=>y.event_at-x.event_at);
+  remoteMail.events=[...(mode==='latest'?[]:remoteMail.events),...fetched].sort((x,y)=>y.event_at-x.event_at);
   if(mode==='latest'){remoteMail.states=fetchedStates;remoteMail.statesTruncated=statesTruncated;}
   $('#mail-page-error').textContent='';
   if(mode==='latest')refreshActivityRows();else renderActivity();
@@ -750,12 +787,11 @@ async function remoteMailLoad(mode='latest'){
  }
 }
 
-function activityRow(e,merged,repeat,messages){
+function activityRow(e,merged,messages){
  const article=node('article','event'+(e.to==='ask'||e.to==='question'?' review':''));
  const stamp=node('time','',time(e.sort));
  stamp.title=e.type==='state'?'Observed at '+stamp.textContent:stamp.textContent;
  if(e.type==='mail'){
-  stamp.classList.toggle('repeat-minute',repeat===true);
   article.appendChild(mailButton(e,merged?snapshot.window:mailPage?.window||snapshot.window,stamp,e._relay));
  }else{
   article.appendChild(stamp);
@@ -765,35 +801,69 @@ function activityRow(e,merged,repeat,messages){
   const targetName=e._targetName||e.name;
   markRef(row,targetName===e.name?e:{...e,name:targetName});
   const status=messages[e.to]||'Status changed',who=findAgentEntry(targetName)?.agent||snapshot.agents.find(a=>a.name===targetName)||{name:displayName,qualified_name:targetName};
-  const state=node('span','event-state');state.title=status;
-  state.append(icon(stateIcons[e.to]||'info'),node('span','sr-only',status));
+  const review=e.changes&&Object.hasOwn(attentionReasons,e.to);
+  const state=review?attentionFilter(targetName,status):node('span','event-state',status);
+  state.title=status;
   const nameEl=node('span','name',displayName);
-  if(e._machineColor)nameEl.style.setProperty('color',String(e._machineColor));
+  if(!masked&&e._machineColor)nameEl.style.setProperty('color',String(e._machineColor));
   if(!masked&&e._machineName){
    row.title=displayName+' · '+e._machineName+' · '+status;
    nameEl.title=displayName+' · '+e._machineName;
    nameEl.setAttribute('aria-label',displayName+' ('+e._machineName+')');
   }
-  row.append(face(masked?{name:displayName}:who),nameEl,state);article.appendChild(row);
+  const button=window.OrreryMobileTerminal.mail(targetName,e);
+  button.append(face(masked?{name:displayName}:who),nameEl);
+  row.append(button,state);article.appendChild(row);
+  if(e.changes){
+   article.classList.add('summary-state');
+   if(e.changes.length>1){
+    const count=node('button','state-count','×'+e.changes.length);
+    count.type='button';count.setAttribute('aria-label','Show '+e.changes.length+' changes');
+    const history=node('div','state-history');history.hidden=true;
+    const show=visible=>{
+     history.hidden=!visible;count.setAttribute('aria-expanded',String(visible));
+     if(visible&&!history.childElementCount)for(const change of e.changes){
+      const line=node('div','change',messages[change.to]||'Status changed');
+      line.append(node('time','',time(change.sort)));history.append(line);
+     }
+    };
+    count.onclick=()=>show(history.hidden);show(false);
+    row.append(count);article.append(history);
+   }
+  }
  }
  return article;
 }
-let activityRows=new Map();
+let activityRows=new Map(),allStatesExpanded=false;
 // Coalesce background updates while moving the map. Filters, paging and
 // privacy changes still render immediately, using the latest snapshot.
 function refreshActivityRows(){
  if(network?.preview){network.afterPreview=refreshActivityRows;return;}
  renderActivity();
 }
-function renderActivity(){
+function renderActivity(keepPosition=true){
  if(!snapshot)return;
  const merged=remoteMail.active;
- const mail=merged?remoteMail.events:(mailPage?.events||snapshot.timeline.mail);
+ const mail=merged?remoteMail.events:(mailPage?.events||snapshot.timeline.mail.map(e=>{
+  const p=localPreview?.events.get(e.key);
+  return p&&['source','target','event_at','kind'].every(k=>p[k]===e[k])?{...e,subject:p.subject,excerpt:p.excerpt}:e;
+ }));
  const ownMachine=merged?localPeerMachine():null;
  const ownName=machineDisplayName(ownMachine),ownColor=ownMachine&&ownMachine.color?String(ownMachine.color):'';
  const localStates=(snapshot.timeline.states||[]).map(x=>ownMachine?{...x,_source:'local',_agentName:shortAgentName(x.name),_targetName:x.name,_machineName:ownName,_machineColor:ownColor}:x);
  const stateList=(merged?remoteMail.history.length:mailPage)?[]:(merged?[...localStates,...remoteMail.states]:localStates);
- const events=[...mail.map(x=>({...x,type:'mail',sort:x.event_at})),...stateList.map(x=>({...x,type:'state',sort:x.observed_at}))].sort((a,b)=>b.sort-a.sort);
+ let states=stateList.map(x=>({...x,type:'state',sort:x.observed_at})).sort((a,b)=>b.sort-a.sort);
+ if(kind==='all'){
+  const groups=new Map();
+  for(const state of states){
+   const id=JSON.stringify([state._source,state._targetName||state.name,state.mail_instance_id,state.mail_agent_id]);
+   if(!groups.has(id))groups.set(id,[]);
+   groups.get(id).push(state);
+  }
+  const priority=e=>Number(Object.hasOwn(attentionReasons,e.to));
+  states=Array.from(groups.values(),changes=>({...changes[0],changes})).sort((a,b)=>priority(b)-priority(a));
+ }
+ const events=[...states,...mail.map(x=>({...x,type:'mail',sort:x.event_at})).sort((a,b)=>b.sort-a.sort)];
  const container=$('#events');
  const messages={work:'Started working',wait:'Now waiting',ask:'Awaiting review',question:'Needs an answer',finished:'Finished',gone:'Stopped',retired:'Retired',idle:'Idle'};
  const down=merged?remoteMail.sources.filter(s=>s.machine&&remoteMail.errors[s.key]).map(s=>String(s.machine.name||s.machine.slug||s.key)):[];
@@ -808,11 +878,12 @@ function renderActivity(){
  for(const a of snapshot.agents)visuals.set(a.name,
   [a.displayName||'',a.provider||'',a.model||'',a.isRemote?1:0,a.machineSlug||'',a.machineName||'',a.machineColor||'',a.qualified_name||''].join('\u0000'));
  const visual=name=>visuals.get(name)||'';
- const base=JSON.stringify([OrreryPeople.masked(),merged,snapshot.window,mailPage?.window||'',kind,agentFilter,mergedNote]);
+ const base=JSON.stringify([OrreryPeople.masked(),snapshot.window,kind,agentFilter]);
  // The roster can drop a past agent while its Mail filter is still active.
  const exactMail=agentFilter&&mailParty(agentFilter);
- const rows=[];let previousMailMinute=null;const seenKeys=new Set();
- if(mergedNote)rows.push({key:'note',sig:mergedNote,repeat:null,build:()=>node('p','empty',mergedNote)});
+ const rows=[],seenKeys=new Set(),shownReviews=new Map();
+ let visibleStates=0,extraStates=0,expandAt=0;
+ if(mergedNote)rows.push({key:'note',sig:mergedNote,build:()=>node('p','empty',mergedNote)});
  for(const e of events){
   if(kind!=='all'&&e.type!==kind)continue;
   if(exactMail&&e.type==='mail'){
@@ -821,29 +892,53 @@ function renderActivity(){
    const baseName=agentFilter.split('@')[0];
    if(![e._from,e._to,e.source,e.target,e._agentName,e._targetName,e.name].filter(Boolean).some(n=>n===agentFilter||n.split('@')[0]===baseName))continue;
   }
-  let repeat=null;
-  if(e.type==='mail'){
-   const minute=Number.isFinite(e.sort)?Math.floor(e.sort/60):null;
-   repeat=minute!==null&&minute===previousMailMinute;
-   previousMailMinute=minute;
-  }else previousMailMinute=null;
+  // Count after filtering. Review requests are sorted first and never folded.
+  if(kind==='all'&&e.type==='state'){
+   const review=Object.hasOwn(attentionReasons,e.to);
+   if(review&&(!e._source||e._source==='local'))shownReviews.set(e.name,e);
+   visibleStates++;
+   if(visibleStates>3&&!review){
+    if(!extraStates)expandAt=rows.length;
+    extraStates++;
+    if(!allStatesExpanded)continue;
+   }
+  }
   const sig=base+'|'+(e.type==='mail'
-   ?[e.key,e.sort,e.source,e.target,e.kind,e._from||'',e._to||'',e._fromMachine||'',e._toMachine||'',e._fromColor||'',e._toColor||'',visual(e._parties?.[0]||e.source),visual(e._parties?.[1]||e.target)].join('\u0000')
-   :[e.sort,e._source||'',e._targetName||e.name||'',e.to||'',e._machineName||'',e._machineColor||'',visual(e._targetName||e.name)].join('\u0000'))+'|'+(repeat?1:0);
-  let key=e.type==='mail'?'m:'+e.key:'s:'+[e._source||'local',e.name,e.observed_at,e.to].join(':');
+   ?[e.key,e.sort,e.source,e.target,e.kind,e.subject,e.excerpt,e.mail_instance_id,e.source_agent_id,e.target_agent_id,e._from||'',e._to||'',e._fromMachine||'',e._toMachine||'',e._fromColor||'',e._toColor||'',visual(e._parties?.[0]||e.source),visual(e._parties?.[1]||e.target)].join('\u0000')
+   :[e.sort,e.changes?.length,e.mail_instance_id,e.mail_agent_id,e._source||'',e._targetName||e.name||'',e.to||'',e._machineName||'',e._machineColor||'',visual(e._targetName||e.name)].join('\u0000'));
+  let key=e.type==='mail'?'m:'+(e._relay||'')+':'+e.key:'s:'+[e._source||'local',e.name,e.observed_at,e.to].join(':');
   if(seenKeys.has(key)){let n=2;while(seenKeys.has(key+'#'+n))n++;key+='#'+n;}
   seenKeys.add(key);
-  rows.push({key,sig,repeat,build:()=>activityRow(e,merged,repeat,messages)});
+  rows.push({key,sig,build:()=>activityRow(e,merged,messages)});
  }
- if(!rows.length)rows.push({key:'empty',sig:base,repeat:null,
+ if(extraStates){
+  rows.splice(expandAt,0,{key:'more-states',sig:[extraStates,allStatesExpanded].join(':'),build:()=>{
+   const more=node('button','more-states',allStatesExpanded?'Show fewer':'+'+extraStates+' more');
+   more.type='button';more.setAttribute('aria-expanded',String(allStatesExpanded));
+   more.onclick=()=>{
+    allStatesExpanded=!allStatesExpanded;
+    renderActivity(false);
+    activityRows.get('more-states')?.focus({preventScroll:true});
+   };
+   return more;
+  }});
+ }
+ if(!rows.length&&!openRoute?.closest?.('#events'))rows.push({key:'empty',sig:base+snapshot.sources.mail.status,
   build:()=>node('p','empty',snapshot.sources.mail.status==='unavailable'?'Mail observations unavailable':'No matching events observed')});
+ // Keep the open article mounted even if a refresh moves it beyond the first page.
+ const reading=openRoute?.closest?.('#events .event');
+ const anchor=reading?.getBoundingClientRect().top;
+ if(reading&&!rows.some(row=>activityRows.get(row.key)===reading)){
+  const key=reading._key;
+  rows.splice(Math.min(rows.length,Array.from(container.children).indexOf(reading)),0,{key,sig:reading._sig});
+ }
  const next=new Map();let index=0;
  for(const row of rows){
   let el=activityRows.get(row.key);
-  if(!el||el._sig!==row.sig){
-   el=row.build();el._sig=row.sig;el._stamp=el.querySelector('time');el._repeat=row.repeat;
-  }else if(el._repeat!==row.repeat){
-   el._stamp?.classList.toggle('repeat-minute',row.repeat===true);el._repeat=row.repeat;
+  if(!el||(el._sig!==row.sig&&el!==reading)){
+   const expanded=el?.querySelector('.state-count')?.getAttribute('aria-expanded')==='true';
+   el=row.build();el._key=row.key;el._sig=row.sig;
+   if(expanded)el.querySelector('.state-count')?.click();
   }
   next.set(row.key,el);
   const current=container.children[index];
@@ -852,8 +947,16 @@ function renderActivity(){
  }
  while(container.children.length>index)container.lastElementChild.remove();
  activityRows=next;
+ // A current request can predate the selected period or be absent from the history.
+ for(const row of $('#attention').querySelectorAll('.attention-row')){
+  const event=shownReviews.get(row._agent.name);
+  const current=mailRef(row._agent),recorded=mailRef(event);
+  row.hidden=!!event&&event.to===row._agent.act_state&&(!current||!recorded||
+   current.mail_instance_id===recorded.mail_instance_id&&current.mail_agent_id===recorded.mail_agent_id);
+ }
+ if(reading&&keepPosition)$('#activity').scrollTop+=reading.getBoundingClientRect().top-anchor;
  const notes=['Mail shows to/cc recipient events. Status changes were observed after this reader started.'];
- if(merged)notes.push('Mail and status changes from connected machines are merged by time; each machine shows up to 200 per page.');
+ if(merged)notes.push('Mail from connected machines is sorted by time. Each machine shows up to 200 per page.');
  else if(snapshot.timeline.events_truncated||mailPage)notes.push('Up to 200 Mail recipient events per page. Older/Newer replaces this page.');
  if(snapshot.timeline.edges_truncated)notes.push('Graph is limited to 10,000 Mail links; period counts are incomplete.');
  else if(snapshot.timeline.events_truncated)notes.push('Graph counts cover the full selected period.');
@@ -891,6 +994,7 @@ function showNotices(notices,data,label){
   summary.title=name+' details'+(notices.length?': '+label:'');
   summary.setAttribute('aria-label',summary.title);
   notice.classList.toggle('has-warning',Boolean(notices.length));
+  if(id==='activity-notes')notice.hidden=!notices.length;
  }
  const healthLabel=$('#health-label'),warning=notices.length?label:'';
  extras.classList.toggle('has-warning',!!notices.length);
@@ -1099,6 +1203,12 @@ function render(data){
  for(const box of document.querySelectorAll('.reader-summary[data-agent]'))paintRuntime(box);
  $('#snapshot-note').textContent='Snapshot observed '+time(data.observed_at)+'. Graph arcs show agent context remaining.';
 }
+function attentionFilter(name,reason){
+ const button=node('button','event-state',reason);button.type='button';
+ button.setAttribute('aria-label',reason+' · Filter activity for '+(OrreryPeople.masked()?'Agent':name));
+ button.onclick=()=>showAgentActivity(name,mailOnly(findAgentEntry(name)?.agent)?'mail':'all');
+ return button;
+}
 function renderAttention(data,rosterObserved,rosterFresh){
  const attention=$('#attention');attention.replaceChildren();
  const needs=data.agents.filter(a=>needsReview(a)||a.state==='unknown');
@@ -1107,23 +1217,15 @@ function renderAttention(data,rosterObserved,rosterFresh){
  attentionCount.querySelector('b').textContent=rosterObserved?String(needs.length):'–';
  attentionCount.title=rosterObserved?'Needs attention: '+(rosterFresh?'':'last known ')+needs.length:'Attention count unavailable';
  attentionCount.querySelector('.sr-only').textContent=attentionCount.title;
- for(const a of needs.slice(0,3)){
+ for(const a of needs){
   const review=needsReview(a);
-  const row=node('button','attention-row '+(review?'review':'unknown'));row.type='button';
-  markRef(row,a);
+  const row=node('div','attention-row '+(review?'review':'unknown'));
+  row._agent=a;
   const reason=review?attentionReasons[a.act_state]:a.last_active?'Unknown · last active '+time(a.last_active):'Observation unavailable';
-  row.title=reason;row.setAttribute('aria-label',OrreryPeople.describe(a).label+' · '+reason);
-  const status=node('span','attention-status');status.append(icon(review?'review':'unknown'));
-  OrreryPeople.draw(row,a,'',reason);row.append(status);
-  row.onclick=()=>{
-   showAgentActivity(a.name,mailOnly(a)?'mail':'all');
-  };
+  const person=window.OrreryMobileTerminal.mail(a.name,a);
+  OrreryPeople.draw(person,a);
+  row.append(person,attentionFilter(a.name,reason));
   attention.append(row);
- }
- if(needs.length>3){
-  const more=node('span','attention-more','+'+(needs.length-3));
-  more.title=(needs.length-3)+' more agents need attention';
-  attention.append(more);
  }
 }
 function syncFilters(){
@@ -1282,8 +1384,8 @@ $('#graph-search').addEventListener('keydown',event=>{
   dismissSearch();
  }
 });
-document.querySelectorAll('[data-kind]').forEach(b=>b.onclick=()=>{kind=b.dataset.kind;syncFilters();renderActivity();});
-$('#agent-filter').onclick=()=>{agentFilter='';renderActivity();};
+document.querySelectorAll('[data-kind]').forEach(b=>b.onclick=()=>{clearDetail();kind=b.dataset.kind;syncFilters();renderActivity();});
+$('#agent-filter').onclick=()=>{clearDetail();agentFilter='';renderActivity();};
 let previousFocus=null;
 function graphDetailsText(){
  const content=$('#observation-notice .observation-content')||$('.observation-content');
@@ -1396,78 +1498,116 @@ document.addEventListener('visibilitychange',()=>{
 });
 window.addEventListener('pagehide',()=>{clearDetail();clearPair();cancelMail();active?.abort();network.pause();stopLoading();});
 
+let openRoute=null;
 function mailButton(event,period,stamp=null,relay=''){
- const route=node('button','mail-route'+(stamp?' activity-mail':''));route.type='button';route.dataset.event=event.key;
+ const route=node('div','mail-route'+(stamp?' activity-mail':''));
+ route.dataset.event=event.key;
  const masked=OrreryPeople.masked();
  const fromName=masked?'Agent':event._from||event.source,toName=masked?'Agent':event._to||event.target;
- const fromMachine=masked?'':event._fromMachine,toMachine=masked?'':event._toMachine;
- const [sender,receiver]=masked?[]:event._parties||[event.source,event.target];
- const from=person(fromName,sender),to=person(toName,receiver),recipient=event.kind==='cc'?'Cc':'To';
- const paint=(el,nm,color)=>{
-  const target=el.querySelector?.('.name')||el,resolved=color||(machineForAgentName(nm)?.color||'');
-  if(resolved)target.style.setProperty('color',String(resolved));
- };
- if(!masked){paint(from,sender,event._fromColor);paint(to,receiver,event._toColor);}
- for(const [el,nm,machine] of [[from,fromName,fromMachine],[to,toName,toMachine]]){
-  if(machine){el.title=nm+' · '+machine;el.setAttribute('aria-label',nm+' ('+machine+')');}
+ const origin=relay?{slug:decodeURIComponent(relay.split('/').pop())}:null;
+ const parties=event._parties||[event.source,event.target].map(n=>mailParty(n,eventMachine(n,origin)));
+ if(event._from&&event._to&&!event._parties){parties[0]=event._from;parties[1]=event._to;}
+ const from=person(fromName,masked?null:parties[0]),to=person(toName,masked?null:parties[1]);
+ const recipient=event.kind==='cc'?'Cc':'To';
+ const path=node('div','mail-parties');
+ const labels=[];
+ for(const [el,name,target,machine,color,id] of [
+  [from,fromName,parties[0],event._fromMachine,event._fromColor,event.source_agent_id],
+  [to,toName,parties[1],event._toMachine,event._toColor,event.target_agent_id]]){
+  const label=!masked&&machine?name+' · '+machine:name;
+  labels.push(label);
+  if(!masked&&machine){
+   el.title=label;el.setAttribute('aria-label',name+' ('+machine+')');
+   if(target.includes('@'))el.append(node('small','mail-machine',machine));
+  }
+  const tint=color||machineForAgentName(target)?.color;
+  if(!masked&&tint)el.querySelector('.name').style.setProperty('color',String(tint));
+  const button=window.OrreryMobileTerminal.mail(target,{mail_instance_id:event.mail_instance_id,mail_agent_id:id});
+  button.append(el);
+  if(el===to)path.append(recipient==='Cc'?node('span','mail-arrow mail-cc','Cc'):node('span','mail-arrow','→'));
+  path.append(button);
  }
- const routeName=(nm,machine)=>machine?nm+' · '+machine:nm;
- to.classList.add('route-to');
- if(stamp){
-  route.title=routeName(fromName,fromMachine)+' → '+routeName(toName,toMachine)+' · '+recipient;
-  route.setAttribute('aria-label','Read Mail from '+routeName(fromName,fromMachine)+' · '+recipient+' '+routeName(toName,toMachine)+' · '+stamp.textContent);
-  const forward=icon('forward');forward.classList.add('mail-forward');
-  from.append(forward);to.prepend(icon('recipient'));
-  route.append(from,stamp,to,icon('mail'));
+ const clock=stamp||node('time','',time(event.event_at));
+ route.title=labels.join(' → ')+' · '+recipient;
+ route.setAttribute('aria-label','Read Mail from '+labels[0]+' · '+recipient+' '+labels[1]+' · '+clock.textContent);
+ const toggle=node('button','mail-toggle');toggle.type='button';
+ toggle.setAttribute('aria-expanded','false');
+ if(!event.subject)toggle.setAttribute('aria-label',route.getAttribute('aria-label'));
+ if(typeof event.subject==='string'){
+  path.append(clock);
+  toggle.append(node('strong','mail-title',event.subject||'(No subject)'));
+  if(event.excerpt)toggle.append(node('span','mail-excerpt',event.excerpt));
+  route.append(path,toggle);
  }else{
-  route.append(from,to,node('span','route-kind',recipient+' recipient'),node('span','open-message','Read message ›'));
+  toggle.classList.add('mail-compact');
+  toggle.append(icon('mail'),clock);path.append(toggle);route.append(path);
  }
- route.onclick=()=>openMessage(event,period,relay);return route;
+ route.onclick=click=>{
+  if(click?.target?.closest?.('.activity-person,#message-body'))return;
+  if(openRoute===route){clearDetail();return;}
+  openMessage(event,period,relay,route,toggle);
+ };
+ return route;
 }
 function clearDetail(close=true){
- document.querySelector('.terminal-mail-people')?.remove();
  detailGeneration++;detailController?.abort();detailController=null;
- for(const id of ['message-route','message-status','message-subject','message-body'])$('#'+id).textContent='';
- $('#message-title').textContent='Message';
- if(close&&$('#message-sheet').open)$('#message-sheet').close();
-}
-async function openMessage(event,period,relay=''){
- clearDetail(false);const generation=detailGeneration,controller=new AbortController();detailController=controller;
- const sheet=$('#message-sheet');if(!sheet.open)sheet.showModal();
- $('#message-route').textContent=(event._from||event.source)+' → '+(event._to||event.target)+' · '+time(event.event_at)+' · '+event.kind;
- // Pair pages also carry names local to the machine serving the message.
- if(relay&&!event._parties){
-  const origin={slug:decodeURIComponent(relay.split('/').pop())};
-  event={...event,_parties:[event.source,event.target].map(n=>mailParty(n,eventMachine(n,origin)))};
+ const sheet=$('#message-sheet');
+ const returnFocus=openRoute&&sheet.contains?.(document.activeElement);
+ if(close&&sheet.open)sheet.close();
+ if(openRoute){
+  openRoute.querySelector('.mail-toggle').setAttribute('aria-expanded','false');
+  openRoute.classList.remove('expanded');
+  if(returnFocus)openRoute.querySelector('.mail-toggle').focus({preventScroll:true});
+  openRoute=null;
+  document.body.append(sheet);
  }
- globalThis.OrreryMobileTerminal?.mail(event);
- $('#message-status').textContent='Loading one message…';
+ for(const id of ['message-status','message-subject','message-body'])$('#'+id).textContent='';
+}
+async function openMessage(event,period,relay,route,toggle){
+ const viewport=route.closest?.('.mail-sheet,#activity');
+ const top=viewport&&route.getBoundingClientRect().top;
+ clearDetail();
+ const generation=detailGeneration,controller=new AbortController();detailController=controller;
+ const sheet=$('#message-sheet');
+ openRoute=route;route.classList.add('expanded');
+ toggle.setAttribute('aria-expanded','true');
+ route.append(sheet);sheet.open=true;
+ if(document.activeElement===toggle)$('#message-close').focus({preventScroll:true});
+ $('#message-subject').textContent=event.subject||'';
+ $('#message-status').textContent='Loading…';
+ if(viewport)viewport.scrollTop+=route.getBoundingClientRect().top-top;
  const timeout=setTimeout(()=>controller.abort(),8000);
  try{
   const response=await fetch(relay+'/view/message?'+new URLSearchParams({window:period,event:event.key}),{signal:controller.signal,cache:'no-store',credentials:'same-origin',referrerPolicy:'no-referrer'});
   const data=await response.json();
   if(generation!==detailGeneration||document.hidden||!sheet.open)return;
   if(!response.ok||!data.event||['key','source','target','kind','event_at'].some(k=>data.event[k]!==event[k])||typeof data.subject!=='string'||typeof data.body!=='string')throw Error('unavailable');
-  $('#message-title').textContent='Message';$('#message-subject').textContent=data.subject||'(No subject)';
+  $('#message-subject').textContent=data.subject||'(No subject)';
   const body=$('#message-body'),markdown=window.OrreryConversationMarkdown;
   if(markdown)markdown.renderDocument(data.body,body,{codeControls:true});
   else body.textContent=data.body;
-  $('#message-status').textContent=[data.subject_truncated?'Subject shortened to 512 characters.':'',data.body_truncated?'Body shortened to 64 KiB.':'','Read only · no read receipt or acknowledgement sent.'].filter(Boolean).join(' ');
- }catch(_){if(generation===detailGeneration&&sheet.open){$('#message-title').textContent='Message unavailable';$('#message-status').textContent='This event expired, changed or could not be read. Close and refresh its metadata.';}}
+  $('#message-status').textContent=[data.subject_truncated?'Subject shortened to 512 characters.':'',data.body_truncated?'Body shortened to 64 KiB.':''].filter(Boolean).join(' ');
+ }catch(_){if(generation===detailGeneration&&sheet.open){$('#message-status').textContent='This event expired, changed or could not be read. Close and refresh its metadata.';}}
  finally{clearTimeout(timeout);if(generation===detailGeneration)detailController=null;}
 }
-$('#message-close').onclick=()=>clearDetail();
+$('#message-sheet').addEventListener('keydown',event=>{
+ if(event.key==='Escape'){event.stopPropagation();clearDetail();}
+});
+$('#message-close').onclick=event=>{event?.stopPropagation?.();clearDetail();};
 $('#message-sheet').addEventListener('close',()=>{if(!$('#message-sheet').open)clearDetail(false);});
 function cancelMail(){mailGeneration++;mailController?.abort();mailController=null;}
 function resetMail(){
+ allStatesExpanded=false;
+ localPreview?.controller.abort();localPreview=null;
  cancelMail();mailPage=null;mailPositions=[null];mailPosition=0;$('#mail-page-error').textContent='';
  remoteMail.generation++;remoteMail.controller?.abort();remoteMail.controller=null;remoteMail.loading=false;
  remoteMail.active=false;remoteMail.events=[];remoteMail.states=[];remoteMail.statesTruncated=false;remoteMail.cursors={};remoteMail.errors={};remoteMail.history=[];remoteMail.window=null;remoteMail.machinesKey='';
 }
 async function mailMove(older){
  if(!snapshot)return;
+ clearDetail();
  if(remoteMail.active)return remoteMailLoad(older?'older':'newer');
- clearDetail();cancelMail();
+ cancelMail();
  const positions=mailPositions.slice();let position=mailPosition;
  if(older){const next=mailPage?mailPage.next_cursor:snapshot.timeline.next_cursor;if(!next)return;positions.splice(position+1);positions.push(next);position++;if(positions.length>20){positions.shift();position--;}}
  else{if(!position)return;position--;}
@@ -1476,7 +1616,7 @@ async function mailMove(older){
  const generation=mailGeneration,window=snapshot.window,controller=new AbortController();mailController=controller;renderActivity();
  const timeout=setTimeout(()=>controller.abort(),8000);
  try{
-  const response=await fetch('/view/mail?'+new URLSearchParams({window,cursor}),{signal:controller.signal,cache:'no-store',credentials:'same-origin'});const data=await response.json();
+  const response=await activityPage('',new URLSearchParams({window,cursor}),controller.signal);const data=await response.json();
   if(generation!==mailGeneration||document.hidden)return;
   if(!response.ok||data.window!==window||!Array.isArray(data.events))throw Error('page unavailable');
   mailPage=data;mailPositions=positions;mailPosition=position;$('#mail-page-error').textContent='';renderActivity();$('#activity').scrollIntoView({block:'start',behavior:'instant'});
@@ -1484,9 +1624,14 @@ async function mailMove(older){
  finally{clearTimeout(timeout);if(generation===mailGeneration){mailController=null;renderActivity();}}
 }
 $('#mail-older').onclick=()=>mailMove(true);$('#mail-newer').onclick=()=>mailMove(false);
+function resetPairEvents(){
+ // A row can acquire the shared sheet while the next page is in flight.
+ if(openRoute?.closest?.('#pair-events'))clearDetail();
+ const container=$('#pair-events');container.replaceChildren();return container;
+}
 function clearPair(close=true){
  pairGeneration++;pairController?.abort();pairController=null;pair=null;
- $('#pair-events').replaceChildren();$('#pair-status').textContent='';
+ resetPairEvents();$('#pair-status').textContent='';
  if(close&&$('#pair-sheet').open)$('#pair-sheet').close();
 }
 function openPair(a,b){
@@ -1530,8 +1675,8 @@ function mixedSources(context){
  return context.direction==='forward'?[forward]:context.direction==='reverse'?[reverse]:all;
 }
 function renderMixedPair(context){
- const container=$('#pair-events');container.replaceChildren();
- for(const event of context.events){const article=node('article','event');article.append(node('time','',time(event.event_at)),mailButton(event,context.window,null,event._relay));container.appendChild(article);}
+ const container=resetPairEvents();
+ for(const event of context.events){const article=node('article','event');article.append(mailButton(event,context.window,null,event._relay));container.appendChild(article);}
  const more=context.activeSources.some(source=>context.cursors[source.key]);
  $('#pair-status').textContent=context.events.length?(more?'Up to 200 events per machine. More metadata is available.':'End of matching Mail metadata.'):'No matching Mail events observed.';
 }
@@ -1583,8 +1728,8 @@ async function pairLoad(move=0){
   if(generation!==pairGeneration||pair!==context||document.hidden)return;
   if(!response.ok||data.window!==context.window||data.direction!==context.direction||!Array.isArray(data.events))throw Error('unavailable');
   context.data=data;context.positions=positions;context.position=position;$('#pair-sheet').scrollTop=0;
-  const container=$('#pair-events');container.replaceChildren();
-  for(const event of data.events){const article=node('article','event');article.append(node('time','',time(event.event_at)),mailButton(event,context.window,null,context.relayPrefix));container.appendChild(article);}
+  const container=resetPairEvents();
+  for(const event of data.events){const article=node('article','event');article.append(mailButton(event,context.window,null,context.relayPrefix));container.appendChild(article);}
   $('#pair-status').textContent=data.events.length?(data.next_cursor?'Up to 200 events. More metadata is available.':'End of matching Mail metadata.'):'No matching Mail events observed.';
  }catch(_){if(generation===pairGeneration)$('#pair-status').textContent='Pair metadata unavailable or expired. Previous matching page is retained if present.';}
  finally{clearTimeout(timeout);if(generation===pairGeneration){pairController=null;$('#pair-newer').disabled=!context.position;$('#pair-older').disabled=!context.data?.next_cursor;$('#pair-page-label').textContent=context.position?'Older Mail':'Latest matching Mail';}}
@@ -1592,7 +1737,7 @@ async function pairLoad(move=0){
 $('#pair-close').onclick=()=>{clearDetail();clearPair();};
 $('#pair-sheet').addEventListener('close',()=>{if(!$('#pair-sheet').open){clearDetail();clearPair(false);}});
 $('#pair-directions').querySelectorAll('button').forEach(button=>button.onclick=()=>{
- if(!pair||pair.direction===button.dataset.direction)return;clearDetail();pair.direction=button.dataset.direction;pair.positions=[null];pair.position=0;pair.data=null;pair.events=[];pair.history=[];pair.cursors={local:null,remote:null};$('#pair-events').replaceChildren();pairLoad();
+ if(!pair||pair.direction===button.dataset.direction)return;clearDetail();pair.direction=button.dataset.direction;pair.positions=[null];pair.position=0;pair.data=null;pair.events=[];pair.history=[];pair.cursors={local:null,remote:null};resetPairEvents();pairLoad();
 });
 $('#pair-newer').onclick=()=>pairLoad(-1);$('#pair-older').onclick=()=>pairLoad(1);
 // Browser clocks can differ from the host; age advances from the reported
@@ -2245,11 +2390,12 @@ function syncComputer(){
  if(address)address.textContent=label==='•••'?label:location.host;
 }
 OrreryPeople.onDemoChange(()=>{
+ clearDetail();clearPair();
  syncComputer();
  if(!snapshot)return;
- renderActivity();
  renderGraphCounts(snapshot,lastRosterObserved,lastRosterFresh);
  renderAttention(snapshot,lastRosterObserved,lastRosterFresh);
+ renderActivity();
  if(activeRoster!==null)roster(activeRoster);
 });
 function returnToMore(){
@@ -2307,6 +2453,7 @@ function prefChoices(label,options,value,set,host=prefs){
  }
 }
 const prefTitles={rings:'Usage rings',main:'Settings',demo:'Demo mode',display:'Display',voice:'Voice',notifications:'Notifications',pen:'Pen'};
+let faceSample;
 function menuSettings(page,from){
  const show=!!page;
  window.OrreryMobilePush?.closeInline();
@@ -2331,7 +2478,13 @@ function menuSettings(page,from){
    if(state.computer)prefs.append(node('small','pref-note','On from this computer'));
  }
  if(page==='main'){
-  prefLink('display','Display',theme.mode[0].toUpperCase()+theme.mode.slice(1));
+  // Check one level early. Adding a row to an open bottom sheet moves the
+  // theme and text size controls under the user's finger.
+  if(!faceSample||faceSample.complete&&!faceSample.naturalWidth){
+   faceSample=new Image();faceSample.hidden=true;
+   faceSample.src='/portraits/photo/Curie.png';
+  }
+  prefLink('display','Display',theme.mode[0].toUpperCase()+theme.mode.slice(1)).append(faceSample);
   if(voice&&window.OrreryMobileTerminal?.inputAvailable())prefLink('voice','Voice',({ja:'日本語',en:'English'})[voice.currentLanguage()]||'Auto');
   const notifications=prefLink('notifications','Notifications');
   window.OrreryMobilePush?.enabled().then(on=>{
@@ -2357,18 +2510,14 @@ function menuSettings(page,from){
    size=theme.textSize(value);reset.textContent=size+'%';less.disabled=size===90;plus.disabled=size===150;
   }
   steps.append(less,reset,plus);row.append(label,steps);prefs.append(row);resize();
-  const faces=node('div');prefs.append(faces);
-  // Old or disconnected hosts may have no high-resolution portrait set.
-  const sample=new Image();
-  sample.onload=()=>{
-   if(!faces.isConnected)return;
+  if(faceSample?.naturalWidth){
+   const faces=node('div');prefs.append(faces);
    prefChoices('Agent faces',[['pixel','Pixel'],['photo','Photo']],photos?'photo':'pixel',choice=>{
     photos=choice==='photo';
     try{localStorage.setItem(faceKey,choice);}catch(_){}
     for(const img of document.querySelectorAll('img,image.pimg'))portraits.get(img)?.();
    },faces);
-  };
-  sample.src='/portraits/photo/Curie.png';
+  }
   const rings=window.OrreryUsage?.rings();
   if(rings)prefLink('rings','Usage rings',rings.filter(r=>r[2]).length+' of '+rings.length);
  }else if(page==='rings'){
@@ -2670,7 +2819,6 @@ const noTerminal=()=>window.OrreryMobileProfile?.agent?.(name)?.terminal===false
 const canSubmit=()=>phase==='editing'||phase==='refused';
 const hasPanePicker=()=>choices.length>1;
 const ref=value=>value&&typeof value.mail_instance_id==='string'&&/^(?:[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/.test(value.mail_instance_id)&&Number.isSafeInteger(value.mail_agent_id)&&value.mail_agent_id>0?{mail_instance_id:value.mail_instance_id.replaceAll('-',''),mail_agent_id:value.mail_agent_id}:null;
-const rowRef=row=>ref({mail_instance_id:row.dataset.mailInstanceId,mail_agent_id:Number(row.dataset.mailAgentId)});
 let generation=0,previewController=null,operationController=null,pollTimer=0,expiryTimer=0,receiptTimer=0,failures=0,prepared=null,receipt=null,previousFocus=null,afterClose=null;
 let historyView=false,historyPossible=false,olderController=null;
 let pagingSupported=true,historySnapshot=null,historyOffset=0,historyAtTop=true,historyClipped=false,historyText='',historyPreview=null,forceTail=false;
@@ -3438,39 +3586,31 @@ function updateEntry(b){
  const profile=window.OrreryMobileProfile;
  const target=OrreryPeople.target(b);
  if(!target)return;
- const onlyMail=profile?.mailOnly?.(profile.agent(target));
+ const agent=profile?.agent?.(target),onlyMail=profile?.mailOnly?.(agent);
  const label=onlyMail?'Mail':history?'History':'Terminal';
- b.disabled=!onlyMail&&!(enabled||history);
+ const ended=agent?.running===false;
+ b.disabled=!onlyMail&&!history&&(!enabled||(ended&&b.classList.contains('activity-person')));
  const actionLabel='Open '+label+' for '+(OrreryPeople.masked()?'Agent':target);
  b.title=b.disabled?'Reader unavailable':actionLabel;
  b.setAttribute('aria-label',actionLabel);
- if(b.dataset.entryKind===label)return;
+ if(b.classList.contains('activity-person')||b.dataset.entryKind===label)return;
  b.dataset.entryKind=label;
  const symbol=onlyMail?'mail':history?'history':'terminal';
  b.innerHTML='<svg class="mobile-icon" aria-hidden="true"><use href="#icon-'+symbol+'"></use></svg>';
 }
 function entry(n,cls='',identity=null){
- const b=make('button','terminal-entry icon-button '+cls);b.type='button';OrreryPeople.identify(b,n);
+ const b=make('button','terminal-entry '+(cls||'icon-button'));b.type='button';OrreryPeople.identify(b,n);
  updateEntry(b);
  b.onclick=()=>open(n,identity);return b;
 }
 function entries(){
  if(pane)return;
- q('#attention').querySelectorAll(':scope > .attention-row').forEach(row=>{const n=OrreryPeople.target(row);if(!n)return;const wrap=make('div','terminal-attention');row.replaceWith(wrap);wrap.append(row,entry(n,'',rowRef(row)));});
- q('#events').querySelectorAll('.status-line').forEach(row=>{const n=OrreryPeople.target(row);if(n&&!row.querySelector('.terminal-entry'))row.append(entry(n,'',rowRef(row)));});
  document.querySelectorAll('.terminal-entry:not(#terminal-graph-entry)').forEach(updateEntry);
  restoreSavedView();
 }
 new MutationObserver(entries).observe(q('#attention'),{childList:true});new MutationObserver(entries).observe(q('#events'),{childList:true});
-function mail(event){
- q('.terminal-mail-people')?.remove();const people=make('div','terminal-mail-people');
- const [from,to]=event._parties||[event.source,event.target];
- for(const [label,n,id]of[['From',from,event.source_agent_id],['To',to,event.target_agent_id]]){
-  const row=make('div','terminal-mail-person');
-  row.append(make('span','',label+' '+n),entry(n,'',ref({mail_instance_id:event.mail_instance_id,mail_agent_id:id})));
-  people.append(row);
- }
- q('#message-route').after(people);
+function mail(target,identity){
+ return entry(target,'activity-person',ref(identity));
 }
 let peerCallKey=null;
 function livePeerKey(peer){
