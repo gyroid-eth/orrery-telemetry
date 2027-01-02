@@ -417,8 +417,6 @@ html[data-color-theme=light] .wt-view .wt-work{color:#196096}
 :where(.wt-rail) .wh-filter-wrap{grid-column:3}
 :where(.wt-rail) .wh-header>.wh-pill{grid-column:4;margin-left:5px}
 :where(.wt-rail) .wt-small .wd-row{grid-template-columns:32px 36px minmax(0,1fr);min-height:40px}
-:where(.wt-rail) .wt-small .wd-plot{transform:scaleX(.5);transform-origin:left}
-:where(.wt-rail) .wt-small .wd-point.wd-dirty{transform-box:fill-box;transform-origin:center;transform:scaleX(2)}
 :where(.wt-rail) .wt-small .wd-copy{display:flex;flex-direction:column-reverse}
 :where(.wt-rail) .wt-small .wd-meta .wd-status{order:-2;margin:0;max-width:47%}
 :where(.wt-rail) .wt-small .wd-meta .wd-status:empty{display:none}

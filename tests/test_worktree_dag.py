@@ -310,8 +310,10 @@ def test_hidden_dirty_head_and_unloaded_parent(phone):
     assert js("!q('.wd-origin') && q('.wd-drawer').innerText.includes('From · missing')")
 
 
+@pytest.mark.parametrize("phone", [(280,844),(1440,900),(393,844),(820,1180)], indirect=True)
 def test_uncommitted_ring_and_missing_parent(phone):
-    js, _ = setup_graph(phone, """
+    js, wait = setup_graph(phone, """
+      if(innerWidth===280)document.documentElement.classList.add('wt-rail');
       graph.dag=[
         point('topic',['base'],{title:'Notifications',refs:['notifications'],checkouts:[{id,branch:'notifications',title:'Notifications',dirty:true,agents:[]}]}),
         point('base',['start','side'],{title:'Search',pr:42,at:now-180}),
@@ -319,16 +321,19 @@ def test_uncommitted_ring_and_missing_parent(phone):
         point('start',[],{title:'List',at:now-600}),
         point('other',['outside'],{title:'History',refs:['history'],at:now-900})];
     """)
+    if js("innerWidth===1440"):
+        js("q('.wt-view').style.cssText='width:1000px!important;max-width:none!important'")
+        wait("!q('.wt-view').classList.contains('wt-small')")
     assert js("q('.wd-status.wd-dirty').textContent==='Uncommitted'")
     assert js("all('.wd-point').map(g=>[...g.children].map(e=>Number(e.getAttribute('r'))))") == [
         [5.5], [4], [5, 2.3], [3], [4]]
     assert js("all('.wd-edge[stroke-dasharray=\"3 3\"]').length===1")
     assert js("all('.wd-edge').length===4")
-    js("document.documentElement.classList.add('wt-rail')")
-    assert js("""(() => {
-      const r=q('.wd-point.wd-dirty').getBoundingClientRect();
-      return r.width===r.height && r.width>0;
-    })()""")
+    assert js("""all('.wd-point circle').every(c=>{
+      const r=c.getBoundingClientRect();
+      return r.width>0 && Math.abs(r.width-r.height)<=0.5;
+    })""")
+    assert js("q('.wd-edge').getScreenCTM().a===q('.wd-edge').getScreenCTM().d")
 
 
 @pytest.mark.parametrize("phone", [(320, 720), (360, 800), (390, 844)], indirect=True)

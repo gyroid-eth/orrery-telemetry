@@ -1649,8 +1649,9 @@ window.OrreryWorktrees = (() => {
       return el;
     }
     function graphLanes(g,order,single){
-      const center=single?(small?32:86):g.gold?(small?36:100):(small?28:72);
-      const sign=g.gold?1:-1,step=small?8:18;
+      const narrow=small&&document.documentElement.classList.contains('wt-rail');
+      const center=(single?(small?32:86):g.gold?(small?36:100):(small?28:72))/(narrow?2:1);
+      const sign=g.gold?1:-1,step=narrow?4:small?8:18;
       const lanes=single?(small?[-1,1,-2,2]:[-1,1,-2,2,-3,3]):[sign,2*sign,3*sign];
       const occupied=lanes.map(()=>[]);
       const chains=[];
