@@ -1474,6 +1474,9 @@ def _worktree_agents(*, version_only=False):
                   if _action_launch_revision(fields, births) == row["session_action_revision"]]
     try:
         if agents and _project_key():
+            for agent in agents:
+                if agent.get("project_key") == _project_key() and agent.get("mail_agent_id") and agent.get("created"):
+                    agent["_actor"] = _actor_module()._digest(agent["project_key"], agent["mail_agent_id"])
             _worktree_grants(agents, _project_key(), time.monotonic() + .4)
     except (sqlite3.Error, OSError, ImportError, ValueError, RuntimeError):
         pass  # Missing proof never removes an agent or promotes an old reservation.

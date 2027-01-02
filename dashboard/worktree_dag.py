@@ -37,6 +37,7 @@ class Source:
     owners: tuple = ()
     inspect: tuple = ()
     reader: tuple = ()
+    launches: tuple = ()
 
 
 def _grant(source):
@@ -44,10 +45,10 @@ def _grant(source):
         # Avoid serializing the full checkout inventory once per merge.
         token = wt._id("detail", source.scope, source.export, source.common, source.place,
                        source.repo["id"], source.owners, source.inspect, source.reader)
-        source = replace(source, trees={}, pending=(), frontier=())
+        source = replace(source, trees={}, pending=(), frontier=(), launches=())
     else:
         token = wt._id("graph", source.scope, source.export, source.common, source.repo,
-                       source.trees, source.pending, source.frontier, source.owners)
+                       source.trees, source.pending, source.frontier, source.owners, source.launches)
     with _guard:
         table = _details if source.inspect or source.reader else _pages
         table[token] = time.monotonic() + 300, source
@@ -57,8 +58,9 @@ def _grant(source):
     return token
 
 
-def issue(scope, export, common, place, repo, key, trees, owners=()):
-    return _grant(Source(scope, export, common, place, repo, key, {t["id"]: t for t in trees}, owners=owners))
+def issue(scope, export, common, place, repo, key, trees, owners=(), launches=()):
+    return _grant(Source(scope, export, common, place, repo, key, {t["id"]: t for t in trees},
+                         owners=owners, launches=launches))
 
 
 def resolve(scope, export, repo, token):
@@ -116,7 +118,7 @@ def _catalog(src, refs, checkouts, entries, snapshot, observations, deadline, ro
             for agent in agents:
                 owners = [o for o in src.owners if o[1] == agent["name"] and o[5] == agent.get("revision")]
                 if len(owners) == 1:
-                    agent.update(reader=_grant(replace(src, reader=owners[0])), actorId=wt._id(owners[0][0]))
+                    agent.update(reader=_grant(replace(src, reader=owners[0])))
         date = refs.get("refs/heads/"+(branch or ""), (None, 0))[1]
         # Once a checkout has had a turn, leave room for unobserved paths.
         priority = (not agents, branch not in reserved, -date, uid)
@@ -244,17 +246,28 @@ def _reservation_task(node, records, operations):
             return titles.pop()
 
 
-def _actors(nodes, evidence, src, operations):
+def _actors(nodes, evidence, src, operations, boxes):
     """Keep direct observations separate from merged branch observations."""
     by_sha = defaultdict(list)
     for row in evidence:
         for oid in {row["head_sha"], row.get("end_sha")}:
             if oid:
                 by_sha[oid].append(row)
+    launches = {(name, revision): (actor, born) for name, revision, actor, born in src.launches}
     for n in nodes:
         matches = by_sha.get(n["oid"], ())
         if matches:
             n["actors"] = _people(matches, src)
+            # A Mail ID can outlive a launch. Link only evidence from this launch,
+            # independently of whether an archive Reader grant is available.
+            for tree in boxes.get(n["oid"], ()):
+                for agent in tree["agents"]:
+                    launch = launches.get((agent["name"], agent.get("revision")))
+                    if launch:
+                        actor, born = launch
+                        times = [r["first_ts"] for r in matches if r["actor"] == actor and r["agent"] == agent["name"]]
+                        if times and min(times) >= born:
+                            agent["actorId"] = wt._id(actor)
             if task := _reservation_task(n, matches, operations.get(n["oid"], ())):
                 n["task"] = task
 
@@ -423,7 +436,7 @@ def read(src, token, entries, runtime, deadline):
         nodes = [n for n in nodes if n["oid"] in keep]
 
     if evidence:
-        _actors(nodes, evidence, src, by_commit)
+        _actors(nodes, evidence, src, by_commit, boxes)
     if titles is None:
         titles = _pr_titles(src.place, deadline, nodes)
     costs = 0

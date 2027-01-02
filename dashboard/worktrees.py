@@ -721,7 +721,9 @@ def _list(scope, sources, active, deadline, entries, roster, export, inventory, 
         result.append(dict(repo, trees=trees, history_available=repo["id"] in issued))
         if not inventory:
             result[-1]["dag"] = _dag().issue(scope, export, common, place, repo, pr_key, trees, owners=tuple(
-                a["_owner"] for a in roster if a.get("_owner") and not export))
+                a["_owner"] for a in roster if a.get("_owner") and not export), launches=tuple(
+                (a["name"], a["session_action_revision"], a["_actor"], a["created"])
+                for a in roster if a.get("_actor") and not export))
         if inventory and base:
             pending.extend((t, place, base, rows[t["id"]][3], snapshot)
                            for i, t in enumerate(trees[:12]) if i < 6 or t["agents"])

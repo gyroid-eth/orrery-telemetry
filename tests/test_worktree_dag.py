@@ -887,6 +887,65 @@ def test_parent_detail_outside_page(repos, request_card, monkeypatch):
     assert shallow["limitation"] == "shallow" and not shallow["actors"]
 
 
+@pytest.mark.parametrize("born,linked", [(40, True), (60, False)])
+def test_checkout_visit_binding_without_reader(born, linked):
+    oid = 'b'*40
+    actor = "private-actor"
+    launch = ('SampleAgent', 'launch', actor, born)
+    src = dag.Source((), False, None, None, {}, None, {}, launches=(launch,))
+    agent = dict(name='SampleAgent', revision='launch', state='work')
+    boxes = {oid: [dict(id='a'*32, dirty=False, agents=[agent])]}
+    rows = [dict(actor=actor, agent=agent['name'], kind='visited', program='codex',
+                 provider='', model='', locality='', first_ts=50, last_ts=70, head_sha=oid)]
+    node = dict(oid=oid, parents=[], at=50, title='Sample', checkouts=boxes[oid])
+    dag._actors([node], rows, src, {}, boxes)
+    assert (agent.get('actorId') == node['actors'][0]['id']) is linked
+    assert 'reader' not in agent
+
+
+def test_unbound_checkout_matches_visit_without_grant(repos, request_card, monkeypatch):
+    roster = json.loads(server._roster_response_body())
+    roster['agents'][0].update(project_key=server._project_key(), mail_agent_id=71)
+    monkeypatch.setattr(server, '_roster_response_body', lambda *a: json.dumps(roster).encode())
+    oid = git(repos[2], 'rev-parse', 'HEAD').decode().strip()
+    actor = server._actor_module()._digest(server._project_key(), 71)
+    visit = dict(actor=actor, agent='One', kind='visited', program='codex', model='', provider='',
+                 locality='', branch='feat/test', first_ts=7, last_ts=8, head_sha=oid)
+    monkeypatch.setattr(dag.history, '_observations', lambda *_: (None, None, [visit]))
+    repo = next(r for r in catalog(request_card)['repos'] if r['name'] == 'launch')
+    page = catalog(request_card, '/history?repo='+repo['id']+'&page='+repo['dag'])
+    point = next(n for n in page['dag'] if n['oid'] == oid)
+    agent = next(a for t in point['checkouts'] for a in t['agents'] if a['name'] == 'One')
+    assert agent['actorId'] == point['actors'][0]['id']
+    assert 'reader' not in agent and actor not in json.dumps(page)
+
+
+@pytest.mark.parametrize("phone", [(393,844),(820,1180),(1440,900)], indirect=True)
+def test_checkout_visit_has_one_card_per_launch_and_machine(phone):
+    js, wait = setup_graph(phone, """
+      const agent={name:'SampleAgent',revision:'live',state:'work',actorId:'same',role:'Writing'};
+      const visit={id:'same',name:agent.name,kind:'visited',observed:now};
+      graph.dag[0].checkouts=[{id,agents:[agent]}];
+      graph.dag[0].actors=[visit,{...visit,id:'prior'}];
+      remote.repos=[{...repo,graphs:{other:id}}];
+      peer={...graph,dag:[point('base',[],{actors:[visit]})]};
+    """)
+    if js("innerWidth===1440"):
+        js("""q('.wt-switch button:first-child').click();
+          const mobileFetch=window.fetch,host=document.body.appendChild(document.createElement('div'));
+          window.fetch=(u,o)=>mobileFetch(u.replace('/api/worktrees','/view/worktrees'),o);
+          const view=OrreryWorktrees.mount({host,toolbar:host.appendChild(document.createElement('nav')),
+            rail:true,change:()=>{},jump:()=>{}});
+          view.roster([agent],1);view.switchTo(true)""")
+        wait("!!q('.wd-row') && !q('.wh-header').innerText.includes('Syncing')")
+    js("q('.wd-select').click()")
+    assert js("all('.wd-record').length") == 3
+    assert js("all('.wd-record .wd-talk,.wd-record button.wd-person').length") == 1
+    assert js("q('.wd-records').textContent.includes('Writing') && q('.wd-records').textContent.includes('other')")
+    assert js("q('.wd-drawer').textContent.includes('Present in checkout')")
+    assert js("!q('.wd-record').textContent.includes('Visited only')")
+
+
 def test_reader_rechecks_same_name(monkeypatch):
     owner = ("digest", "Example", 55, "session", 12, "revision", "local")
     monkeypatch.setattr(server, "_worktree_agents", lambda: [dict(name="Example")])
@@ -1003,6 +1062,38 @@ def test_reader_while_writing_uses_launch_not_git_detail(phone, restarted, histo
     else:
         wait("q('#terminal-sheet').open")
     assert js("details===0")
+
+
+@pytest.mark.parametrize("phone", [(393,844),(820,1180)], indirect=True)
+@pytest.mark.parametrize("back", ["button", "history", "cancel"])
+def test_reader_returns_to_selected_checkout(phone, back):
+    js, wait = setup_graph(phone, """
+      const person={name:'SampleAgent',state:'work',revision:'a'.repeat(64),role:'Writing'};
+      OrreryMobileIdentity.roster()[0].launch_revision=person.revision;
+      graph.root='c0';
+      graph.dag=Array.from({length:85},(_,i)=>point('c'+i,['c'+(i+1)],{at:now-i,
+        checkouts:i===39?[{id,branch:'topic',dirty:false,agents:[person]}]:[]}));
+      const pane=q('.wt-view'),target=()=>row('Private c39');
+    """)
+    js("target().scrollIntoView({block:'center'});target().click()")
+    wait("!!q('.wd-talk') && !q('.wd-drawer').getAnimations().length")
+    js("""const pos=()=>target().getBoundingClientRect().top,y=pos(),topBefore=pane.scrollTop;
+      const previous=window.fetch;let release;
+      window.fetch=async(u,o)=>{
+        if(u.includes('history?'))await new Promise(r=>{release=r});
+        return previous(u,o);
+      };
+      q('.wd-talk').click()""")
+    wait("q('#terminal-sheet').open && !!q('#terminal-sheet [data-id=question]')")
+    js("""local.revision='next';repo.dag=graph.page='next';
+      graph.root='added';graph.dag.unshift(point('added',['c0'],{at:now+1}))""")
+    js({"button":"q('#terminal-sheet .terminal-close').click()", "history":"history.back()",
+        "cancel":"q('#terminal-sheet').requestClose()"}[back])
+    wait("!q('#terminal-sheet').open && !!release")
+    assert js("topBefore>0 && Math.abs(pos()-y)<=1 && !!q('.wd-drawer')")
+    js("release()")
+    wait("!!row('Private added') && !q('.wh-header').innerText.includes('Syncing')")
+    assert js("Math.abs(pos()-y)<=1 && target().querySelector('.wd-select').ariaExpanded==='true' && !!q('.wd-talk')")
 
 
 @pytest.mark.parametrize("phone", [(390,844),(1440,900)], indirect=True)

@@ -1222,7 +1222,8 @@ window.OrreryWorktrees = (() => {
             const {id,name,kind,observed,observations,role,reader,provider,program,harness_kind,locality}=a;
             if(Number.isFinite(observed))n.evidence.set(k,{id,name,kind,observed,observations,
               role,reader,provider,program,harness_kind,locality,repo:s.repo.id,machine:s.machine,remote:s.remote});
-            n.people.set(k,{...live,...a,role:a.role||live?.role,repo:s.repo.id,machine:s.machine,remote:s.remote});
+            const separate=!live&&n.boxes.some(t=>t.machine===s.machine&&t.agents.some(p=>p.name===a.name));
+            n.people.set(k,{...live,...a,separate,role:live?.role||a.role,repo:s.repo.id,machine:s.machine,remote:s.remote});
           }
           n.machines.add(s.machine);
         }
@@ -1422,7 +1423,7 @@ window.OrreryWorktrees = (() => {
     let mobileTargets;
     // A past actor can link to today's roster, never supply its launch credentials.
     function currentPerson(a){
-      if(fictional||a.checkout||a.unassigned||a.fromHistory)return a;
+      if(fictional||a.separate||a.checkout||a.unassigned||a.fromHistory)return a;
       const machine=a.remote?a.machine:'';
       if(a.remote&&!machine)return a;
       if(phone){
@@ -1502,7 +1503,7 @@ window.OrreryWorktrees = (() => {
       const operations={committed:'Committed',merged:'Merged',picked:'Cherry-picked',
         applied:'Applied patch',rebased:'Rebased',reverted:'Reverted'};
       const kind=operations[a.kind]||(a.reservation?'Reserved now':a.kind==='reserved'?'Reservation recorded':
-        a.kind==='visited'?'Visited only':'Present in checkout');
+        a.kind==='visited'&&!a.checkout?'Visited only':'Present in checkout');
       card.append(line);
       if(a.kind!=='reserved'||a.reservation){
         if(phone)card.append(node('div','wd-fact',kind));
@@ -1519,8 +1520,7 @@ window.OrreryWorktrees = (() => {
       card.append(note);
       return card;
     }
-    // Legacy exports omit checkout actor IDs. Group only unambiguous
-    // reservation facts for display. Live navigation still requires a current binding.
+    // Legacy exports omit checkout actor IDs. Only pair their reservation facts.
     function displayPeople(people){
       const groups=new Map(),out=[];
       for(const a of people.values()){
@@ -2099,7 +2099,8 @@ window.OrreryWorktrees = (() => {
         translation?.open(session);
         const rows=old>0?[...history.querySelectorAll('.wd-row')]:[];
         const middle=old>0&&pane.getBoundingClientRect().top+pane.clientHeight/2;
-        const row=rows.find(r=>r.getBoundingClientRect().bottom>=middle);
+        const row=(phone&&picked&&rows.find(r=>r.anchorKey===picked))||
+          rows.find(r=>r.getBoundingClientRect().bottom>=middle);
         const top=row?.getBoundingClientRect().top;
         const shown=graphView(query,sources,rows.at(-1)?.anchorKey);
         if(railTop!==null&&pane.clientHeight&&shown.length){
@@ -2239,12 +2240,13 @@ window.OrreryWorktrees = (() => {
       message.textContent='';
       clearAll();
     }
-    function stop(pauseRail=false){
+    function stop(paused=false){
       translation?.reset();
       pressed=pendingRender=false;
       if(picker){picker.close();picker.remove();picker=null;}
-      drawerJob?.abort();hideGraphCard();picked='';
-      if(pauseRail){
+      drawerJob?.abort();hideGraphCard();
+      if(!phone||!paused)picked='';
+      if(paused){
         if(session&&railTop===null)railTop=pane.scrollTop;
       }else{railTop=null;graphLimit=100;graphFilter='';}
       clearTimeout(timer);clearTimeout(debounce);cancelAnimationFrame(frame);frame=0;
@@ -2263,7 +2265,7 @@ window.OrreryWorktrees = (() => {
       if(disposed)return;
       fictional=isFictional();
       if(pane.hidden||host.hidden||document.hidden||away||!visible()){
-        const paused=rail&&!pane.hidden&&!visible();
+        const paused=(rail||phone)&&!pane.hidden&&!host.hidden&&!visible();
         stop(paused);
         if(!pane.hidden&&(document.hidden||away||paused)&&edit)return;
         loaded=edit=selected=null;
