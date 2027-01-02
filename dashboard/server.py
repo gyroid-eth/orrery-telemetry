@@ -2100,6 +2100,7 @@ class _AgentsAnswer:
                 **payload,
                 "scope": "live",
                 "worktrees_mail_v1": True,
+                **({"telemetry_commit": INSTALLED_COMMIT} if INSTALLED_COMMIT else {}),
                 "agents": [row for row in rows if _is_live_roster_row(row)],
                 "retired": [row["name"] for row in rows if row.get("category") == "retired"],
             }

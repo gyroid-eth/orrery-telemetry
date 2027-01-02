@@ -1478,11 +1478,16 @@ def test_pending_launch_is_not_a_conversation(roster_world, http, monkeypatch, p
         assert live()[name]["history_binding"] == "bound"
 
 
-def test_worktrees_mail_capability_without_agents(roster_world, http):
+@pytest.mark.parametrize("commit", [None, "a" * 40])
+def test_worktrees_mail_capability_without_agents(roster_world, http, monkeypatch, commit):
+    monkeypatch.setattr(server, "INSTALLED_COMMIT", commit)
     roster_world(0, running=0)
     live = http("/api/agents?scope=live")
     assert live["agents"] == [] and live["worktrees_mail_v1"] is True
-    assert "worktrees_mail_v1" not in http("/api/agents")
+    assert live.get("telemetry_commit") == commit
+    assert ("telemetry_commit" in live) == bool(commit)
+    full = http("/api/agents")
+    assert "worktrees_mail_v1" not in full and "telemetry_commit" not in full
 
 
 def test_live_formats_only_visible_models_and_preserves_response_bytes(roster_world):
