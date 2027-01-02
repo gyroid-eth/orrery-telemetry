@@ -118,7 +118,7 @@ const sandbox = {{
   fetch: async () => ({{ ok: true, json: async () => payload }}),
   AbortController: class {{ constructor() {{ this.signal = {{}}; }} abort() {{}} }},
   Intl,
-  Date,
+  Date: class extends Date {{ static now() {{ return 1000000; }} }},
   Math,
   Number,
   String,
@@ -214,6 +214,50 @@ def test_pace_span_lookup_and_three_tier_thresholds() -> None:
         "missingReset": None,
         "halfway": 50,
     }
+
+
+@pytest.mark.parametrize("left, gap", [(50, 0), (48, 0), (47, 3), (42, 8), (30, 20)])
+def test_topbar_pace_tail(left, gap):
+    now = 1_700_000_000
+    payload = {"server_time": now, "fresh_seconds": 300, "providers": [{
+        "provider": "claude", "status": "available", "windows": [{
+            "window_seconds": 18000, "remaining_percent": left, "observed_at": now,
+            "resets_at": now + 9000, "status": "available",
+        }],
+    }]}
+    arc, dot, title, label = _run_usage_node(json.dumps(payload), """
+        const item = byId.get('usage-readings').children[0];
+        return [item.querySelector('.usage-pace-tail')?.attrs,
+                item.querySelector('.usage-pace-dot')?.attrs, item.title,
+                byId.get('usage-strip').attrs['aria-label']];
+    """)
+    if gap:
+        assert arc["stroke-dasharray"] == f"{gap} 100"
+        assert dot["transform"] == "rotate(180 14 14)"
+        assert f"-{gap}% vs pace" in title and title in label
+    else:
+        assert arc is dot is None
+        assert "vs pace" not in label
+
+
+def test_topbar_keeps_pace_color_and_skips_old_or_balance_only_readings():
+    now = 1_700_000_000
+    window = dict(window_seconds=18000, remaining_percent=56, observed_at=now,
+                  resets_at=now + 15480, status="available")
+    payload = dict(server_time=now, fresh_seconds=300, providers=[
+        dict(provider="codex", status="available", windows=[window]),
+        dict(provider="claude", status="available", windows=[dict(window, observed_at=now - 301)]),
+        dict(provider="antigravity", status="available", windows=[dict(window, resets_at=now)]),
+        dict(provider="dsh", status="available", windows=[], balance_usd="12.40", observed_at=now),
+    ])
+    got = _run_usage_node(json.dumps(payload), """
+        return byId.get('usage-readings').children.map(item => [
+          item.dataset.provider, item.dataset.usageTier,
+          !!item.querySelector('.usage-pace-tail'), !!item.querySelector('.usage-pace-dot')
+        ]);
+    """)
+    assert got == [["codex", "low", True, True], ["claude", "low", False, False],
+                   ["antigravity", "good", False, False], ["dsh", None, False, False]]
 
 
 def test_bar_markers_and_percent_coloring_only_when_over_pace() -> None:

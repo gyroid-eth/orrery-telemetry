@@ -87,6 +87,8 @@ html[data-color-theme=light] .mobile #mobile-new-agent{
 .usage-mark { position:relative;display:grid;place-items:center;flex:none;width:22px;height:22px; }
 .usage-ring { position:absolute;inset:0;width:100%;height:100%;fill:none;stroke-width:2;pointer-events:none;overflow:visible; }
 .usage-ring-track { stroke:currentColor;stroke-opacity:.18; }
+.usage-pace-tail { stroke:var(--ink);stroke-opacity:.55;stroke-width:1; }
+.usage-pace-dot { fill:var(--ink);stroke:var(--panel);stroke-width:.8; }
 .usage-ring-fill { stroke:var(--usage-value,currentColor);stroke-linecap:round;stroke-dasharray:var(--usage-left,0) 100;transition:stroke-dasharray .45s cubic-bezier(.2,.9,.2,1); }
 .usage-mark .usage-logo { width:11px;height:11px; }
 .usage-compact b { display:block;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }

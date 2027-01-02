@@ -77,7 +77,7 @@
   }
 
   const SVG_NS = 'http://www.w3.org/2000/svg';
-  function ring() {
+  function ring(left, tailEnd) {
     const svg = document.createElementNS(SVG_NS, 'svg');
     svg.setAttribute('class', 'usage-ring');
     svg.setAttribute('viewBox', '0 0 28 28');
@@ -93,6 +93,23 @@
       circle.setAttribute('cy', '14');
       circle.setAttribute('r', '11.5');
       svg.append(circle);
+    }
+    if (tailEnd !== null) {
+      const arc = document.createElementNS(SVG_NS, 'circle');
+      arc.setAttribute('class', 'usage-pace-tail');
+      arc.setAttribute('cx', '14');
+      arc.setAttribute('cy', '14');
+      arc.setAttribute('r', '11.5');
+      arc.setAttribute('pathLength', '100');
+      arc.setAttribute('transform', 'rotate(' + (left * 3.6 - 90) + ' 14 14)');
+      arc.setAttribute('stroke-dasharray', (tailEnd - left) + ' 100');
+      const dot = document.createElementNS(SVG_NS, 'circle');
+      dot.setAttribute('class', 'usage-pace-dot');
+      dot.setAttribute('cx', '14');
+      dot.setAttribute('cy', '2.5');
+      dot.setAttribute('r', '2.05');
+      dot.setAttribute('transform', 'rotate(' + tailEnd * 3.6 + ' 14 14)');
+      svg.append(arc, dot);
     }
     return svg;
   }
@@ -307,12 +324,16 @@
       mark.dataset.dial = entry.updating ? '…' : main.state === 'unavailable' ? '–'
         : percent !== null ? String(Math.round(percent)) : dialBalance(Number(entry.balance_usd));
       mark.style.setProperty('--digits', String(mark.dataset.dial.length));
-      mark.append(ring(), logo(asset));
+      const pace = windowPacePct(binding, now, entry.provider);
+      const tailEnd = !entry.updating && main.state === 'available' && pace !== null
+        && pace - percent >= 3 ? pace : null;
+      if (tailEnd !== null) item.title += ', ' + Math.round(percent - pace) + '% vs pace';
+      mark.append(ring(percent, tailEnd), logo(asset));
       item.append(mark, element('b', '', value));
       item.style.setProperty('--usage-left', String(Number(clampPercent(percent ?? 0).toFixed(2))));
-      applyState(item, main, percent, binding ? windowPacePct(binding, now, entry.provider) : null);
+      applyState(item, main, percent, pace);
       layoutKey.push(entry.provider, hidden.has(entry.provider), value, mark.dataset.dial, main.state, item.dataset.usageTier,
-        item.dataset.paceKnown, item.style.getPropertyValue('--usage-left'));
+        item.dataset.paceKnown, tailEnd?.toFixed(2), item.style.getPropertyValue('--usage-left'));
       items.push(item);
       if(!hidden.has(entry.provider))labels.push(item.title);
       if (main.state !== 'unavailable') {
@@ -334,12 +355,12 @@
     // Age changes the tooltip and accessible name, but never the dial's width.
     if (next === layout && items.length === readings.children.length) {
       items.forEach((item, i) => {
-        if (readings.children[i].title === labels[i]) return;
-        readings.children[i].title = labels[i];
+        if (readings.children[i].title === item.title) return;
+        readings.children[i].title = item.title;
         for (const cell of document.querySelectorAll('.provider-grid .provider-reading')) {
           if (cell.dataset.provider !== item.dataset.provider) continue;
-          cell.title = labels[i];
-          cell.setAttribute('aria-label', labels[i]);
+          cell.title = item.title;
+          cell.setAttribute('aria-label', item.title);
         }
       });
     } else {
