@@ -170,6 +170,8 @@ def _graph(data, tasks):
         result["defaultBranch"] = data["defaultBranch"]
     if data.get("placeHost") in ("github", "remote"):
         result["placeHost"] = data["placeHost"]
+    if data.get("placePending") is True:
+        result["placePending"] = True
     if type(data.get("placeCheckedAt")) is int and 0 < data["placeCheckedAt"] < 2**40:
         result["placeCheckedAt"] = data["placeCheckedAt"]
     for key in ("older", "more"):
@@ -179,7 +181,7 @@ def _graph(data, tasks):
             raise ValueError
         row = dict(oid=oid(n["oid"]), parents=[oid(p) for p in n["parents"]],
                    at=n["at"], title=_text(n["title"]))
-        if n.get("place") in ("local", "pushed", "default", "unknown"):
+        if n.get("place") in ("local", "pushed", "default", "unknown", "pending"):
             row["place"] = n["place"]
         if tasks and n.get("task"):
             row["task"] = _text(n["task"])

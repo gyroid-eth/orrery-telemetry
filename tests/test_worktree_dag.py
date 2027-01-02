@@ -2359,7 +2359,7 @@ def test_place_classification_end_to_end(repos, request_card, monkeypatch):
     }, True)
     monkeypatch.setattr(wt.prs, "lookup", lambda *_: snapshot)
     monkeypatch.setattr(wt.prs, "objects_lookup", lambda key, oids: (
-        "main", {extra_after_push: False, bundle_sha: False, local_merge_sha: False}, checked_at))
+        "main", {extra_after_push: False, bundle_sha: False, local_merge_sha: False}, checked_at, frozenset()))
     monkeypatch.setattr(wt.prs, "snapshots", lambda keys: {k: snapshot for k in keys})
     dag._remotes.clear()
     dag._places.clear()
@@ -2383,7 +2383,7 @@ def test_place_classification_end_to_end(repos, request_card, monkeypatch):
     assert next(n for n in wire["dag"] if n["oid"] == squash_sha)["place"] == "default"
 
     # When GitHub probe has not checked an OID yet: unreached -> unknown, local refs -> default/pushed!
-    monkeypatch.setattr(wt.prs, "objects_lookup", lambda key, oids: ("main", {}, 0))
+    monkeypatch.setattr(wt.prs, "objects_lookup", lambda key, oids: ("main", {}, 0, frozenset()))
     dag._places.clear()
     r = next(x for x in catalog(request_card)["repos"] if x["name"] == "launch")
     stale_page = catalog(request_card, "/history?repo=" + r["id"] + "&page=" + r["dag"])
@@ -2394,7 +2394,7 @@ def test_place_classification_end_to_end(repos, request_card, monkeypatch):
     assert stale_by[local_merge_sha]["place"] == "unknown"
 
     # Immediate local push (even when objects_lookup is empty!): pushed ref flips to pushed immediately!
-    monkeypatch.setattr(wt.prs, "objects_lookup", lambda key, oids: (None, {}, 0))
+    monkeypatch.setattr(wt.prs, "objects_lookup", lambda key, oids: (None, {}, 0, frozenset()))
     git(main, "update-ref", "refs/remotes/origin/feat/immediate", extra_after_push)
     dag._places.clear()
     r = next(x for x in catalog(request_card)["repos"] if x["name"] == "launch")
@@ -2422,7 +2422,8 @@ def test_place_labels_and_icons(phone):
       graph.dag = [
         point('dirty', ['local1'], {title: 'Edit notice', checkouts: [
           {id: 'd1', branch: 'exp/SkyCurie', dirty: true, agents: [{name: 'SkyCurie', state: 'work', role: 'Edit notice'}]}]}),
-        point('local1', ['m1'], {title: 'Local only', place: 'local', refs: ['local-only']}),
+        point('local1', ['pend1'], {title: 'Local only', place: 'local', refs: ['local-only']}),
+        point('pend1', ['m1'], {title: 'Pending row', place: 'pending', refs: ['pend-only']}),
         point('openpr', ['m1'], {title: 'Open PR row', place: 'pushed', state: 'OPEN', pr: 84, refs: ['open-pr']}),
         point('pushed1', ['m1'], {title: 'Pushed row', place: 'pushed', refs: ['pushed-only']}),
         point('m1', ['m2'], {title: 'Merged PR row', place: 'default', state: 'MERGED', pr: 83}),
@@ -2433,6 +2434,7 @@ def test_place_labels_and_icons(phone):
         page: id, base: 'master', root: 'm2',
         dag: [
           point('peerunk', ['m2'], {title: 'Legacy peer commit'}),
+          point('peerpend', ['m2'], {title: 'Peer pending commit', place: 'pending'}),
           point('peerloc', ['m2'], {title: 'Peer local commit', place: 'local'}),
           point('m2', [], {title: 'Direct master', place: 'default'})
         ]
@@ -2441,7 +2443,7 @@ def test_place_labels_and_icons(phone):
     if js("innerWidth===1440"):
         js("q('.wt-view').style.cssText='width:1000px!important;max-width:none!important'")
         wait("!q('.wt-view').classList.contains('wt-small')")
-    wait("!q('.wh-header').innerText.includes('Syncing') && all('.wd-row').length>=8")
+    wait("!q('.wh-header').innerText.includes('Syncing') && all('.wd-row').length>=10")
     # Never show old 'Merged' word in status column
     assert js("all('.wd-status').every(e=>!e.textContent.includes('Merged'))")
     assert js("row('Edit notice').querySelector('.wd-place-local').innerText.includes('Working') && row('Edit notice').querySelector('.wd-place-local').innerText.includes('Local')")
@@ -2450,6 +2452,8 @@ def test_place_labels_and_icons(phone):
     assert js("row('Merged PR row').querySelector('.wd-place-default').innerText.includes('#83') && row('Merged PR row').querySelector('.wd-place-default').innerText.includes('Master')")
     assert js("row('Direct master').querySelector('.wd-place-default').innerText.includes('Master')")
     assert js("row('Legacy peer commit').querySelector('.wd-place-unknown').innerText.includes('Unknown')")
+    assert js("(()=>{const el=row('Pending row').querySelector('.wd-place-pending');return el&&!el.querySelector('.wd-place-icon')&&!el.querySelector('.wd-place-text')&&el.textContent.trim()===''&&el.getBoundingClientRect().width>=56})()")
+    assert js("(()=>{const el=row('Peer pending commit').querySelector('.wd-place-pending');return el&&!el.querySelector('.wd-place-icon')&&!el.querySelector('.wd-place-text')&&el.textContent.trim()===''&&el.getBoundingClientRect().width>=56})()")
     assert js("row('Peer local commit').querySelector('.wd-place-local').title.includes('Only on wsl')")
     assert js("row('Merged PR row').querySelector('.wd-place-default').title.includes('Checked ')")
     assert js("row('Open PR row').querySelector('.wd-place-pushed').getAttribute('aria-label').includes('#84 open')")
@@ -2488,7 +2492,7 @@ def test_place_non_github_squash_middle_closed_pr(repos, request_card, monkeypat
     }, True)
     monkeypatch.setattr(wt.prs, "lookup", lambda *_: snapshot)
     monkeypatch.setattr(wt.prs, "objects_lookup", lambda key, oids: (
-        "main", {still_local: False}, checked_at))
+        "main", {still_local: False}, checked_at, frozenset()))
     monkeypatch.setattr(wt.prs, "snapshots", lambda keys: {k: snapshot for k in keys})
     dag._remotes.clear()
     dag._places.clear()
@@ -2509,7 +2513,7 @@ def test_place_non_github_squash_middle_closed_pr(repos, request_card, monkeypat
     git(main, "remote", "set-url", "origin", "https://gitlab.example/group/demo.git")
     git(main, "update-ref", "refs/remotes/origin/feat/gl-pushed", closed_head)
     monkeypatch.setattr(wt.prs, "lookup", lambda *_: None)
-    monkeypatch.setattr(wt.prs, "objects_lookup", lambda key, oids: (None, {}, 0))
+    monkeypatch.setattr(wt.prs, "objects_lookup", lambda key, oids: (None, {}, 0, frozenset()))
     monkeypatch.setattr(wt.prs, "snapshots", lambda keys: {k: None for k in keys})
     dag._remotes.clear()
     dag._places.clear()
@@ -2556,7 +2560,7 @@ def test_place_object_probe_and_ssh_alias(repos, request_card, monkeypatch):
     monkeypatch.setattr(wt.prs, "lookup", lambda *_: ({}, True))
     monkeypatch.setattr(wt.prs, "snapshots", lambda keys: {k: ({}, True) for k in keys})
     monkeypatch.setattr(wt.prs, "objects_lookup", lambda key, oids: (
-        "main", {my_unpushed: False, peer_pushed: True}, checked_at))
+        "main", {my_unpushed: False, peer_pushed: True}, checked_at, frozenset()))
     dag._remotes.clear()
     dag._places.clear()
 
@@ -2573,7 +2577,7 @@ def test_place_object_probe_and_ssh_alias(repos, request_card, monkeypatch):
     git(main, "remote", "set-url", "origin", "git@github-work:example/demo.git")
     monkeypatch.setattr(wt.prs, "lookup", lambda *_: None)
     monkeypatch.setattr(wt.prs, "snapshots", lambda keys: {k: None for k in keys})
-    monkeypatch.setattr(wt.prs, "objects_lookup", lambda key, oids: (None, {}, 0))
+    monkeypatch.setattr(wt.prs, "objects_lookup", lambda key, oids: (None, {}, 0, frozenset()))
     dag._remotes.clear()
     dag._places.clear()
 
@@ -2603,7 +2607,7 @@ def test_place_older_than_walk_limit_is_unknown(repos, request_card, monkeypatch
     monkeypatch.setattr(wt.prs, "snapshots", lambda keys: {k: ({}, True) for k in keys})
     real_lookup = wt.prs.objects_lookup
     monkeypatch.setattr(wt.prs, "objects_lookup", lambda key, oids: (
-        "main", {old_master: True}, checked_at))
+        "main", {old_master: True}, checked_at, frozenset()))
     dag._remotes.clear()
     dag._places.clear()
 
@@ -2621,8 +2625,64 @@ def test_place_older_than_walk_limit_is_unknown(repos, request_card, monkeypatch
     wt.prs._objects[key] = (None, {}, 0, {old_master})
     wt.prs._load_objects(key, [old_master])
     monkeypatch.setattr(wt.prs, "_pool", type("P", (), {"submit": lambda self, fn, *a: fn(*a)})())
-    assert real_lookup(key, [old_master]) == (None, {}, 0)
+    assert real_lookup(key, [old_master]) == (None, {}, 0, frozenset())
     assert len(calls) == 1
+
+
+def test_place_pending_revision_and_multi_batch(repos, request_card, monkeypatch):
+    root, main, _ = repos
+    git(main, "remote", "set-url", "origin", "https://github.com/example/demo.git")
+    base = git(main, "rev-parse", "HEAD").decode().strip()
+    git(main, "update-ref", "refs/remotes/origin/main", base)
+    commit(main, "unpushed")
+    unpushed = git(main, "rev-parse", "HEAD").decode().strip()
+
+    key = ("fixture", "github.com/example/demo", "main")
+    wt.prs._objects.clear()
+    wt.prs._objects_versions.clear()
+    dag._remotes.clear()
+    dag._places.clear()
+    monkeypatch.setattr(wt.prs, "lookup", lambda *_: ({}, True))
+    monkeypatch.setattr(wt.prs, "snapshots", lambda keys: {k: ({}, True) for k in keys})
+    # Hold the background probe until we explicitly run it.
+    queued = []
+    monkeypatch.setattr(wt.prs, "_pool", type("P", (), {"submit": lambda self, fn, *a: queued.append((fn, a))})())
+    monkeypatch.setattr(wt.prs, "_fetch_objects", lambda repo, oids: ("main", {o: False for o in oids}, int(dag.time.time())))
+
+    rev_before = wt._revision(((root,), None), [], set(), [key])
+    r = next(x for x in catalog(request_card)["repos"] if x["name"] == "launch")
+    first = catalog(request_card, "/history?repo=" + r["id"] + "&page=" + r["dag"])
+    assert first.get("placePending") is True
+    assert next(n for n in first["dag"] if n["oid"] == unpushed)["place"] == "pending"
+
+    # Run the queued probe: revision MUST change, place flips to 'local', placePending clears!
+    assert len(queued) == 1
+    fn, args = queued.pop(0)
+    fn(*args)
+    rev_after = wt._revision(((root,), None), [], set(), [key])
+    assert rev_after != rev_before
+    second = catalog(request_card, "/history?repo=" + r["id"] + "&page=" + r["dag"])
+    assert not second.get("placePending")
+    assert next(n for n in second["dag"] if n["oid"] == unpushed)["place"] == "local"
+
+    # Peer export allowlist preserves 'pending' and placePending.
+    wire = peers.project(first)
+    assert peers.project(wire) == wire and wire.get("placePending") is True
+    assert next(n for n in wire["dag"] if n["oid"] == unpushed)["place"] == "pending"
+
+    # >100 OIDs (2 batches): after all queued batches finish, pending is empty (nothing left stuck).
+    many = [f"{i:040x}" for i in range(1, 131)]
+    wt.prs._objects.clear()
+    wt.prs._objects_versions.clear()
+    queued.clear()
+    _, known, _, pending = wt.prs.objects_lookup(key, many)
+    assert known == {} and pending == set(many)
+    while queued:
+        fn, args = queued.pop(0)
+        fn(*args)
+    _, known, _, pending = wt.prs.objects_lookup(key, many)
+    assert pending == set() and len(known) == 130 and all(v is False for v in known.values())
+
 
 
 

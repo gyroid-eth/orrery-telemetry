@@ -1220,7 +1220,7 @@ window.OrreryWorktrees = (() => {
           else if(raw.state==='MERGED'&&n.state!=='MERGED'){n.state=raw.state;n.pr=raw.pr;}
           else if(raw.pr&&!n.pr)n.pr=raw.pr;
           if(raw.place){
-            const pr={unknown:0,local:1,pushed:2,default:3};
+            const pr={unknown:0,pending:1,local:2,pushed:3,default:4};
             if(!n.placeMachine||pr[raw.place]>pr[n.place]){n.place=raw.place;n.placeMachine=s.machine;n.placeCheckedAt=page.placeCheckedAt||0;}
           }
           if(page.root===raw.oid)n.refs.add(page.base);
@@ -2086,18 +2086,20 @@ window.OrreryWorktrees = (() => {
           placeKind==='default'?'In '+hostWord+' '+branchName:
           (hostWord==='remote'?'Remote':'GitHub')+' state unavailable')+checkedText;
         const st=node('span','wd-status wd-place wd-place-'+placeKind+(n.dirty?' wd-dirty':''));
-        st.title=placeTip;
-        st.setAttribute('aria-label',[n.pr?(n.state==='OPEN'?'#'+n.pr+' open':'#'+n.pr):'',placeTip].filter(Boolean).join(' · '));
         const workWord=n.boxes.some(t=>t.agents.some(a=>['ask','question'].includes(a.state)))?'Needs you':
           n.boxes.some(t=>t.agents.some(a=>a.state==='work'))?'Working':'';
         if(workWord)st.append(node('em','wd-place-extra',workWord));
         if(n.pr&&!n.dirty)st.append(node('em','wd-place-extra',n.state==='OPEN'?'#'+n.pr+' open':'#'+n.pr));
-        const icon=svg(st,'svg',{width:14,height:14,viewBox:'0 0 20 20','aria-hidden':'true',class:'wd-place-icon'});
-        if(placeKind==='local'){svg(icon,'rect',{x:3,y:4,width:14,height:9,rx:1.5});svg(icon,'path',{d:'M7.5 16.5h5M10 13v3.5'});}
-        else if(placeKind==='pushed'){svg(icon,'path',{d:'M6 15.5a3.6 3.6 0 0 1-.3-7.1 4.6 4.6 0 0 1 8.8.9 3.1 3.1 0 0 1 .2 6.2'});svg(icon,'path',{d:'M10 16.5V10M7.6 12.2 10 9.8l2.4 2.4'});}
-        else if(placeKind==='default'){svg(icon,'path',{d:'m4.5 10.5 3.8 3.8L15.8 6'});}
-        else{svg(icon,'circle',{cx:10,cy:10,r:6,'stroke-dasharray':'2.5 2.5'});}
-        st.append(node('span','wd-place-text',placeLabel));
+        if(placeKind!=='pending'){
+          st.title=placeTip;
+          st.setAttribute('aria-label',[n.pr?(n.state==='OPEN'?'#'+n.pr+' open':'#'+n.pr):'',placeTip].filter(Boolean).join(' · '));
+          const icon=svg(st,'svg',{width:14,height:14,viewBox:'0 0 20 20','aria-hidden':'true',class:'wd-place-icon'});
+          if(placeKind==='local'){svg(icon,'rect',{x:3,y:4,width:14,height:9,rx:1.5});svg(icon,'path',{d:'M7.5 16.5h5M10 13v3.5'});}
+          else if(placeKind==='pushed'){svg(icon,'path',{d:'M6 15.5a3.6 3.6 0 0 1-.3-7.1 4.6 4.6 0 0 1 8.8.9 3.1 3.1 0 0 1 .2 6.2'});svg(icon,'path',{d:'M10 16.5V10M7.6 12.2 10 9.8l2.4 2.4'});}
+          else if(placeKind==='default'){svg(icon,'path',{d:'m4.5 10.5 3.8 3.8L15.8 6'});}
+          else{svg(icon,'circle',{cx:10,cy:10,r:6,'stroke-dasharray':'2.5 2.5'});}
+          st.append(node('span','wd-place-text',placeLabel));
+        }
         if(small)meta.append(st);
         copy.append(label,meta);
         row.append(node('span','wd-slot'),faces,copy);

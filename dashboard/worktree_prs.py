@@ -83,6 +83,8 @@ def _fetch(repo, base):
 
 
 _objects = {}
+_objects_versions = {}
+_objects_rev = 0
 
 
 def _fetch_objects(repo, oids):
@@ -113,6 +115,7 @@ def _fetch_objects(repo, oids):
 
 
 def _load_objects(key, batch):
+    global _objects_rev
     try:
         result = _fetch_objects(key[-2], batch)
     except (OSError, ValueError, subprocess.SubprocessError, RecursionError):
@@ -138,6 +141,13 @@ def _load_objects(key, batch):
         while len(items) > 2048:
             items.pop(next(iter(items)))
         _objects[key] = (default_name, items, checked_at, inflight)
+        _objects_rev += 1
+        _objects_versions[key] = _objects_rev
+
+
+def objects_version(key):
+    with _lock:
+        return _objects_versions.get(key, 0)
 
 
 def objects_lookup(key, oids):
@@ -150,19 +160,23 @@ def objects_lookup(key, oids):
             entry = (None, {}, 0, set())
             _objects[key] = entry
         default_name, items, checked_at, inflight = entry
-        known = {}
-        missing = []
+        known, pending, missing = {}, set(), []
         for oid in valid:
             cached = items.get(oid)
             if cached and cached[0] > now:
                 if cached[1] is not None:
                     known[oid] = cached[1]
-            elif oid not in inflight and len(missing) < 100:
-                missing.append(oid)
-        if missing and len(inflight) < 200:
-            inflight.update(missing)
-            _pool.submit(_load_objects, key, missing)
-        return default_name, known, checked_at
+            else:
+                pending.add(oid)
+                if oid not in inflight and len(missing) < 200:
+                    missing.append(oid)
+        for start in range(0, len(missing), 100):
+            if len(inflight) >= 200:
+                break
+            chunk = missing[start:start + 100]
+            inflight.update(chunk)
+            _pool.submit(_load_objects, key, chunk)
+        return default_name, known, checked_at, frozenset(pending)
 
 
 def _load(key, slot):

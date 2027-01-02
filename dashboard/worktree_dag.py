@@ -636,11 +636,11 @@ def _place_context(src, refs, nodes, snapshot, deadline, stamp):
         elif any(m[0] in ("OPEN", "CLOSED") for m in rows):
             pushed_tips.add(oid)
     in_master, in_pushed, oldest_master_at = _place_sets(src, deadline, stamp, master_tips, pushed_tips)
-    known, checked_at = {}, None
+    known, checked_at, pending = {}, None, frozenset()
     if mode == "github" and src.key:
         unreached = [n["oid"] for n in nodes if n["oid"].strip("0")
                      and n["oid"] not in in_master and n["oid"] not in in_pushed]
-        d_name, known, ts = wt.prs.objects_lookup(src.key, unreached)
+        d_name, known, ts, pending = wt.prs.objects_lookup(src.key, unreached)
         default_branch = d_name or default_branch
         checked_at = ts or None
 
@@ -658,6 +658,8 @@ def _place_context(src, refs, nodes, snapshot, deadline, stamp):
             if oldest_master_at is not None and at <= oldest_master_at:
                 return "unknown"
             return "pushed"
+        if oid in pending:
+            return "pending"
         return "unknown"
 
     return default_branch, checked_at, place_host, classify
@@ -898,9 +900,11 @@ def read(src, token, entries, runtime, deadline, *, git_actors=False, backfill=N
         parent_ids.update(n["parents"])
     found = {n["oid"] for n in visible}
     frontier = sorted((parent_ids | set(selected) | set(src.frontier[TIPS:])) - found)
+    place_pending = any(n.get("place") == "pending" for n in visible)
     return 200, dict(v=2, page=token, dag=visible, root=root, base=base_name or "HEAD",
                      **({"defaultBranch": default_branch} if default_branch else {}),
                      **({"placeHost": place_host} if place_host == "remote" else {}),
+                     **({"placePending": True} if place_pending else {}),
                      **({"placeCheckedAt": place_checked_at} if isinstance(place_checked_at, int) and place_checked_at > 0 else {}),
                      **({} if src.export else {"shallow": shallow}),
                      older=_grant(replace(src, frontier=tuple(frontier), pending=())) if frontier and found else None,

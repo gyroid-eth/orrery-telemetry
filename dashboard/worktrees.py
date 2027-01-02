@@ -510,7 +510,7 @@ def _revision(scope, roster, watched, keys):
             return None
     people = [(_person(a), a.get("cwd"), a.get("grants")) for a in roster]
     return _id(scope, people, [(str(p),stamp(p)) for p in sorted(watched)],
-               [id(prs.lookup(k)) for k in sorted(keys, key=str)])
+               [(id(prs.lookup(k)), prs.objects_version(k)) for k in sorted(keys, key=str)])
 
 
 def _rank(agent):

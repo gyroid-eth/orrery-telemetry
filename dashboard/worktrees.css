@@ -265,6 +265,7 @@ html[data-color-theme=light] .wt-view .wt-work{color:#196096}
 .wd-place-local,.wd-place-local.wd-dirty{color:var(--ink)}
 .wd-place-pushed{color:#7cc4ff}
 .wd-place-default,.wd-place-unknown{color:var(--ink-dim);opacity:.78}
+.wd-place-pending{min-width:56px;min-height:18px}
 .wt-small .wd-place{display:inline-flex;gap:3px;max-width:none}
 .wt-small .wd-place-icon{width:13px;height:13px}
 .wd-enabled:not(.wt-small) .wd-row .wd-place{justify-self:end}
