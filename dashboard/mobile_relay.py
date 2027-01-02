@@ -1609,13 +1609,17 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection=True
             config=self.server.mobile_config
             if (not config.history_enabled or not self._admitted(write=True)
-                    or not self.server.mobile_can_send() or self.requestline.split()[1]!=self.path):
+                    or self.requestline.split()[1]!=self.path
+                    or (not translating and not self.server.mobile_can_send())):
                 self._send(403,{});return
             try:
                 body=self._request_json(65536 if translating else 4096,5)
                 json.dumps(body,ensure_ascii=False,allow_nan=False).encode()
             except (ValueError,RecursionError,OSError):
                 self._send(400,{});return
+            if (translating and not self.server.mobile_can_send()
+                    and isinstance(body,dict) and body.get('op')=='select'):
+                self._send(403,{});return
             try:
                 status,data=Upstream(config.upstream_port)._read(self.path.replace('/view/', '/api/'),'application/json',
                     MAX_UPSTREAM_BYTES,timeout=55 if translating else 6,payload=body,statuses=(200,400,403,404,409,503),include_status=True)

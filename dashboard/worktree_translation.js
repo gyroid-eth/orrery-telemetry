@@ -162,6 +162,7 @@
       const value=saved.get(key);
       if(!value || !el.isConnected)return;
       el.textContent=value;
+      el.classList.toggle('wd-latin',/[a-z]/i.test(value)&&!/[^\x20-\x7e]/.test(value));
       select.setAttribute('aria-label',value);
     }
     const observer = new IntersectionObserver(entries => {

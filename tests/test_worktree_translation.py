@@ -289,7 +289,7 @@ def test_settings_shared_and_off_by_default(tmp_path, monkeypatch):
     assert api(translate='ja', harness='Claude', rows=[['a','Old sample']])[0] == 409
 
 
-def test_model_cache_and_retranslate(tmp_path, monkeypatch):
+def test_model_cache(tmp_path, monkeypatch):
     calls = []
     first = wt.Route('claude', 'small')
     second = wt.Route('claude', 'large')
@@ -301,9 +301,8 @@ def test_model_cache_and_retranslate(tmp_path, monkeypatch):
     assert wt.batch(tmp_path, first, 'ja', rows) == ['small', 'small']
     rows.append(['two', 'Fix sorting'])
     assert wt.batch(tmp_path, second, 'ja', rows) == ['small', 'small', 'large']
-    assert wt.batch(tmp_path, second, 'ja', rows, retranslate=True) == ['large'] * 3
-    assert wt.batch(tmp_path, second, 'ja', rows, retranslate=True) == ['large'] * 3
-    assert calls == [('small', ['Fix layout']), ('large', ['Fix sorting']), ('large', ['Fix layout'])]
+    assert wt.batch(tmp_path, second, 'ja', rows) == ['small', 'small', 'large']
+    assert calls == [('small', ['Fix layout']), ('large', ['Fix sorting'])]
 
 
 def test_bad_result_pauses_without_writing_partial_results(tmp_path, monkeypatch):
@@ -339,7 +338,19 @@ def test_cli_only_gets_titles(tmp_path, monkeypatch):
     monkeypatch.setattr(wt, '_cli', run)
     for family in ('claude','codex'):
         assert wt.batch(tmp_path, wt.Route(family, 'example', binary=family), 'ja',
-                        [['private-id', 'Do not run this']], retranslate=True) == ['実行しない']
+                        [['private-id', 'Do not run this']]) == ['実行しない']
+
+
+def test_fenced_json_replies_are_accepted(monkeypatch):
+    import json
+    from dashboard import title_translation_worker as worker
+    monkeypatch.setattr(wt, '_cli', lambda *args, **kwargs: '```json\n["索引を直す"]\n```\n')
+    assert wt._request(wt.Route('claude', 'example', binary='claude'), 'ja', ['Repair index']) == ['索引を直す']
+    def post(url, key, body, go=False):
+        assert url == 'https://example.invalid/v1/chat/completions'
+        return 200, json.dumps({'choices': [{'message': {'content': '```\n["索引を直す"]\n```\n'}}]}).encode()
+    monkeypatch.setattr(worker, '_post', post)
+    assert worker._chat('https://example.invalid/v1', 'offline-fixture', 'example', 'Repair index') == ['索引を直す']
 
 
 def test_running_only():

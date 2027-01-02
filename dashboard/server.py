@@ -2281,7 +2281,8 @@ _CLAUDE_CANDIDATE_INVENTORIES = _VersionedDisplayCache(4)
 
 # These POSTs change nothing the roster or graph shows. A visible dashboard page
 # renews its WSL lease every 15 seconds, so it must not empty their caches.
-_DISPLAY_NEUTRAL_POSTS = frozenset({"/api/wsl-anchor/lease", "/api/jserr", "/api/find"})
+_DISPLAY_NEUTRAL_POSTS = frozenset({"/api/wsl-anchor/lease", "/api/jserr", "/api/find",
+                                    "/api/worktrees/translate"})
 
 
 def invalidate_display_reuse() -> None:

@@ -77,6 +77,17 @@ def _validate(result, count):
     return result
 
 
+def _json_reply(text):
+    if not isinstance(text, str):
+        raise ValueError('invalid_translation')
+    text = text.strip()
+    if text.startswith('```') and text.endswith('```'):
+        text = text[3:-3].strip()
+        if text[:4].lower() == 'json':
+            text = text[4:].lstrip()
+    return json.loads(text)
+
+
 def _cli(args, prompt, *, env=None, timeout=45):
     with tempfile.TemporaryDirectory() as cwd:
         with subprocess.Popen(args, cwd=cwd, env=env, start_new_session=True, stdin=subprocess.PIPE,
@@ -198,7 +209,7 @@ def _request(route, lang, titles, *, post=None):
             return lines
     else:
         raise ValueError('translation_unavailable')
-    return json.loads(result)
+    return _json_reply(result)
 
 
 def _local_base(url):
@@ -238,7 +249,7 @@ def running_models(native, url, kind, *, key=None):
             yield Route('local', mid, base)
 
 
-def batch(runtime, route, lang, rows, *, retranslate=False, now=time.time):
+def batch(runtime, route, lang, rows, *, now=time.time):
     """Only called for an explicitly enabled route. One request for visible misses."""
     if lang not in ('en', 'ja') or not 1 <= len(rows) <= 40:
         raise ValueError('invalid_request')
@@ -260,8 +271,8 @@ def batch(runtime, route, lang, rows, *, retranslate=False, now=time.time):
                 if digest in values:
                     continue
                 hit = db.execute('SELECT value FROM translations WHERE lang=? AND digest=? '
-                                 'AND (route=? OR ?) ORDER BY (route=?) DESC, rowid DESC LIMIT 1',
-                                 (lang, digest, key, not retranslate, key)).fetchone()
+                                 'ORDER BY (route=?) DESC, rowid DESC LIMIT 1',
+                                 (lang, digest, key)).fetchone()
                 if hit:
                     values[digest] = hit[0]
                 else:

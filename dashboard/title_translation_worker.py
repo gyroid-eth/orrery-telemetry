@@ -10,6 +10,7 @@ if __name__ == '__main__':
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from dashboard.model_loading import _NoRedirect
+from dashboard.worktree_translation import _json_reply
 from hooks import llm_secret_reader, native_connections as connections, native_server_models, opencode_go_models
 
 
@@ -52,7 +53,7 @@ def _post(url, key, body, *, go=False):
 def _chat(base, key, model, prompt, *, go=False):
     body = dict(model=model, stream=False, messages=[dict(role='user', content=prompt)])
     _, raw = _post(base+'/chat/completions', key, body, go=go)
-    return json.loads(json.loads(raw)['choices'][0]['message']['content'])
+    return _json_reply(json.loads(raw)['choices'][0]['message']['content'])
 
 
 def _local(doc, job, stage):

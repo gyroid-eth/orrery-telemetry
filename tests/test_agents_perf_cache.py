@@ -2039,6 +2039,15 @@ def test_every_other_post_still_invalidates_the_roster_answer(http, monkeypatch,
     assert calls
 
 
+def test_worktree_translation_post_keeps_the_roster_cached(http, monkeypatch):
+    calls = []
+    monkeypatch.setattr(server, "invalidate_display_reuse", lambda: calls.append(1))
+    with pytest.raises(HTTPError) as error:
+        http("/api/worktrees/translate", body=[])
+    assert error.value.code == 403
+    assert not calls
+
+
 def test_stopped_rows_stay_cached_when_the_running_codex_catalog_changes(mixed_roster, monkeypatch):
     db, _, _, sessions, names = mixed_roster(
         dict.fromkeys(("claude-code", "codex-cli", "dsh", "hermes", "antigravity"), 4), running=1)

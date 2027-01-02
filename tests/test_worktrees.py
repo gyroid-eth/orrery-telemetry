@@ -579,6 +579,33 @@ def test_phone_title_permissions(repos, request_card):
             assert post(port, raw, target, **headers)[0] == 409
 
 
+def test_phone_translate_permissions(repos, request_card, monkeypatch):
+    from dashboard import worktree_translation as wt
+    route = wt.Route('local', 'fixture-model')
+    monkeypatch.setattr(server, '_title_routes', lambda *args, **kwargs: [route])
+    monkeypatch.setattr(wt, '_request', lambda route, lang, titles: ['訳した題'] * len(titles))
+    row = worktree_api(request_card)["repos"][0]["trees"][0]
+    server.RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
+    headers = {"Host":"viewer.example.ts.net:9443", "Tailscale-User-Login":"owner@example.test",
+               "Origin":"https://viewer.example.ts.net:9443"}
+    with serving(dashboard_http_fixture(server)) as upstream:
+        cfg = mobile_relay.Config("owner@example.test", headers["Origin"], history_enabled=True,
+                                  upstream_port=upstream, phone_policy_reviewed=True)
+        enabled = False
+        with serving(mobile_relay.make_server(cfg, store=Store(), test_port=0, can_send=lambda: enabled)) as port:
+            def translate(fields):
+                code, _, body = post(port, json.dumps(fields).encode(), "/view/worktrees/translate", **headers)
+                return code, json.loads(body) if body else {}
+            assert translate({"op": "state"}) == (200, {"version": 1, "selected": ""})
+            assert translate({"op": "select", "id": route.key})[0] == 403
+            assert post(port, title_request(row, "Mobile"), "/view/worktrees/title", **headers)[0] == 403
+            enabled = True
+            assert translate({"op": "select", "id": route.key}) == (200, {"selected": route.key})
+            enabled = False
+            assert translate({"op": "batch", "id": route.key, "translate": "ja",
+                              "rows": [["id", "Plan review"]]}) == (200, ["訳した題"])
+
+
 def test_edit_contract(repos, request_card, monkeypatch):
     row = worktree_api(request_card)["repos"][0]["trees"][0]
     raw = title_request(row, "  New title  ")

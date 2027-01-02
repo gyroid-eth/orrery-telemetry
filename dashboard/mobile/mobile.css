@@ -435,7 +435,7 @@ html[data-color-theme=light] .machine-badge-shape{color:color-mix(in srgb,var(--
 .mail-title{font:600 15px/23px system-ui;color:var(--ink)}
 .mail-excerpt{font:13px/21px system-ui;color:var(--ink-dim)}
 .mobile .mail-toggle.mail-compact{width:auto;display:flex;align-items:center;flex:none;gap:7px;margin-left:auto}
-.mail-compact>.mobile-icon{width:16px;height:16px;color:var(--amber)}
+.mail-compact>.mobile-icon{width:16px;height:16px;color:var(--ink-dim)}
 .mail-route:has(.mail-compact){padding-block:3px}
 .mail-route.expanded .mail-parties{padding-right:36px}
 .mail-route.expanded .mail-toggle:not(.mail-compact),.expanded .mail-compact svg{display:none}
