@@ -366,6 +366,8 @@ def _enrich_evidence(src, evidence, target_oids, deadline):
     suppressed = set()
     by_place = defaultdict(list)
     for r in reserved:
+        if r.get("resolved"):
+            continue
         if r.get("head_sha") and r.get("end_sha") and r["end_sha"] != r["head_sha"]:
             suppressed.add((r["actor"], r.get("place"), r["head_sha"]))
         if r.get("place"):
@@ -431,7 +433,9 @@ def _enrich_evidence(src, evidence, target_oids, deadline):
     # inferred next commits, and direct commit ops) — never from reservation head_sha.
     seeds = defaultdict(dict)
     for r in reserved:
-        if r.get("end_sha") and r["end_sha"] != r.get("head_sha"):
+        if r.get("resolved") and r.get("head_sha"):
+            seeds[r["head_sha"]].setdefault(r["actor"], []).append(r)
+        elif r.get("end_sha") and r["end_sha"] != r.get("head_sha"):
             seeds[r["end_sha"]].setdefault(r["actor"], []).append(r)
     for r in ops:
         seeds[r["head_sha"]].setdefault(r["actor"], []).append(r)
@@ -580,18 +584,15 @@ def read(src, token, entries, runtime, deadline, *, git_actors=False, backfill=N
             evidence = operations + evidence
     if backfill is not None and (not src.export or git_actors):
         try:
-            bf_rows, bf_tasks, _ = backfill(src.common, src.place, roots, deadline)
+            bf_rows = backfill(src.common, src.place, roots, deadline)
         except Exception:
-            bf_rows, bf_tasks = [], {}
+            bf_rows = []
         if bf_rows:
-            covered = {(r["actor"], r.get("place"), r.get("head_sha")) for r in evidence}
+            covered = {(r["actor"], r.get("place"), r.get("end_sha") or r.get("head_sha")) for r in evidence}
             evidence = evidence + [
                 r for r in bf_rows
                 if (r["actor"], r.get("place"), r.get("head_sha")) not in covered
             ]
-        for oid, title in bf_tasks.items():
-            if title and oid not in by_commit:
-                by_commit[oid].append({"task": title})
     if src.inspect:
         return 200, dict(v=2, page=token, dag=[_inspect(src, evidence, deadline, stamp)],
                          root=None, base="HEAD", older=None, more=None)
@@ -685,7 +686,7 @@ def read(src, token, entries, runtime, deadline, *, git_actors=False, backfill=N
         _actors(nodes, enriched, src, by_commit, boxes, suppressed)
     enriched_tasks = defaultdict(set)
     for r in enriched:
-        if r.get("task") and r.get("head_sha"):
+        if r.get("task") and r.get("resolved") and r.get("head_sha"):
             enriched_tasks[r["head_sha"]].add(r["task"])
     if titles is None:
         titles = _pr_titles(src.place, deadline, nodes)

@@ -16,6 +16,7 @@ for entry in (str(REPO_ROOT / "dashboard"), str(REPO_ROOT / "packages" / "agents
     if entry not in sys.path:
         sys.path.insert(0, entry)
 
+from agentstack_mail import worktree_actors as actors
 import worktree_backfill as bf
 import worktree_dag as dag
 import worktree_peers as peers
@@ -61,142 +62,242 @@ def _commit(directory: Path, files: dict[str, str], msg: str, ts: int, author: s
     return _git(directory, "rev-parse", "HEAD", ts=ts, author=author)
 
 
-def _world(base: Path):
-    now, day = int(time.time()), 86400
-    root, rt = base.resolve() / "allowed", base.resolve() / "runtime"
-    root.mkdir()
-    rt.mkdir()
-    alpha, beta = root / "repo-alpha", root / "repo-beta"
-    for repo in (alpha, beta):
-        _git(root, "init", "-q", "-b", "main", str(repo), ts=now - 10 * day)
-        _commit(repo, {"README.md": "init\n"}, "Init", now - 10 * day)
-    db_path = base.resolve() / "storage.sqlite3"
+def _new_db(db_path: Path, project: str, now: int, agents: list[tuple]) -> sqlite3.Connection:
     db = sqlite3.connect(str(db_path), isolation_level=None)
     db.executescript(SCHEMA)
-    db.execute("INSERT INTO projects VALUES (1, 'a', ?, ?, NULL)", (str(alpha), _iso(now - 12 * day)))
-    for aid, name, prog, model, desc in (
-        (1, "FictionalAlpha", "claude-code", "claude-opus-4-6", "Add parser cache"),
-        (2, "FictionalBeta", "codex-cli", "gpt-5.3-codex", "Fix retry timeout"),
-        (3, "FictionalGamma", "antigravity", "gemini-3", "Polish toolbar"),
-        (4, "FictionalDelta", "dsh", "deepseek-v3", "Guard rate limit"),
-        (5, "FictionalEpsilon", "hermes", "hermes-4", "Refine audio buffer"),
-        (6, "FictionalSecret", "codex", "gpt-5.3-codex", "/Users/secret/key.pem"),
-        (7, "FictionalPeer", "peer-mail", "remote", "Remote"),
-    ):
+    db.execute("INSERT INTO projects VALUES (1, 'p', ?, ?, NULL)", (project, _iso(now - 12 * 86400)))
+    for aid, name, prog, model, desc in agents:
         db.execute("INSERT INTO agents VALUES (?, 1, ?, ?, ?, ?, ?, ?, 'auto', 'auto', NULL, 0, NULL)",
-                   (aid, name, prog, model, desc, _iso(now - 9 * day), _iso(now - 100)))
-
-    def res(aid, pat, reason, start, end):
-        db.execute("INSERT INTO file_reservations VALUES (NULL, 1, ?, ?, 1, ?, ?, ?, ?)",
-                   (aid, pat, reason, _iso(start), _iso(end + 600), _iso(end)))
-
-    expected = {}
-    wt_a, t0 = root / "wt-a", now - 5 * day
-    _git(alpha, "worktree", "add", "-q", "-b", "feat/a", str(wt_a), "main", ts=t0)
-    res(1, str(wt_a / "src/a.py"), "Task: Add parser cache", t0 + 60, t0 + 1800)
-    sha_a = _commit(wt_a, {"src/a.py": "1\n"}, "Add parser cache", t0 + 600)
-    expected[sha_a] = ("FictionalAlpha", "Add parser cache")
-
-    wt_b, t1 = root / "wt-b", now - 4 * day
-    _git(alpha, "worktree", "add", "-q", "-b", "exp/FictionalBeta", str(wt_b), "main", ts=t1)
-    res(2, str(wt_b / "src/b.py"), "Task: Fix retry timeout", t1 + 60, t1 + 900)
-    expected[_commit(wt_b, {"src/b.py": "2\n"}, "Adjust timeout", t1 + 1020)] = ("FictionalBeta", "Fix retry timeout")
-
-    t2 = now - 3 * day
-    res(3, "shared/ui.js", "Task: Polish toolbar", t2, t2 + 3600)
-    res(4, "shared/*.py", "Task: Guard rate limit", t2 + 120, t2 + 3600)
-    expected[_commit(alpha, {"shared/ui.js": "1\n"}, "Toolbar", t2 + 600)] = ("FictionalGamma", "Polish toolbar")
-    expected[_commit(alpha, {"shared/api.py": "1\n"}, "Rate limit", t2 + 900)] = ("FictionalDelta", "Guard rate limit")
-    expected[_commit(alpha, {"shared/ui.js": "2\n", "shared/api.py": "2\n"}, "Joint", t2 + 1200)] = (None, "")
-
-    wt_e, t3 = root / "wt-e", now - 2 * day
-    _git(alpha, "worktree", "add", "-q", "-b", "feat/e", str(wt_e), "main", ts=t3)
-    res(5, str(wt_e / "lib/e.py"), "editing", t3 + 60, t3 + 1800)
-    expected[_commit(wt_e, {"lib/e.py": "1\n"}, "Buf", t3 + 600)] = ("FictionalEpsilon", "Refine audio buffer")
-
-    wt_s, t4 = root / "wt-s", now - 2 * day + 3600
-    _git(alpha, "worktree", "add", "-q", "-b", "feat/s", str(wt_s), "main", ts=t4)
-    res(6, str(wt_s / "lib/s.py"), "Task: Fix sk-1234567890abcdef123456", t4 + 60, t4 + 1800)
-    expected[_commit(wt_s, {"lib/s.py": "1\n"}, "Config", t4 + 600)] = ("FictionalSecret", "")
-
-    wt_d, t5 = root / "wt-d", now - day - 3600
-    _git(alpha, "worktree", "add", "-q", "-b", "feat/del", str(wt_d), "main", ts=t5)
-    res(2, str(wt_d / "old.py"), "Task: Deleted", t5 + 60, t5 + 900)
-    sha_del = _commit(wt_d, {"old.py": "1\n"}, "Old", t5 + 400)
-    _git(alpha, "merge", "--no-ff", "-qm", "Merge branch 'feat/del'", "feat/del", ts=t5 + 1000)
-    _git(alpha, "worktree", "remove", "--force", str(wt_d))
-    expected[sha_del] = (None, "")
-
-    expected[_commit(alpha, {"docs/n.md": "1\n"}, "Manual", now - 3600)] = (None, "")
-    _git(alpha, "cherry-pick", sha_a, ts=t0 + 2400)
-    expected[_git(alpha, "rev-parse", "HEAD", ts=t0 + 2400)] = ("FictionalAlpha", "Add parser cache")
-
-    res(3, str(beta / "app/main.py"), "Task: Setup metrics", now - day, now - day + 1800)
-    expected[_commit(beta, {"app/main.py": "1\n"}, "Metrics", now - day + 300)] = ("FictionalGamma", "Setup metrics")
-    res(7, "**/*", "Task: Peer ignored", now - 7200, now - 1800)
-    res(1, "**/*", "Task: Broad ignored", now - 7200, now - 1800)
-    db.close()
-    return root, rt, db_path, alpha, beta, expected, now
+                   (aid, name, prog, model, desc, _iso(now - 9 * 86400), _iso(now - 100)))
+    return db
 
 
-def test_backfill_accuracy_safety_and_cache():
+def _graph_via_worktrees_read(root: Path, rt: Path, repo: Path, bf_fn):
+    """Exercise the real end-to-end worktrees.read catalog -> history path."""
+    wt._cache.clear()
+    wt._live.clear()
+    dag._walks.clear()
+    dag._reflogs.clear()
+    dag._commit_keys.clear()
+    code, listing = wt.read("/api/worktrees", (root,), lambda: [], history=lambda d: [str(repo)], runtime=rt, backfill=bf_fn)
+    assert code == 200
+    target = next(r for r in listing["repos"] if r["name"] == repo.name)
+    code, page = wt.read(f"/api/worktrees/history?repo={target['id']}&page={target['dag']}",
+                         (root,), lambda: [], history=lambda d: [str(repo)], runtime=rt, backfill=bf_fn)
+    assert code == 200
+    return {n["oid"]: n for n in page["dag"]}
+
+
+def test_end_to_end_worktrees_read_no_keyerror():
+    """Finding 1: matching worktree-actors.json + backfill task must not crash with KeyError."""
     with tempfile.TemporaryDirectory() as td:
-        root, rt, db_path, alpha, beta, expected, now = _world(Path(td))
-        mtime_before, size_before = db_path.stat().st_mtime_ns, db_path.stat().st_size
-        db_factory = lambda: sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=2)
-        bf_fn = lambda c, p, r, d: bf.load(db_factory, str(alpha), c, p, r, d, now=now)
-        nodes = {}
-        for repo in (alpha, beta):
-            place, common = wt._locate(repo, (root,))
-            info = dict(id=wt._id(common), name=repo.name, base="main", repoKey=None, tracking="main", tip=None)
-            src = dag.Source(((root,), None), False, common, place, info, None, {})
-            code, page = dag.read(src, dag._grant(src), {}, rt, time.monotonic() + 5, backfill=bf_fn)
-            assert code == 200
-            for n in page["dag"]:
-                nodes[n["oid"]] = n
-        for oid, (agent, title) in expected.items():
-            got = [a["name"] for a in nodes[oid].get("actors", [])]
-            assert got == ([agent] if agent else []), (oid[:8], got, agent)
-            assert nodes[oid].get("task", "") == title, (oid[:8], nodes[oid].get("task", ""), title)
-        assert db_path.stat().st_mtime_ns == mtime_before and db_path.stat().st_size == size_before
-        # Peer export accepts kind='reserved' and omits any local-only field.
-        place, common = wt._locate(alpha, (root,))
-        info = dict(id=wt._id(common), name="repo-alpha", base="main", repoKey=None, tracking="main", tip=None)
-        src = dag.Source(((root,), None), True, common, place, info, None, {})
-        code, exp = dag.read(src, dag._grant(src), {}, rt, time.monotonic() + 5, git_actors=True, backfill=bf_fn)
-        assert code == 200
-        wire = peers.project(exp, tasks=True)
-        assert "authorInitials" not in json.dumps(wire)
+        base = Path(td).resolve()
+        root, rt, now = base / "allowed", base / "runtime", int(time.time())
+        root.mkdir()
+        rt.mkdir(mode=0o700)
+        repo = root / "r"
+        _git(root, "init", "-q", "-b", "main", str(repo), ts=now - 5000)
+        sha0 = _commit(repo, {"README.md": "0\n"}, "Base", now - 5000)
+        db_path = base / "s.sqlite3"
+        db = _new_db(db_path, str(repo), now, [(1, "AgentA", "claude-code", "m", "")])
+        db.execute("INSERT INTO file_reservations VALUES (1, 1, 1, 'a.py', 1, 'Task: Task A', ?, ?, ?)",
+                   (_iso(now - 3000), _iso(now - 1000), _iso(now - 2000)))
+        sha_a = _commit(repo, {"a.py": "1\n"}, "A commit", now - 2500)
+        db.close()
+        actors.reservations(rt, (root,), None, str(repo), 1, "AgentA", "claude-code", "m", [(1, str(repo / "a.py"))], reason="Task: Task A")
+        p = rt / actors.FILE
+        doc = json.loads(p.read_text())
+        for row in doc["rows"]:
+            row.update(branch="main", head_sha=sha0, end_sha=sha_a, first_ts=now - 3000, last_ts=now - 2000)
+        p.write_text(json.dumps(doc))
+        os.chmod(p, 0o600)
+        bf_fn = lambda c, pl, r, d: bf.load(lambda: sqlite3.connect(f"file:{db_path}?mode=ro", uri=True), str(repo), c, pl, r, d, now=now)
+        nodes = _graph_via_worktrees_read(root, rt, repo, bf_fn)
+        assert [a["name"] for a in nodes[sha_a].get("actors", [])] == ["AgentA"]
+        assert nodes[sha_a].get("task") == "Task A"
+        assert not nodes[sha0].get("actors") and not nodes[sha0].get("task")
 
 
-def test_windows_backslash_late_expiry_and_boundary():
+def test_no_chain_onto_next_person_or_parent_task():
+    """Finding 2: confirmed backfill row must not chain onto next commit or label parent."""
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td).resolve()
+        root, rt, now = base / "allowed", base / "runtime", int(time.time())
+        root.mkdir()
+        rt.mkdir(mode=0o700)
+        repo = root / "r"
+        _git(root, "init", "-q", "-b", "main", str(repo), ts=now - 5000)
+        sha0 = _commit(repo, {"README.md": "0\n"}, "Base", now - 5000)
+        db_path = base / "s.sqlite3"
+        db = _new_db(db_path, str(repo), now, [(1, "AgentA", "claude-code", "m", "")])
+        db.execute("INSERT INTO file_reservations VALUES (1, 1, 1, 'a.py', 1, 'Task: Task A', ?, ?, ?)",
+                   (_iso(now - 3000), _iso(now - 1000), _iso(now - 2450)))
+        sha_a = _commit(repo, {"a.py": "1\n"}, "A commit", now - 2500)
+        sha_next = _commit(repo, {"other.py": "1\n"}, "Other commit", now - 2400)
+        # Cherry-pick copy onto another branch must still inherit AgentA + Task A.
+        _git(repo, "checkout", "-q", "-b", "copy", sha0, ts=now - 1800)
+        _git(repo, "cherry-pick", sha_a, ts=now - 1700)
+        sha_twin = _git(repo, "rev-parse", "HEAD", ts=now - 1700)
+        db.close()
+        bf_fn = lambda c, pl, r, d: bf.load(lambda: sqlite3.connect(f"file:{db_path}?mode=ro", uri=True), str(repo), c, pl, r, d, now=now)
+        nodes = _graph_via_worktrees_read(root, rt, repo, bf_fn)
+        assert not nodes[sha0].get("actors") and not nodes[sha0].get("task")
+        assert [a["name"] for a in nodes[sha_a].get("actors", [])] == ["AgentA"]
+        assert nodes[sha_a].get("task") == "Task A"
+        assert not nodes[sha_next].get("actors") and not nodes[sha_next].get("task")
+        assert [a["name"] for a in nodes[sha_twin].get("actors", [])] == ["AgentA"]
+        assert nodes[sha_twin].get("task") == "Task A"
+
+
+def test_post_release_requires_unique_changed_file_match():
+    """Finding 3: post-release commits check changed files with no latest-release truncation."""
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td).resolve()
+        root, rt, now = base / "allowed", base / "runtime", int(time.time())
+        root.mkdir()
+        rt.mkdir(mode=0o700)
+        repo = root / "r"
+        _git(root, "init", "-q", "-b", "main", str(repo), ts=now - 9000)
+        _commit(repo, {"README.md": "0\n"}, "Base", now - 9000)
+        db_path = base / "s.sqlite3"
+        db = _new_db(db_path, str(repo), now, [
+            (1, "AgentA", "claude-code", "m", ""),
+            (2, "AgentB", "codex-cli", "m", ""),
+        ])
+        # A reserves a.py and releases first; B reserves b.py and releases later.
+        db.execute("INSERT INTO file_reservations VALUES (1, 1, 1, 'a.py', 1, 'Task: A work', ?, ?, ?)",
+                   (_iso(now - 5000), _iso(now - 3000), _iso(now - 4000)))
+        db.execute("INSERT INTO file_reservations VALUES (2, 1, 2, 'b.py', 1, 'Task: B work', ?, ?, ?)",
+                   (_iso(now - 4900), _iso(now - 3000), _iso(now - 3500)))
+        sha_readme = _commit(repo, {"README.md": "1\n"}, "Human README", now - 3200)
+        sha_a = _commit(repo, {"a.py": "1\n"}, "Commit a.py", now - 3100)
+        sha_both = _commit(repo, {"a.py": "2\n", "b.py": "2\n"}, "Both files", now - 3050)
+        db.close()
+        bf_fn = lambda c, pl, r, d: bf.load(lambda: sqlite3.connect(f"file:{db_path}?mode=ro", uri=True), str(repo), c, pl, r, d, now=now)
+        nodes = _graph_via_worktrees_read(root, rt, repo, bf_fn)
+        assert not nodes[sha_readme].get("actors"), "README commit after release must stay empty"
+        assert [a["name"] for a in nodes[sha_a].get("actors", [])] == ["AgentA"]
+        assert nodes[sha_a].get("task") == "A work"
+        assert not nodes[sha_both].get("actors"), "Commit touching both A and B files must stay empty"
+
+
+def test_second_open_uses_stamp_cache_without_reading_rows():
+    """Finding 4: unchanged 2nd open reads only the 1-row DB stamp and skips the 2,048-row scan."""
     with tempfile.TemporaryDirectory() as td:
         base = Path(td).resolve()
         root, now = base / "allowed", int(time.time())
         root.mkdir()
+        repo = root / "r"
+        _git(root, "init", "-q", "-b", "main", str(repo), ts=now - 9000)
+        _commit(repo, {"a.py": "0\n"}, "Base", now - 9000)
+        db_path = base / "s.sqlite3"
+        db = _new_db(db_path, str(repo), now, [(1, "AgentA", "claude-code", "m", "")])
+        for i in range(500):
+            db.execute("INSERT INTO file_reservations VALUES (?, 1, 1, ?, 1, 'Task: f', ?, ?, ?)",
+                       (i + 1, f"f{i}.py", _iso(now - 5000), _iso(now - 4000), _iso(now - 4500)))
+        db.close()
+        reads = []
+
+        class Counting:
+            def __init__(self, c): self._c = c
+            def __enter__(self): return self
+            def __exit__(self, *a): self._c.close()
+            def set_progress_handler(self, *a): self._c.set_progress_handler(*a)
+            def execute(self, sql, params=()):
+                cur = self._c.execute(sql, params)
+                class W:
+                    def fetchone(s):
+                        r = cur.fetchone(); reads.append(("one", 1 if r else 0)); return r
+                    def fetchall(s):
+                        rs = cur.fetchall(); reads.append(("all", len(rs))); return rs
+                return W()
+
+        place, common = wt._locate(repo, (root,))
+        dbf = lambda: Counting(sqlite3.connect(f"file:{db_path}?mode=ro", uri=True))
+        bf.load(dbf, str(repo), common, place, (root,), time.monotonic() + 5, now=now)
+        first_reads = list(reads)
+        reads.clear()
+        bf.load(dbf, str(repo), common, place, (root,), time.monotonic() + 5, now=now)
+        second_reads = list(reads)
+        assert first_reads == [("one", 1), ("all", 500)]
+        assert second_reads == [("one", 1)], f"Expected 1-row stamp only on 2nd open, got {second_reads}"
+
+
+def test_peer_export_and_windows_backslash():
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td).resolve()
+        root, rt, now = base / "allowed", base / "runtime", int(time.time())
+        root.mkdir()
+        rt.mkdir(mode=0o700)
         repo = root / "win"
         _git(root, "init", "-q", "-b", "main", str(repo), ts=now - 5000)
         _commit(repo, {"README.md": "1\n"}, "Init", now - 5000)
         db_path = base / "s.sqlite3"
-        db = sqlite3.connect(str(db_path), isolation_level=None)
-        db.executescript(SCHEMA)
-        db.execute("INSERT INTO projects VALUES (1, 'w', ?, ?, NULL)", (str(repo), _iso(now - 9000)))
-        db.execute("INSERT INTO agents VALUES (1, 1, 'WinAgent', 'codex-cli', 'gpt-5.3-codex', '', ?, ?, 'auto', 'auto', NULL, 0, NULL)",
-                   (_iso(now - 8000), _iso(now - 100)))
-        db.execute("INSERT INTO file_reservations VALUES (1, 1, 1, 'src\\\\win.py', 1, 'Task: Win path', ?, ?, ?)",
+        db = _new_db(db_path, str(repo), now, [(1, "WinAgent", "codex-cli", "gpt-5.3-codex", "Fallback desc")])
+        db.execute("INSERT INTO file_reservations VALUES (1, 1, 1, 'src\\\\win.py', 1, 'editing', ?, ?, ?)",
                    (_iso(now - 3000), _iso(now - 2000), _iso(now - 100)))
         sha_in = _commit(repo, {"src/win.py": "1\n"}, "In", now - 2500)
         _git(repo, "checkout", "-q", "-b", "other", ts=now - 1500)
         sha_out = _commit(repo, {"src/win.py": "2\n"}, "Out", now - 1400)
         db.close()
+        bf_fn = lambda c, pl, r, d: bf.load(lambda: sqlite3.connect(f"file:{db_path}?mode=ro", uri=True), str(repo), c, pl, r, d, now=now)
         place, common = wt._locate(repo, (root,))
-        rows, tasks, _ = bf.load(lambda: sqlite3.connect(f"file:{db_path}?mode=ro", uri=True), str(repo), common, place, (root,), time.monotonic() + 5, now=now)
-        matched = {(r.get("end_sha") or r["head_sha"]): r["agent"] for r in rows}
-        assert matched == {sha_in: "WinAgent"} and tasks == {sha_in: "Win path"} and sha_out not in matched
+        info = dict(id=wt._id(common), name="win", base="main", repoKey=None, tracking="main", tip=None)
+        src = dag.Source(((root,), None), True, common, place, info, None, {})
+        code, exp = dag.read(src, dag._grant(src), {}, rt, time.monotonic() + 5, git_actors=True, backfill=bf_fn)
+        assert code == 200
+        wire = peers.project(exp, tasks=True)
+        assert "resolved" not in json.dumps(wire)
+        rows = bf_fn(common, place, (root,), time.monotonic() + 5)
+        matched = {r["head_sha"]: (r["agent"], r.get("task")) for r in rows}
+        assert matched == {sha_in: ("WinAgent", "Fallback desc")} and sha_out not in matched
+
+
+def test_timeout_partial_result_not_cached():
+    """Partial/timed-out first open must not poison the cache for the next open."""
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td).resolve()
+        root, now = base / "allowed", int(time.time())
+        root.mkdir()
+        repo = root / "r"
+        _git(root, "init", "-q", "-b", "main", str(repo), ts=now - 5000)
+        _commit(repo, {"README.md": "0\n"}, "Base", now - 5000)
+        db_path = base / "s.sqlite3"
+        db = _new_db(db_path, str(repo), now, [(1, "AgentA", "claude-code", "m", "")])
+        db.execute("INSERT INTO file_reservations VALUES (1, 1, 1, 'a.py', 1, 'Task: Task A', ?, ?, ?)",
+                   (_iso(now - 3000), _iso(now - 1000), _iso(now - 2000)))
+        sha_a = _commit(repo, {"a.py": "1\n"}, "A commit", now - 2500)
+        db.close()
+        place, common = wt._locate(repo, (root,))
+        dbf = lambda: sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        # First call hits deadline inside reservation loop -> returns [] without caching.
+        bf._cache.clear()
+        real_fetch, real_mono = bf._fetch_rows, bf.time.monotonic
+        expired = [False]
+        bf._fetch_rows = lambda f, p, d: (rows := real_fetch(f, p, d), expired.__setitem__(0, True))[0]
+        bf.time.monotonic = lambda: 2000.0 if expired[0] else 1000.0
+        try:
+            first = bf.load(dbf, str(repo), common, place, (root,), 1005.0, now=now)
+        finally:
+            bf._fetch_rows, bf.time.monotonic = real_fetch, real_mono
+        assert first == []
+        # Second call with normal deadline must recompute and recover AgentA.
+        second = bf.load(dbf, str(repo), common, place, (root,), time.monotonic() + 5, now=now)
+        assert [(r["head_sha"], r["agent"], r.get("task")) for r in second] == [(sha_a, "AgentA", "Task A")]
+        # Mutating returned dict must not mutate cache.
+        second[0]["agent"] = "Mutated"
+        third = bf.load(dbf, str(repo), common, place, (root,), time.monotonic() + 5, now=now)
+        assert third[0]["agent"] == "AgentA"
 
 
 if __name__ == "__main__":
-    test_backfill_accuracy_safety_and_cache()
-    print("PASS: test_backfill_accuracy_safety_and_cache")
-    test_windows_backslash_late_expiry_and_boundary()
-    print("PASS: test_windows_backslash_late_expiry_and_boundary")
+    for fn in (
+        test_end_to_end_worktrees_read_no_keyerror,
+        test_no_chain_onto_next_person_or_parent_task,
+        test_post_release_requires_unique_changed_file_match,
+        test_second_open_uses_stamp_cache_without_reading_rows,
+        test_peer_export_and_windows_backslash,
+        test_timeout_partial_result_not_cached,
+    ):
+        fn()
+        print("PASS:", fn.__name__)

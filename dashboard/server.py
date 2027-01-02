@@ -1415,7 +1415,7 @@ def _action_launch_revision(fields, births):
 def _worktree_backfill(common, place, roots, deadline):
     project = _project_key()
     if not project:
-        return [], {}, {}
+        return []
     if __package__:
         from . import worktree_backfill
     else:
