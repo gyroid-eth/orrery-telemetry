@@ -82,6 +82,89 @@ def _fetch(repo, base):
     return indexed, len(rows) < 1000
 
 
+_objects = {}
+
+
+def _fetch_objects(repo, oids):
+    """Ask GitHub GraphQL which commit OIDs exist (same gh auth, no SSH/Keychain prompt)."""
+    slug = repo.removeprefix("github.com/")
+    owner, sep, name = slug.partition("/")
+    if not sep or not owner or not name:
+        return None
+    batch = [oid for oid in oids if _oid.fullmatch(oid)][:100]
+    if not batch:
+        return None
+    fields = " ".join(f'c{i}: object(oid: "{oid}") {{ oid }}' for i, oid in enumerate(batch))
+    query = f'query {{ repository(owner: "{owner}", name: "{name}") {{ defaultBranchRef {{ name }} {fields} }} }}'
+    env = dict(os.environ, GH_PROMPT_DISABLED="1", GH_NO_UPDATE_NOTIFIER="1",
+               GH_NO_EXTENSION_UPDATE_NOTIFIER="1", GH_HOST="github.com")
+    raw = subprocess.run(
+        ["gh", "api", "graphql", "-f", "query=" + query],
+        cwd=Path(__file__).resolve().parent, stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10, check=True, env=env).stdout
+    data = (json.loads(raw).get("data") or {}).get("repository")
+    if not isinstance(data, dict):
+        return None
+    default_name = (data.get("defaultBranchRef") or {}).get("name")
+    if not isinstance(default_name, str) or not re.fullmatch(r"[\w.-]+(?:/[\w.-]+)*", default_name):
+        default_name = None
+    known = {oid: data.get(f"c{i}") is not None for i, oid in enumerate(batch)}
+    return default_name, known, int(time.time())
+
+
+def _load_objects(key, batch):
+    try:
+        result = _fetch_objects(key[-2], batch)
+    except (OSError, ValueError, subprocess.SubprocessError, RecursionError):
+        result = None
+    now = time.monotonic()
+    with _lock:
+        entry = _objects.get(key)
+        if not entry:
+            return
+        default_name, items, checked_at, inflight = entry
+        for oid in batch:
+            inflight.discard(oid)
+        if result:
+            d_name, known, ts = result
+            for oid, exists in known.items():
+                items[oid] = (now + _TTL, exists)
+            default_name = d_name or default_name
+            checked_at = ts
+        else:
+            # Cache failures for _TTL so missing/offline gh isn't respawned on every poll.
+            for oid in batch:
+                items[oid] = (now + _TTL, None)
+        while len(items) > 2048:
+            items.pop(next(iter(items)))
+        _objects[key] = (default_name, items, checked_at, inflight)
+
+
+def objects_lookup(key, oids):
+    """Non-blocking lookup of whether GitHub holds each commit OID."""
+    now = time.monotonic()
+    valid = [oid for oid in dict.fromkeys(oids) if isinstance(oid, str) and _oid.fullmatch(oid)]
+    with _lock:
+        entry = _objects.get(key)
+        if not entry:
+            entry = (None, {}, 0, set())
+            _objects[key] = entry
+        default_name, items, checked_at, inflight = entry
+        known = {}
+        missing = []
+        for oid in valid:
+            cached = items.get(oid)
+            if cached and cached[0] > now:
+                if cached[1] is not None:
+                    known[oid] = cached[1]
+            elif oid not in inflight and len(missing) < 100:
+                missing.append(oid)
+        if missing and len(inflight) < 200:
+            inflight.update(missing)
+            _pool.submit(_load_objects, key, missing)
+        return default_name, known, checked_at
+
+
 def _load(key, slot):
     with _lock:
         if _slots.get(key) is not slot:

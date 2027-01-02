@@ -144,9 +144,9 @@ def test_graph_view(phone, repos, request_card):
     q('.wt-switch button:last-child').click()""")
     wait("!!q('.wd-dirty')")
     assert js("q('.wd-group').textContent") == "Needs you"
-    assert js("!q('.wd-status.wd-dirty').textContent")
+    assert js("q('.wd-status.wd-dirty').innerText.includes('Local')")
     assert js("!!q('.wd-edge') && !!q('.wd-point') && !q('.wh-row')")
-    assert js("q('.wd-body').innerText.includes('Merged')")
+    assert js("!q('.wd-body').innerText.includes('Merged') && !!q('.wd-place')")
     js("const row=q('.wd-status.wd-dirty').closest('.wd-row').querySelector('.wd-select');row.focus()")
     if js("innerWidth>700"):
         client.call("Input.dispatchKeyEvent", type="keyDown", key="ArrowDown", code="ArrowDown")
@@ -428,7 +428,7 @@ def test_reachability_per_machine(phone):
       peer={page:id,base:'main',root:'ahead',dag:[point('ahead',['base']),point('base',[])]};
     """)
     assert js("!row('Private side').innerText.includes('Off main')")
-    assert js("row('Private open').innerText.includes('PR #51 open')")
+    assert js("row('Private open').innerText.includes('#51 open')")
     assert js("!row('Private ahead').innerText.includes('Off main')")
     js("row('Private ahead').click()")
     js("q('.wd-git summary').click()")
@@ -2276,6 +2276,317 @@ def test_untitled_row_uses_sole_role_or_status_word(phone):
     assert js("all('.wd-row').some(r=>!r.querySelector('.wd-status.wd-dirty') && r.querySelector('.wd-label')?.textContent==='Branch head')")
     # No-agent, no-title node shows short status word, NOT 'Untitled'
     assert js("all('.wd-row').some(r=>r.querySelector('.wd-label')?.textContent==='Branch tip')")
+
+
+def test_place_classification_end_to_end(repos, request_card, monkeypatch):
+    root, main, feature = repos
+    git(main, "remote", "set-url", "origin", "https://github.com/example/demo.git")
+    git(main, "update-ref", "refs/remotes/origin/main", git(main, "rev-parse", "HEAD").decode().strip())
+    gh_main = git(main, "rev-parse", "refs/remotes/origin/main").decode().strip()
+
+    # Create all semantic commit cases:
+    commit(feature, "pushed-no-pr")
+    pushed_no_pr = git(feature, "rev-parse", "HEAD").decode().strip()
+    git(main, "update-ref", "refs/remotes/origin/feat/pushed", pushed_no_pr)
+
+    commit(feature, "extra-after-push")
+    extra_after_push = git(feature, "rev-parse", "HEAD").decode().strip()
+
+    git(main, "checkout", "-q", "-b", "feat/open-pr", gh_main)
+    commit(main, "open-pr")
+    open_pr_sha = git(main, "rev-parse", "HEAD").decode().strip()
+
+    git(main, "checkout", "-q", "-b", "feat/squash", gh_main)
+    commit(main, "squash-pr")
+    squash_sha = git(main, "rev-parse", "HEAD").decode().strip()
+
+    git(main, "checkout", "-q", "-b", "feat/bundle-only", gh_main)
+    commit(main, "bundle-only")
+    bundle_sha = git(main, "rev-parse", "HEAD").decode().strip()
+    git(main, "remote", "add", "bundle", str(root / "local.bundle"))
+    git(main, "update-ref", "refs/remotes/bundle/feat/bundle-only", bundle_sha)
+
+    # Local-only merge into local main (NOT pushed to origin/main!)
+    git(main, "checkout", "-q", "main")
+    git(main, "merge", "--no-ff", "feat/bundle-only", "-m", "Local merge only")
+    local_merge_sha = git(main, "rev-parse", "HEAD").decode().strip()
+
+    checked_at = int(dag.time.time()) - 60
+    # Snapshot with open PR (#84) and squash-merged PR (#83)
+    snapshot = ({
+        open_pr_sha: [("OPEN", "Open PR", 84)],
+        squash_sha: [("MERGED", "Squashed PR", 83)],
+    }, True)
+    monkeypatch.setattr(wt.prs, "lookup", lambda *_: snapshot)
+    monkeypatch.setattr(wt.prs, "objects_lookup", lambda key, oids: (
+        "main", {extra_after_push: False, bundle_sha: False, local_merge_sha: False}, checked_at))
+    monkeypatch.setattr(wt.prs, "snapshots", lambda keys: {k: snapshot for k in keys})
+    dag._remotes.clear()
+    dag._places.clear()
+
+    r = next(x for x in catalog(request_card)["repos"] if x["name"] == "launch")
+    page = catalog(request_card, "/history?repo=" + r["id"] + "&page=" + r["dag"])
+    assert page["defaultBranch"] == "main" and page["placeCheckedAt"] == checked_at
+    by_oid = {n["oid"]: n for n in page["dag"]}
+    assert by_oid[gh_main]["place"] == "default"
+    assert by_oid[squash_sha]["place"] == "default" and by_oid[squash_sha]["pr"] == 83
+    assert by_oid[pushed_no_pr]["place"] == "pushed"
+    assert by_oid[open_pr_sha]["place"] == "pushed" and by_oid[open_pr_sha]["pr"] == 84
+    assert by_oid[extra_after_push]["place"] == "local"
+    assert by_oid[bundle_sha]["place"] == "local"
+    assert by_oid[local_merge_sha]["place"] == "local"
+
+    # Peer export allowlist preserves place, defaultBranch, placeCheckedAt idempotently.
+    wire = peers.project(page)
+    assert peers.project(wire) == wire
+    assert wire["defaultBranch"] == "main" and wire["placeCheckedAt"] == checked_at
+    assert next(n for n in wire["dag"] if n["oid"] == squash_sha)["place"] == "default"
+
+    # When GitHub probe has not checked an OID yet: unreached -> unknown, local refs -> default/pushed!
+    monkeypatch.setattr(wt.prs, "objects_lookup", lambda key, oids: ("main", {}, 0))
+    dag._places.clear()
+    r = next(x for x in catalog(request_card)["repos"] if x["name"] == "launch")
+    stale_page = catalog(request_card, "/history?repo=" + r["id"] + "&page=" + r["dag"])
+    stale_by = {n["oid"]: n for n in stale_page["dag"]}
+    assert stale_by[gh_main]["place"] == "default"
+    assert stale_by[pushed_no_pr]["place"] == "pushed"
+    assert stale_by[extra_after_push]["place"] == "unknown"
+    assert stale_by[local_merge_sha]["place"] == "unknown"
+
+    # Immediate local push (even when objects_lookup is empty!): pushed ref flips to pushed immediately!
+    monkeypatch.setattr(wt.prs, "objects_lookup", lambda key, oids: (None, {}, 0))
+    git(main, "update-ref", "refs/remotes/origin/feat/immediate", extra_after_push)
+    dag._places.clear()
+    r = next(x for x in catalog(request_card)["repos"] if x["name"] == "launch")
+    imm_page = catalog(request_card, "/history?repo=" + r["id"] + "&page=" + r["dag"])
+    imm_by = {n["oid"]: n for n in imm_page["dag"]}
+    assert imm_by[extra_after_push]["place"] == "pushed"
+    assert imm_by[local_merge_sha]["place"] == "unknown"
+
+    # Repo NOT connected to GitHub -> ALL commits are local!
+    git(main, "remote", "remove", "origin")
+    git(main, "remote", "remove", "bundle")
+    dag._remotes.clear()
+    dag._places.clear()
+    r = next(x for x in catalog(request_card)["repos"] if x["name"] == "launch")
+    off_page = catalog(request_card, "/history?repo=" + r["id"] + "&page=" + r["dag"])
+    assert all(n["place"] == "local" for n in off_page["dag"])
+
+
+@pytest.mark.parametrize("phone", [(393, 844), (820, 1180), (1440, 900)], indirect=True)
+def test_place_labels_and_icons(phone):
+    js, wait = setup_graph(phone, """
+      graph.root = 'm1';
+      graph.defaultBranch = 'master';
+      graph.placeCheckedAt = now - 120;
+      graph.dag = [
+        point('dirty', ['local1'], {title: 'Edit notice', checkouts: [
+          {id: 'd1', branch: 'exp/SkyCurie', dirty: true, agents: [{name: 'SkyCurie', state: 'work', role: 'Edit notice'}]}]}),
+        point('local1', ['m1'], {title: 'Local only', place: 'local', refs: ['local-only']}),
+        point('openpr', ['m1'], {title: 'Open PR row', place: 'pushed', state: 'OPEN', pr: 84, refs: ['open-pr']}),
+        point('pushed1', ['m1'], {title: 'Pushed row', place: 'pushed', refs: ['pushed-only']}),
+        point('m1', ['m2'], {title: 'Merged PR row', place: 'default', state: 'MERGED', pr: 83}),
+        point('m2', [], {title: 'Direct master', place: 'default'})
+      ];
+      remote.repos = [{...repo, id: 'remote', repoKey: 'b'.repeat(64), machines: ['wsl'], graphs: {wsl: id}}];
+      peer = {
+        page: id, base: 'master', root: 'm2',
+        dag: [
+          point('peerunk', ['m2'], {title: 'Legacy peer commit'}),
+          point('peerloc', ['m2'], {title: 'Peer local commit', place: 'local'}),
+          point('m2', [], {title: 'Direct master', place: 'default'})
+        ]
+      };
+    """)
+    if js("innerWidth===1440"):
+        js("q('.wt-view').style.cssText='width:1000px!important;max-width:none!important'")
+        wait("!q('.wt-view').classList.contains('wt-small')")
+    wait("!q('.wh-header').innerText.includes('Syncing') && all('.wd-row').length>=8")
+    # Never show old 'Merged' word in status column
+    assert js("all('.wd-status').every(e=>!e.textContent.includes('Merged'))")
+    assert js("row('Edit notice').querySelector('.wd-place-local').innerText.includes('Working') && row('Edit notice').querySelector('.wd-place-local').innerText.includes('Local')")
+    assert js("row('Open PR row').querySelector('.wd-place-pushed').innerText.includes('#84 open') && row('Open PR row').querySelector('.wd-place-pushed').innerText.includes('Pushed')")
+    assert js("row('Pushed row').querySelector('.wd-place-pushed').innerText.includes('Pushed')")
+    assert js("row('Merged PR row').querySelector('.wd-place-default').innerText.includes('#83') && row('Merged PR row').querySelector('.wd-place-default').innerText.includes('Master')")
+    assert js("row('Direct master').querySelector('.wd-place-default').innerText.includes('Master')")
+    assert js("row('Legacy peer commit').querySelector('.wd-place-unknown').innerText.includes('Unknown')")
+    assert js("row('Peer local commit').querySelector('.wd-place-local').title.includes('Only on wsl')")
+    assert js("row('Merged PR row').querySelector('.wd-place-default').title.includes('Checked ')")
+    assert js("row('Open PR row').querySelector('.wd-place-pushed').getAttribute('aria-label').includes('#84 open')")
+    # No horizontal overflow on any viewport width
+    assert js("q('.wt-view').scrollWidth <= q('.wt-view').clientWidth")
+
+
+def test_place_non_github_squash_middle_closed_pr(repos, request_card, monkeypatch):
+    root, main, feature = repos
+    git(main, "remote", "set-url", "origin", "https://github.com/example/demo.git")
+    git(main, "update-ref", "refs/remotes/origin/main", git(main, "rev-parse", "HEAD").decode().strip())
+    gh_main = git(main, "rev-parse", "refs/remotes/origin/main").decode().strip()
+
+    # Squash PR with 2 commits (middle + head), branch deleted after merge (not on origin/main)
+    git(main, "checkout", "-q", "-b", "feat/squash-multi", gh_main)
+    commit(main, "squash-mid")
+    squash_mid = git(main, "rev-parse", "HEAD").decode().strip()
+    commit(main, "squash-head")
+    squash_head = git(main, "rev-parse", "HEAD").decode().strip()
+
+    # Closed (unmerged) PR whose branch was deleted after closing
+    git(main, "checkout", "-q", "-b", "feat/closed-pr", gh_main)
+    commit(main, "closed-mid")
+    closed_mid = git(main, "rev-parse", "HEAD").decode().strip()
+    commit(main, "closed-head")
+    closed_head = git(main, "rev-parse", "HEAD").decode().strip()
+
+    git(main, "checkout", "-q", "main")
+    commit(main, "still-local")
+    still_local = git(main, "rev-parse", "HEAD").decode().strip()
+
+    checked_at = int(dag.time.time()) - 30
+    snapshot = ({
+        squash_head: [("MERGED", "Squashed multi", 91)],
+        closed_head: [("CLOSED", "Closed PR", 92)],
+    }, True)
+    monkeypatch.setattr(wt.prs, "lookup", lambda *_: snapshot)
+    monkeypatch.setattr(wt.prs, "objects_lookup", lambda key, oids: (
+        "main", {still_local: False}, checked_at))
+    monkeypatch.setattr(wt.prs, "snapshots", lambda keys: {k: snapshot for k in keys})
+    dag._remotes.clear()
+    dag._places.clear()
+
+    r = next(x for x in catalog(request_card)["repos"] if x["name"] == "launch")
+    page = catalog(request_card, "/history?repo=" + r["id"] + "&page=" + r["dag"])
+    by_oid = {n["oid"]: n for n in page["dag"]}
+    # #2: squash PR's intermediate commit must be default (NOT local!)
+    assert by_oid[squash_head]["place"] == "default"
+    assert by_oid[squash_mid]["place"] == "default"
+    # #3: closed PR's head AND intermediate commit must NOT be local!
+    assert by_oid[closed_head]["place"] == "pushed"
+    assert by_oid[closed_mid]["place"] == "pushed"
+    # Unpushed commit stays local
+    assert by_oid[still_local]["place"] == "local"
+
+    # #1: Non-GitHub remote (GitLab): remote refs give default/pushed, unreached -> unknown (NOT local!)
+    git(main, "remote", "set-url", "origin", "https://gitlab.example/group/demo.git")
+    git(main, "update-ref", "refs/remotes/origin/feat/gl-pushed", closed_head)
+    monkeypatch.setattr(wt.prs, "lookup", lambda *_: None)
+    monkeypatch.setattr(wt.prs, "objects_lookup", lambda key, oids: (None, {}, 0))
+    monkeypatch.setattr(wt.prs, "snapshots", lambda keys: {k: None for k in keys})
+    dag._remotes.clear()
+    dag._places.clear()
+
+    r = next(x for x in catalog(request_card)["repos"] if x["name"] == "launch")
+    gl_page = catalog(request_card, "/history?repo=" + r["id"] + "&page=" + r["dag"])
+    gl_by = {n["oid"]: n for n in gl_page["dag"]}
+    assert gl_page["placeHost"] == "remote"
+    assert gl_by[gh_main]["place"] == "default"
+    assert gl_by[closed_head]["place"] == "pushed"
+    assert gl_by[still_local]["place"] == "unknown"
+
+
+@pytest.mark.parametrize("phone", [(1440, 900)], indirect=True)
+def test_single_pc_hides_machine_column(phone):
+    js, wait = setup_graph(phone, """
+      graph.defaultBranch = 'master';
+      graph.dag = [point('m1', [], {title: 'Only local row', place: 'local'})];
+    """)
+    js("q('.wt-view').style.cssText='width:1000px!important;max-width:none!important'")
+    wait("!q('.wt-view').classList.contains('wt-small')")
+    # Only 1 PC -> must NOT show duplicate 'Local  Local' machine column!
+    assert js("!q('.wd-machine')")
+    assert js("row('Only local row').querySelector('.wd-place-local').innerText.includes('Local')")
+
+
+def test_place_object_probe_and_ssh_alias(repos, request_card, monkeypatch):
+    root, main, feature = repos
+    git(main, "remote", "set-url", "origin", "https://github.com/example/demo.git")
+    git(main, "update-ref", "refs/remotes/origin/main", git(main, "rev-parse", "HEAD").decode().strip())
+    gh_main = git(main, "rev-parse", "refs/remotes/origin/main").decode().strip()
+
+    commit(feature, "my-unpushed")
+    my_unpushed = git(feature, "rev-parse", "HEAD").decode().strip()
+
+    git(main, "checkout", "-q", "-b", "feat/peer-pushed", gh_main)
+    commit(main, "peer-pushed")
+    peer_pushed = git(main, "rev-parse", "HEAD").decode().strip()
+    git(main, "checkout", "-q", "main")
+
+    checked_at = int(dag.time.time()) - 20
+    # Teammate pushed a branch we never fetched: gh default tip isn't local, yet
+    # GraphQL object(oid:) knows exactly which commits exist on GitHub!
+    monkeypatch.setattr(wt.prs, "lookup", lambda *_: ({}, True))
+    monkeypatch.setattr(wt.prs, "snapshots", lambda keys: {k: ({}, True) for k in keys})
+    monkeypatch.setattr(wt.prs, "objects_lookup", lambda key, oids: (
+        "main", {my_unpushed: False, peer_pushed: True}, checked_at))
+    dag._remotes.clear()
+    dag._places.clear()
+
+    r = next(x for x in catalog(request_card)["repos"] if x["name"] == "launch")
+    page = catalog(request_card, "/history?repo=" + r["id"] + "&page=" + r["dag"])
+    by_oid = {n["oid"]: n for n in page["dag"]}
+    # 1) Unpushed commit is Local even when teammate's branch isn't fetched locally!
+    assert by_oid[my_unpushed]["place"] == "local"
+    # 2) Commit already pushed from another PC must NOT be called Local!
+    assert by_oid[peer_pushed]["place"] == "pushed"
+    assert by_oid[gh_main]["place"] == "default"
+
+    # 3) SSH alias remote (git@github-work:owner/repo.git): NOT all Local, placeHost is 'remote'!
+    git(main, "remote", "set-url", "origin", "git@github-work:example/demo.git")
+    monkeypatch.setattr(wt.prs, "lookup", lambda *_: None)
+    monkeypatch.setattr(wt.prs, "snapshots", lambda keys: {k: None for k in keys})
+    monkeypatch.setattr(wt.prs, "objects_lookup", lambda key, oids: (None, {}, 0))
+    dag._remotes.clear()
+    dag._places.clear()
+
+    r = next(x for x in catalog(request_card)["repos"] if x["name"] == "launch")
+    ssh_page = catalog(request_card, "/history?repo=" + r["id"] + "&page=" + r["dag"])
+    ssh_by = {n["oid"]: n for n in ssh_page["dag"]}
+    assert ssh_page["placeHost"] == "remote"
+    assert ssh_by[gh_main]["place"] == "default"
+    assert ssh_by[my_unpushed]["place"] == "unknown"
+    assert ssh_by[peer_pushed]["place"] == "unknown"
+    wire = peers.project(ssh_page)
+    assert peers.project(wire) == wire and wire["placeHost"] == "remote"
+
+
+def test_place_older_than_walk_limit_is_unknown(repos, request_card, monkeypatch):
+    root, main, _ = repos
+    git(main, "remote", "set-url", "origin", "https://github.com/example/demo.git")
+    old_master = git(main, "rev-parse", "HEAD").decode().strip()
+    commit(main, "m2")
+    commit(main, "m3")
+    gh_main = git(main, "rev-parse", "HEAD").decode().strip()
+    git(main, "update-ref", "refs/remotes/origin/main", gh_main)
+    checked_at = int(dag.time.time()) - 10
+    # Shrink _PLACE_WALK so old_master falls past the walk cap; GitHub says it exists -> must be 'unknown', NOT 'pushed'!
+    monkeypatch.setattr(dag, "_PLACE_WALK", 2)
+    monkeypatch.setattr(wt.prs, "lookup", lambda *_: ({}, True))
+    monkeypatch.setattr(wt.prs, "snapshots", lambda keys: {k: ({}, True) for k in keys})
+    real_lookup = wt.prs.objects_lookup
+    monkeypatch.setattr(wt.prs, "objects_lookup", lambda key, oids: (
+        "main", {old_master: True}, checked_at))
+    dag._remotes.clear()
+    dag._places.clear()
+
+    r = next(x for x in catalog(request_card)["repos"] if x["name"] == "launch")
+    page = catalog(request_card, "/history?repo=" + r["id"] + "&page=" + r["dag"])
+    by_oid = {n["oid"]: n for n in page["dag"]}
+    assert by_oid[gh_main]["place"] == "default"
+    assert by_oid[old_master]["place"] == "unknown"
+
+    # Also verify _load_objects caches failures for _TTL so gh isn't respawned every 30s.
+    calls = []
+    monkeypatch.setattr(wt.prs, "_fetch_objects", lambda repo, oids: (calls.append(oids), None)[1])
+    key = ("fixture", "github.com/example/demo", "main")
+    wt.prs._objects.clear()
+    wt.prs._objects[key] = (None, {}, 0, {old_master})
+    wt.prs._load_objects(key, [old_master])
+    monkeypatch.setattr(wt.prs, "_pool", type("P", (), {"submit": lambda self, fn, *a: fn(*a)})())
+    assert real_lookup(key, [old_master]) == (None, {}, 0)
+    assert len(calls) == 1
+
+
+
+
 
 
 

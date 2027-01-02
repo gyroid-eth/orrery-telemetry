@@ -1135,7 +1135,8 @@ window.OrreryWorktrees = (() => {
         const cursors=new Set(append?entry.cursors:[]);
         cursors.delete(token);
         for(const next of [page.more,page.older])if(next&&next!==token&&!entry.consumed.has(next))cursors.add(next);
-        Object.assign(entry,{points,cursors,base:page.base,root:page.root,machine});
+        Object.assign(entry,{points,cursors,base:page.base,root:page.root,machine,
+          defaultBranch:page.defaultBranch||page.base,placeHost:page.placeHost||'github',placeCheckedAt:page.placeCheckedAt||0});
       }catch{
         if(!signal.aborted){
           entry.failed=true;
@@ -1184,6 +1185,9 @@ window.OrreryWorktrees = (() => {
         g.sources.push(s);
         if(!page?.points||(page.token!==s.token&&!pane.scrollTop))continue;
         g.root ||= page.root;
+        if(page.defaultBranch)g.defaultBranch ||= page.defaultBranch;
+        if(page.placeHost)g.placeHost=page.placeHost;
+        if(page.placeCheckedAt>0)g.placeCheckedAt=Math.max(g.placeCheckedAt||0,page.placeCheckedAt);
         const base={name:page.base||'HEAD',machine:s.machine,root:page.root,seen:new Set(),gap:false};
         const todo=[base.root];
         while(todo.length){
@@ -1210,6 +1214,12 @@ window.OrreryWorktrees = (() => {
           n.bases.push(base);
           n.moreCheckouts+=raw.moreCheckouts||0;
           if(raw.state==='OPEN'){n.state=raw.state;n.pr=raw.pr;}
+          else if(raw.state==='MERGED'&&n.state!=='MERGED'){n.state=raw.state;n.pr=raw.pr;}
+          else if(raw.pr&&!n.pr)n.pr=raw.pr;
+          if(raw.place){
+            const pr={unknown:0,local:1,pushed:2,default:3};
+            if(!n.placeMachine||pr[raw.place]>pr[n.place]){n.place=raw.place;n.placeMachine=s.machine;n.placeCheckedAt=page.placeCheckedAt||0;}
+          }
           if(page.root===raw.oid)n.refs.add(page.base);
           for(const ref of raw.refs||[])n.refs.add(ref);
           for(const t of raw.checkouts||[]){
@@ -1394,6 +1404,7 @@ window.OrreryWorktrees = (() => {
             n.label=statusWord;
           jobs.push({...n,key:n.key+':'+t.machine+t.id,dirty:true,merge:false,tip:false,
             branch:t.branch||'',label,rank:lead?workRank(lead):3,status:unborn?'First changes':'Uncommitted',
+            place:'local',placeMachine:t.machine,placeCheckedAt:0,pr:null,state:null,
             boxes:[t],people:rowPeople,machines:new Set([t.machine]),
             parents:unborn?[]:[n.oid],at:Math.floor(Date.now()/1000),count:0,fork:unborn?null:n});
         }
@@ -1864,6 +1875,8 @@ window.OrreryWorktrees = (() => {
         if(!r.graphs?.[m])states.push(m+' needs update');
       if(loading||sources.some(s=>!graphs.has(s.key)||graphs.get(s.key).busy))states.push('Syncing…');
       const box=node('div','wd-body');
+      const showMachine=new Set(sources.map(s=>s.machine)).size>1;
+      history.classList.toggle('wd-single',!showMachine);
       history.insertBefore(box,keep);
       for(const g of groups)g.jobs=graphJobs(g,query);
       const selected=graphFilter?groups.filter(g=>g.key===graphFilter):groups.filter(g=>g.jobs.length).slice(0,2);
@@ -2049,14 +2062,37 @@ window.OrreryWorktrees = (() => {
           meta.append(node('span','wd-ref',n.branch));
         if(n.moreCheckouts&&!n.dirty)meta.append(node('span','wd-more-checkouts','+'+n.moreCheckouts));
         if(!n.dirty&&['ask','question'].includes(people[0]?.state)&&!small)meta.append(activity(people[0]));
-        const state=n.dirty?'':n.boxes.some(t=>t.agents.some(a=>a.state==='work'))?'Working':
-          n.state==='OPEN'?'PR #'+n.pr+' open':
-          n.state==='MERGED'||n.status.startsWith('Merged')?'Merged'+(n.pr?' · #'+n.pr:''):'';
-        const st=node('span','wd-status '+(n.dirty?'wd-dirty':n.group.gold?'gold':'silver'),state);
+        const placeKind=n.dirty?'local':n.place||'unknown';
+        const branchName=n.group.defaultBranch||n.group.sources.map(s=>graphs.get(s.key)?.base).find(b=>b&&b!=='HEAD')||'master';
+        const defaultLabel=branchName.slice(0,1).toUpperCase()+branchName.slice(1);
+        const placeLabel=placeKind==='local'?'Local':placeKind==='pushed'?'Pushed':placeKind==='default'?defaultLabel:'Unknown';
+        const checkedTime=n.placeCheckedAt||n.group.placeCheckedAt||0;
+        const checkedText=checkedTime?' · Checked '+new Date(checkedTime*1000).toTimeString().slice(0,5):'';
+        const hostWord=n.group.placeHost==='remote'?'remote':'GitHub';
+        const placeTip=(placeKind==='local'?(n.placeMachine&&n.placeMachine!=='Local'?'Only on '+n.placeMachine:'Only on this PC'):
+          placeKind==='pushed'?'On '+hostWord+' branch':
+          placeKind==='default'?'In '+hostWord+' '+branchName:
+          (hostWord==='remote'?'Remote':'GitHub')+' state unavailable')+checkedText;
+        const st=node('span','wd-status wd-place wd-place-'+placeKind+(n.dirty?' wd-dirty':''));
+        st.title=placeTip;
+        st.setAttribute('aria-label',[n.pr?(n.state==='OPEN'?'#'+n.pr+' open':'#'+n.pr):'',placeTip].filter(Boolean).join(' · '));
+        const workWord=n.boxes.some(t=>t.agents.some(a=>['ask','question'].includes(a.state)))?'Needs you':
+          n.boxes.some(t=>t.agents.some(a=>a.state==='work'))?'Working':'';
+        if(workWord)st.append(node('em','wd-place-extra',workWord));
+        if(n.pr&&!n.dirty)st.append(node('em','wd-place-extra',n.state==='OPEN'?'#'+n.pr+' open':'#'+n.pr));
+        const icon=svg(st,'svg',{width:14,height:14,viewBox:'0 0 20 20','aria-hidden':'true',class:'wd-place-icon'});
+        if(placeKind==='local'){svg(icon,'rect',{x:3,y:4,width:14,height:9,rx:1.5});svg(icon,'path',{d:'M7.5 16.5h5M10 13v3.5'});}
+        else if(placeKind==='pushed'){svg(icon,'path',{d:'M6 15.5a3.6 3.6 0 0 1-.3-7.1 4.6 4.6 0 0 1 8.8.9 3.1 3.1 0 0 1 .2 6.2'});svg(icon,'path',{d:'M10 16.5V10M7.6 12.2 10 9.8l2.4 2.4'});}
+        else if(placeKind==='default'){svg(icon,'path',{d:'m4.5 10.5 3.8 3.8L15.8 6'});}
+        else{svg(icon,'circle',{cx:10,cy:10,r:6,'stroke-dasharray':'2.5 2.5'});}
+        st.append(node('span','wd-place-text',placeLabel));
         if(small)meta.append(st);
         copy.append(label,meta);
         row.append(node('span','wd-slot'),faces,copy);
-        if(!small)row.append(st,node('span','wd-machine',[...n.machines].join(', ')));
+        if(!small){
+          row.append(st);
+          if(showMachine)row.append(node('span','wd-machine',[...n.machines].join(', ')));
+        }
         box.append(row);
         if(open){
           const card=graphDetails(n,true,keep);

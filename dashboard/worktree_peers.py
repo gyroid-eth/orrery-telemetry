@@ -166,6 +166,12 @@ def _graph(data, tasks):
 
     result = dict(page=_id(data["page"]), base=_branch(data.get("base")) or "HEAD",
                   root=oid(data["root"]) if data.get("root") else None, dag=[])
+    if _branch(data.get("defaultBranch")):
+        result["defaultBranch"] = data["defaultBranch"]
+    if data.get("placeHost") in ("github", "remote"):
+        result["placeHost"] = data["placeHost"]
+    if type(data.get("placeCheckedAt")) is int and 0 < data["placeCheckedAt"] < 2**40:
+        result["placeCheckedAt"] = data["placeCheckedAt"]
     for key in ("older", "more"):
         result[key] = _id(data[key]) if data.get(key) else None
     for n in _rows(data["dag"], 2000):
@@ -173,6 +179,8 @@ def _graph(data, tasks):
             raise ValueError
         row = dict(oid=oid(n["oid"]), parents=[oid(p) for p in n["parents"]],
                    at=n["at"], title=_text(n["title"]))
+        if n.get("place") in ("local", "pushed", "default", "unknown"):
+            row["place"] = n["place"]
         if tasks and n.get("task"):
             row["task"] = _text(n["task"])
         if "refs" in n:

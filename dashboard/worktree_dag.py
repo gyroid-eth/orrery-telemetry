@@ -25,9 +25,12 @@ _details = OrderedDict()
 _checks = OrderedDict()
 _reflogs = OrderedDict()
 _commit_keys = OrderedDict()
+_remotes = OrderedDict()
+_places = OrderedDict()
 _guard = threading.Lock()
 _REFLOG_TAIL = 128 * 1024
 _MAX_COMMIT_LAG = 86400
+_PLACE_WALK = 2000
 
 
 @dataclass(frozen=True)
@@ -504,6 +507,162 @@ def _actors(nodes, evidence, src, operations, boxes, suppressed=()):
 _differences = OrderedDict()
 
 
+def _is_network_remote(url):
+    return (bool(url) and not url.startswith(("/", "./", "../", "~", "file://"))
+            and not re.match(r"^[A-Za-z]:[\\/]", url) and not url.endswith(".bundle"))
+
+
+def _remote_info(src, deadline, stamp):
+    """Return (mode: 'none'|'github'|'other', tuple_of_matching_remote_names)."""
+    key = (src.common, stamp)
+    if stamp:
+        with _guard:
+            cached = _remotes.get(key)
+            if cached and cached[0] > time.monotonic():
+                _remotes.move_to_end(key)
+                return cached[1]
+    net_remotes, parsed, github = set(), {}, set()
+    try:
+        raw = history._git(src.place, deadline, "config", "--get-regexp", r"^remote\.[^.]+\.url$")
+    except wt._errors:
+        raw = ""
+    for line in raw.splitlines():
+        name_key, _, url = line.partition(" ")
+        parts = name_key.split(".")
+        if len(parts) == 3 and parts[0] == "remote" and parts[2] == "url":
+            url = url.strip()
+            if not _is_network_remote(url):
+                continue
+            net_remotes.add(parts[1])
+            rkey = wt.prs.repository_key(url)
+            if rkey:
+                parsed.setdefault(parts[1], set()).add(rkey)
+                if wt.prs.repository(url):
+                    github.add(rkey)
+    if not net_remotes:
+        result = ("none", ())
+    else:
+        origin_keys = parsed.get("origin", set())
+        all_keys = set().union(*parsed.values()) if parsed else set()
+        target = (next(iter(origin_keys)) if len(origin_keys) == 1
+                  else next(iter(all_keys)) if len(all_keys) == 1 else None)
+        if target:
+            matching = tuple(sorted(name for name, keys in parsed.items() if keys == {target}))
+            result = ("github" if target in github else "other", matching)
+        else:
+            # SSH alias or authenticated URL: still a remote, never assume all Local.
+            matching = ("origin",) if "origin" in net_remotes else tuple(sorted(net_remotes))
+            result = ("other", matching)
+    if stamp:
+        with _guard:
+            _remotes[key] = time.monotonic() + 60, result
+            _remotes.move_to_end(key)
+            while len(_remotes) > 64:
+                _remotes.popitem(last=False)
+    return result
+
+
+def _place_sets(src, deadline, stamp, master_tips, pushed_tips):
+    """One bounded rev-list pair over merged (default, pushed) tip sets."""
+    m_key = tuple(sorted(master_tips))
+    p_key = tuple(sorted(pushed_tips))
+    key = (src.common, stamp, m_key, p_key)
+    if stamp:
+        with _guard:
+            cached = _places.get(key)
+            if cached and cached[0] > time.monotonic():
+                _places.move_to_end(key)
+                return cached[1]
+    all_tips = list(dict.fromkeys([*m_key, *p_key]))
+    existing = set()
+    if all_tips:
+        try:
+            raw = history._git(src.place, deadline, "log", "--no-walk=unsorted", "--ignore-missing",
+                               "--no-notes", "--format=%H", *all_tips, "--")
+            existing = {line for line in raw.splitlines() if history._SHA.fullmatch(line)}
+        except wt._errors:
+            existing = set()
+    local_m = [t for t in m_key if t in existing]
+    local_p = [t for t in p_key if t in existing]
+    in_master, in_pushed, oldest_master_at = set(), set(), None
+    if local_m:
+        try:
+            lines = history._git(src.place, deadline, "rev-list", f"--max-count={_PLACE_WALK}",
+                                 *local_m, "--").splitlines()
+            in_master = set(lines)
+            if len(lines) >= _PLACE_WALK:
+                ts = history._git(src.place, deadline, "log", "-1", "--no-notes",
+                                  "--format=%ct", lines[-1], "--").strip()
+                oldest_master_at = int(ts) if ts.isdigit() else 0
+        except wt._errors:
+            pass
+    if local_p:
+        try:
+            in_pushed = set(history._git(src.place, deadline, "rev-list", f"--max-count={_PLACE_WALK}",
+                                         *local_p, *(f"^{t}" for t in local_m), "--").splitlines())
+        except wt._errors:
+            pass
+    result = (frozenset(in_master), frozenset(in_pushed), oldest_master_at)
+    if stamp:
+        with _guard:
+            _places[key] = time.monotonic() + 60, result
+            _places.move_to_end(key)
+            while len(_places) > 32:
+                _places.popitem(last=False)
+    return result
+
+
+def _place_context(src, refs, nodes, snapshot, deadline, stamp):
+    """Unify remote refs and PR heads into 2 tip sets; probe unreached OIDs via GraphQL."""
+    mode, matched = _remote_info(src, deadline, stamp)
+    default_branch = src.repo.get("tracking") or None
+    if mode == "none":
+        return default_branch, None, "github", lambda oid, at: "local"
+    place_host = "github" if mode == "github" else "remote"
+    master_tips, pushed_tips = set(), set()
+    for remote in matched:
+        prefix = f"refs/remotes/{remote}/"
+        for ref, (oid, _) in refs.items():
+            if not ref.startswith(prefix) or not history._SHA.fullmatch(oid):
+                continue
+            name = ref[len(prefix):]
+            if name != "HEAD":
+                (master_tips if default_branch and name == default_branch else pushed_tips).add(oid)
+    for oid, rows in ((snapshot or ({},))[0]).items():
+        if not history._SHA.fullmatch(oid):
+            continue
+        if any(m[0] == "MERGED" for m in rows):
+            master_tips.add(oid)
+        elif any(m[0] in ("OPEN", "CLOSED") for m in rows):
+            pushed_tips.add(oid)
+    in_master, in_pushed, oldest_master_at = _place_sets(src, deadline, stamp, master_tips, pushed_tips)
+    known, checked_at = {}, None
+    if mode == "github" and src.key:
+        unreached = [n["oid"] for n in nodes if n["oid"].strip("0")
+                     and n["oid"] not in in_master and n["oid"] not in in_pushed]
+        d_name, known, ts = wt.prs.objects_lookup(src.key, unreached)
+        default_branch = d_name or default_branch
+        checked_at = ts or None
+
+    def classify(oid, at):
+        if not oid.strip("0"):
+            return "local"
+        if oid in in_master:
+            return "default"
+        if oid in in_pushed:
+            return "pushed"
+        if oid in known:
+            if not known[oid]:
+                return "local"
+            # Past the rev-list walk cap, we cannot tell default from unmerged pushed.
+            if oldest_master_at is not None and at <= oldest_master_at:
+                return "unknown"
+            return "pushed"
+        return "unknown"
+
+    return default_branch, checked_at, place_host, classify
+
+
 def _shallow(src, deadline):
     try:
         return history._git(src.place, deadline, "rev-parse", "--is-shallow-repository").strip() != "false"
@@ -694,6 +853,8 @@ def read(src, token, entries, runtime, deadline, *, git_actors=False, backfill=N
             enriched_tasks[r["head_sha"]].add(r["task"])
     if titles is None:
         titles = _pr_titles(src.place, deadline, nodes)
+    default_branch, place_checked_at, place_host, classify_place = _place_context(
+        src, refs, nodes, snapshot, deadline, stamp)
     costs = 0
     visible = []
     parent_ids = set()
@@ -717,6 +878,7 @@ def read(src, token, entries, runtime, deadline, *, git_actors=False, backfill=N
         matched = (snapshot or ({},))[0].get(oid, [])
         if len(matched) == 1 and len(matched[0]) == 3 and matched[0][2]:
             n.update(pr=matched[0][2], state=matched[0][0], title=matched[0][1])
+        n["place"] = classify_place(oid, n["at"])
         goals = {op["task"] for op in by_commit.get(oid, ()) if op.get("task")}
         if goals:
             n.pop("task", None)
@@ -737,6 +899,9 @@ def read(src, token, entries, runtime, deadline, *, git_actors=False, backfill=N
     found = {n["oid"] for n in visible}
     frontier = sorted((parent_ids | set(selected) | set(src.frontier[TIPS:])) - found)
     return 200, dict(v=2, page=token, dag=visible, root=root, base=base_name or "HEAD",
+                     **({"defaultBranch": default_branch} if default_branch else {}),
+                     **({"placeHost": place_host} if place_host == "remote" else {}),
+                     **({"placeCheckedAt": place_checked_at} if isinstance(place_checked_at, int) and place_checked_at > 0 else {}),
                      **({} if src.export else {"shallow": shallow}),
                      older=_grant(replace(src, frontier=tuple(frontier), pending=())) if frontier and found else None,
                      more=_grant(replace(src, pending=tuple(remaining))) if remaining else None)
