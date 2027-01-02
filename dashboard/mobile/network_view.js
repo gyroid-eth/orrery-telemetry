@@ -850,13 +850,13 @@ class NetworkView{
   if(view)this.view=view;
   this.applyView();
  }
- // Transform the map and rings together. In a narrow split, 2w still fits
- // within the full-width 1.4x paint budget at any panel height.
+ // Transform the map and rings together on iOS. On Android, the expanded
+ // preview layer caused tile blanking and long stalls during pinch and pan.
  moveView(next,touch){
   let base=this.preview||this.view;
   this.view=next;this.userView=true;
-  if(!touch||this.draggedNodes.size)return this.applyView();
-  const {w,h}=this.dimensions(),wide=this.ios&&w<=innerWidth*.7,mx=wide?.5:.2;
+  if(!this.ios||!touch||this.draggedNodes.size)return this.applyView();
+  const {w,h}=this.dimensions(),wide=w<=innerWidth*.7,mx=wide?.5:.2;
   let scale=next.k/base.k,x=(base.vx-next.vx)*next.k,y=(base.vy-next.vy)*next.k;
   if(scale>2||x>w*mx*scale||y>h*.2*scale||x+w*(1+mx)*scale<w||y+h*1.2*scale<h){
    // Keep the preview layers alive across a rebase instead of painting twice.
