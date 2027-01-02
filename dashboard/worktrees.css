@@ -95,6 +95,9 @@ html[data-color-theme=light] .wt-repo{--wt-accent:var(--working,#225c78);--wt-se
 .wh-stack .wt-face .provider-seat:not(.provider-local-ring){fill:#17191f!important;stroke:none!important}
 .wt-view .wt-face .provider-local-ring{fill:#17191f!important;stroke:#d8dee9!important;stroke-width:1.4!important}
 .wh-stack .wt-face .provider-logo{filter:none!important;opacity:1!important}
+html[data-color-theme=light] :is(#net,.wt-view) .wt-face>.badge{background:#17191f;box-shadow:0 0 0 1.5px #fff;border:0}
+html[data-color-theme=light] :is(#net,.wt-view) .wt-face .provider-seat:not(.provider-local-ring){fill:#17191f!important;stroke:none!important}
+html[data-color-theme=light] :is(#net,.wt-view) .wt-face .provider-logo{filter:none!important;opacity:1!important}
 
 .wt-list{font:14px/1.45 system-ui;--silver:#a0bad5;--gold:#ceb193;--wt-seat:#17191f}
 html[data-color-theme=light] .wt-list{--silver:#466886;--gold:#875922}

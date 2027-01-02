@@ -12565,7 +12565,7 @@ def _human_wait_send(row, screen):
 def _local_sticker_machine_label() -> str:
     tag = "Mac" if sys.platform == "darwin" else "WSL" if _is_wsl() else "Linux" if sys.platform.startswith("linux") else sys.platform
     label = str((_load_peer_snapshot_config() or {}).get("self_label") or "").strip()
-    return f"{tag}/{label}" if label and len(label) <= 32 and label.isprintable() and label.casefold() != tag.casefold() else tag
+    return label if label and len(label) <= 32 and label.isprintable() else tag
 
 
 def _sticker_rpc(project: str, name: str, req_id: str, timeout: int, **fields) -> tuple[str, bool]:

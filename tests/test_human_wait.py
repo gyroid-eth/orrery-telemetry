@@ -1744,7 +1744,7 @@ def test_parentless_sticker_send_keeps_offline_for_phone_and_closes_disabled(
     assert len(calls) == expected_calls
     first_args = calls[0][1]
     assert first_args["sender_name"] == "SoloAgent"
-    assert "SoloAgent（Mac/pro）" in first_args["question"]
+    assert "SoloAgent（pro）" in first_args["question"]
     assert "許可確認" in first_args["question"]
     assert "返信では許可になりません" in first_args["detail"]
     assert "tab to amend" not in first_args["question"] and "tab to amend" not in first_args["detail"]
@@ -1758,6 +1758,20 @@ def test_parentless_sticker_send_keeps_offline_for_phone_and_closes_disabled(
         assert len(calls) == before_clear + 1 and calls[-1][1].get("close") is True
     else:
         assert len(calls) == before_clear
+
+
+@pytest.mark.parametrize("platform,wsl,label,expected", [
+    ("darwin", False, "node-a", "node-a"),
+    ("linux", True, "node-b", "node-b"),
+    ("darwin", False, "", "Mac"),
+    ("linux", True, "", "WSL"),
+    ("linux", False, "", "Linux"),
+])
+def test_local_sticker_machine_label_uses_name_or_os_tag(monkeypatch, platform, wsl, label, expected):
+    monkeypatch.setattr(server.sys, "platform", platform)
+    monkeypatch.setattr(server, "_is_wsl", lambda: wsl)
+    monkeypatch.setattr(server, "_load_peer_snapshot_config", lambda: {"self_label": label})
+    assert server._local_sticker_machine_label() == expected
 
 
 def test_parentless_sticker_send_rejects_child_or_unverified_session(tmp_path, monkeypatch):
