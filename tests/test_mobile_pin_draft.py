@@ -728,7 +728,7 @@ def test_expired_image_explicit_position_send(phone):
          {id:'two',path:'separate.md',text:'Other file',comment:'Keep this'}]});
        window.confirm=value=>{window.confirmation=value;return true};
        OrreryMobileTerminal.open('SampleAgent',"""+json.dumps(identity)+")")
-    wait("!!document.querySelector('.pin-card')&&!!document.querySelector('#terminal-text:enabled')")
+    wait("!!document.querySelector('.pin-card')&&!!document.querySelector('#terminal-text:enabled')&&!!document.querySelector('#terminal-review:enabled')")
     js("document.querySelector('#terminal-review').click()")
     wait("!!document.querySelector('.pin-card .doc-comment-status button')")
     assert not any(op in ('prepare','commit') for op,_ in state['calls'])

@@ -347,8 +347,10 @@ def test_sticker_reader_formats(phone, ext):
     state['visual_assets']['/view/conversation/html.js']=(bridge/'conversation_html.js').read_bytes()
     # Observe the real session without replacing its editor or its send path.
     comments=Path(__file__).parents[1]/'dashboard/mobile/conversation_doc_comments.js'
-    state['visual_assets']['/conversation_doc_comments.js']=comments.read_bytes().replace(
-        b'return {penUnavailable,', b'return window.selectionSession={penUnavailable,')
+    source, hook = comments.read_bytes(), b'return {dockVideo('
+    assert source.count(hook) == 1
+    state['visual_assets']['/conversation_doc_comments.js']=source.replace(
+        hook, b'return window.selectionSession={dockVideo(')
     route = ext if ext.startswith('png_') else ''
     if route:
         ext = 'png'
