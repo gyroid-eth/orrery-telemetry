@@ -11,11 +11,14 @@ import shlex
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import time
 import urllib.error
 import urllib.request
+
+import pytest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from service_teardown import TEST_LABEL_PREFIX, stop_dashboard
@@ -611,6 +614,236 @@ def test_default_provisions_isolated_state_and_serves_health(tmp_path):
         assert "ORRERY Mail transport uses owner tokens" in combined
         assert f"ORRERY Mail health serving {destination_db}" in combined
     finally:
+        _stop_mail(home, destination_state, mail_port)
+        stop_dashboard(home, label_prefix="")
+
+
+def _write_fake_uv(fake_bin: pathlib.Path, candidate_bin: pathlib.Path) -> None:
+    # Stand in for uv so the installer runs ensure_native_mail_candidate's
+    # real mkdir path without downloading packages from the network.
+    _write_command(
+        fake_bin,
+        "uv",
+        "#!/bin/sh\n"
+        "set -eu\n"
+        'sub="$1"\n'
+        "shift\n"
+        'case "$sub" in\n'
+        "  venv)\n"
+        '    dest="$4"\n'
+        '    py="$3"\n'
+        '    mkdir -p "$dest/bin"\n'
+        '    ln -s "$py" "$dest/bin/python"\n'
+        "    ;;\n"
+        "  pip)\n"
+        '    dest_bin="$(dirname "$3")"\n'
+        "    for tool in agentstack-mail agentstack-mail-service agentstack-mail-migrate agentstack-enroll; do\n"
+        f'      ln -s {shlex.quote(str(candidate_bin))}/"$tool" "$dest_bin/$tool"\n'
+        "    done\n"
+        "    ;;\n"
+        "  *)\n"
+        "    exit 2\n"
+        "    ;;\n"
+        "esac\n",
+    )
+
+
+def _stop_external_mail_pidfile(service_root: pathlib.Path) -> None:
+    pidfile = service_root / "runtime" / "agentstack-mail.pid"
+    try:
+        supervisor = int(pidfile.read_text(encoding="utf-8").split()[0])
+    except (OSError, ValueError, IndexError):
+        supervisor = 0
+    if supervisor:
+        try:
+            os.kill(supervisor, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+
+
+@pytest.mark.parametrize(
+    "leftover_mail_service",
+    [False, True],
+    ids=["fresh", "retry-after-0775"],
+)
+def test_fresh_install_under_umask_002_starts_mail(tmp_path, leftover_mail_service):
+    """Fresh install and retry after leftover 0775 must start Mail under umask 002."""
+    candidate_bin = pathlib.Path(sys.executable).parent
+    for name in (
+        "agentstack-mail",
+        "agentstack-mail-service",
+        "agentstack-mail-migrate",
+        "agentstack-enroll",
+    ):
+        assert (candidate_bin / name).is_file()
+
+    home = tmp_path / "home"
+    home.mkdir(mode=0o750)
+    home.chmod(0o750)
+    if leftover_mail_service:
+        leftover_root = home / ".agentstack" / "mail-service"
+        leftover_runtime = leftover_root / "runtime"
+        leftover_runtime.mkdir(parents=True, mode=0o700)
+        leftover_root.chmod(0o775)
+        leftover_runtime.chmod(0o700)
+        assert not leftover_root.is_symlink()
+    fake_bin = _fake_linux_bin(tmp_path)
+    _write_fake_uv(fake_bin, candidate_bin)
+    env = _base_env(tmp_path, home, fake_bin)
+    env.pop("AGENTSTACK_MAIL_SERVICE_VENV", None)
+    destination_state = tmp_path / "native-state"
+    mail_port = _free_port()
+    dashboard_port = _free_port()
+    mail_url = f"http://127.0.0.1:{mail_port}/mcp"
+    env.update(
+        {
+            "AGENTSTACK_MAIL_STATE_ROOT": str(destination_state),
+            "AGENTSTACK_PORT": str(dashboard_port),
+            "AGENTSTACK_MCP_URL": mail_url,
+            "PATH": f"{fake_bin}:/usr/bin:/bin:/usr/sbin:/sbin",
+        }
+    )
+
+    try:
+        installed = subprocess.run(
+            ["/bin/bash", str(INSTALLER), "--scoped", "--assume-yes"],
+            cwd=ROOT,
+            env=env,
+            text=True,
+            capture_output=True,
+            check=False,
+            timeout=180,
+            umask=0o002,
+        )
+        mail_log = (
+            home / ".agentstack" / "mail-service" / "runtime" / "agentstack-mail.log"
+        )
+        log_tail = (
+            mail_log.read_text(encoding="utf-8", errors="replace")
+            if mail_log.is_file()
+            else ""
+        )
+        assert installed.returncode == 0, installed.stdout + installed.stderr + log_tail
+        assert "ORRERY Mail ready at" in installed.stdout
+        assert (
+            stat.S_IMODE((home / ".agentstack" / "mail-service").stat().st_mode)
+            & 0o022
+            == 0
+        )
+        assert (
+            stat.S_IMODE(
+                (home / ".agentstack" / "mail-service" / "runtime").stat().st_mode
+            )
+            == 0o700
+        )
+        assert stat.S_IMODE(home.stat().st_mode) == 0o750
+        health = _wait_health(mail_url)
+        assert health["status"] == "ok"
+    finally:
+        _stop_mail(home, destination_state, mail_port)
+        stop_dashboard(home, label_prefix="")
+
+
+def test_symlinked_default_mail_service_root_succeeds_without_chmod(tmp_path):
+    """A symlinked ~/.agentstack/mail-service must still succeed without changing its target mode."""
+    candidate_bin = pathlib.Path(sys.executable).parent
+    home = tmp_path / "home"
+    home.mkdir(mode=0o750)
+    home.chmod(0o750)
+    external = tmp_path / "external-mail-target"
+    external.mkdir(mode=0o755)
+    external.chmod(0o755)
+    install_dir = home / ".agentstack"
+    install_dir.mkdir(mode=0o700)
+    (install_dir / "mail-service").symlink_to(external)
+
+    fake_bin = _fake_linux_bin(tmp_path)
+    _write_fake_uv(fake_bin, candidate_bin)
+    env = _base_env(tmp_path, home, fake_bin)
+    env.pop("AGENTSTACK_MAIL_SERVICE_VENV", None)
+    destination_state = tmp_path / "native-state"
+    mail_port = _free_port()
+    dashboard_port = _free_port()
+    mail_url = f"http://127.0.0.1:{mail_port}/mcp"
+    env.update(
+        {
+            "AGENTSTACK_MAIL_STATE_ROOT": str(destination_state),
+            "AGENTSTACK_PORT": str(dashboard_port),
+            "AGENTSTACK_MCP_URL": mail_url,
+            "PATH": f"{fake_bin}:/usr/bin:/bin:/usr/sbin:/sbin",
+        }
+    )
+
+    try:
+        installed = subprocess.run(
+            ["/bin/bash", str(INSTALLER), "--scoped", "--assume-yes"],
+            cwd=ROOT,
+            env=env,
+            text=True,
+            capture_output=True,
+            check=False,
+            timeout=180,
+            umask=0o002,
+        )
+        assert installed.returncode == 0, installed.stdout + installed.stderr
+        assert "ORRERY Mail ready at" in installed.stdout
+        assert stat.S_IMODE(external.stat().st_mode) == 0o755
+        assert stat.S_IMODE((external / "runtime").stat().st_mode) == 0o700
+        assert stat.S_IMODE(home.stat().st_mode) == 0o750
+        assert _wait_health(mail_url)["status"] == "ok"
+    finally:
+        _stop_external_mail_pidfile(external)
+        _stop_mail(home, destination_state, mail_port)
+        stop_dashboard(home, label_prefix="")
+
+
+def test_external_mail_service_root_mode_is_not_changed(tmp_path):
+    """Explicit AGENTSTACK_MAIL_SERVICE_ROOT outside ~/.agentstack/mail-service keeps its mode."""
+    candidate_bin = pathlib.Path(sys.executable).parent
+    home = tmp_path / "home"
+    home.mkdir(mode=0o750)
+    home.chmod(0o750)
+    external = tmp_path / "external-mail-service"
+    external.mkdir(mode=0o755)
+    external.chmod(0o755)
+
+    fake_bin = _fake_linux_bin(tmp_path)
+    _write_fake_uv(fake_bin, candidate_bin)
+    env = _base_env(tmp_path, home, fake_bin)
+    env.pop("AGENTSTACK_MAIL_SERVICE_VENV", None)
+    destination_state = tmp_path / "native-state"
+    mail_port = _free_port()
+    dashboard_port = _free_port()
+    mail_url = f"http://127.0.0.1:{mail_port}/mcp"
+    env.update(
+        {
+            "AGENTSTACK_MAIL_SERVICE_ROOT": str(external),
+            "AGENTSTACK_MAIL_STATE_ROOT": str(destination_state),
+            "AGENTSTACK_PORT": str(dashboard_port),
+            "AGENTSTACK_MCP_URL": mail_url,
+            "PATH": f"{fake_bin}:/usr/bin:/bin:/usr/sbin:/sbin",
+        }
+    )
+
+    try:
+        installed = subprocess.run(
+            ["/bin/bash", str(INSTALLER), "--scoped", "--assume-yes"],
+            cwd=ROOT,
+            env=env,
+            text=True,
+            capture_output=True,
+            check=False,
+            timeout=180,
+            umask=0o002,
+        )
+        assert installed.returncode == 0, installed.stdout + installed.stderr
+        assert "ORRERY Mail ready at" in installed.stdout
+        assert stat.S_IMODE(external.stat().st_mode) == 0o755
+        assert stat.S_IMODE((external / "runtime").stat().st_mode) == 0o700
+        assert stat.S_IMODE(home.stat().st_mode) == 0o750
+        assert _wait_health(mail_url)["status"] == "ok"
+    finally:
+        _stop_external_mail_pidfile(external)
         _stop_mail(home, destination_state, mail_port)
         stop_dashboard(home, label_prefix="")
 
