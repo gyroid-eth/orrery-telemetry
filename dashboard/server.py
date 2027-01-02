@@ -4780,6 +4780,7 @@ _MOBILE_FIELDS = (
     "project_key", "created",  # Legacy push identity and pane generation.
 )
 _MOBILE_RUNNING_FIELDS = (
+    "session_action_revision",
     "act_state", "act_disp", "stall_reason_code", "ctx_used", "work_disp", "effort_live", "effort_unavailable",
     "speed_live", "speed",
     "computer_use", "browser_use", "browser_mode", "computer_use_source", "browser_use_source",

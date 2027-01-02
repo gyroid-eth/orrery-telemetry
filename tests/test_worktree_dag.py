@@ -978,14 +978,18 @@ def click_face(client, js, selector):
 
 @pytest.mark.parametrize("phone", [(393,844),(820,1180)], indirect=True)
 @pytest.mark.parametrize("restarted", [False, True])
-def test_reader_while_writing_uses_launch_not_git_detail(phone, restarted):
+@pytest.mark.parametrize("history", [False, True])
+def test_reader_while_writing_uses_launch_not_git_detail(phone, restarted, history):
     js, wait = setup_graph(phone, """
       const agent={name:'SampleAgent',revision:'a'.repeat(64),state:'work',role:'Writing'};
       const live=OrreryMobileIdentity.roster().find(a=>a.name===agent.name);
       live.launch_revision=agent.revision;
-      graph.dag[0].checkouts=[{id,branch:'exp/SampleAgent',dirty:true,agents:[agent]}];
-    """)
-    js("""row('Writing').click();
+      const tree={id,branch:'exp/SampleAgent',dirty:true,agents:[agent]};
+      repo.trees=[tree];
+    """ + ("""
+      graph.dag[0].actors=[{name:agent.name,id:'past',kind:'reserved',observed:now}];
+    """ if history else "graph.dag[0].checkouts=[tree];"))
+    js("""q('.wd-select').click();
       let details=0;
       const read=window.fetch;
       window.fetch=async (u,o)=>{if(u.includes('/detail?')){details++;return new Response(null,{status:503})}

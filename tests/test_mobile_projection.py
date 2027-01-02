@@ -21,9 +21,14 @@ def test_only_mail_programs_without_a_terminal_use_mail(program, terminal, expec
 
 
 def test_roster_launch_is_only_a_live_digest():
+    from dashboard.server import _mobile_roster_row
+
     for live, value in [(True, 'a'*64), (False, 'b'*64), (True, 'invalid'), (True, None)]:
         agent = dict(name='Sample', running=live, session_action_revision=value)
-        row, = project_agents({'agents': [agent]})
+        mobile = _mobile_roster_row(agent)
+        if not live:
+            assert 'session_action_revision' not in mobile
+        row, = project_agents({'agents': [mobile]})
         assert row.get('launch_revision') == ('a'*64 if live and value == 'a'*64 else None)
 
 
