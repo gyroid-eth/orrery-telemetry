@@ -1031,6 +1031,7 @@ def _roster_snapshot(scope, agents, wait=_ROSTER_WAIT):
     """
     key = (scope, id(agents))
     now = time.monotonic()
+    done_cb = None
     with _roster_lock:
         cached = _roster_cache.get(key)
         if cached and cached[2] and now - cached[0] <= _ROSTER_FRESH:
@@ -1040,14 +1041,16 @@ def _roster_snapshot(scope, agents, wait=_ROSTER_WAIT):
             started = time.monotonic()
             flight = _roster_pool.submit(lambda: list(agents()))
             _roster_flight[key] = flight
-            def _done(f, k=key, t0=started):
+            def done_cb(f, k=key, t0=started):
                 with _roster_lock:
                     if _roster_flight.get(k) is f:
                         del _roster_flight[k]
                     if not f.cancelled() and f.exception() is None:
                         done = time.monotonic()
                         _roster_cache[k] = (done, f.result(), done - t0 >= wait)
-            flight.add_done_callback(_done)
+    if done_cb is not None:
+        # Attach outside _roster_lock: Future calls callbacks inline when already done.
+        flight.add_done_callback(done_cb)
     try:
         return flight.result(timeout=wait), False
     except TimeoutError:

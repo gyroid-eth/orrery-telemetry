@@ -304,10 +304,40 @@ const ev = async (ws, id, expr) => (await call(ws, id, "Runtime.evaluate", {expr
         shutil.rmtree(prof, ignore_errors=True)
 
 
+def test_roster_snapshot_already_done_future_no_deadlock():
+    """Fast Future finishing before add_done_callback must not self-deadlock on _roster_lock."""
+    class AlreadyDonePool:
+        def submit(self, fn):
+            f = concurrent.futures.Future()
+            f.set_result(fn())
+            return f
+
+    orig = wt._roster_pool
+    wt._roster_pool = AlreadyDonePool()
+    finished = threading.Event()
+    outcome = {}
+    agents_fn = lambda: [{"name": "SampleCurie"}]
+
+    def run():
+        outcome["result"] = wt._roster_snapshot(((), None), agents_fn)
+        finished.set()
+
+    try:
+        t = threading.Thread(target=run, daemon=True)
+        t.start()
+        assert finished.wait(timeout=2.0), "Deadlocked in _roster_snapshot"
+        assert outcome["result"] == ([{"name": "SampleCurie"}], False)
+        assert ((), None) not in {k[0] for k in wt._roster_flight}
+    finally:
+        wt._roster_pool = orig
+    print("PASS: test_roster_snapshot_already_done_future_no_deadlock")
+
+
 def test_chrome_retention_and_retries():
     _run_chrome_scenarios()
 
 
 if __name__ == "__main__":
+    test_roster_snapshot_already_done_future_no_deadlock()
     test_slow_roster_first_open_local_peer_and_history()
     test_chrome_retention_and_retries()
