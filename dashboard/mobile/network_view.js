@@ -536,6 +536,7 @@ class NetworkView{
    const key=JSON.stringify(['drag',drag,showRoles,crowded,names.map(n=>{const g=this.map.get(n);return [n,g?.displayName||n,(n===drag||showRoles)?g?.roleLabel||'':''];})]);
    if(key!==this.nameKey){
     this.nameKey=key;
+    this.dragPlacedOnce=false;this.dragLastMoveAt=-Infinity;this.dragLastGx=null;this.dragLastGy=null;
     this.nameLayer.replaceChildren();this.focusNames.clear();
     const measured=[];
     for(const name of names){
@@ -572,6 +573,7 @@ class NetworkView{
      container.nameW=container.boxW;container.nameH=container.boxH;
      container.wrapH=badgeH;container.hasRole=hasRole;
      container.lastChoice=name===drag?0:-1;container.lastCompact=false;
+     container.lastOx=null;container.lastOy=null;container.hiddenAt=-Infinity;
      container.moreEl=moreEl;container.lastOmitted=-1;
      if(hasRole&&name!==drag)withRole.push(container);
     }
@@ -588,6 +590,7 @@ class NetworkView{
    return;
   }
   this.dragNeighborCount=0;this.dragActiveSet=null;
+  if(this.dragRefillTimer){clearTimeout(this.dragRefillTimer);this.dragRefillTimer=0;}
   const compact=this.compactFocus();
   if(this.net.classList.contains('compact-focus')!==compact)this.scheduleRolePills();
   this.net.classList.toggle('compact-focus',compact);
@@ -640,6 +643,10 @@ class NetworkView{
    const grabbed=this.dragged;
    const gNode=this.map.get(grabbed);
    const gx=gNode?(gNode.x-vx)*k:width/2,gy=gNode?(gNode.y-vy)*k:height/2;
+   const moved=this.dragLastGx!=null&&Math.hypot(gx-this.dragLastGx,gy-this.dragLastGy)>1;
+   this.dragLastGx=gx;this.dragLastGy=gy;
+   const now=typeof performance!=='undefined'?performance.now():Date.now();
+   if(moved)this.dragLastMoveAt=now;
    const cand=[[0,0],[0,0],[0,0],[0,0],[0,0],[0,0],[0,0],[0,0],[0,0],[0,0],[0,0],[0,0],[0,0],[0,0],[0,0],[0,0]];
    const fillCandidates=(sx,sy,hw,hh,isGrabbed)=>{
     let n=0;
@@ -675,7 +682,13 @@ class NetworkView{
     return n;
    };
    let px=0,py=0;
+   const hideCooldown=500;
+   const refillCooldown=300;
    const tryPlace=(label,sx,sy,hw,hh,isGrabbed,compact,ownIdx)=>{
+    if(label.lastVis===true&&label.lastCompact===compact&&label.lastOx!=null){
+     const lx=sx+label.lastOx,ly=sy+label.lastOy;
+     if(free(lx,ly,hw,hh,ownIdx,sx,sy)){px=lx;py=ly;return label.lastChoice>=0?label.lastChoice:0;}
+    }
     const count=fillCandidates(sx,sy,hw,hh,isGrabbed);
     if(label.lastCompact===compact&&label.lastChoice>=0&&label.lastChoice<count){
      const lx=cand[label.lastChoice][0],ly=cand[label.lastChoice][1];
@@ -688,28 +701,38 @@ class NetworkView{
     return -1;
    };
    let placedNeighbors=0;
-   for(const [name,label] of this.focusNames){
+   const hideLabel=label=>{
+    if(label.lastVis!==false){label.style.visibility='hidden';label.lastVis=false;label.hiddenAt=now;}
+    else if(label.hiddenAt===-Infinity)label.hiddenAt=now;
+   };
+   const placeEntry=(name,label,isGrabbed)=>{
     const node=this.map.get(name);
-    if(!node){if(label.lastVis!==false){label.style.visibility='hidden';label.lastVis=false;}continue;}
-    const isGrabbed=name===grabbed;
-    if(!isGrabbed&&placedNeighbors>=cap){if(label.lastVis!==false){label.style.visibility='hidden';label.lastVis=false;}continue;}
+    if(!node){hideLabel(label);return;}
+    if(!isGrabbed&&placedNeighbors>=cap){hideLabel(label);return;}
     const screenX=(node.x-vx)*k,screenY=(node.y-vy)*k;
     if(!isGrabbed&&(screenX<-r||screenX>width+r||screenY<top-r||screenY>bottom+r)){
-     if(label.lastVis!==false){label.style.visibility='hidden';label.lastVis=false;}
-     continue;
+     hideLabel(label);return;
     }
     const ownIdx=isGrabbed?-1:(portraitIdx.get(name)??-1);
     const hw=(label.boxW||60)/2+(isGrabbed&&label.lastOmitted>0?12:0),hh=(label.boxH||24)/2;
-    let compact=false;
-    let chosen=tryPlace(label,screenX,screenY,hw,hh,isGrabbed,false,ownIdx);
-    let x=px,y=py;
-    // Keep more people visible on narrow screens by dropping role before dropping the person.
-    if(chosen<0&&!isGrabbed&&label.hasRole){
+    const stayCompact=!isGrabbed&&label.lastVis===true&&label.lastCompact===true&&label.hasRole;
+    let compact=stayCompact;
+    let chosen=-1,x=0,y=0;
+    if(stayCompact){
      const chw=(label.nameW||44)/2,chh=(label.nameH||20)/2;
      chosen=tryPlace(label,screenX,screenY,chw,chh,false,true,ownIdx);
-     if(chosen>=0){compact=true;x=px;y=py;occupied.push([x,y,chw,chh]);}
-    }else if(chosen>=0){
-     occupied.push([x,y,hw,hh]);
+     if(chosen>=0){x=px;y=py;occupied.push([x,y,chw,chh]);}
+    }else{
+     chosen=tryPlace(label,screenX,screenY,hw,hh,isGrabbed,false,ownIdx);
+     x=px;y=py;
+     // Keep more people visible on narrow screens by dropping role before dropping the person.
+     if(chosen<0&&!isGrabbed&&label.hasRole){
+      const chw=(label.nameW||44)/2,chh=(label.nameH||20)/2;
+      chosen=tryPlace(label,screenX,screenY,chw,chh,false,true,ownIdx);
+      if(chosen>=0){compact=true;x=px;y=py;occupied.push([x,y,chw,chh]);}
+     }else if(chosen>=0){
+      occupied.push([x,y,hw,hh]);
+     }
     }
     if(chosen<0&&isGrabbed){
      const y0=screenY-r-hh-10;
@@ -719,12 +742,13 @@ class NetworkView{
      chosen=y0>=top+hh?0:1;
      occupied.push([x,y,hw,hh]);
     }
-    if(chosen<0){if(label.lastVis!==false){label.style.visibility='hidden';label.lastVis=false;}continue;}
+    if(chosen<0){hideLabel(label);return;}
     if(label.lastCompact!==compact&&label.pillEl){
      label.pillEl.classList.toggle('is-compact',compact);
      label.lastCompact=compact;
     }
     label.lastChoice=chosen;
+    label.lastOx=x-screenX;label.lastOy=y-screenY;
     if(label.lastVis!==true){label.style.visibility='';label.lastVis=true;}
     if(!isGrabbed)placedNeighbors++;
     const ax=x-screenX-NAME_WIDTH/2,ay=y-screenY-(label.wrapH||label.boxH||24)/2;
@@ -737,6 +761,26 @@ class NetworkView{
      label.setAttribute('transform',`translate(${tx} ${ty}) scale(${1/k})`);
      label.lastTx=tx;label.lastTy=ty;label.lastK=k;
     }
+   };
+   // Place grabbed node, keep already-visible neighbors steady, and only refill hidden slots on start or after pausing.
+   const grabbedEntry=this.focusNames.get(grabbed);
+   placeEntry(grabbed,grabbedEntry,true);
+   for(const [name,label] of this.focusNames){
+    if(name!==grabbed&&label.lastVis===true)placeEntry(name,label,false);
+   }
+   const canRefill=!this.dragPlacedOnce||now-(this.dragLastMoveAt??-Infinity)>=refillCooldown;
+   if(canRefill){
+    if(this.dragRefillTimer){clearTimeout(this.dragRefillTimer);this.dragRefillTimer=0;}
+    for(const [name,label] of this.focusNames){
+     if(name!==grabbed&&label.lastVis!==true){
+      if(this.dragPlacedOnce&&now-label.hiddenAt<hideCooldown)continue;
+      placeEntry(name,label,false);
+     }
+    }
+    this.dragPlacedOnce=true;
+   }else if(!this.dragRefillTimer){
+    const delay=Math.max(50,refillCooldown-(now-(this.dragLastMoveAt??-Infinity)));
+    this.dragRefillTimer=setTimeout(()=>{this.dragRefillTimer=0;if(this.dragged)this.placeFocusNames();},delay);
    }
    const grabbedLabel=this.focusNames.get(grabbed);
    if(grabbedLabel?.moreEl){
@@ -1280,6 +1324,8 @@ class NetworkView{
    const input=document.createElement('input');input.type='range';input.id='net-'+k;input.min=p.min;input.max=p.max;input.step=p.step;input.setAttribute('aria-label',p.label);
    input.addEventListener('input',()=>{
     this.params[k]=Math.max(p.min,Math.min(p.max,Math.round(Number(input.value))));
+    this.dragPlacedOnce=false;
+    for(const l of this.focusNames.values())l.hiddenAt=-Infinity;
     this.syncControls();save();this.syncFocusNames();
    });
    const track=document.createElement('div');track.className='mobile-scrubber';track.append(input);

@@ -379,6 +379,24 @@ def test_focus_network_depth(phone):
     assert js("q('#orbit-depth [data-depth=\"3\"]').getAttribute('aria-pressed')==='true'")
 
 
+def assert_badges_closest_to_own_face(js):
+    assert js("""(()=>{
+      const badges=all('.focus-name-badges foreignObject').filter(b=>b.style.visibility!=='hidden'&&b.dataset.name!=='Agent0');
+      const faces=[...testNetwork.dragActiveSet].map(n=>{
+        const ring=q('#gsvg .node[data-name="'+n+'"] .ring')||q('#gsvg .node[data-name="'+n+'"]');
+        const r=ring.getBoundingClientRect();
+        return [n,r.left+r.width/2,r.top+r.height/2];
+      });
+      return badges.length>0 && badges.every(b=>{
+        const pill=b.querySelector('.drag-badge').getBoundingClientRect();
+        const cx=pill.left+pill.width/2,cy=pill.top+pill.height/2;
+        const own=faces.find(([n])=>n===b.dataset.name);
+        const ownD2=(cx-own[1])**2+(cy-own[2])**2;
+        return faces.every(([n,fx,fy])=>n===b.dataset.name||(cx-fx)**2+(cy-fy)**2>ownD2);
+      });
+    })()""")
+
+
 @pytest.mark.parametrize('phone', [(393, 844), (820, 1180)], indirect=True)
 def test_drag_shows_grabbed_and_direct_neighbor_names_with_roles(phone):
     client, js, wait, state = phone
@@ -423,17 +441,7 @@ def test_drag_shows_grabbed_and_direct_neighbor_names_with_roles(phone):
         !byName.Agent5;
     })()""")
     # Every visible neighbor badge must be strictly closer to its own highlighted portrait than any other.
-    assert js("""(()=>{
-      const badges=all('.focus-name-badges foreignObject').filter(b=>b.style.visibility!=='hidden'&&b.dataset.name!=='Agent0');
-      const faces=[...testNetwork.dragActiveSet].map(n=>{const g=testNetwork.map.get(n);return [n,(g.x-testNetwork.view.vx)*testNetwork.view.k,(g.y-testNetwork.view.vy)*testNetwork.view.k];});
-      return badges.every(b=>{
-        const pill=b.querySelector('.drag-badge').getBoundingClientRect(),svg=q('#gsvg').getBoundingClientRect();
-        const cx=pill.left-svg.left+pill.width/2,cy=pill.top-svg.top+pill.height/2;
-        const own=faces.find(([n])=>n===b.dataset.name);
-        const ownD2=(cx-own[1])**2+(cy-own[2])**2;
-        return faces.every(([n,fx,fy])=>n===b.dataset.name||(cx-fx)**2+(cy-fy)**2>ownD2);
-      });
-    })()""")
+    assert_badges_closest_to_own_face(js)
     js(f"release({pt!r})")
     # After release, drag role badges disappear and idle view returns.
     assert js("!q('.focus-name-badges .drag-badge') && !q('#net').classList.contains('drag-names')")
@@ -464,17 +472,7 @@ def test_drag_badges_stay_closest_to_own_face_when_crowded(phone):
       el.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,button:0,pointerId:1,pointerType:'touch',clientX:x,clientY:y}));
       q('#gsvg').dispatchEvent(new PointerEvent('pointermove',{bubbles:true,pointerId:1,pointerType:'touch',clientX:x+10,clientY:y+8}));
     """)
-    assert js("""(()=>{
-      const badges=all('.focus-name-badges foreignObject').filter(b=>b.style.visibility!=='hidden'&&b.dataset.name!=='Agent0');
-      const faces=[...testNetwork.dragActiveSet].map(n=>{const g=testNetwork.map.get(n);return [n,(g.x-testNetwork.view.vx)*testNetwork.view.k,(g.y-testNetwork.view.vy)*testNetwork.view.k];});
-      return badges.length>0 && badges.every(b=>{
-        const pill=b.querySelector('.drag-badge').getBoundingClientRect(),svg=q('#gsvg').getBoundingClientRect();
-        const cx=pill.left-svg.left+pill.width/2,cy=pill.top-svg.top+pill.height/2;
-        const own=faces.find(([n])=>n===b.dataset.name);
-        const ownD2=(cx-own[1])**2+(cy-own[2])**2;
-        return faces.every(([n,fx,fy])=>n===b.dataset.name||(cx-fx)**2+(cy-fy)**2>ownD2);
-      });
-    })()""")
+    assert_badges_closest_to_own_face(js)
     assert js("(()=>{const shown=all('.focus-name-badges foreignObject').filter(b=>b.style.visibility!=='hidden'&&b.dataset.name!=='Agent0').length;const more=q('.drag-badge-more');return shown===20?more.hidden:more.textContent==='+'+(20-shown)})()")
 
 
@@ -507,17 +505,70 @@ def test_drag_names_fills_cap_past_offscreen_and_blocked_neighbors(phone):
       const vis=all('.focus-name-badges foreignObject').filter(b=>b.style.visibility!=='hidden'&&b.dataset.name!=='Agent0').map(b=>b.dataset.name);
       return vis.length===5 && !vis.includes('Agent1') && !vis.includes('Agent2') && q('.drag-badge-more').textContent==='+5';
     })()""")
-    assert js("""(()=>{
-      const badges=all('.focus-name-badges foreignObject').filter(b=>b.style.visibility!=='hidden'&&b.dataset.name!=='Agent0');
-      const faces=[...testNetwork.dragActiveSet].map(n=>{const g=testNetwork.map.get(n);return [n,(g.x-testNetwork.view.vx)*testNetwork.view.k,(g.y-testNetwork.view.vy)*testNetwork.view.k];});
-      return badges.every(b=>{
-        const pill=b.querySelector('.drag-badge').getBoundingClientRect(),svg=q('#gsvg').getBoundingClientRect();
-        const cx=pill.left-svg.left+pill.width/2,cy=pill.top-svg.top+pill.height/2;
-        const own=faces.find(([n])=>n===b.dataset.name);
-        const ownD2=(cx-own[1])**2+(cy-own[2])**2;
-        return faces.every(([n,fx,fy])=>n===b.dataset.name||(cx-fx)**2+(cy-fy)**2>ownD2);
-      });
-    })()""")
+    assert_badges_closest_to_own_face(js)
+
+
+@pytest.mark.parametrize('phone', [(393, 844), (820, 1180)], indirect=True)
+def test_drag_labels_stay_steady_while_dragging(phone):
+    _, js, wait, state = phone
+    width = js('innerWidth')
+    graph(js, wait, state, 40)
+    res = js(f"""(async () => {{
+      window.q=s=>document.querySelector(s);window.all=s=>[...document.querySelectorAll(s)];
+      const snap=structuredClone(testNetwork.snapshot);
+      const roles=['Coordinator','Researcher','','Tester','Reviewer','Builder','Planner','Verifier'];
+      const states=['ask','work','work','wait','idle'];
+      for(let i=0;i<40;i++){{
+        snap.agents[i].role=roles[i%roles.length];
+        snap.agents[i].act_state=states[i%states.length];
+        if(i>=16&&i<28){{snap.agents[i].machineSlug='node-b';snap.agents[i].machineName='node-b';}}
+        else if(i>=28){{snap.agents[i].machineSlug='node-c';snap.agents[i].machineName='node-c';}}
+      }}
+      const edges=[];
+      for(let i=1;i<=25;i++)edges.push({{source:'Agent0',target:'Agent'+i,count:1+(26-i),ts:1}});
+      snap.graph.edges=edges;
+      delete testNetwork.params.DRAG_NAMES;testNetwork.params.DRAG_ROLES=30;
+      testNetwork.selected='Agent0';testNetwork.mode='all';testNetwork.layoutKey='';testNetwork.userView=false;
+      testNetwork.update(snap);
+      await new Promise(r=>setTimeout(r,350));
+      const el=q('#gsvg .node[data-name="Agent0"]'),r0=el.getBoundingClientRect();
+      const sx=r0.left+r0.width/2,sy=r0.top+r0.height/2,svg=q('#gsvg');
+      el.dispatchEvent(new PointerEvent('pointerdown',{{bubbles:true,button:0,pointerId:1,pointerType:'touch',clientX:sx,clientY:sy}}));
+      let prevSet=null,prevPos=null,rosterSwaps=0,slotJumps=0,bad=0,samples=0,step=0;
+      const tStart=performance.now(),dur=2000;
+      while(performance.now()-tStart<dur){{
+        const t=(performance.now()-tStart)/dur;
+        const cx=sx+Math.sin(t*Math.PI*2)*({48 if width < 600 else 80});
+        const cy=sy+Math.cos(t*Math.PI*2)*({42 if width < 600 else 65});
+        svg.dispatchEvent(new PointerEvent('pointermove',{{bubbles:true,pointerId:1,pointerType:'touch',clientX:cx,clientY:cy}}));
+        await new Promise(r=>requestAnimationFrame(r));
+        step++;if(step<=2)continue;
+        const badges=all('.focus-name-badges foreignObject').filter(b=>b.style.visibility!=='hidden'&&b.dataset.name!=='Agent0');
+        const curSet=badges.map(b=>b.dataset.name).sort().join(',');
+        const faces=[...testNetwork.dragActiveSet].map(n=>{{
+          const ring=q('#gsvg .node[data-name="'+n+'"] .ring')||q('#gsvg .node[data-name="'+n+'"]');
+          const rr=ring.getBoundingClientRect();return [n,rr.left+rr.width/2,rr.top+rr.height/2];
+        }});
+        const faceMap=new Map(faces.map(([n,fx,fy])=>[n,[fx,fy]]));
+        const curPos=new Map();
+        for(const b of badges){{
+          const pr=b.querySelector('.drag-badge').getBoundingClientRect();
+          const bx=pr.left+pr.width/2,by=pr.top+pr.height/2,own=faceMap.get(b.dataset.name);
+          if(!own)continue;
+          const ox=bx-own[0],oy=by-own[1];curPos.set(b.dataset.name,[ox,oy]);
+          const ownD2=ox*ox+oy*oy;
+          for(const [n,fx,fy] of faces)if(n!==b.dataset.name&&(bx-fx)**2+(by-fy)**2<=ownD2){{bad++;break;}}
+        }}
+        if(prevSet!==null&&curSet!==prevSet)rosterSwaps++;
+        if(prevPos!==null)for(const [n,[ox,oy]] of curPos){{const p=prevPos.get(n);if(p&&Math.hypot(ox-p[0],oy-p[1])>14)slotJumps++;}}
+        prevSet=curSet;prevPos=curPos;samples++;
+      }}
+      svg.dispatchEvent(new PointerEvent('pointerup',{{bubbles:true,pointerId:1,pointerType:'touch'}}));
+      return {{samples,rosterSwaps,slotJumps,bad}};
+    }})()""")
+    assert res['bad'] == 0, res
+    assert res['rosterSwaps'] <= 8, res
+    assert res['slotJumps'] <= 8, res
 
 
 def test_orbit_controls(phone):
