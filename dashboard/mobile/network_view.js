@@ -536,7 +536,8 @@ class NetworkView{
    const key=JSON.stringify(['drag',drag,showRoles,crowded,names.map(n=>{const g=this.map.get(n);return [n,g?.displayName||n,(n===drag||showRoles)?g?.roleLabel||'':''];})]);
    if(key!==this.nameKey){
     this.nameKey=key;
-    this.dragPlacedOnce=false;this.dragLastMoveAt=-Infinity;this.dragLastGx=null;this.dragLastGy=null;
+    this.dragLastGx=null;this.dragLastGy=null;this.dragLastMoveAt=null;
+    if(this.dragSettleTimer){clearTimeout(this.dragSettleTimer);this.dragSettleTimer=0;}
     this.nameLayer.replaceChildren();this.focusNames.clear();
     const measured=[];
     for(const name of names){
@@ -573,7 +574,7 @@ class NetworkView{
      container.nameW=container.boxW;container.nameH=container.boxH;
      container.wrapH=badgeH;container.hasRole=hasRole;
      container.lastChoice=name===drag?0:-1;container.lastCompact=false;
-     container.lastOx=null;container.lastOy=null;container.hiddenAt=-Infinity;
+     container.lastOx=null;container.lastOy=null;container.droppedAt=-Infinity;
      container.moreEl=moreEl;container.lastOmitted=-1;
      if(hasRole&&name!==drag)withRole.push(container);
     }
@@ -590,7 +591,7 @@ class NetworkView{
    return;
   }
   this.dragNeighborCount=0;this.dragActiveSet=null;
-  if(this.dragRefillTimer){clearTimeout(this.dragRefillTimer);this.dragRefillTimer=0;}
+  if(this.dragSettleTimer){clearTimeout(this.dragSettleTimer);this.dragSettleTimer=0;}
   const compact=this.compactFocus();
   if(this.net.classList.contains('compact-focus')!==compact)this.scheduleRolePills();
   this.net.classList.toggle('compact-focus',compact);
@@ -624,29 +625,34 @@ class NetworkView{
     const p=this.map.get(active);
     if(p){portraitIdx.set(active,portraits.length);portraits.push([(p.x-vx)*k,(p.y-vy)*k,r,r]);}
    }
-   const hits=(x,y,hw,hh,ax,ay,aw,ah)=>Math.abs(ax-x)<hw+aw+1&&Math.abs(ay-y)<hh+ah+1;
-   const free=(x,y,hw,hh,ownIdx,sx,sy)=>{
+   const hits=(x,y,hw,hh,ax,ay,aw,ah,pad=1)=>Math.abs(ax-x)<hw+aw+pad&&Math.abs(ay-y)<hh+ah+pad;
+   const free=(x,y,hw,hh,ownIdx,sx,sy,occPad=1,vorMul=1)=>{
     if(x-hw<4||x+hw>width-4||y-hh<top||y+hh>bottom)return false;
     const ownD2=(x-sx)*(x-sx)+(y-sy)*(y-sy);
     for(let i=0;i<portraits.length;i++){
      const q=portraits[i];
      if(hits(x,y,hw,hh,q[0],q[1],q[2],q[3]))return false;
-     // A visible badge must always be strictly closer to its own portrait than any other highlighted portrait.
+     // New badges are strict (vorMul=1). While moving, visible badges allow Voronoi hysteresis.
      if(ownIdx>=0&&i!==ownIdx){
       const dx=x-q[0],dy=y-q[1];
-      if(dx*dx+dy*dy<=ownD2)return false;
+      if(dx*dx+dy*dy<=ownD2*vorMul)return false;
      }
     }
-    for(let i=0;i<occupied.length;i++){const q=occupied[i];if(hits(x,y,hw,hh,q[0],q[1],q[2],q[3]))return false;}
+    for(let i=0;i<occupied.length;i++){const q=occupied[i];if(hits(x,y,hw,hh,q[0],q[1],q[2],q[3],occPad))return false;}
     return true;
    };
    const grabbed=this.dragged;
    const gNode=this.map.get(grabbed);
    const gx=gNode?(gNode.x-vx)*k:width/2,gy=gNode?(gNode.y-vy)*k:height/2;
-   const moved=this.dragLastGx!=null&&Math.hypot(gx-this.dragLastGx,gy-this.dragLastGy)>1;
-   this.dragLastGx=gx;this.dragLastGy=gy;
    const now=typeof performance!=='undefined'?performance.now():Date.now();
-   if(moved)this.dragLastMoveAt=now;
+   const settleMs=300;
+   if(this.dragLastGx!=null&&Math.hypot(gx-this.dragLastGx,gy-this.dragLastGy)>0.5)this.dragLastMoveAt=now;
+   this.dragLastGx=gx;this.dragLastGy=gy;
+   const moving=this.dragLastMoveAt!=null&&now-this.dragLastMoveAt<settleMs;
+   if(moving&&!this.dragSettleTimer){
+    const delay=Math.max(40,settleMs-(now-this.dragLastMoveAt));
+    this.dragSettleTimer=setTimeout(()=>{this.dragSettleTimer=0;if(this.dragged)this.placeFocusNames();},delay);
+   }
    const cand=[[0,0],[0,0],[0,0],[0,0],[0,0],[0,0],[0,0],[0,0],[0,0],[0,0],[0,0],[0,0],[0,0],[0,0],[0,0],[0,0]];
    const fillCandidates=(sx,sy,hw,hh,isGrabbed)=>{
     let n=0;
@@ -682,28 +688,42 @@ class NetworkView{
     return n;
    };
    let px=0,py=0;
-   const hideCooldown=500;
-   const refillCooldown=300;
+   const dropCooldown=2000;
+   const keepVorMul=0.64; // While moving, another face must be <=80% as close as own face to dislodge a visible badge.
    const tryPlace=(label,sx,sy,hw,hh,isGrabbed,compact,ownIdx)=>{
-    if(label.lastVis===true&&label.lastCompact===compact&&label.lastOx!=null){
+    const keep=label.lastVis===true&&label.lastOx!=null;
+    const vorMul=(keep&&moving)?keepVorMul:1;
+    const occPad=keep?0:1;
+    if(keep&&label.lastCompact===compact){
      const lx=sx+label.lastOx,ly=sy+label.lastOy;
-     if(free(lx,ly,hw,hh,ownIdx,sx,sy)){px=lx;py=ly;return label.lastChoice>=0?label.lastChoice:0;}
+     if(free(lx,ly,hw,hh,ownIdx,sx,sy,occPad,vorMul)){px=lx;py=ly;return label.lastChoice>=0?label.lastChoice:0;}
     }
     const count=fillCandidates(sx,sy,hw,hh,isGrabbed);
     if(label.lastCompact===compact&&label.lastChoice>=0&&label.lastChoice<count){
      const lx=cand[label.lastChoice][0],ly=cand[label.lastChoice][1];
-     if(free(lx,ly,hw,hh,ownIdx,sx,sy)){px=lx;py=ly;return label.lastChoice;}
+     if(free(lx,ly,hw,hh,ownIdx,sx,sy,occPad,vorMul)){px=lx;py=ly;return label.lastChoice;}
+    }
+    if(keep){
+     const tx=sx+label.lastOx,ty=sy+label.lastOy;
+     let best=-1,bestD2=Infinity;
+     for(let i=0;i<count;i++){
+      const cx=cand[i][0],cy=cand[i][1];
+      if(!free(cx,cy,hw,hh,ownIdx,sx,sy,occPad,vorMul))continue;
+      const d2=(cx-tx)*(cx-tx)+(cy-ty)*(cy-ty);
+      if(d2<bestD2){bestD2=d2;best=i;px=cx;py=cy;}
+     }
+     return best;
     }
     for(let i=0;i<count;i++){
      const cx=cand[i][0],cy=cand[i][1];
-     if(free(cx,cy,hw,hh,ownIdx,sx,sy)){px=cx;py=cy;return i;}
+     if(free(cx,cy,hw,hh,ownIdx,sx,sy,1,1)){px=cx;py=cy;return i;}
     }
     return -1;
    };
    let placedNeighbors=0;
    const hideLabel=label=>{
-    if(label.lastVis!==false){label.style.visibility='hidden';label.lastVis=false;label.hiddenAt=now;}
-    else if(label.hiddenAt===-Infinity)label.hiddenAt=now;
+    if(label.lastVis===true)label.droppedAt=now;
+    if(label.lastVis!==false){label.style.visibility='hidden';label.lastVis=false;}
    };
    const placeEntry=(name,label,isGrabbed)=>{
     const node=this.map.get(name);
@@ -762,25 +782,17 @@ class NetworkView{
      label.lastTx=tx;label.lastTy=ty;label.lastK=k;
     }
    };
-   // Place grabbed node, keep already-visible neighbors steady, and only refill hidden slots on start or after pausing.
+   // Place grabbed node, keep already-visible neighbors steady, and backfill open slots without blinking dropped labels back in.
    const grabbedEntry=this.focusNames.get(grabbed);
    placeEntry(grabbed,grabbedEntry,true);
    for(const [name,label] of this.focusNames){
     if(name!==grabbed&&label.lastVis===true)placeEntry(name,label,false);
    }
-   const canRefill=!this.dragPlacedOnce||now-(this.dragLastMoveAt??-Infinity)>=refillCooldown;
-   if(canRefill){
-    if(this.dragRefillTimer){clearTimeout(this.dragRefillTimer);this.dragRefillTimer=0;}
-    for(const [name,label] of this.focusNames){
-     if(name!==grabbed&&label.lastVis!==true){
-      if(this.dragPlacedOnce&&now-label.hiddenAt<hideCooldown)continue;
-      placeEntry(name,label,false);
-     }
+   for(const [name,label] of this.focusNames){
+    if(name!==grabbed&&label.lastVis!==true){
+     if(now-label.droppedAt<dropCooldown)continue;
+     placeEntry(name,label,false);
     }
-    this.dragPlacedOnce=true;
-   }else if(!this.dragRefillTimer){
-    const delay=Math.max(50,refillCooldown-(now-(this.dragLastMoveAt??-Infinity)));
-    this.dragRefillTimer=setTimeout(()=>{this.dragRefillTimer=0;if(this.dragged)this.placeFocusNames();},delay);
    }
    const grabbedLabel=this.focusNames.get(grabbed);
    if(grabbedLabel?.moreEl){
@@ -1324,8 +1336,7 @@ class NetworkView{
    const input=document.createElement('input');input.type='range';input.id='net-'+k;input.min=p.min;input.max=p.max;input.step=p.step;input.setAttribute('aria-label',p.label);
    input.addEventListener('input',()=>{
     this.params[k]=Math.max(p.min,Math.min(p.max,Math.round(Number(input.value))));
-    this.dragPlacedOnce=false;
-    for(const l of this.focusNames.values())l.hiddenAt=-Infinity;
+    for(const l of this.focusNames.values())l.droppedAt=-Infinity;
     this.syncControls();save();this.syncFocusNames();
    });
    const track=document.createElement('div');track.className='mobile-scrubber';track.append(input);
