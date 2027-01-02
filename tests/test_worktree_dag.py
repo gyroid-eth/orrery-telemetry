@@ -938,9 +938,9 @@ def test_checkout_visit_has_one_card_per_launch_and_machine(phone):
           view.roster([agent],1);view.switchTo(true)""")
         wait("!!q('.wd-row') && !q('.wh-header').innerText.includes('Syncing')")
     js("q('.wd-select').click()")
-    assert js("all('.wd-record').length") == 3
+    assert js("all('.wd-record').length") == 1
     assert js("all('.wd-record .wd-talk,.wd-record button.wd-person').length") == 1
-    assert js("q('.wd-records').textContent.includes('Writing') && q('.wd-records').textContent.includes('other')")
+    assert js("q('.wd-records').textContent.includes('Writing') && !q('.wd-records').textContent.includes('other')")
     assert js("q('.wd-drawer').textContent.includes('Present in checkout')")
     assert js("!q('.wd-record').textContent.includes('Visited only')")
 
@@ -963,7 +963,7 @@ def test_reader_rechecks_same_name(monkeypatch):
 def test_open_drawer_survives_refresh(phone):
     js, wait = setup_graph(phone, """
       repo.trees=graph.dag[0].checkouts=[{id,branch:'topic',revision:'rev',agents:[],dirty:false,title:'Sample'}];
-      graph.dag[0].actors=Array.from({length:12},(_,i)=>({name:'Sample'+i,id:String(i),kind:'visited'}));
+      graph.dag[0].actors=Array.from({length:12},(_,i)=>({name:'Sample'+i,id:String(i),kind:'reserved'}));
       graph.dag.push(point('other',[]));
     """)
     js("""q('.wt-switch button:first-child').click();
@@ -997,6 +997,46 @@ def test_open_drawer_survives_refresh(phone):
     assert js("!paper.isConnected && q('.wd-drawer').textContent.includes('Private other')")
 
 
+@pytest.mark.parametrize("phone", [(393, 844), (820, 1180), (1440, 900)], indirect=True)
+def test_visited_only_hidden_in_list_and_detail(phone):
+    js, wait = setup_graph(phone, """
+      const live={name:'CheckedOut',revision:'live',state:'work',actorId:'live-visit',role:'Editing'};
+      graph.dag[0].actors=[
+        {id:'author',name:'Author',kind:'reserved',observed:now},
+        {id:'ghost',name:'GhostVisitor',kind:'visited',observed:now},
+      ];
+      graph.dag.push(
+        point('visit-only',[],{title:'Only visited',actors:[
+          {id:'ghost2',name:'GhostOnly',kind:'visited',observed:now}
+        ]}),
+        point('mixed-live',[],{title:'Live checkout visit',
+          checkouts:[{id:'tree-live',agents:[live]}],
+          actors:[{id:'live-visit',name:'CheckedOut',kind:'visited',observed:now}]
+        })
+      );
+    """)
+    # List row with only visited-only actor shows empty circle, no face, no "Visited only".
+    assert js("""(()=>{
+      const r=row('Only visited');
+      return !!r && !!r.querySelector('.wd-unknown') && !r.querySelector('.wt-face,.wd-who') &&
+        !r.innerText.includes('Visited only') && !r.innerText.includes('GhostOnly') && !r.title;
+    })()""")
+    # Detail drawer for visited-only row shows existing "No agent record".
+    js("row('Only visited').click()")
+    assert js("q('.wd-records').textContent==='No agent record'")
+    # Detail drawer with author + visited-only hides the visited-only person.
+    js("q('.wd-close').click();row('Private base').click()")
+    assert js("all('.wd-record strong').map(e=>e.textContent).join()==='Author'")
+    assert js("!q('.wd-drawer').innerText.includes('Visited only') && !q('.wd-drawer').innerText.includes('GhostVisitor')")
+    # Agent present in checkout with only a visited observation stays visible in both list and detail.
+    js("q('.wd-close').click();row('Live checkout visit').click()")
+    assert js("all('.wd-record strong').map(e=>e.textContent).join()==='CheckedOut' && q('.wd-drawer').innerText.includes('Present in checkout')")
+    assert js("!!row('Live checkout visit').querySelector('.wt-face') && !row('Live checkout visit').querySelector('.wd-unknown')")
+    # Search must not match visited-only people.
+    js("q('.wd-close').click();q('.wt-search-toggle').click();q('.wt-search').value='GhostOnly';q('.wt-search').dispatchEvent(new Event('input'))")
+    assert js("!row('Only visited')")
+
+
 def test_contributor_drawer(phone):
     js, wait = setup_graph(phone, """
       graph.dag[0].actors=["One","Two","Three"].map((name,i)=>({id:name,name,
@@ -1005,7 +1045,7 @@ def test_contributor_drawer(phone):
       graph.dag.push(point("visit",[],{actors:[graph.dag[0].actors[2]]}),point("none",[]));
     """)
     assert js("row('Private base').title") == "One · Local, Two · Local"
-    assert js("row('Private visit').innerText.includes('Visited only')")
+    assert js("(()=>{const r=row('Private visit');return !!r.querySelector('.wd-unknown')&&!r.querySelector('.wt-face,.wd-who')&&!r.innerText.includes('Visited only')})()")
     assert js("""(()=>{
       const empty=row('Private none'), mark=empty.querySelector('.wd-unknown');
       const box=e=>e.getBoundingClientRect(), rect=box(mark), slot=box(empty.querySelector('.wd-faces'));
@@ -1020,7 +1060,7 @@ def test_contributor_drawer(phone):
     assert js("all('.wt-more').filter(b=>b.textContent==='Load earlier').length===1")
     assert js("!q('.wd-row .wt-reader')")
     js("row('Private base').click()")
-    assert js("all('.wd-record').length===3 && !q('.wd-git').open")
+    assert js("all('.wd-record').length===2 && !q('.wd-git').open")
     assert js("!q('.wd-talk')")
 
 
@@ -1370,7 +1410,7 @@ def test_merge_list_actors_across_machines(phone):
     assert js("row('Update examples').innerText.includes('Writer')")
     assert js("calls.filter(u=>u.includes('page=')).length") == 2
     js("mergeRow().click()")
-    assert js("all('.wd-record strong').map(e=>e.textContent).sort()") == ['BlueNewton','GreenEuler','Visitor']
+    assert js("all('.wd-record strong').map(e=>e.textContent).sort()") == ['BlueNewton','GreenEuler']
     assert js("!q('.wd-records').innerText.includes('Observed on') && q('.wd-git').textContent.includes('Observed on merged branch')")
     js("q('.wd-close').click();q('.wt-search-toggle').click();q('.wt-search').value='GreenEuler';q('.wt-search').dispatchEvent(new Event('input'))")
     assert js("!!mergeRow() && !!q('.wd-row .wt-face')")
@@ -1405,7 +1445,7 @@ def test_merge_list_side_merge_preserves_direct_evidence(phone):
     """)
     assert js("row('Side merge').title") == "Direct · Local, Author · Local"
     js("row('Side merge').click()")
-    assert js("all('.wd-record strong').map(e=>e.textContent).sort()") == ['Author','Direct','Guest']
+    assert js("all('.wd-record strong').map(e=>e.textContent).sort()") == ['Author','Direct']
     assert js("!all('.wd-git .wd-meta').some(e=>e.textContent.startsWith('Direct')&&e.textContent.includes('Observed on merged branch'))")
 
 
@@ -1710,8 +1750,8 @@ def test_desktop_live_person_combines_controls_not_evidence(phone):
 def test_desktop_archived_person_reads_full_width(phone):
     _, js, wait, _ = phone
     setup_graph(phone, """graph.dag[0].actors=[
-      {name:'River',id:'one',kind:'visited',reader:'archive'},
-      {name:'Hill',id:'two',kind:'visited'}];""")
+      {name:'River',id:'one',kind:'reserved',reader:'archive'},
+      {name:'Hill',id:'two',kind:'reserved'}];""")
     js("""q('.wt-switch button:first-child').click();
       const mobileFetch=window.fetch,host=document.body.appendChild(document.createElement('div'));
       let reads=0;

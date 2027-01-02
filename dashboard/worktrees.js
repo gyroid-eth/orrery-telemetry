@@ -1411,7 +1411,7 @@ window.OrreryWorktrees = (() => {
         if(!unborn)jobs.push(n);
       }
       return jobs.filter(n=>!query||[n.label,translation?.text(n),n.branch,n.title,n.status,g.repo.name,...n.refs,
-        ...[...n.people.values()].map(a=>a.name)].some(s=>String(s||'').toLowerCase().includes(query)));
+        ...displayPeople(n.people).map(a=>a.name)].some(s=>String(s||'').toLowerCase().includes(query)));
     }
     function graphOrder(jobs){
       const available=new Set(jobs);
@@ -1539,8 +1539,7 @@ window.OrreryWorktrees = (() => {
       if(!git){card.append(line,note);return card;}
       const operations={committed:'Committed',merged:'Merged',picked:'Cherry-picked',
         applied:'Applied patch',rebased:'Rebased',reverted:'Reverted',branch:'Branch name'};
-      const kind=operations[a.kind]||(a.reservation?'Reserved now':a.kind==='reserved'?'Reservation recorded':
-        a.kind==='visited'&&!a.checkout?'Visited only':'Present in checkout');
+      const kind=operations[a.kind]||(a.reservation?'Reserved now':a.kind==='reserved'?'Reservation recorded':'Present in checkout');
       card.append(line);
       if(a.kind!=='reserved'||a.reservation){
         if(phone)card.append(node('div','wd-fact',kind));
@@ -1561,6 +1560,7 @@ window.OrreryWorktrees = (() => {
     function displayPeople(people){
       const groups=new Map(),out=[];
       for(const a of people.values()){
+        if(a.kind==='visited'&&!a.checkout&&!a.reservation)continue;
         if(!a.remote||a.included||!a.name){out.push(a);continue;}
         const key=keyOf(a);
         if(!groups.has(key))groups.set(key,[]);
@@ -1594,8 +1594,10 @@ window.OrreryWorktrees = (() => {
         }
         records.append(card);
       }
-      for(const a of displayPeople(people))appendPerson(a);
-      if(!people.size)records.append(node('p','wd-meta','No agent record'));
+      const initial=displayPeople(people);
+      const renderedKeys=new Set(initial.map(a=>a.machine+'/'+(a.id||'live:'+a.name)));
+      for(const a of initial)appendPerson(a);
+      if(!initial.length)records.append(node('p','wd-meta','No agent record'));
       if(!n.merge||fictional)return;
       records.setAttribute('aria-busy','true');
       let pending=n.inspections.length;
@@ -1614,9 +1616,12 @@ window.OrreryWorktrees = (() => {
         }).catch(()=>{if(!signal.aborted)git.append(node('p','','Parent history unavailable'));})
           .finally(()=>{if(!--pending&&!signal.aborted){
             records.removeAttribute('aria-busy');
-            const existing=new Set(n.people.keys());
-            if(people.size)records.querySelector('p.wd-meta')?.remove();
-            for(const [key,a] of people)if(!existing.has(key))appendPerson(a);
+            const next=displayPeople(people);
+            if(next.length)records.querySelector('p.wd-meta')?.remove();
+            for(const a of next){
+              const key=a.machine+'/'+(a.id||'live:'+a.name);
+              if(!renderedKeys.has(key)){renderedKeys.add(key);appendPerson(a);}
+            }
           }});
       }
     }
@@ -2025,12 +2030,10 @@ window.OrreryWorktrees = (() => {
         if(!small)row.append(node('span','wd-when',when));
         const faces=node('span','wd-faces'),copy=node('span','wd-copy'),meta=node('span','wd-meta');
         const all=displayPeople(n.people),seen=new Set();
-        const people=all.filter(a=>a.kind!=='visited'||a.reservation)
-          .sort((a,b)=>workRank(a)-workRank(b))
+        const people=all.sort((a,b)=>workRank(a)-workRank(b))
           .filter(a=>!seen.has(keyOf(a))&&seen.add(keyOf(a)));
-        if(!all.length)faces.append(node('span','wd-unknown'));
-        else if(!people.length)meta.append(node('span','wd-who','Visited only'));
-        for(const a of (people.length?people:all).slice(0,small?1:2))faces.append(readerFace(a,true));
+        if(!people.length)faces.append(node('span','wd-unknown'));
+        for(const a of people.slice(0,small?1:2))faces.append(readerFace(a,true));
         const label=node('span','wd-label',n.label);
         const translated=translation?.text(n,label,select);
         if(translated){
