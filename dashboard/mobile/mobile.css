@@ -2300,6 +2300,9 @@ html[data-color-theme=light] #phone-home #home-menu{--home-menu-plate:#f4ece0;--
 .home-row{height:48px;display:flex;align-items:center;justify-content:space-between}
 #phone-home #orbit-done,#orbit-value{color:var(--gold)}
 #phone-home .pair button{width:50%;height:48px;isolation:isolate}
+#phone-home .depth{margin-top:4px;border-radius:24px;box-shadow:inset 0 0 0 .75px var(--hair)}
+#phone-home .depth button{width:calc(100% / 3);font-size:14px;color:var(--home-sub)}
+#phone-home .depth button[aria-pressed=true]{color:var(--gold)}
 #phone-home #orbit-adjust,#phone-home #orbit-detail button{width:100%;justify-content:space-between;min-height:48px}
 #orbit-controls input{display:block;width:100%;height:36px;margin:0;accent-color:var(--gold)}
 .home-row.ticks{height:16px;color:var(--home-sub);font-size:12px;position:relative}

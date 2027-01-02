@@ -330,6 +330,55 @@ def test_tablet_reader_keeps_settings(phone):
     assert {'Usage', 'Machine resources', 'Theme', 'Pen wheel sound'} <= set(labels)
 
 
+@pytest.mark.parametrize('phone', [(393, 844), (820, 1180)], indirect=True)
+def test_focus_network_depth(phone):
+    client, js, wait, state = phone
+    graph(js, wait, state, 5)
+    chain = ['Agent0', 'Agent1', 'Agent2', 'Agent3', 'Agent4']
+    edges = [dict(source=chain[i], target=chain[i + 1], count=1, ts=1) for i in range(3)]
+    js(f"""window.q=s=>document.querySelector(s);window.tap=s=>q(s).click();window.panel=q('#orbit-controls');
+      window.setupDepth=()=>{{
+        const snap=structuredClone(testNetwork.snapshot);
+        snap.graph.edges={edges!r};
+        testNetwork.selected='Agent0';testNetwork.mode='focus';testNetwork.layoutKey='';
+        testNetwork.update(snap);
+      }};
+      setupDepth();""")
+    opener = '#home-orbit' if js("innerWidth<700") else '#entry-open'
+    wait(f"q({opener!r})?.offsetWidth>0")
+    js(f"tap({opener!r})")
+    wait("!panel.hidden")
+    # Default is 2 hops: Agent0, Agent1, Agent2 (3 nodes).
+    assert js("q('#orbit-depth') && !q('#orbit-depth').hidden")
+    assert js("q('#orbit-depth [data-depth=\"2\"]').getAttribute('aria-pressed')==='true'")
+    assert js("testNetwork.map.size") == 3
+    # Keep user zoom/pan when changing depth.
+    js("testNetwork.userView=true;testNetwork.view={vx:42,vy:-17,k:1.25};tap('#orbit-depth [data-depth=\"1\"]')")
+    wait("testNetwork.map.size===2")
+    assert js("testNetwork.selected==='Agent0'&&testNetwork.view.vx===42&&testNetwork.view.vy===-17&&testNetwork.view.k===1.25")
+    js("tap('#orbit-depth [data-depth=\"3\"]')")
+    wait("testNetwork.map.size===4")
+    assert js("!testNetwork.map.has('Agent4')&&testNetwork.map.has('Agent3')")
+    assert js("q('#orbit-depth [data-depth=\"3\"]').getAttribute('aria-pressed')==='true'")
+    assert js("panel.scrollHeight<=panel.clientHeight+1")
+    # All active hides/disables depth controls.
+    js("tap('#orbit-all')")
+    assert js("testNetwork.mode==='all'&&testNetwork.map.size===5")
+    assert js("q('#orbit-depth').hidden&&[...q('#orbit-depth').querySelectorAll('button')].every(b=>b.disabled)")
+    # Persists across reload.
+    client.call('Page.reload', ignoreCache=True)
+    wait("window.OrreryMobileTerminal?.available()")
+    graph(js, wait, state, 5)
+    js("window.q=s=>document.querySelector(s);window.tap=s=>q(s).click();window.panel=q('#orbit-controls');")
+    js(f"""const snap=structuredClone(testNetwork.snapshot);snap.graph.edges={edges!r};
+      testNetwork.selected='Agent0';testNetwork.mode='focus';testNetwork.layoutKey='';testNetwork.update(snap);""")
+    wait(f"q({opener!r})?.offsetWidth>0")
+    js(f"tap({opener!r})")
+    wait("!panel.hidden")
+    assert js("testNetwork.depth===3&&testNetwork.map.size===4")
+    assert js("q('#orbit-depth [data-depth=\"3\"]').getAttribute('aria-pressed')==='true'")
+
+
 def test_orbit_controls(phone):
     client, js, wait, state = phone
     graph(js, wait, state, 3)

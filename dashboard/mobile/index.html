@@ -168,6 +168,11 @@
       <input id="orbit-range" type="range" min="0" max="1000" step="1">
       <div class="home-row ticks"><span>15 min</span><span>24h</span><span>30 days</span></div>
       <div class="home-row pair"><button id="orbit-focus">Focus</button><button id="orbit-all">All active</button></div>
+      <div id="orbit-depth" class="home-row pair depth" role="group" aria-label="Network depth">
+        <button type="button" data-depth="1" aria-pressed="false">1 hop</button>
+        <button type="button" data-depth="2" aria-pressed="true">2 hops</button>
+        <button type="button" data-depth="3" aria-pressed="false">3 hops</button>
+      </div>
       <button id="orbit-adjust">Graph parameters</button>
     </div>
     <div id="orbit-detail" hidden></div>

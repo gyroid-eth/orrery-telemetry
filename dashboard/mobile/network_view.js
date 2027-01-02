@@ -129,7 +129,11 @@ class NetworkView{
    this.update(this.snapshot);
   };
   this.map=new Map();this.elements={node:new Map(),edge:[],badge:[]};this.edges=[];this.spawn=[];
-  this.params=mobileDefaults();this.mode='focus';this.selected='';this.agents=[];
+  this.params=mobileDefaults();this.mode='focus';this.depth=2;this.selected='';this.agents=[];
+  try{
+   const savedDepth=Number(localStorage.getItem('orrery.mobile.networkDepth'));
+   if([1,2,3].includes(savedDepth))this.depth=savedDepth;
+  }catch(_){}
   this.view={vx:0,vy:0,k:1};this.raf=0;this.hot=0;this.userView=false;this.onSelect=onSelect;this.onMailPair=onMailPair;this.pointerEnded=-Infinity;
   this.reduced=matchMedia('(prefers-reduced-motion:reduce)').matches;
   this.highlighted='';this.dragged='';this.draggedNodes=new Map();this.bgPointers=new Map();
@@ -274,7 +278,7 @@ class NetworkView{
   // a change that moves a row to the top can keep the existing SVG elements.
   const mail=merged.edges.map(edge=>[edgeKey(edge),edge]).sort(([a],[b])=>compare(a,b));
   this.mail=mail.map(([,edge])=>edge);
-  const layoutKey=JSON.stringify([this.mode,this.mode==='focus'?this.selected:'',roster.map(a=>a.name),
+  const layoutKey=JSON.stringify([this.mode,this.mode==='focus'?this.selected:'',this.mode==='focus'?this.depth:'',roster.map(a=>a.name),
    roster.map(a=>a.machineId||''),mail.map(([key])=>key),this.graphSpawn.map(spawnKey)]);
   const renderKey=JSON.stringify(roster.map(a=>[a.name,a.displayName||'',a.machineId||'',a.machineName||'',a.machineSlug||'',a.machineGlyph||'',a.machineGlyphId||'',a.machineEmoji||'',a.machineColor||'',a.machineTone||'',a.isRemote?1:0,
    a.role,a.provider,a.model,a.program||'',a.locality,a.running,a.retired,a.state,a.act_disp??a.act_state,
@@ -596,21 +600,39 @@ class NetworkView{
    }
   }
  }
+ setDepth(value){
+  const next=Math.max(1,Math.min(3,Math.round(Number(value)||2)));
+  if(next===this.depth)return false;
+  this.depth=next;
+  try{localStorage.setItem('orrery.mobile.networkDepth',String(next));}catch(_){}
+  if(this.mode==='focus'&&this.snapshot){
+   this.layoutKey='';
+   this.update(this.snapshot);
+  }
+  return true;
+ }
  rebuild(){
   if(!this.snapshot)return;
   if(this.preview)this.applyView();
   const agents=new Map(this.agents.map(a=>[a.name,a]));
   let names=[...agents.keys()];
   if(this.mode==='focus'){
-   // Desktop Network defaults to two undirected Mail/lineage hops.
+   // Match PC Focus hop counting: undirected Mail/lineage BFS up to this.depth (1–3, default 2).
    const neighbors=new Map(names.map(name=>[name,new Set()]));
    for(const {source,target} of [...this.mail,...this.graphSpawn]){
     if(!agents.has(source)||!agents.has(target))continue;
     neighbors.get(source).add(target);neighbors.get(target).add(source);
    }
-   const direct=neighbors.get(this.selected)||[];
-   const focus=new Set([this.selected,...direct].filter(Boolean));
-   for(const peer of direct)for(const name of neighbors.get(peer))focus.add(name);
+   const focus=new Set(this.selected&&agents.has(this.selected)?[this.selected]:[]);
+   let frontier=[...focus];
+   for(let hop=0;hop<this.depth&&frontier.length;hop++){
+    const next=[];
+    for(const name of frontier)for(const other of neighbors.get(name)||[]){
+     if(focus.has(other))continue;
+     focus.add(other);next.push(other);
+    }
+    frontier=next;
+   }
    names=[...focus];
   }
   const keep=new Set(names),old=this.map,world=this.world(names.length);
