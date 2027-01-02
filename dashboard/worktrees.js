@@ -1367,7 +1367,9 @@ window.OrreryWorktrees = (() => {
           const agents=[...t.agents].sort((a,b)=>workRank(a)-workRank(b));
           const lead=agents[0];
           const fromExp=expBranch(t.branch);
-          const reservedHere=[...n.people.values()].filter(a=>a.machine===t.machine&&!a.checkout&&a.kind==='reserved');
+          const soleHere=n.boxes.filter(b=>b.machine===t.machine).length===1;
+          const reservedHere=[...n.people.values()].filter(a=>a.machine===t.machine&&!a.checkout&&a.kind==='reserved'&&
+            (t.branch?a.observations?.some(o=>o.kind==='reserved'&&o.branch===t.branch):soleHere));
           const uniqueReserved=new Set(reservedHere.map(a=>a.id||a.name)).size===1?reservedHere[0]:null;
           const matched=fromExp&&!lead&&!uniqueReserved?[...n.people.values()].find(a=>a.name===fromExp&&a.machine===t.machine):null;
           const knownRoster=fromExp&&!lead&&!uniqueReserved&&!matched&&(

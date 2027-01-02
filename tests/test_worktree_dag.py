@@ -2146,7 +2146,11 @@ def test_review_fixes_exp_and_owner_priority(phone):
       graph.dag = [
         point('base', ['root'], {
           title: 'Main commit',
-          actors: [{id: 'resB', name: 'BravoEuler', kind: 'reserved', role: 'Reserved job', observed: now - 10}],
+          actors: [{id: 'resB', name: 'BravoEuler', kind: 'reserved', role: 'Reserved job', observed: now - 10,
+                    observations: [
+                      {kind: 'reserved', at: now - 10, branch: 'exp/AlphaCurie'},
+                      {kind: 'reserved', at: now - 11, branch: 'fix/foo'},
+                      {kind: 'reserved', at: now - 12, branch: 'exp/custom'}]}],
           checkouts: [
             {id: 'a', branch: 'exp/AlphaCurie', dirty: true, agents: []},
             {id: 'b', branch: 'fix/foo', dirty: true, agents: []},
@@ -2187,5 +2191,43 @@ def test_review_fixes_exp_and_owner_priority(phone):
     js("if(q('.wd-unassigned'))q('.wd-unassigned').click()")
     assert js("!all('.wd-row').some(r=>r.querySelector('.wd-who')?.textContent==='custom')")
     assert js("all('.wd-label').every(e=>!e.textContent.includes('exp/'))")
+
+
+@pytest.mark.parametrize("phone", [(393, 844), (1440, 900)], indirect=True)
+def test_sibling_worktrees_do_not_share_reservation_face(phone):
+    js, wait = setup_graph(phone, """
+      graph.dag = [
+        point('base', ['root'], {
+          title: 'Shared base',
+          actors: [{id: 'alice', name: 'AliceCurie', kind: 'reserved', role: 'Alice job', observed: now - 10,
+                    observations: [{kind: 'reserved', at: now - 10, branch: 'exp/AliceCurie'}]}],
+          checkouts: [
+            {id: 'a', branch: 'exp/AliceCurie', dirty: true, agents: []},
+            {id: 'b', branch: 'exp/BobNewton', dirty: true, agents: []},
+            {id: 'c', branch: '', dirty: true, agents: []}
+          ]
+        }),
+        point('solo', ['root'], {
+          title: 'Solo detached base',
+          actors: [{id: 'dana', name: 'DanaBohr', kind: 'reserved', role: 'Dana job', observed: now - 10,
+                    observations: [{kind: 'reserved', at: now - 10, branch: null}]}],
+          checkouts: [{id: 'd', branch: '', dirty: true, agents: []}]
+        }),
+        point('root', [], {title: 'Root'})
+      ];
+    """)
+    if js("innerWidth===1440"):
+        js("q('.wt-view').style.cssText='width:1000px!important;max-width:none!important'")
+        wait("!q('.wt-view').classList.contains('wt-small')")
+    js("if(q('.wd-unassigned'))q('.wd-unassigned').click()")
+    wait("all('.wd-row').length>=5")
+    # Alice's row = AliceCurie, Bob's row = BobNewton (NEVER AliceCurie)
+    assert js("all('.wd-row').some(r=>r.querySelector('.wd-label')?.textContent==='Alice job' && r.querySelector('.wd-who')?.textContent==='AliceCurie')")
+    assert js("all('.wd-row').some(r=>r.querySelector('.wd-who')?.textContent==='BobNewton' && !r.innerText.includes('AliceCurie'))")
+    # Detached checkout sharing a commit with other checkouts must NOT inherit AliceCurie
+    assert js("!all('.wd-row').some(r=>r.querySelector('.wd-status.wd-dirty') && r.querySelector('.wd-label')?.textContent==='Shared base' && r.querySelector('.wd-who')?.textContent==='AliceCurie')")
+    # Solo detached checkout on a commit with 1 checkout on that machine DOES inherit DanaBohr
+    assert js("all('.wd-row').some(r=>r.querySelector('.wd-label')?.textContent==='Dana job' && r.querySelector('.wd-who')?.textContent==='DanaBohr')")
+
 
 
