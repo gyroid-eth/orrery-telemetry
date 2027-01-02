@@ -50,19 +50,20 @@ def test_demo_changes_only_selected_text(phone):
         OrreryMobileConversation.refreshPins(true)""")
     wait("q('.pin-preview img')?.naturalWidth>0 && q('.conversation-thumbnail-image')?.naturalWidth>0")
 
-    def compare(selector):
+    def compare(selector, word='Orchid'):
         def read():
             return js(f"inspectDemo('{selector}')")
         before = read()
-        assert 'Orchid' in before[0]
-        masked = json.loads(json.dumps(before).replace('Orchid', '******'))
-        for demo, expected in [(ON, masked), (OFF, before)]:
+        assert word in before[0]
+        masked = json.loads(json.dumps(before).replace(word, '*' * len(word)))
+        for demo, expected in [(dict(ON, words=[word]), masked), (OFF, before)]:
             state['demo'] = demo
             js('OrreryMobileDemo.refresh()')
             wait(f"document.documentElement.dataset.demoSync==='ready' && window.OrreryDemo?.on==={str(demo['on']).lower()}")
             actual = read()
             assert actual[0] == expected[0]
             assert actual[1] == expected[1]
+            assert actual[2:] == before[2:]  # artwork URLs always identify the real portrait
 
     compare('#terminal-sheet')
     snap = state['snapshot']
@@ -80,6 +81,38 @@ def test_demo_changes_only_selected_text(phone):
         q('#home-trees').click()""")
     wait("q('.wt-view').innerText.includes('Orchid')")
     compare('.wt-view')
+
+    from test_mobile_home import quotas
+    state['usage'] = quotas()
+    state['usage']['providers'] = state['usage']['providers'][:1]
+    js("document.dispatchEvent(new Event('visibilitychange'))")
+    wait("q('#usage-readings .usage-compact b')?.textContent.includes('%')")
+    js("""window.grid=document.body.appendChild(document.createElement('div'));
+        grid.className='provider-grid';grid.id='usage-demo';OrreryUsage.summary(grid)""")
+    wait("grid.querySelector('.usage-name')?.offsetWidth>0")
+    compare('#usage-demo', 'Claude')
+
+    js("""window.readingTest=(async()=>{
+        const {play}=await import('/read_aloud.js');
+        const host=document.body.appendChild(document.createElement('section'));
+        host.id='playback-demo';
+        host.innerHTML='<div class="conversation-preview-head"><strong>Orchid.md</strong></div><div class="read-bar"></div>';
+        window.OrreryPdfSpeech={SPEEDS:[1],controls:()=>({scientist:'Curie',open:()=>'Curie',
+          first:document.createElement('button'),voice:document.createElement('button'),update(){}}),
+          makePlayer:()=>({newRun(){},listen(fn){this.update=fn},complete(){this.update()},
+            state:()=>({clip:{page:1},paused:false})}),read:async()=>({status:'done'})};
+        await play({bar:host.lastChild,note:document.createElement('span'),exit:document.createElement('button'),
+          signal:new AbortController().signal,getViewer:()=>({})});
+        const inspect=inspectDemo;
+        window.inspectDemo=selector=>{
+          const [text,nodes]=inspect(selector),{title,artist,artwork}=navigator.mediaSession.metadata;
+          return [[text,title,artist,OrreryReading.state.title,OrreryReading.state.artist].join('|'),
+                  nodes,artwork.map(a=>a.src)];
+        };
+    })()""")
+    assert js("navigator.mediaSession.metadata.artwork[0].src.endsWith('/Curie.png')")
+    compare('#playback-demo')
+    compare('#playback-demo', 'Curie')
 
 
 def test_desktop_demo_changes_mask_and_restore_without_losing_the_draft(phone):

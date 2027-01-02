@@ -17,7 +17,6 @@ ALLOWLIST = {
     "dashboard/mobile/demo_sync.js": "shared page-wide controller",
     "dashboard/mobile/push.js": "OS notifications",
     "dashboard/mobile/push-sw.js": "background notifications",
-    "dashboard/mobile/read_aloud.js": "speech output",
     "dashboard/mobile/reader_voice.js": "speech output",
     "dashboard/mobile_push.py": "OS notifications",
     "dashboard/mobile/conversation_find.js": "project search ranges before clipping snippets",
@@ -28,6 +27,10 @@ ALLOWLIST = {
 
 # Only these integration points in the large shell files can read Demo state.
 SHELL_HOOKS = {
+    "dashboard/mobile/read_aloud.js": (  # OS playback metadata, outside the page observer
+        "const display=text=>window.OrreryDemo?.mask?.(text)??text;",
+        "demo.observe(html,{attributes:true,attributeFilter:['data-demo','data-demo-sync']});",
+    ),
     "dashboard/mobile/mobile.css": (  # whole-page sync gate and Demo badge
         'html[data-demo-sync="pending"]', 'html[data-demo-sync="failed"]',
         'html[data-demo="on"] .mobile-brand::after', 'html[data-demo="on"] :is(.phone-layout,.tablet-layout) .mobile-brand',

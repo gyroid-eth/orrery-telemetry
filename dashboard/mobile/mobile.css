@@ -2341,7 +2341,8 @@ html .mobile :is(.provider-reading,.usage-window)[data-state=stale][data-usage-t
 .provider-grid.two-rows>:nth-child(4){grid-column:2/span 2}
 .provider-grid[data-columns="1"]{grid-template-columns:minmax(0,1fr)}
 .provider-grid[data-columns="1"] .provider-reading{flex-direction:row}
-.provider-grid[data-columns="1"] .provider-reading:after{content:attr(data-name);order:1}
+.provider-grid .usage-name{display:none;order:1}
+.provider-grid[data-columns="1"] .usage-name{display:block}
 .provider-grid[data-columns="1"] b{order:2;margin-left:auto;white-space:normal;overflow-wrap:anywhere}
 @media(max-width:370px){#phone-home #orbit-entry button{padding:0 3px}}
 /* A standalone phone pane shares its header with the workspace. */

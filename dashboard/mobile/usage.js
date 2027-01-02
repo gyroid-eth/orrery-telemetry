@@ -223,7 +223,7 @@
       const item = available.get(key);
       const cell = item.cloneNode(true);
       if (cell.title) {
-        cell.dataset.name = providers[key][0];
+        cell.append(element('span', 'usage-name', providers[key][0]));
         cell.classList.replace('usage-compact','provider-reading');
         cell.setAttribute('aria-label', cell.title);
         const value = cell.querySelector('b');
