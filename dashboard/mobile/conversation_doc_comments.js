@@ -100,7 +100,7 @@
     writeDraft(key,draft);
   }
 
-  function bindRegionDraw(layer,{isActive,onCommit}){
+  function bindRegionDraw(layer,{isActive,onCommit,onSmall}){
     let activeId=null,start=null,draftEl=null;
     const toUnit=(cx,cy)=>{
       const r=layer.getBoundingClientRect();
@@ -138,7 +138,7 @@
       const x0=Math.min(start[0],cx),x1=Math.max(start[0],cx),y0=Math.min(start[1],cy),y1=Math.max(start[1],cy);
       const rect=draftEl?.getBoundingClientRect()||layer.getBoundingClientRect();
       clear();
-      if(x1-x0<200||y1-y0<200)return;
+      if(x1-x0<200||y1-y0<200)return onSmall?.();
       onCommit?.([x0,y0,x1,y1],rect);
     });
     layer.addEventListener('pointercancel',ev=>{if(ev.pointerId===activeId)clear();});
@@ -515,7 +515,12 @@
           ink.clear();pages.clear();
           options.onMode(enabled,(node,height)=>inkPage(node,1,height));
         }:undefined,
-        ready:()=>!batch.pending&&options.current()&&popover.canResume(),
+        ready:()=>{
+          if(!options.current())return false;
+          if(!batch.pending&&popover.canResume())return true;
+          options.notify?.(batch.pending?'Check the previous send before drawing.':'Finish the open note or voice input first.');
+          return false;
+        },
         edit(page,box,comment,attachments,inkEdit){
           const note=draft.find(page);
           const getRect=()=>{
@@ -809,7 +814,9 @@
       syncBadge();paintMarks();
     }
     const openForSelection=({heading,text,rect,htmlScene,cellVersion,videoRange})=>{
-      if(!popover.isOpen()&&!sheetEl)popover.open({kind:'text',heading,text,htmlScene,cellVersion,videoRange,selectionTitle:videoRange?heading:text,rect,getRect:()=>rect});
+      if(popover.isOpen()||sheetEl)return false;
+      popover.open({kind:'text',heading,text,htmlScene,cellVersion,videoRange,selectionTitle:videoRange?heading:text,rect,getRect:()=>rect});
+      return popover.isOpen();
     };
     return {penUnavailable,enablePaper,enableInk,inkPage,showInk,drawInk,identify,canResume:popover.canResume,openForRange,openForArea,openForHtml:openForSelection,openForSelection,checkCells,paintMarks,relocate,dismissLayer,destroy,jump,
       hasDraft:()=>popover.isOpen()||!!sheetEl||notes.length>0};

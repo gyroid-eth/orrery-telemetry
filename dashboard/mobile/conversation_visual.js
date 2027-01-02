@@ -80,7 +80,7 @@
   return [x,y,Math.max(x+1,r),Math.max(y+1,b)];
  }
  function picker({body,image,video,mesh,onToggle,isCurrent}){
-  const {session,state}=contexts.get(body);
+  const {session,state,notify}=contexts.get(body);
   const still=video||mesh;
   const layer=document.createElement('div'),marks=document.createElement('div'),wrap=document.createElement('div');
   wrap.style.cssText='position:relative;width:fit-content;margin:auto;max-width:100%';
@@ -137,10 +137,11 @@
   }
   session({getDocEl:()=>wrap,getMarksHost:()=>marks,onChange:redraw,onJump:jump,
    visible:n=>active&&video?.matches(n.visual)}).then(s=>{
-    if(!s||!isCurrent())return;
+    if(!isCurrent())return;
+    if(!s){state.textContent='Comments unavailable. Reopen the preview.';return;}
     api=s;s.paintMarks();
     if(mesh&&!mesh.inkMode)return;
-    s.enableInk({active,current:isCurrent,scene:()=>still.frame()?.id,zoom:()=>{},
+    s.enableInk({active,current:isCurrent,notify,scene:()=>still.frame()?.id,zoom:()=>{},
      onMode(enabled,bind){
       if(mesh)mesh.inkMode(enabled,bind);
       else if(enabled){
@@ -151,7 +152,7 @@
      capture:()=>capture([0,0,10000,10000]),
     }).catch(()=>{if(isCurrent())s.penUnavailable();});
    });
-  if(video)root.OrreryMobileDocComments.bindRegionDraw(layer,{isActive:()=>active&&!!api,onCommit:select});
+  if(video)root.OrreryMobileDocComments.bindRegionDraw(layer,{isActive:()=>active,onCommit:select,onSmall:()=>notify('Drag across the frame to draw a box.')});
   function capture(box){
     const frame=still.frame(),id=crypto.randomUUID();
     const {pos,area,width,height,camera}=frame;
@@ -167,26 +168,54 @@
     return {box,visual,...still.describe(box)};
   }
   function select(box,rect){
-    api?.openForArea({rect,...capture(box)});
+    if(!api)return notify('Comments not ready. Try again.');
+    if(video&&!canResume())return notify('Finish the open note, voice input or upload first.');
+    api.openForArea({rect,...capture(box)});
   }
   const canResume=()=>!root.OrreryMobileTerminal.attachmentBusy()&&(!api||api.canResume());
   function selectRange(videoRange,description,rect){
-   api?.openForSelection({...description,videoRange,rect});
+   if(!api)return notify('Comments not ready. Try again.');
+   if(api.openForSelection({...description,videoRange,rect})===false)notify('Finish the open note first.');
   }
   return {toggle,select,selectRange,canResume,exitInk(){api?.showInk(false);api?.showInk(active);},
-   dismiss(){api?.dismissLayer();return true;},isActive:()=>active,dispose(){++ticket;wrap.remove();},releaseVoice(){}};
+   dismiss(){
+    if(video&&!canResume()){notify('Finish the open note, voice input or upload first.');return false;}
+    api?.dismissLayer();return true;
+   },
+   isActive:()=>active,dispose(){++ticket;wrap.remove();},releaseVoice(){}};
  }
  function mount({viewer,box,head,close,view,state,x,v,label,agent,current,recipient,region,pngBytes,editable,loadDocComments,previewButton,openDocCommentSession}){
   const path=v.document_path||x.path||v.label||label;
   let tool,closed=false;
-  const isCurrent=()=>!closed&&current();
+  const isCurrent=()=>{
+   if(closed||!box.isConnected)return false;
+   if(current())return true;
+   state.textContent='Preview changed. Reopen it to add notes.';
+   state.style.visibility='visible';
+   return false;
+  };
   const session=options=>openDocCommentSession({agent,source:x,path,storagePath:v.document_path||x.path||(x.ref?'ref:'+x.ref:label),
    host:box,head,getScrollHost:()=>view,isCurrent:recipient,meshVersion:v.mesh_version,pngBytesFn:pngBytes,imageRegionTarget:region,...options});
-  contexts.set(view,{session,state});
+  // Keep feedback in this preview, above the ink and outside the layout.
+  // Inserting a status row moves the timeline under the user's finger.
+  const notice=document.createElement('div');
+  notice.className='doc-comment-status pin-warning';
+  notice.style.pointerEvents='none';
+  notice.setAttribute('role','status');
+  let timer;
+  function notify(message){
+   if(!isCurrent())return;
+   clearTimeout(timer);
+   notice.textContent=message;box.append(notice);
+   const clear=()=>{if(notice.textContent===message)notice.remove();};
+   timer=setTimeout(clear,3000);
+   return clear;
+  }
+  contexts.set(view,{session,state,notify});
   function iconButton(cls,icon,title,fn){
    const b=previewButton(cls,icon==='edit'?'pencil':icon==='network'?'graph':icon,title);b.onclick=fn;return b;
   }
-  function dispose(){closed=true;tool?.dispose();contexts.delete(view);}
+  function dispose(){closed=true;clearTimeout(timer);notice.remove();tool?.dispose();contexts.delete(view);}
   Promise.all([load(viewer?'video_region':'mesh'),viewer||editable?loadDocComments():null]).then(()=>{
    if(!isCurrent())return;
    if(!root.showToast)root.showToast=message=>{
@@ -199,9 +228,15 @@
      iconButton,owner:agent,isCurrent,editable});
     return;
    }
-   viewer.addEventListener('error',dispose,{once:true});
+   function unavailable(){
+    if(!isCurrent())return;
+    dispose();state.textContent='Video unavailable. Reopen the preview.';
+   }
+   if(viewer.error)return unavailable();
+   viewer.addEventListener('error',unavailable,{once:true});
    tool=root.OrreryVideoRegion.mount({viewer,body:view,host:box,ref:x,data:v,mediaRef:{media:v.media_ref},
-    actions:head,closeButton:close,iconButton,owner:agent,isCurrent});
+    actions:head,closeButton:close,iconButton,owner:agent,isCurrent,notify});
+   if(!tool)state.textContent='Video notes unavailable. Reopen the preview.';
   }).catch(()=>{if(isCurrent())state.textContent='Comments unavailable right now.';});
   return {dispose};
  }
