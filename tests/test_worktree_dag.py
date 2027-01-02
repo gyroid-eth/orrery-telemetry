@@ -476,8 +476,7 @@ def test_graph_job_titles_and_distinct_commits(phone):
     """)
     assert js("!!row('Review') && !row('exp/custom') && !row('exp/Old')")
     js("q('.wd-unassigned').click()")
-    assert js("!row('exp/Old').innerText.includes('Now')")
-    assert js("!row('exp/Old').querySelector('.wd-when')")
+    assert js("all('.wd-row').some(r=>r.querySelector('.wd-who')?.textContent==='Old' && r.querySelector('.wt-face') && !r.innerText.includes('Now') && !r.querySelector('.wd-when'))")
     assert js("!!row('Untitled work')")
     assert js("!!row('Private tip') && !!row('Private middle')")
     assert js("all('.wd-sha').map(e=>e.textContent).sort().join()") == "11111111,22222222"
@@ -1811,3 +1810,179 @@ def test_mail_rail_restores_repo_and_scroll(phone):
       field.value='Unloaded';field.dispatchEvent(new Event('input'))""")
     wait("railPane.querySelector('.wd-extra .wt-pick')?.innerText.includes('Unloaded branch')")
     js("view.dispose()")
+
+
+def _place_id(git_dir):
+    from agentstack_mail import worktree_actors as actors
+    st = git_dir.stat()
+    return actors._digest(str(git_dir), st.st_dev, st.st_ino, getattr(st, "st_birthtime", None))
+
+
+def test_inferred_next_commit_and_twin_actors(repos, request_card, monkeypatch):
+    import os
+    from agentstack_mail import worktree_actors as actors
+    from pathlib import Path
+    root, main, feature = repos
+    git(main, "remote", "remove", "origin")
+    base_sha = git(feature, "rev-parse", "HEAD").decode().strip()
+    feat_gitdir = Path(git(feature, "rev-parse", "--absolute-git-dir").decode().strip())
+    # Create an isolated synthetic worktree commit with deterministic timestamps.
+    t_res = int(dag.time.time()) - 400
+    t_c1 = t_res + 30
+    t_c2 = t_c1 + 60
+    t_c3 = t_c2 + 60
+    t_c4 = t_c3 + 60
+    env = dict(os.environ, GIT_AUTHOR_NAME="Synth", GIT_AUTHOR_EMAIL="s@example.invalid",
+               GIT_COMMITTER_NAME="Synth", GIT_COMMITTER_EMAIL="s@example.invalid")
+
+    def timed_commit(folder, name, ts):
+        (folder / name).write_text(name)
+        git(folder, "add", name)
+        import subprocess
+        e = dict(env, GIT_AUTHOR_DATE=f"{ts} +0000", GIT_COMMITTER_DATE=f"{ts} +0000")
+        subprocess.run(["git", "-C", str(folder), "commit", "-q", "-m", f"Change {name}"], env=e, check=True)
+        return git(folder, "rev-parse", "HEAD").decode().strip()
+
+    # Work commit by ActorOne (reserved at base_sha, released before commit)
+    work_sha = timed_commit(feature, "work1", t_c1)
+    # Cherry-pick work_sha onto main (different OID, same author date/name/subject)
+    import subprocess
+    subprocess.run(["git", "-C", str(main), "cherry-pick", work_sha],
+                   env=dict(env, GIT_AUTHOR_DATE=f"{t_c1} +0000", GIT_COMMITTER_DATE=f"{t_c1+5} +0000"),
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+    twin_sha = git(main, "rev-parse", "HEAD").decode().strip()
+    assert twin_sha != work_sha
+
+    # Second commit in same worktree AFTER ActorOne's reservation ended (no new reservation)
+    after_sha = timed_commit(feature, "after2", t_c2)
+
+    # Third commit with TWO different actors reserving in the same window (ambiguous)
+    ambig_sha = timed_commit(feature, "ambig3", t_c3)
+
+    # Fourth commit representing a cleaned-up worktree whose end_sha is known
+    end_sha = timed_commit(feature, "end4", t_c4)
+    subprocess.run(["git", "-C", str(main), "cherry-pick", end_sha],
+                   env=dict(env, GIT_AUTHOR_DATE=f"{t_c4} +0000", GIT_COMMITTER_DATE=f"{t_c4+5} +0000"),
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+    end_twin_sha = git(main, "rev-parse", "HEAD").decode().strip()
+
+    place = _place_id(feat_gitdir)
+    repo_key = actors.repo_key(main / ".git")
+    def res_row(actor, name, head, first_ts, last_ts, *, end=None, row_place=place):
+        loc = dict(repo=repo_key, place=row_place, branch="feat/test", head_sha=head)
+        r = actors._row(loc, "fixture", actor, name, "reserved", first_ts, "codex", "")
+        r["last_ts"] = last_ts
+        if end:
+            r["end_sha"] = end
+        return r
+
+    evidence = [
+        res_row(1, "ActorOne", base_sha, t_res, t_c1 - 5),
+        res_row(2, "ActorTwo", after_sha, t_c2 + 5, t_c3 - 5),
+        res_row(3, "ActorThree", after_sha, t_c2 + 10, t_c3 - 2),
+        # Simulate cleaned-up worktree (unknown place) with end_sha != head_sha
+        res_row(4, "ActorFour", ambig_sha, t_c3 + 5, t_c4 - 5, end=end_sha, row_place="f"*64),
+    ]
+    # Also align logs/HEAD commit timestamps to t_c1..t_c4 (git writes real wall clock in logs/HEAD)
+    head_log = feat_gitdir / "logs" / "HEAD"
+    patched = []
+    for line in head_log.read_text().splitlines():
+        meta, sep, act = line.partition("\t")
+        parts = meta.split()
+        if parts[1] == base_sha:
+            parts[-2] = str(t_res - 60)
+        elif parts[1] == work_sha:
+            parts[-2] = str(t_c1)
+        elif parts[1] == after_sha:
+            parts[-2] = str(t_c2)
+        elif parts[1] == ambig_sha:
+            parts[-2] = str(t_c3)
+        elif parts[1] == end_sha:
+            parts[-2] = str(t_c4)
+        patched.append(" ".join(parts) + sep + act)
+    head_log.write_text("\n".join(patched) + "\n")
+
+    monkeypatch.setattr(dag.history, "_observations", lambda *_: (actors, repo_key, evidence))
+    r = next(x for x in catalog(request_card)["repos"] if x["name"] == "launch")
+    page = catalog(request_card, "/history?repo="+r["id"]+"&page="+r["dag"])
+    nodes = {n["oid"]: n for n in page["dag"]}
+
+    def names(oid):
+        return [a["name"] for a in nodes[oid].get("actors", [])]
+
+    assert names(work_sha) == ["ActorOne"]
+    assert names(twin_sha) == ["ActorOne"]
+    assert names(base_sha) == []
+    assert names(after_sha) == []
+    assert names(ambig_sha) == []
+    assert names(end_twin_sha) == ["ActorFour"]
+
+    # Peer export must agree on every node (including legacy export without git_actors).
+    src = dag.resolve(wt._scope([root], None), False, r["id"], r["dag"])
+    code, exported = dag.read(dag.replace(src, export=True), r["dag"], {}, server.RUNTIME_DIR, dag.time.monotonic() + 5)
+    assert code == 200
+    wire = peers.project(exported)
+    assert peers.project(wire) == wire
+    exp_nodes = {n["oid"]: n for n in wire["dag"]}
+    for oid in (work_sha, twin_sha, base_sha, after_sha, ambig_sha, end_twin_sha):
+        assert [a["name"] for a in exp_nodes[oid].get("actors", [])] == names(oid)
+
+
+@pytest.mark.parametrize("phone", [(393, 844), (820, 1180), (1440, 900)], indirect=True)
+def test_no_exp_titles_and_branch_faces(phone):
+    js, wait = setup_graph(phone, """
+      const peerNode = point('peerbase', ['root'], {title: 'Latest commit subject'});
+      const emptyNode = point('emptynode', ['root'], {title: ''});
+      const unbornNode = point('0'.repeat(40), [], {title: 'First changes'});
+      graph.dag = [
+        point('base', ['root'], {
+          title: 'Main commit',
+          actors: [{id: 'beta', name: 'BetaActor', kind: 'reserved', role: 'Fix layout', observed: now - 10}],
+          checkouts: [
+            {id: 'a', branch: 'exp/AlphaActor', dirty: true, agents: [{name: 'AlphaActor', state: 'work', role: 'Live task'}]},
+            {id: 'b', branch: 'exp/BetaActor', dirty: true, agents: []},
+            {id: 'c', branch: 'exp/TwoLead', dirty: true, agents: [
+              {name: 'TwoLead', state: 'work', role: 'Pair work'},
+              {name: 'TwoHelper', state: 'work', role: 'Helper'}]},
+            {id: 'd', branch: '', dirty: true, agents: []}
+          ]
+        }),
+        emptyNode,
+        unbornNode,
+        point('root', [], {title: 'Root commit'})
+      ];
+      emptyNode.checkouts = [{id: 'e', branch: 'exp/DeltaActor', dirty: true, agents: []}];
+      unbornNode.checkouts = [{id: 'u', branch: '', dirty: true, agents: []}];
+      remote.repos = [{...repo, id: 'remote', repoKey: 'b'.repeat(64), machines: ['wsl'], graphs: {wsl: id}}];
+      peer = {
+        page: id, base: 'main', root: 'peerbase',
+        dag: [
+          {...peerNode, checkouts: [{id: 'w', branch: 'exp/GammaActor', dirty: true, agents: []}]},
+          point('root', [], {title: 'Peer root'})
+        ]
+      };
+    """)
+    if js("innerWidth===1440"):
+        js("q('.wt-view').style.cssText='width:1000px!important;max-width:none!important'")
+        wait("!q('.wt-view').classList.contains('wt-small')")
+    js("if(q('.wd-unassigned'))q('.wd-unassigned').click()")
+    wait("all('.wd-row').length>=6")
+    # ZERO rows may show exp/ in their title!
+    bad = js("all('.wd-label').map(e=>e.textContent).filter(t=>t.includes('exp/'))")
+    assert bad == [], bad
+    # Every exp/<Name> dirty row has a face and the agent's name!
+    for name in ("AlphaActor", "BetaActor", "GammaActor", "DeltaActor", "TwoLead"):
+        assert js(f"all('.wd-row').some(r=>r.querySelector('.wt-face') && (r.innerText.includes({json.dumps(name)}) || r.title.includes({json.dumps(name)})))"), name
+    # BetaActor inherits role from matching node actor record!
+    assert js("!!row('Fix layout')")
+    # GammaActor (WSL, no agents, no node actors) falls back to commit subject!
+    assert js("all('.wd-row').some(r=>r.querySelector('.wd-label').textContent==='Latest commit subject' && r.innerText.includes('GammaActor'))")
+    # DeltaActor (no title, no commit subject) gets short English fallback, NOT First changes or exp/!
+    assert js("all('.wd-row').some(r=>r.querySelector('.wd-label').textContent==='Uncommitted changes' && r.innerText.includes('DeltaActor'))")
+    # Detached dirty checkout on a real commit shows commit subject, NOT First changes!
+    assert js("all('.wd-row').filter(r=>r.querySelector('.wd-label').textContent==='First changes').length===1")
+    # Open drawer on GammaActor and check Based on link has no exp/!
+    js("all('.wd-row').find(r=>r.innerText.includes('GammaActor')).click()")
+    wait("!!q('.wd-drawer')")
+    assert js("all('.wd-origin').every(e=>!e.textContent.includes('exp/'))")
+

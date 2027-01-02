@@ -119,7 +119,12 @@ window.OrreryWorktrees = (() => {
       const label = status.get(a?.state);
       return label === 'Needs you' ? 'wt-ask' : label === 'Working' ? 'wt-work' : 'wt-idle';
     }
-    const branch = t => t.branch && !t.branch.startsWith('exp/') ? t.branch : '';
+    const nonExp = s => s && !String(s).startsWith('exp/') ? s : '';
+    const expName = b => {
+      const m = /^exp\/([A-Za-z][A-Za-z0-9_-]{0,63})$/.exec(b || '');
+      return m ? m[1] : '';
+    };
+    const branch = t => nonExp(t.branch);
     let loading=0;
     async function read(suffix, signal) {
       const tracked=signal===session?.signal && (suffix===''||suffix==='/peers'||
@@ -220,7 +225,7 @@ window.OrreryWorktrees = (() => {
       return control;
     }
     let small, edit, loaded;
-    const titleOf = t => t.title || (t.branch && !t.branch.startsWith('exp/') ? t.branch : 'Untitled');
+    const titleOf = t => nonExp(t.title) || nonExp(t.branch) || 'Untitled';
     function cancelEdit(e) {
       if (!edit || (e && (e.isComposing || e.keyCode === 229 || (e.key !== 'Escape' && e.keyCode !== 27)))) return false;
       e?.preventDefault();
@@ -335,8 +340,8 @@ window.OrreryWorktrees = (() => {
     const workRank=a=>({ask:0,question:0,work:1})[a.state]??2;
     const workStates=['Needs you','Working','Idle','Uncommitted'];
     function workTitle(t,a,subject){
-      return ((t.manual||t.source==='manual')&&t.title)||a.task||subject||a.role?.trim()||
-        ((t.sourceTree||t.source==='pr')&&t.title!==t.branch&&t.title)||a.subject||'Untitled work';
+      return ((t.manual||t.source==='manual')&&nonExp(t.title))||nonExp(a.task)||nonExp(subject)||nonExp(a.role?.trim())||
+        ((t.sourceTree||t.source==='pr')&&t.title!==t.branch&&nonExp(t.title))||nonExp(a.subject)||'Untitled work';
     }
     const activityTitle = (t, a) => personal(t) ? a.subject || a.role || a.name :
       (t.branch?.startsWith('exp/')||t.source==='commit')?workTitle(t,a):
@@ -1349,9 +1354,9 @@ window.OrreryWorktrees = (() => {
         const owner=n.boxes.find(t=>t.manual)||n.boxes.find(t=>t.title);
         const goal=n.goals;
         n.branch=owner?.branch||n.branch||n.boxes.find(t=>t.branch)?.branch||[...n.refs][0]||'';
-        n.label=(owner?.manual&&owner.title)||(goal?.size===1&&[...goal][0])||owner?.title||(n.pr&&n.title!==n.branch?n.title:null)||
-          (merge&&n.branch?first?.title:null)||
-          (n.tip&&folded&&!query&&first?.key!==picked?first?.title:null)||n.title||n.branch||'Untitled';
+        n.label=(owner?.manual&&nonExp(owner.title))||(goal?.size===1&&nonExp([...goal][0]))||nonExp(owner?.title)||(n.pr&&n.title!==n.branch?nonExp(n.title):null)||
+          (merge&&n.branch?nonExp(first?.title):null)||
+          (n.tip&&folded&&!query&&first?.key!==picked?nonExp(first?.title):null)||nonExp(n.title)||nonExp(n.branch)||'Untitled';
         n.status=n.state==='OPEN'?'PR #'+n.pr+' open':n.state==='MERGED'?'#'+n.pr+' merged':
           reached.length&&reached.length<n.bases.length?'On '+reached[0].machine:
           gap?'Incomplete history':!reached.length?'Off '+n.bases[0].name:
@@ -1360,15 +1365,23 @@ window.OrreryWorktrees = (() => {
         for(const t of n.boxes)if(t.dirty||unborn){
           const agents=[...t.agents].sort((a,b)=>workRank(a)-workRank(b));
           const lead=agents[0];
+          const fromExp=expName(t.branch);
+          const matched=fromExp&&!lead?[...n.people.values()].find(a=>a.name===fromExp&&a.machine===t.machine):null;
+          const ownerActor=lead||(!fromExp?null:matched?(matched.kind==='visited'?{...matched,kind:'branch'}:matched):
+            {id:'exp:'+t.machine+':'+fromExp,name:fromExp,machine:t.machine,remote:t.remote,kind:'branch'});
           // Only this checkout's own tip can describe its work. A shared
           // ancestor's first subject would label every branch the same.
           const subject=tip&&!n.uncertain&&!merge&&!n.pr&&n.parents.length===1&&
-            n.boxes.length===1&&!n.moreCheckouts&&t.branch&&[...n.refs].every(ref=>ref===t.branch)&&n.title;
+            n.boxes.length===1&&!n.moreCheckouts&&t.branch&&[...n.refs].every(ref=>ref===t.branch)&&nonExp(n.title);
           const label=lead?workTitle(t,agents.find(a=>a.task)||lead,subject):
-            t.title||t.branch||'First changes';
+            (unborn?'First changes':
+              ((t.manual||t.source==='manual')&&nonExp(t.title))||nonExp(ownerActor?.task)||nonExp(t.title)||
+              nonExp(ownerActor?.role?.trim())||nonExp(t.branch)||nonExp(n.title)||'Uncommitted changes');
+          const rowPeople=lead?new Map(agents.map(a=>[a.name,a])):
+            ownerActor?new Map([[ownerActor.machine+'/'+(ownerActor.id||ownerActor.name),ownerActor]]):new Map();
           jobs.push({...n,key:n.key+':'+t.machine+t.id,dirty:true,merge:false,tip:false,
             branch:t.branch||'',label,rank:lead?workRank(lead):3,status:unborn?'First changes':'Uncommitted',
-            boxes:[t],people:new Map(agents.map(a=>[a.name,a])),machines:new Set([t.machine]),
+            boxes:[t],people:rowPeople,machines:new Set([t.machine]),
             parents:unborn?[]:[n.oid],at:Math.floor(Date.now()/1000),count:0,fork:unborn?null:n});
         }
         if(!unborn)jobs.push(n);
@@ -1501,7 +1514,7 @@ window.OrreryWorktrees = (() => {
       }
       if(!git){card.append(line,note);return card;}
       const operations={committed:'Committed',merged:'Merged',picked:'Cherry-picked',
-        applied:'Applied patch',rebased:'Rebased',reverted:'Reverted'};
+        applied:'Applied patch',rebased:'Rebased',reverted:'Reverted',branch:'Branch name'};
       const kind=operations[a.kind]||(a.reservation?'Reserved now':a.kind==='reserved'?'Reservation recorded':
         a.kind==='visited'&&!a.checkout?'Visited only':'Present in checkout');
       card.append(line);
@@ -1615,13 +1628,13 @@ window.OrreryWorktrees = (() => {
       const labels=new Set();
       for(const t of n.boxes){
         const multi=n.boxes.length>1||n.moreCheckouts;
-        const label=multi?[t.machine,t.branch||'Detached',t.title].filter(Boolean).join(' · '):n.label;
+        const label=multi?[t.machine,nonExp(t.branch)||expName(t.branch)||'Detached',nonExp(t.title)].filter(Boolean).join(' · '):n.label;
         const editable=interactive&&!t.remote&&t.revision&&data?.can_edit&&
           data.repos.some(r=>r.trees.some(b=>b.id===t.id&&b.revision===t.revision));
         if(!editable&&labels.has(label))continue;
         labels.add(label);
         const control=editable?button('wt-title',label,e=>startEdit(t.sourceTree,e.currentTarget,
-          t.title||(multi?t.branch||'':n.label))):node('div','wd-meta',label);
+          nonExp(t.title)||(multi?nonExp(t.branch)||'':n.label))):node('div','wd-meta',label);
         if(multi)el.append(control);
         else if(editable)title.replaceWith(control);
       }
@@ -1631,7 +1644,7 @@ window.OrreryWorktrees = (() => {
       if(interactive){
         const heading=el.children[1];
         const origin=(label,p,oid)=>{
-          const name=p?.label||p?.title||p?.branch||oid.slice(0,8);
+          const name=p?.label||nonExp(p?.title)||nonExp(p?.branch)||oid.slice(0,8);
           const text=label+' · '+name;
           if(!p||edit){
             el.insertBefore(node('div',phone?'wd-meta':'wd-meta wd-source',p?text:text+' · Not in this view'),phone?null:heading);
@@ -1677,7 +1690,7 @@ window.OrreryWorktrees = (() => {
       }
       const facts=[n.group.repo.name,n.status,n.branch,n.dirty?'':n.oid,
         n.count?n.count+(n.count===1?' commit':' commits'):'',
-        n.fork?'from '+(n.fork.branch||n.fork.oid.slice(0,8)):'',
+        n.fork?'from '+(nonExp(n.fork.branch)||n.fork.oid.slice(0,8)):'',
         ...n.machines];
       if(n.boxes.some(b=>b.dirty===null))facts.push('Changes not checked');
       git.append(node('div','wd-meta',facts.filter(Boolean).join(' · ')));
