@@ -148,6 +148,10 @@ window.OrreryWorktrees = (() => {
     }
     function liveTarget(a,row=false){
       if(!jump||fictional||!a.name)return false;
+      if(a.fromHistory){
+        if(!rosterMatch(a.name,a.remote?a.machine:''))return false;
+        if(a.remote)return !!a.launch&&peerIdentity(a.name,a.machine)===a.launch;
+      }
       if(!status.has(a.state)&&!(a.rosterOnly&&a.state==='live'&&!phone))return false;
       const machine=a.remote?a.machine:'';
       if(roster&&!roster.has(keyOf({name:a.name,machine})))return false;
@@ -166,8 +170,14 @@ window.OrreryWorktrees = (() => {
       }
       control.disabled=true;
       try{
-        // Only current rows carry a launch binding. History names
-        // (including visits by a previous owner) are never lookup keys.
+        // A peer outside a checkout must still match the same live launch.
+        if(a.fromHistory&&a.remote){
+          const valid=await verifyPeer(a.name,a.machine,a.launch,signal,false);
+          if(!current())return;
+          if(valid&&jump(a.name,control,a.machine,version)!==false)return;
+          note.textContent='Agent unavailable';
+          return;
+        }
         const path=a.remote?'/peers':a.unassigned?'':'/detail?id='+encodeURIComponent(a.checkout);
         const fresh=await request(path,signal);
         if(!current())return;
@@ -192,6 +202,7 @@ window.OrreryWorktrees = (() => {
     }
     function readerFace(a,historical,note){
       const pic=face(a,historical);
+      if(phone&&historical)a=currentPerson(a);
       if(!liveTarget(a))return pic;
       const control=button('wt-reader','',e=>{
         e.stopPropagation();
@@ -1368,19 +1379,30 @@ window.OrreryWorktrees = (() => {
       });
       timer=setTimeout(finish,260);
     }
+    let mobileTargets;
     // A past actor can link to today's roster, never supply its launch credentials.
     function currentPerson(a){
-      if(phone||!roster||fictional||a.checkout||a.unassigned)return a;
+      if(fictional||a.checkout||a.unassigned||a.fromHistory)return a;
       const machine=a.remote?a.machine:'';
       if(a.remote&&!machine)return a;
+      if(phone){
+        if(!rosterMatch?.(a.name,machine))return a;
+        if(a.remote)return verifyPeer?{...a,fromHistory:true,launch:peerIdentity?.(a.name,machine)}:a;
+        const live=mobileTargets?.get(a.name);
+        if(!live)return a;
+        const {state,revision,checkout,unassigned}=live;
+        return {...a,state,revision,checkout,unassigned,fromHistory:true};
+      }
+      if(!roster)return a;
       const agent=roster.get(keyOf({name:a.name,machine}));
       return agent?{...a,state:agent.state,role:a.role||agent.role,rosterOnly:true,version:generation}:a;
     }
     function personCard(record,signal,git){
       const a=currentPerson(record);
       const card=node('section','wd-record'),note=node('div','wd-meta');
-      if(!phone&&git)card.bindingChanged=()=>{
+      if(git)card.bindingChanged=()=>{
         const now=currentPerson(record);
+        if(phone)return a.launch!==now.launch||a.revision!==now.revision||a.checkout!==now.checkout;
         return a.rosterOnly!==now.rosterOnly||a.version!==now.version||a.state!==now.state||a.role!==now.role;
       };
       const canOpen=!phone&&liveTarget(a,true);
@@ -1404,14 +1426,9 @@ window.OrreryWorktrees = (() => {
       line.append(info);
       let historyLog;
       async function read({currentTarget:go}){
-          if(phone&&liveTarget(a))return openAgent(a,go,note);
           if(signal.aborted||go.disabled)return;
           if(historyLog){
             historyLog.open=!historyLog.open;
-            return;
-          }
-          if(a.remote||!a.reader){
-            note.textContent=a.remote?'Peer history authorization unavailable':'No unique history binding';
             return;
           }
           go.disabled=true;
@@ -1433,9 +1450,10 @@ window.OrreryWorktrees = (() => {
             if(!signal.aborted)note.textContent='History unavailable or permission expired';
           }finally{go.disabled=false;}
       }
-      if(phone&&!fictional){
-        const go=button('wd-talk','',read);
-        go.setAttribute('aria-label',liveTarget(a)?'Open Reader':'Read conversation');
+      const live=phone&&liveTarget(a);
+      if(phone&&!fictional&&(live||(!a.remote&&a.reader))){
+        const go=button('wd-talk','',live?()=>openAgent(a,go,note):read);
+        go.setAttribute('aria-label',live?'Open Reader':'Read conversation');
         svg(svg(go,'svg',{width:20,height:20,viewBox:'0 0 24 24',fill:'none',stroke:'currentColor'}),
           'path',{d:'M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-8l-6 4v-4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM9 9h6M9 13h4'});
         line.append(go);
@@ -1753,6 +1771,7 @@ window.OrreryWorktrees = (() => {
       if(top>0)pane.scrollTop=top+turnSlot.offsetHeight-height;
     },{signal:life.signal});
     function graphView(query,sources){
+      if(phone&&rosterMatch)mobileTargets=new Map(currentRows().filter(({a})=>!a.remote).map(({a})=>[a.name,a]));
       const restoreToggle=document.activeElement===searchToggle;
       const drawer=history.querySelector('.wd-drawer');
       const keep=drawer&&(drawer.classList.contains('wd-out')?!picked:drawer.drawerKey===picked)?drawer:null;

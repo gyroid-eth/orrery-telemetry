@@ -821,8 +821,7 @@ def test_contributor_drawer(phone):
     assert js("!q('.wd-row .wt-reader')")
     js("row('Private base').click()")
     assert js("all('.wd-record').length===3 && !q('.wd-git').open")
-    js("q('.wd-talk').click()")
-    assert js("q('.wd-record').innerText.includes('No unique history')")
+    assert js("!q('.wd-talk')")
 
 
 def click_face(client, js, selector):
@@ -928,6 +927,79 @@ def test_drawer_close_without_reduced_motion(phone):
         click_face(client, js, ".wd-close")
         wait("!q('.wd-drawer')")
         assert js("new Promise(resolve=>setTimeout(()=>resolve(!q('.wd-hover')),400))")
+
+
+@pytest.mark.parametrize("phone", [(393,844),(820,1180)], indirect=True)
+@pytest.mark.parametrize("remote", [False, True])
+@pytest.mark.parametrize("kind", ["now", "commit", "merge"])
+@pytest.mark.parametrize("running", [True, False])
+def test_mobile_row_conversation(phone, remote, kind, running):
+    from test_mobile_graph_no_redraw import peer_snapshot
+    client, js, wait, state = phone
+    name = 'SampleAgent' if running else 'PastAgent'
+    if remote and running:
+        snap = peer_snapshot()
+        agent = snap['agents'][0]
+        agent.update(peer_id='peer', presence_observed=True, created=123, agent_id='7')
+        snap['machines'][1].update(connection=dict(state='connected'))
+        state.update(peer_snapshot=snap, reader_peer='node-b')
+        name = agent['name']
+        js("location.reload()")
+        wait("window.OrreryMobileGraph?.agents().some(a=>a.isRemote)")
+    setup_graph(phone, "const [name,isPeer,kind,running]=" + json.dumps([name,remote,kind,running]) + """;
+      const person={name,state:'work',revision:'one',role:'Review'},
+        actor={id:'past',name,kind:'reserved',observed:now,reader:isPeer?null:'archive'},
+        tree={id,agents:running?[person]:[],branch:'exp/'+name,dirty:true};
+      if(kind==='now')graph.dag[0].checkouts=[tree];
+      else if(kind==='commit')graph.dag[0].actors=[actor];
+      else graph.dag=[point('base',['main','side'],{pr:42}),point('main',[]),
+        point('side',['main'],{actors:[actor]})];
+      if(isPeer){
+        local.repos=[];
+        remote.repos=[{...repo,graphs:{PEER:id}}];
+        remote.activities=running?[{...tree,repo:id,title:tree.branch,machine:'PEER'}]:[];
+        peer=graph;
+      }else if(running){
+        if(kind==='now')repo.trees=[tree];
+        else local.unassigned=[person];
+      }
+    """)
+    js("""const workRequest=window.fetch;
+      window.fetch=(u,o)=>u.includes('page=archive')?
+        Promise.resolve(Response.json({messages:[{role:'user',text:'Stored message'}]})):
+        u.includes('/worktrees/detail?')?Promise.resolve(Response.json(tree)):workRequest(u,o);
+      const target=q('.wd-row');""")
+    if not running:
+        assert js("!target.querySelector('.wt-reader')")
+        js("target.click()")
+        if remote or kind=='now':
+            assert js("!q('.wd-talk')")
+        else:
+            js("q('.wd-talk').click()")
+            wait("q('.wd-log')?.innerText.includes('Stored message')")
+        return
+    if kind == 'commit':
+        # The row may still be visible after a same-name restart.
+        if remote:
+            state['peer_snapshot'] = {**snap, 'agents': [{**agent, 'created': 456}]}
+        else:
+            js("local.unassigned=[{...person,revision:'two'}]")
+        js("target.querySelector('.wt-reader').click()")
+        wait("!target.querySelector('.wt-reader').disabled")
+        assert js("!q('#terminal-sheet').open")
+        if remote:
+            state['peer_snapshot'] = snap
+        else:
+            js("local.unassigned=[person]")
+    if kind == 'merge':
+        js("target.click()")
+        wait("!!q('.wd-talk')")
+        js("q('.wd-talk').click()")
+    else:
+        js("target.querySelector('.wt-reader').click()")
+    wait("q('#terminal-sheet').open && !!q('#terminal-sheet [data-id=question]')")
+    if remote:
+        assert any('/peer-relay/node-b/view/conversation' in url for url in state['get_calls'])
 
 
 def test_mobile_peer_reader_uses_qualified_target(phone):
@@ -1080,8 +1152,7 @@ def test_merge_list_only_propagates_dated_actor_evidence(phone):
     js("row('Private base').click()")
     assert js("all('.wd-record strong').map(e=>e.textContent)") == ['Original']
     assert js("!q('.wd-record .wt-reader') && !q('.wd-record').innerText.includes('Reserved now')")
-    assert js("""(()=>{q('.wd-talk').click();
-      return q('.wd-record').innerText.includes('No unique history') && !q('#terminal-sheet').open})()""")
+    assert js("!q('.wd-talk') && !q('#terminal-sheet').open")
     assert js("row('Private topic').querySelector('.wd-who').textContent") == 'Original'
 
 
