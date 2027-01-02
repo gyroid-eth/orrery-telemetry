@@ -478,6 +478,48 @@ def test_drag_badges_stay_closest_to_own_face_when_crowded(phone):
     assert js("(()=>{const shown=all('.focus-name-badges foreignObject').filter(b=>b.style.visibility!=='hidden'&&b.dataset.name!=='Agent0').length;const more=q('.drag-badge-more');return shown===20?more.hidden:more.textContent==='+'+(20-shown)})()")
 
 
+def test_drag_names_fills_cap_past_offscreen_and_blocked_neighbors(phone):
+    _, js, wait, state = phone
+    graph(js, wait, state, 11)
+    js("""window.q=s=>document.querySelector(s);window.all=s=>[...document.querySelectorAll(s)];
+      const snap=structuredClone(testNetwork.snapshot);
+      for(let i=0;i<=10;i++){snap.agents[i].role='Builder';snap.agents[i].act_state=i<=2?'ask':'work';}
+      snap.graph.edges=[];
+      for(let i=1;i<=10;i++)snap.graph.edges.push({source:'Agent0',target:'Agent'+i,count:1,ts:1});
+      testNetwork.params.DRAG_NAMES=5;testNetwork.params.DRAG_ROLES=30;
+      testNetwork.selected='Agent0';testNetwork.mode='all';testNetwork.layoutKey='';
+      testNetwork.update(snap);testNetwork.pause();testNetwork.hot=0;
+      const coords={
+        Agent0:[196,360],
+        Agent1:[-220,200],Agent2:[920,200],
+        Agent3:[80,140],Agent4:[300,140],Agent5:[80,290],Agent6:[300,290],
+        Agent7:[80,450],Agent8:[300,450],Agent9:[110,590],Agent10:[280,590],
+      };
+      for(const [n,[x,y]] of Object.entries(coords)){const g=testNetwork.map.get(n);if(g){g.x=x;g.y=y;}}
+      testNetwork.view={vx:0,vy:0,k:1};testNetwork.userView=true;testNetwork.applyView();
+      OrreryNetworkCore.paint(testNetwork.map,testNetwork.elements,testNetwork.params.NSIZE);
+      const el=q('#gsvg .node[data-name="Agent0"]'),r=el.getBoundingClientRect();
+      const x=r.left+r.width/2,y=r.top+r.height/2;
+      el.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,button:0,pointerId:1,pointerType:'touch',clientX:x,clientY:y}));
+      q('#gsvg').dispatchEvent(new PointerEvent('pointermove',{bubbles:true,pointerId:1,pointerType:'touch',clientX:x+10,clientY:y+8}));
+    """)
+    assert js("""(()=>{
+      const vis=all('.focus-name-badges foreignObject').filter(b=>b.style.visibility!=='hidden'&&b.dataset.name!=='Agent0').map(b=>b.dataset.name);
+      return vis.length===5 && !vis.includes('Agent1') && !vis.includes('Agent2') && q('.drag-badge-more').textContent==='+5';
+    })()""")
+    assert js("""(()=>{
+      const badges=all('.focus-name-badges foreignObject').filter(b=>b.style.visibility!=='hidden'&&b.dataset.name!=='Agent0');
+      const faces=[...testNetwork.dragActiveSet].map(n=>{const g=testNetwork.map.get(n);return [n,(g.x-testNetwork.view.vx)*testNetwork.view.k,(g.y-testNetwork.view.vy)*testNetwork.view.k];});
+      return badges.every(b=>{
+        const pill=b.querySelector('.drag-badge').getBoundingClientRect(),svg=q('#gsvg').getBoundingClientRect();
+        const cx=pill.left-svg.left+pill.width/2,cy=pill.top-svg.top+pill.height/2;
+        const own=faces.find(([n])=>n===b.dataset.name);
+        const ownD2=(cx-own[1])**2+(cy-own[2])**2;
+        return faces.every(([n,fx,fy])=>n===b.dataset.name||(cx-fx)**2+(cy-fy)**2>ownD2);
+      });
+    })()""")
+
+
 def test_orbit_controls(phone):
     client, js, wait, state = phone
     graph(js, wait, state, 3)

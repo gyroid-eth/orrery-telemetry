@@ -528,14 +528,12 @@ class NetworkView{
    };
    neighbors.sort((a,b)=>(rank(a)-rank(b))||((this.map.get(b)?.deg||0)-(this.map.get(a)?.deg||0))||compare(a,b));
    const width=this.viewport?.w??this.dimensions().w;
-   const cap=this.dragNameLimit(width);
    const showRoles=neighbors.length<=this.dragRoleLimit();
    const crowded=neighbors.length>8;
-   const candidates=neighbors.slice(0,cap);
-   const names=[drag,...candidates];
+   const names=[drag,...neighbors];
    this.dragNeighborCount=neighbors.length;
-   this.dragActiveSet=new Set([drag,...neighbors]);
-   const key=JSON.stringify(['drag',drag,cap,showRoles,crowded,names.map(n=>{const g=this.map.get(n);return [n,g?.displayName||n,(n===drag||showRoles)?g?.roleLabel||'':''];})]);
+   this.dragActiveSet=new Set(names);
+   const key=JSON.stringify(['drag',drag,showRoles,crowded,names.map(n=>{const g=this.map.get(n);return [n,g?.displayName||n,(n===drag||showRoles)?g?.roleLabel||'':''];})]);
    if(key!==this.nameKey){
     this.nameKey=key;
     this.nameLayer.replaceChildren();this.focusNames.clear();
@@ -696,6 +694,10 @@ class NetworkView{
     const isGrabbed=name===grabbed;
     if(!isGrabbed&&placedNeighbors>=cap){if(label.lastVis!==false){label.style.visibility='hidden';label.lastVis=false;}continue;}
     const screenX=(node.x-vx)*k,screenY=(node.y-vy)*k;
+    if(!isGrabbed&&(screenX<-r||screenX>width+r||screenY<top-r||screenY>bottom+r)){
+     if(label.lastVis!==false){label.style.visibility='hidden';label.lastVis=false;}
+     continue;
+    }
     const ownIdx=isGrabbed?-1:(portraitIdx.get(name)??-1);
     const hw=(label.boxW||60)/2+(isGrabbed&&label.lastOmitted>0?12:0),hh=(label.boxH||24)/2;
     let compact=false;
