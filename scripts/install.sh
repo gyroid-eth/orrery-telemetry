@@ -3874,7 +3874,7 @@ ensure_native_mail_candidate() {
   local uv_bin
   find_uv || die "uv is required to install ORRERY Mail"
   uv_bin="$UV_BIN"
-  mkdir -p "$(dirname "$NATIVE_MAIL_VENV")"
+  (umask 077 && mkdir -p "$(dirname "$NATIVE_MAIL_VENV")")
   build_native_mail_candidate "$uv_bin" "$NATIVE_MAIL_VENV" || die "failed to build ORRERY Mail candidate: $NATIVE_MAIL_VENV"
 }
 
@@ -3938,7 +3938,7 @@ PY
 )
 
 write_native_mail_env() {
-  local parts host port path mail_env_dir
+  local parts host port path mail_env_dir managed_mail_root
   parts="$(mcp_local_server_parts)" || \
     die "ORRERY Mail requires a local HTTP endpoint: $MCP_URL"
   IFS='|' read -r host port path <<< "$parts"
@@ -3948,6 +3948,13 @@ write_native_mail_env() {
   fi
   umask 077
   mkdir -p "$(dirname "$NATIVE_MAIL_ENV")" "$NATIVE_MAIL_SERVICE_ROOT/runtime"
+  if [[ -n "${INSTALL_DIR:-}" ]]; then
+    managed_mail_root="$(normalize_path "$INSTALL_DIR")/mail-service"
+    if [[ "$NATIVE_MAIL_SERVICE_ROOT" == "$managed_mail_root" && \
+          -d "$NATIVE_MAIL_SERVICE_ROOT" && ! -L "$NATIVE_MAIL_SERVICE_ROOT" && -O "$NATIVE_MAIL_SERVICE_ROOT" ]]; then
+      chmod go-w "$NATIVE_MAIL_SERVICE_ROOT"
+    fi
+  fi
   mail_env_dir="$(dirname "$NATIVE_MAIL_ENV")"
   if [[ ! -d "$mail_env_dir" || -L "$mail_env_dir" || ! -O "$mail_env_dir" ]]; then
     die "refusing to use an unsafe Mail service directory: $mail_env_dir"
