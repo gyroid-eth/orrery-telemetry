@@ -543,8 +543,10 @@ class NetworkView{
      return !occupied.some(box=>hits(...box))&&!labels.some(([a,b,w,l])=>hits((a-vx)*k,(b-this.view.vy)*k,w*k,l*k));
     };
     const choices=[[screenX,screenY-r-h-8],[screenX,screenY+r+h+8],[screenX+r+half+8,screenY],[screenX-r-half-8,screenY]];
-    if(name===this.selected)for(const x of [width/2,half+13,width-half-13])choices.push([x,bottom-h],[x,top+h]);
-    const spot=choices.find(free);
+    // In a crowd, keep the selected badge by its portrait even if it overlaps a neighbour.
+    const spot=choices.find(free)||(name===this.selected&&[
+     Math.max(4+half,Math.min(width-4-half,screenX)),
+     Math.max(top+h,Math.min(bottom-h,choices[0][1]>=top+h?choices[0][1]:choices[1][1]))]);
     label.style.visibility=spot?'':'hidden';
     if(!spot)continue;
     const [x,y]=spot;occupied.push([x,y,half,h]);

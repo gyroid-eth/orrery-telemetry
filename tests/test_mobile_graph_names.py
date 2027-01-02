@@ -111,6 +111,30 @@ def test_overview_retains_the_selected_peer_name(phone):
     })()""")
 
 
+@pytest.mark.parametrize('phone',[(393,852),(820,1180)],indirect=True)
+def test_crowded_selected_name_tracks_portrait_during_zoom_and_pan(phone):
+    _,js,wait,state=phone
+    named_graph(js,wait,state,'focus')
+    wait("""(()=>{const n=testNetwork,r=n.svg.getBoundingClientRect(),{w,h}=n.dimensions();
+        return w===r.width&&h===r.height&&h>0})()""")
+    assert js("""(()=>{
+      const n=testNetwork,p=n.map.get(n.selected),svg=n.svg.getBoundingClientRect();
+      // Block all four nearby candidates but leave the distant screen edges free.
+      if(n.phoneBounds)n.phoneBounds.labels=[[p.x,p.y,300,200]];
+      for(let i=0;i<=20;i++){
+        const k=.3+i*.02,x=svg.width/2+(20-svg.width/2)*i/20,y=svg.height/2;
+        n.view={k,vx:p.x-x/k,vy:p.y-y/k};
+        n.applyView();
+        const text=n.focusNames.get(n.selected).querySelector('span'),b=text.getBoundingClientRect();
+        if(getComputedStyle(text).visibility!=='visible'||b.left<svg.left+3||b.right>svg.right-3||
+           Math.abs(b.left+b.width/2-svg.left-x)>(n.phoneBounds?b.width/2:62)||
+           Math.abs(b.bottom-(svg.top+y-n.portraitRadius()*k-(n.phoneBounds?12:4)))>3)
+          return [i,x,y,b.left,b.bottom,svg.left,svg.top,svg.width,svg.height,n.phoneBounds?.top];
+      }
+      return true;
+    })()""") is True
+
+
 def test_mobile_name_rule_does_not_change_desktop_node_styles(phone):
     _,js,wait,state=phone
     named_graph(js,wait,state)
