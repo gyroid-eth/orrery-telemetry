@@ -70,6 +70,9 @@ window.OrreryWorktrees = (() => {
     pane.append(message, list);
     host.append(pane);
     let session, detail, timer, selected, data, away = false, searching = false;
+    let localStale = false, remoteStale = false, retryStep = 0, pendingStep = 0;
+    const permanentError = e => [400,401,403,404,409,410].includes(e?.status);
+    const transientError = e => !permanentError(e) && (e instanceof TypeError || e?.name==='TimeoutError' || [408,502,503,504].includes(e?.status));
     const isFictional = () => !phone && (!!window.AGENTSTACK_DEMO_FORCE ||
       new URLSearchParams(location.search).get('demo') === '1');
     let fictional=isFictional(), validUntil=0;
@@ -1136,11 +1139,14 @@ window.OrreryWorktrees = (() => {
         cursors.delete(token);
         for(const next of [page.more,page.older])if(next&&next!==token&&!entry.consumed.has(next))cursors.add(next);
         Object.assign(entry,{points,cursors,base:page.base,root:page.root,machine,
-          defaultBranch:page.defaultBranch||page.base,placeHost:page.placeHost||'github',placeCheckedAt:page.placeCheckedAt||0});
-      }catch{
+          defaultBranch:page.defaultBranch||page.base,placeHost:page.placeHost||'github',placeCheckedAt:page.placeCheckedAt||0,
+          placePending:page.placePending===true});
+      }catch(error){
         if(!signal.aborted){
           entry.failed=true;
-          if(!append)delete entry.points;
+          entry.permanent=permanentError(error);
+          if(!append&&entry.permanent)delete entry.points;
+          else if(!append&&prior?.points)entry.token=prior.token;
         }
       }finally{
         entry.busy=false;
@@ -1159,10 +1165,7 @@ window.OrreryWorktrees = (() => {
             if(signal.aborted||edit)return;
             const prior=graphs.get(s.key);
             const changed=prior?.token!==s.token;
-            if(changed&&prior){
-              if(pane.scrollTop>0)graphs.set(s.key,{...prior,busy:false});
-              else graphs.delete(s.key);
-            }
+            if(changed&&prior)graphs.set(s.key,{...prior,busy:false});
             await graphPage(s,s.token,signal,!changed&&prior?.extended);
           }finally{done();}
         });
@@ -1876,6 +1879,12 @@ window.OrreryWorktrees = (() => {
       const head=node('div',graphFilter?'wh-header wh-selected':'wh-header');
       head.append(node('h3','','Timeline'),node('span','wh-sep','·'),filterWrap);
       const states=Object.entries(peers?.status||{}).map(([name,s])=>name+' '+(s==='unsupported'?'needs update':s));
+      if(localStale)states.push((data?.machine||'Local')+' unavailable');
+      if(remoteStale&&!Object.values(peers?.status||{}).includes('unavailable'))states.push('Peers unavailable');
+      for(const s of sources){
+        const g=graphs.get(s.key);
+        if(g?.failed&&!g.permanent)states.push((s.machine||data?.machine||'Local')+' unavailable');
+      }
       for(const r of peers?.repos||[])for(const m of r.machines||[])
         if(!r.graphs?.[m])states.push(m+' needs update');
       if(loading||sources.some(s=>!graphs.has(s.key)||graphs.get(s.key).busy))states.push('Syncing…');
@@ -2228,50 +2237,98 @@ window.OrreryWorktrees = (() => {
           redraw();return;
         }
         if(!next.revision&&!fictional)next.unsupported=true;
-        if(remote&&!retried&&!fictional&&Object.values(next.status||{}).includes('unavailable')){
-          await new Promise(resolve=>setTimeout(resolve,2000));
-          if(!signal.aborted&&!edit)return update(remote,signal,true,true);
-          return;
+        if(remote&&!fictional&&Object.values(next.status||{}).includes('unavailable')){
+          if(!retried){
+            await new Promise(resolve=>setTimeout(resolve,2000));
+            if(!signal.aborted&&!edit)return update(remote,signal,true,true);
+            return false;
+          }
+          remoteStale=true;
         }
         validUntil=Date.now()+300000;
         if(remote){
           if(phone)for(const t of next.activities||[])bindPeer(t,t.machine);
-          peers=next;
+          const down=new Set(Object.entries(next.status||{}).filter(([,s])=>s==='unavailable').map(([m])=>m));
+          if(down.size&&peers?.repos?.length){
+            const repos=new Map((next.repos||[]).map(r=>[r.id,r]));
+            for(const old of peers.repos){
+              const kept=Object.entries(old.graphs||{}).filter(([m])=>down.has(m));
+              const keptMachines=(old.machines||[]).filter(m=>down.has(m));
+              if(!kept.length&&!keptMachines.length)continue;
+              if(!repos.has(old.id))repos.set(old.id,{...old,graphs:Object.fromEntries(kept),machines:keptMachines});
+              else{
+                const cur=repos.get(old.id);
+                const graphs={...cur.graphs};
+                for(const [m,t] of kept)if(!graphs[m])graphs[m]=t;
+                cur.graphs=graphs;
+                cur.machines=[...new Set([...(cur.machines||[]),...keptMachines])];
+              }
+            }
+            const activities=[...(next.activities||[]),...(peers.activities||[]).filter(a=>down.has(a.machine))];
+            peers={...next,repos:[...repos.values()],activities};
+          }else peers=next;
+          if(!down.size)remoteStale=false;
         }
-        else {data=next;message.textContent=next.unsupported?'Worktrees needs update':'';}
+        else {data=next;localStale=false;message.textContent=next.unsupported?'Worktrees needs update':'';}
         const available=next.repos.filter(r=>r.history_available&&!r.dag&&!r.graphs);
         for(const c of channels.values())if(c.remote===remote&&!available.some(r=>r.id===c.repo.id))
           channels.delete(c.id);
         for(const r of available)source(r,remote,signal);
         redraw();
+        return remote&&remoteStale;
       }catch(error){
-        if(signal.aborted)return;
-        if(!retried&&!fictional&&(error instanceof TypeError||error.name==='TimeoutError'||
-            [408,502,503,504].includes(error.status))){
+        if(signal.aborted)return false;
+        const transient=transientError(error);
+        if(!retried&&!fictional&&transient){
           await new Promise(resolve=>setTimeout(resolve,2000));
           if(!signal.aborted&&!edit)return update(remote,signal,true,true);
-          return;
+          return false;
         }
-        if(remote)peers={repos:[],activities:[],status:{Peers:'unavailable'}};
-        else {data=null;message.textContent='Worktrees unavailable';}
+        if(transient&&!fictional){
+          if(remote)remoteStale=true;
+          else {
+            localStale=true;
+            if(!data)message.textContent='Worktrees unavailable';
+          }
+          redraw();
+          return true;
+        }
+        if(remote){peers={repos:[],activities:[],status:{Peers:'unavailable'}};remoteStale=false;}
+        else {data=null;localStale=false;message.textContent='Worktrees unavailable';}
         for(const c of channels.values())if(c.remote===remote)channels.delete(c.id);
         redraw();
+        return false;
       }
     }
     async function refresh(signal,force=false){
       if(signal.aborted)return;
       clearTimeout(timer);
+      let hadTransient=false;
       if(!edit){
         retry=false;
         const now=fictional?today:localDay(new Date());
         if(now!==today){stop();forget();sync();return;}
         const refreshSide=async remote=>{
-          await update(remote,signal,force);
+          const failed=await update(remote,signal,force);
           if(!signal.aborted&&!edit)await refreshGraphs(signal,remote);
+          return !!failed;
         };
-        await Promise.all([refreshSide(false),!fictional&&refreshSide(true)]);
+        const [localFail,remoteFail]=await Promise.all([refreshSide(false),!fictional&&refreshSide(true)]);
+        hadTransient=!!(localFail||remoteFail||[...graphs.values()].some(g=>g.failed&&!g.permanent));
       }
-      if(!signal.aborted&&!fictional)timer=setTimeout(()=>refresh(signal),30000);
+      if(!signal.aborted&&!fictional){
+        const hasPending=data?.partial===true||[...graphs.values()].some(g=>g.placePending&&!g.failed);
+        if(!hasPending)pendingStep=0;
+        const waitPending=hasPending&&pendingStep<4;
+        if(hadTransient||waitPending){
+          const step=hadTransient?retryStep++:pendingStep++;
+          const base=[2000,4000,8000,16000,30000][Math.min(step,4)];
+          timer=setTimeout(()=>refresh(signal),Math.round(base*(0.8+Math.random()*0.4)));
+        }else{
+          retryStep=0;
+          timer=setTimeout(()=>refresh(signal),30000);
+        }
+      }
     }
     function openSearch(){
       if(edit)return;
@@ -2321,6 +2378,7 @@ window.OrreryWorktrees = (() => {
     }
     function forget(){
       validUntil=0;data=peers=loaded=null;selected=null;
+      localStale=remoteStale=false;retryStep=pendingStep=0;
       railTop=null;graphFilter='';graphLimit=100;
       graphs.clear();expanded.clear();
       message.textContent='';
