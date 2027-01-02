@@ -2226,9 +2226,10 @@ window.OrreryWorktrees = (() => {
       const endpoint=remote?'/peers':'', previous=remote?peers:data;
       try{
         if(!force&&previous?.unsupported)return;
-        if(!force&&previous?.revision){
+        const staleSide=remote?remoteStale:localStale;
+        if(!force&&!staleSide&&previous?.revision){
           const version=await read(endpoint+'/revision',signal);
-          if(signal.aborted||version.revision===previous.revision)return;
+          if(signal.aborted||version.revision===previous.revision)return false;
         }
         const next=await read(endpoint,signal);
         if(signal.aborted||edit)return;

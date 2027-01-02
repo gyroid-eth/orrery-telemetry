@@ -719,12 +719,12 @@ def test_graph_immediate_reopen_and_late_response(phone):
 
 
 @pytest.mark.parametrize("errors", [[503], [503, 503], [403]])
-def test_list_retries_once_before_clearing(phone, errors):
+def test_list_keeps_rows_and_retries_on_transient_errors(phone, errors):
     js, wait = setup_graph(phone, """
       const later=window.setTimeout;
-      let poll, resume, attempts=0;
+      let poll, pollMs=0, resume, attempts=0;
       window.setTimeout=(fn,ms,...args)=>{
-        if(ms===30000&&String(fn).includes('refresh(signal')){poll=fn;return 0;}
+        if(String(fn).includes('refresh(signal')){poll=fn;pollMs=ms;return 0;}
         if(ms===2000&&attempts){resume=fn;return 0;}
         return later(fn,ms,...args);
       };
@@ -739,8 +739,8 @@ def test_list_retries_once_before_clearing(phone, errors):
         return ok(url,opts);
       };
       row('Private base').click();const paper=q('.wd-drawer');
-      graph.dag[0].title='Recovered';
-      const run=poll;poll=null;void run()""")
+      if(errors.length===1)graph.dag[0].title='Recovered';
+      const run=poll;poll=null;pollMs=0;void run()""")
     if errors[0] == 503:
         wait("!!resume")
         assert js("attempts===1 && paper.isConnected && !!row('Private base')")
@@ -748,10 +748,16 @@ def test_list_retries_once_before_clearing(phone, errors):
     wait("!!poll")
     if errors == [503]:
         wait("!!row('Recovered')")
-        assert js("paper.isConnected && attempts===2")
+        assert js("paper.isConnected && attempts===2 && pollMs===30000 && !q('.wh-actions small').innerText.includes('unavailable')")
+    elif errors == [503, 503]:
+        wait("paper.isConnected && !!row('Private base') && q('.wh-actions small').innerText.includes('unavailable')")
+        assert js("attempts===2 && pollMs>0 && pollMs<30000")
+        js("graph.dag[0].title='Recovered';const next=poll;poll=null;pollMs=0;void next()")
+        wait("!!row('Recovered') && !!poll")
+        assert js("paper.isConnected && attempts===3 && pollMs===30000 && !q('.wh-actions small').innerText.includes('unavailable')")
     else:
         wait("!q('.wd-row') && q('.wt-view').innerText.includes('Worktrees unavailable')")
-        assert js("attempts") == len(errors)
+        assert js("attempts===1 && pollMs===30000")
 
 
 @pytest.mark.parametrize("statuses", [
@@ -759,7 +765,7 @@ def test_list_retries_once_before_clearing(phone, errors):
     ["unavailable", "unavailable"],
     ["offline"],
 ])
-def test_peer_unavailable_retries_once(phone, statuses):
+def test_peer_unavailable_keeps_and_retries_with_backoff(phone, statuses):
     _, js, wait, _ = phone
     js(f"const statuses={statuses}")
     js("""OrreryMobileTerminal.close();OrreryMobileGraph.show();
@@ -774,9 +780,9 @@ def test_peer_unavailable_retries_once(phone, statuses):
         dag:[point('pbase',[],{title:'Peer commit'})]};
       const row=title=>all('.wd-row').find(r=>r.querySelector('.wd-label').textContent===title);
       const later=window.setTimeout;
-      let poll, resume, attempts=0;
+      let poll, pollMs=0, resume, attempts=0;
       window.setTimeout=(fn,ms,...args)=>{
-        if(ms===30000&&String(fn).includes('refresh(signal')){poll=fn;return 0;}
+        if(String(fn).includes('refresh(signal')){poll=fn;pollMs=ms;return 0;}
         if(ms===2000&&attempts){resume=fn;return 0;}
         return later(fn,ms,...args);
       };
@@ -801,11 +807,16 @@ def test_peer_unavailable_retries_once(phone, statuses):
     wait("!!poll")
     if statuses == ["unavailable", ""]:
         wait("!!row('Peer commit')")
-        assert js("attempts===2 && !q('.wh-actions small').innerText.includes('unavailable')")
+        assert js("attempts===2 && pollMs===30000 && !q('.wh-actions small').innerText.includes('unavailable')")
+    elif statuses == ["unavailable", "unavailable"]:
+        wait("q('.wh-actions small').innerText.includes('peer unavailable')")
+        assert js("attempts===2 && pollMs>0 && pollMs<30000")
+        js("const next=poll;poll=null;pollMs=0;void next()")
+        wait("!!row('Peer commit') && !!poll")
+        assert js("attempts===3 && pollMs===30000 && !q('.wh-actions small').innerText.includes('unavailable')")
     else:
-        expected = f"peer {statuses[-1]}"
-        wait(f"q('.wh-actions small').innerText.includes('{expected}')")
-        assert js("attempts") == len(statuses)
+        wait("q('.wh-actions small').innerText.includes('peer offline')")
+        assert js("attempts===1 && pollMs===30000")
 
 
 def test_peer_unavailable_on_refresh_keeps_previous_rows(phone):
