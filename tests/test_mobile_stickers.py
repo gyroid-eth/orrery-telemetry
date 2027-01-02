@@ -36,6 +36,7 @@ async def _real_mail(tmp_path, monkeypatch):
     db.reset_database_state()
     config.clear_settings_cache()
     monkeypatch.setattr(peer_stickers, '_display_routes', lambda *_: {'status':'app_offline'})
+    monkeypatch.setattr(server, '_INSTANCE_SCOPE', None)
     monkeypatch.setattr(server, 'DB_PATH', str(path))
     loop = asyncio.get_running_loop()
     try:
@@ -168,6 +169,7 @@ def test_push(env):
 def test_keyset_and_generation(tmp_path,monkeypatch):
     from contextlib import closing
     path = tmp_path/'fixture.db'
+    monkeypatch.setattr(server, '_INSTANCE_SCOPE', None)
     monkeypatch.setattr(server, 'DB_PATH', str(path))
     actor = SimpleNamespace(id=1, name='Example', project_id=1, credential_generation=1,
                             registration_token=uuid.uuid4().hex)
@@ -340,6 +342,7 @@ def test_summary_hitches_a_ride_on_roster(tmp_path, monkeypatch):
     path=tmp_path/'fixture.db'
     with sqlite3.connect(path) as conn:
         conn.execute('CREATE TABLE fixture(id INTEGER)')
+    monkeypatch.setattr(server,'_INSTANCE_SCOPE',None)
     monkeypatch.setattr(server,'DB_PATH',str(path))
     monkeypatch.setattr(server,'_roster_response_body',lambda *_args,**_kw:b'{"agents":[]}')
     with serving(dashboard_http_fixture(server)) as port:
