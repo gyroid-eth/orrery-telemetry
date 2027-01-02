@@ -419,6 +419,44 @@ def test_gap_defers_off_label(phone):
     assert js("q('.wd-card').innerText.includes('Incomplete')")
 
 
+@pytest.mark.parametrize("stale", [False, True])
+def test_graph_local_portrait_requires_fresh_roster(phone, stale):
+    js, _ = setup_graph(phone, """
+      graph.dag[0].actors=[{name:'SampleAgent',id:'sample',kind:'reserved',observed:now}];
+    """ + ("OrreryMobileIdentity.roster=()=>null;" if stale else ""))
+    assert js("!!row('Private base').querySelector('.wt-face.face')") is not stale
+
+
+def test_uncertain_folded_tip_keeps_first_title_without_inheriting_people(phone):
+    js, _ = setup_graph(phone, """
+      graph.shallow=true;
+      graph.dag.push(point('first',['base'],{actors:[
+        {name:'SampleAgent',id:'sample',kind:'reserved',observed:now}]}),
+        point('last',['first']));
+    """)
+    assert js("!row('Private last') && !!row('Private first').querySelector('.wd-unknown')")
+
+
+def test_graph_job_titles_and_distinct_commits(phone):
+    js, _ = setup_graph(phone, """
+      graph.dag[0].checkouts=[
+        {id:'a',branch:'exp/Sample',dirty:true,agents:[{name:'Sample',role:'Review'}]},
+        {id:'b',branch:'exp/Old',dirty:true,agents:[]},
+        {id:'c',branch:'exp/custom',dirty:true,agents:[{name:'Sample',role:'Review'}]},
+        {id:'e',branch:'exp/Blank',dirty:true,agents:[{name:'Blank'}]}];
+      graph.dag.push(point('11111111a',['base'],{title:'Shared'}),
+        point('22222222b',['base'],{title:'Shared'}),
+        point('middle',['base'],{checkouts:[{id:'d',branch:'topic',agents:[]}]}),
+        point('tip',['middle']));
+    """)
+    assert js("row('Review').innerText.includes('Now') && !!row('exp/custom')")
+    assert js("!row('exp/Old').innerText.includes('Now')")
+    assert js("!row('exp/Old').querySelector('.wd-when')")
+    assert js("!!row('Working')")
+    assert js("!!row('Private tip') && !!row('Private middle')")
+    assert js("all('.wd-sha').map(e=>e.textContent).sort().join()") == "11111111,22222222"
+
+
 def test_checkout_titles_keep_their_owner(phone):
     js, wait = setup_graph(phone, """
       repo.trees=graph.dag[0].checkouts=['alpha','beta'].map((id,i)=>({
@@ -1275,16 +1313,18 @@ def test_desktop_live_person_combines_controls_not_evidence(phone):
       const mobileFetch=window.fetch,host=document.body.appendChild(document.createElement('div'));
       window.fetch=(u,o)=>mobileFetch(u.replace('/api/worktrees','/view/worktrees'),o);
       const view=OrreryWorktrees.mount({host,toolbar:host.appendChild(document.createElement('nav')),
-        rail:true,change:()=>{},jump:()=>{}});
+        portrait:()=>document.createElement('i'),rail:true,change:()=>{},jump:()=>{}});
       host.querySelector('.wt-view').style.cssText='position:fixed;inset:0;width:300px;height:520px';
       view.roster([{name:'River',machine:'',state:'work',role:'Review'}],1);view.switchTo(true)""")
     wait("!!host.querySelector('.wd-select')")
+    assert js("!!host.querySelector('.wd-row i.wt-face')")
     js("host.querySelector('.wd-select').click()")
     wait("!!host.querySelector('button.wd-person')")
     assert js("""const git=host.querySelector('.wd-git');git.open=true;
       host.querySelectorAll('.wd-record').length===1 && git.innerText.includes('Committed') &&
       git.innerText.includes('Reservation recorded')""")
     js("view.roster([],2)")
+    assert js("!host.querySelector('.wd-row i.wt-face')")
     assert js("host.querySelectorAll('button.wd-person[title^=\"Read conversation\"]').length") == 2
     js("view.dispose()")
 

@@ -328,6 +328,12 @@ const treesView=window.OrreryWorktrees?.mount({
   return key?face(a,2,()=>'/portraits/'+key+'.png'):node('span','face');
  },
  peerIdentity:treeIdentity,
+ rosterMatch:(name,machine)=>{
+  if(machine)return !!treePeer(name,machine);
+  if(!OrreryMobileIdentity.roster())return false;
+  const entry=findAgentEntry(name);
+  return entry?.isRemote===false&&entry.agent.running===true;
+ },
  async verifyPeer(name,machine,launch,signal,unchanged){
   const a=treePeer(name,machine);
   if(!a||!launch||treeIdentity(name,machine)!==launch)return false;

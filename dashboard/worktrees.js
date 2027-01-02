@@ -23,7 +23,7 @@ window.OrreryWorktrees = (() => {
     return el;
   }
   let searchUid = 0;
-  function mount({host, toolbar, phone = false, rail = false, visible = () => true, change, jump, portrait, avatarKey, peerIdentity, verifyPeer}) {
+  function mount({host, toolbar, phone = false, rail = false, visible = () => true, change, jump, portrait, avatarKey, peerIdentity, verifyPeer, rosterMatch}) {
     const url = phone ? '/view/worktrees' : '/api/worktrees';
     const toggle = node('div', 'wt-switch');
     const pane = node('section', 'wt-view');
@@ -74,6 +74,13 @@ window.OrreryWorktrees = (() => {
     let fictional=isFictional(), validUntil=0;
     const agentName = a => a.name+(a.machine?' · '+a.machine:'');
     function face(a, historical=false) {
+      if(historical && typeof a.remote==='boolean' && (!a.remote||a.machine)){
+        const machine=a.remote?a.machine:'';
+        if(roster?.has(keyOf({name:a.name,machine}))||rosterMatch?.(a.name,machine)){
+          a={...a,machine};
+          historical=false;
+        }
+      }
       const {portURL, portraitFallback, providerMark, peerPortraitURL, scientistOf} = window.OrreryNetworkNode;
       const peer = a.machine && !historical && !fictional;
       const local = portrait && !a.machine && !historical;
@@ -1283,13 +1290,13 @@ window.OrreryWorktrees = (() => {
           mergePeople(n,seen,first.complete);
         }
         const segment=merge?points.get(n.parents[1]):n;
-        let first=segment,folding=!merge&&stage&&!n.uncertain;
+        let first=segment,folded=!merge&&stage;
         n.count=first?1:0;
         while(first?.parents.length===1&&n.count<points.size){
           const p=points.get(first.parents[0]);
           if(!p||p.spine||p.children.length>1||p.parents.length>1||p.refs.size)break;
-          if(p.boxes.length)folding=false;
-          if(folding)include(n,p);
+          if(p.boxes.length)folded=false;
+          if(folded&&!n.uncertain)include(n,p);
           first=p;n.count++;
         }
         n.fork=points.get(first?.parents[0]);
@@ -1298,15 +1305,17 @@ window.OrreryWorktrees = (() => {
         n.branch=owner?.branch||n.branch||n.boxes.find(t=>t.branch)?.branch||[...n.refs][0]||'';
         n.label=(owner?.manual&&owner.title)||(goal?.size===1&&[...goal][0])||owner?.title||(n.pr&&n.title!==n.branch?n.title:null)||
           (merge&&n.branch?first?.title:null)||
-          (n.tip&&!merge?first?.title:null)||n.title||n.branch||'Untitled';
+          (n.tip&&folded&&!query&&first?.key!==picked?first?.title:null)||n.title||n.branch||'Untitled';
         n.status=n.state==='OPEN'?'PR #'+n.pr+' open':n.state==='MERGED'?'#'+n.pr+' merged':
           reached.length&&reached.length<n.bases.length?'On '+reached[0].machine:
           gap?'Incomplete history':!reached.length?'Off '+n.bases[0].name:
           merge?'Merged'+(n.pr&&!n.state?' · #'+n.pr:''):
           n.children.length>1?'Branch point':'Commit';
         for(const t of n.boxes)if(t.dirty||unborn){
+          const agent=t.agents.length===1&&t.agents[0];
+          const role=agent&&t.branch==='exp/'+agent.name&&(agent.role?.trim()||'Working');
           jobs.push({...n,key:n.key+':'+t.machine+t.id,dirty:true,merge:false,tip:false,
-            branch:t.branch||'',label:(t.manual&&t.title)||t.agents.find(a=>a.task)?.task||t.title||t.branch||'First changes',status:unborn?'First changes':'Uncommitted',
+            branch:t.branch||'',label:(t.manual&&t.title)||t.agents.find(a=>a.task)?.task||t.title||role||t.branch||'First changes',status:unborn?'First changes':'Uncommitted',
             boxes:[t],people:new Map(t.agents.map(a=>[a.name,a])),machines:new Set([t.machine]),
             parents:unborn?[]:[n.oid],at:Math.floor(Date.now()/1000),count:0,fork:unborn?null:n});
         }
@@ -1793,7 +1802,14 @@ window.OrreryWorktrees = (() => {
         if(n.crowded)overflow.set(n.day,(overflow.get(n.day)||0)+1);
         else daily.get(n.day).push(n);
       }
-      visibleLinks([...daily].flatMap(([day,rows])=>expanded.has('fold:'+day)?[]:rows));
+      const visibleRows=[...daily].flatMap(([day,rows])=>expanded.has('fold:'+day)?[]:rows);
+      visibleLinks(visibleRows);
+      const subjects=new Map();
+      for(const n of visibleRows)if(!n.dirty&&n.label===n.title){
+        const key=n.group.key+':'+n.title, prior=subjects.get(key);
+        if(prior&&prior.oid!==n.oid)prior.showSha=n.showSha=true;
+        subjects.set(key,n);
+      }
       const extra=node('div','wd-extra');
       if(phone||(query&&inventory)){
         const people=new Set(),ids=new Set();
@@ -1880,7 +1896,7 @@ window.OrreryWorktrees = (() => {
         row.onclick=()=>toggle(n);
         row.append(select);
         bind(row,n,select);
-        const when=n.dirty?'Now':new Date(n.at*1000).toTimeString().slice(0,5);
+        const when=n.dirty?(n.people.size?'Now':''):new Date(n.at*1000).toTimeString().slice(0,5);
         if(!small)row.append(node('span','wd-when',when));
         const faces=node('span','wd-faces'),copy=node('span','wd-copy'),meta=node('span','wd-meta');
         const all=displayPeople(n.people),people=all.filter(a=>a.kind!=='visited'||a.reservation);
@@ -1889,7 +1905,8 @@ window.OrreryWorktrees = (() => {
         for(const a of (people.length?people:all).slice(0,small?1:2))faces.append(readerFace(a,true));
         const label=node('span','wd-label',n.label);
         if(phone&&/[a-z]/i.test(label.textContent)&&!/[^\x20-\x7e]/.test(label.textContent))label.classList.add('wd-latin');
-        if(small)meta.append(node('span','wd-when',when));
+        if(small&&when)meta.append(node('span','wd-when',when));
+        if(n.showSha)meta.append(node('span','wd-sha',n.oid.slice(0,8)));
         if(people.length)meta.append(node('span','wd-who',people[0].name+(people.length>1?' +'+(people.length-1):'')));
         if(!small&&n.branch&&n.branch!==n.label)meta.append(node('span','wd-ref',n.branch));
         if(n.moreCheckouts&&!n.dirty)meta.append(node('span','wd-more-checkouts','+'+n.moreCheckouts));
