@@ -5,6 +5,7 @@ import concurrent.futures
 import http.server
 import json
 import mimetypes
+import os
 from pathlib import Path
 import shutil
 import socket
@@ -16,7 +17,8 @@ import time
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DASH = REPO_ROOT / "dashboard"
-CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+CHROME = (os.environ.get("ORRERY_TEST_BROWSER_BIN") or shutil.which("google-chrome") or shutil.which("chromium")
+          or "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
 for entry in (str(DASH), str(REPO_ROOT / "packages" / "agentstack_mail" / "src")):
     if entry not in sys.path:
         sys.path.insert(0, entry)
