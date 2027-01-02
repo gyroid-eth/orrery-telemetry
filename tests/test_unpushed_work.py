@@ -369,3 +369,82 @@ def test_skipped_reservations_add_only_a_flag_to_a_clean_result(world, request_c
         assert data["unchecked"] is True
         assert data == {**clean, "unchecked": True, "checked_at": data["checked_at"]}
         db.execute("DELETE FROM file_reservations WHERE path_pattern = ?", (str(path),))
+
+
+def _write_antigravity_agents(repo, *, include_gitignore=False):
+    agents = repo / ".agents"
+    rules = agents / "rules"
+    rules.mkdir(parents=True, exist_ok=True)
+    (agents / "mcp_config.json").write_text('{"mcpServers": {}}\n')
+    (agents / "hooks.json").write_text("{}\n")
+    (rules / "orrery-tool-refusals.md").write_text("fixture rule\n")
+    if include_gitignore:
+        (agents / ".gitignore").write_text(
+            "/mcp_config.json\n/hooks.json\n/rules/orrery-tool-refusals.md\n/.gitignore\n"
+        )
+    return agents
+
+
+@pytest.mark.parametrize("gitignore_content", [None, "", "/mcp_config.json\n/hooks.json\n/rules/orrery-tool-refusals.md\n/.gitignore\n"])
+def test_only_untracked_antigravity_launcher_files_are_not_dirty(world, request_card, gitignore_content):
+    root, reserve, _ = world
+    repo = repository(root)
+    reserve(repo / "tracked")
+    agents = _write_antigravity_agents(repo, include_gitignore=gitignore_content is not None)
+    if gitignore_content is not None:
+        (agents / ".gitignore").write_text(gitignore_content)
+    row = read(request_card)["places"][0]
+    assert row["unpushed"] == 0 and row["uncommitted"] is False
+
+
+@pytest.mark.parametrize("extra_rel", [
+    ".agents/note.md",
+    ".agents/rules/custom.md",
+    ".agents/skills/mod/SKILL.md",
+])
+def test_user_file_inside_agents_stays_dirty(world, request_card, extra_rel):
+    root, reserve, _ = world
+    repo = repository(root)
+    reserve(repo / "tracked")
+    _write_antigravity_agents(repo)
+    extra = repo / extra_rel
+    extra.parent.mkdir(parents=True, exist_ok=True)
+    extra.write_text("user content\n")
+    assert read(request_card)["places"][0]["uncommitted"] is True
+
+
+@pytest.mark.parametrize("tracked_rel,state,expected", [
+    (".agents/mcp_config.json", "tracked_clean_with_others_untracked", False),
+    (".agents/mcp_config.json", "modified", True),
+    (".agents/hooks.json", "staged", True),
+    (".agents/rules/orrery-tool-refusals.md", "deleted", True),
+])
+def test_tracked_antigravity_launcher_file_status(world, request_card, tracked_rel, state, expected):
+    root, reserve, _ = world
+    repo = repository(root)
+    reserve(repo / "tracked")
+    _write_antigravity_agents(repo)
+    target = repo / tracked_rel
+    if state == "staged":
+        git(repo, "add", tracked_rel)
+    else:
+        git(repo, "add", tracked_rel)
+        git(repo, "commit", "-qm", "track launcher file")
+        if state == "modified":
+            target.write_text('{"changed": true}\n')
+        elif state == "deleted":
+            target.unlink()
+    assert read(request_card)["places"][0]["uncommitted"] is expected
+
+
+@pytest.mark.parametrize("kind", ["untracked_other", "modified_tracked"])
+def test_other_worktree_change_with_agents_stays_dirty(world, request_card, kind):
+    root, reserve, _ = world
+    repo = repository(root)
+    reserve(repo / "tracked")
+    _write_antigravity_agents(repo)
+    if kind == "untracked_other":
+        (repo / "draft.txt").write_text("work in progress\n")
+    else:
+        (repo / "tracked").write_text("edited\n")
+    assert read(request_card)["places"][0]["uncommitted"] is True

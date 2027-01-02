@@ -226,6 +226,20 @@ def test_remote_and_multi_machine_ctx_arc_and_no_purple_child_disc():
         assert "--ln-remote" not in body
 
 
+def test_local_nodes_do_not_color_rings_by_parent_child_role():
+    """Connected local nodes share the calm machine-color ring instead of purple/green role rings."""
+    rules = _css_rules(CSS_PATH.read_text(encoding="utf-8"))
+    for sel, body in rules:
+        if any(cls in sel for cls in (".sp-parent", ".sp-child", ".sp-both")) and (
+            ".remote-node" not in sel and '[data-peer-remote="1"]' not in sel
+        ):
+            assert not any(tok in body for tok in ("--ln-local", "--ln-remote", "--ln-delegate", "#b58be0", "#5fb3a3", "#83b06a")), (
+                f"role-colored rule remains: {sel} {{{body}}}"
+            )
+    prole_rules = [body for sel, body in rules if sel.endswith(" .node .prole")]
+    assert prole_rules and any("var(--machine-color," in body for body in prole_rules)
+
+
 def test_network_node_sets_machine_color_var_for_multi_machine_and_preserves_single_machine():
     node = shutil.which("node")
     if not node:

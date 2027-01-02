@@ -53,10 +53,12 @@ function compactPdf(host,signal){
  },{once:true});
 }
 // Load the connected computer's own player only after a reading gesture.
-export async function play({bar,note,exit,signal,getViewer,selection=false,agent}){
+export async function play({bar,note,exit,signal,getViewer,selection=false,agent,reply=false}){
  if(!window.OrreryPdfSpeech)await import('/view/voice/player.js');
  if(signal.aborted)return;
- const api=window.OrreryPdfSpeech,viewer=getViewer(api,signal);
+ const api=window.OrreryPdfSpeech,viewer=await getViewer(api,signal);
+ if(signal.aborted)return;
+ if(!viewer){note.textContent='Full reply unavailable.';return;}
  if(!selection)compactPdf(bar.parentElement,signal);
  // Join already prepared sentences to reduce background source changes.
  const player=api.makePlayer({joined:30});
@@ -137,16 +139,16 @@ export async function play({bar,note,exit,signal,getViewer,selection=false,agent
   if(controls.signal.aborted)return;
   const {clip,paused}=state;
   if(clip)preparing=null;
-  const hidden=window.OrreryDemo?.on||html.dataset.demo==='on'||['pending','failed'].includes(html.dataset.demoSync);
+  const display=text=>window.OrreryDemo?.mask?.(text)??text;
   const name=keys?.scientist??voice;
-  const scientist=!hidden&&/^[a-z]{2,32}$/i.test(name||'')?name:'';
+  const scientist=/^[a-z]{2,32}$/i.test(name||'')?name:'';
   const pages=!selection&&!viewer.edition&&viewer.pageCount?.();
-  const file=!hidden&&label?.textContent.trim().split(/[\\/]/).pop();
-  const title=file||'ORRERY';
+  const file=label?.textContent.trim().split(/[\\/]/).pop();
+  const title=display(file||'ORRERY');
   const page=preparing?'Preparing p. '+preparing.page:pages>1&&clip?.page?clip.page+' / '+pages:'';
   const left=position(state,pages);
-  const artist=[scientist,page,left].filter(Boolean).join(' · ');
-  const src=scientist?'/portraits/'+scientist+'.png':hidden?'':fallback?.src||'';
+  const artist=display([scientist,page,left].filter(Boolean).join(' · '));
+  const src=scientist?'/portraits/'+scientist+'.png':fallback?.src||'';
   if(src!==portrait){
    portrait=src;art='';
    const image=scientist?keys?.portrait:fallback;
@@ -222,6 +224,7 @@ export async function play({bar,note,exit,signal,getViewer,selection=false,agent
    pause.title=paused?'Resume':'Pause';pause.setAttribute('aria-label',pause.title);
   }
   if(finished&&ended){
+   if(reply&&!message){exit.click();return;}
    release();
    note.textContent=message||'Reading finished.';bar.replaceChildren(note,pause,exit);
    pause.onclick=()=>{

@@ -510,7 +510,7 @@ def _revision(scope, roster, watched, keys):
             return None
     people = [(_person(a), a.get("cwd"), a.get("grants")) for a in roster]
     return _id(scope, people, [(str(p),stamp(p)) for p in sorted(watched)],
-               [id(prs.lookup(k)) for k in sorted(keys, key=str)])
+               [(id(prs.lookup(k)), prs.objects_version(k)) for k in sorted(keys, key=str)])
 
 
 def _rank(agent):
@@ -721,7 +721,9 @@ def _list(scope, sources, active, deadline, entries, roster, export, inventory, 
         result.append(dict(repo, trees=trees, history_available=repo["id"] in issued))
         if not inventory:
             result[-1]["dag"] = _dag().issue(scope, export, common, place, repo, pr_key, trees, owners=tuple(
-                a["_owner"] for a in roster if a.get("_owner") and not export))
+                a["_owner"] for a in roster if a.get("_owner") and not export), launches=tuple(
+                (a["name"], a["session_action_revision"], a["_actor"], a["created"])
+                for a in roster if a.get("_actor")))
         if inventory and base:
             pending.extend((t, place, base, rows[t["id"]][3], snapshot)
                            for i, t in enumerate(trees[:12]) if i < 6 or t["agents"])
@@ -1012,13 +1014,58 @@ def _selected(scope, sources, active, prefs, menu, export):
 _inflight = {}
 _admission = threading.Lock()
 _settings_generation = 0
+_roster_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="wt-roster")
+_roster_lock = threading.Lock()
+_roster_flight = {}
+_roster_cache = {}
+_ROSTER_WAIT = 0.8
+_ROSTER_FRESH = 15
+_ROSTER_TTL = 60
+
+
+def _roster_snapshot(scope, agents, wait=_ROSTER_WAIT):
+    """Non-blocking display roster shared across local and peer views (never used for actions).
+
+    Fast PCs always fetch a fresh roster; only a slow fetch (>= _ROSTER_WAIT) reuses its
+    completed result for _ROSTER_FRESH seconds so subsequent polls don't re-enter partial mode.
+    """
+    key = (scope, id(agents))
+    now = time.monotonic()
+    done_cb = None
+    with _roster_lock:
+        cached = _roster_cache.get(key)
+        if cached and cached[2] and now - cached[0] <= _ROSTER_FRESH:
+            return cached[1], False
+        flight = _roster_flight.get(key)
+        if flight is None:
+            started = time.monotonic()
+            flight = _roster_pool.submit(lambda: list(agents()))
+            _roster_flight[key] = flight
+            def done_cb(f, k=key, t0=started):
+                with _roster_lock:
+                    if _roster_flight.get(k) is f:
+                        del _roster_flight[k]
+                    if not f.cancelled() and f.exception() is None:
+                        done = time.monotonic()
+                        _roster_cache[k] = (done, f.result(), done - t0 >= wait)
+    if done_cb is not None:
+        # Attach outside _roster_lock: Future calls callbacks inline when already done.
+        flight.add_done_callback(done_cb)
+    try:
+        return flight.result(timeout=wait), False
+    except TimeoutError:
+        with _roster_lock:
+            cached = _roster_cache.get(key)
+        if cached and time.monotonic() - cached[0] <= _ROSTER_TTL:
+            return cached[1], True
+        return [], True
 
 
 def read(path, allowed_roots, agents, *, managed=None, history=None, runtime=None, export=False,
-         picks=None, menu=False):
+         picks=None, menu=False, git_actors=False, backfill=None):
     if picks is not None or menu or path not in ("/api/worktrees", "/api/worktrees/revision"):
         return _read(path, allowed_roots, agents, managed=managed, history=history, runtime=runtime,
-                     export=export, picks=picks, menu=menu)
+                     export=export, picks=picks, menu=menu, git_actors=git_actors, backfill=backfill)
     # Share only overlapping identical displays. Action checks and picker
     # transactions never join a display, nor can they reuse a completed one.
     roots = tuple(allowed_roots)
@@ -1052,7 +1099,7 @@ def read(path, allowed_roots, agents, *, managed=None, history=None, runtime=Non
 
 
 def _read(path, allowed_roots, agents, *, managed=None, history=None, runtime=None, export=False,
-          picks=None, menu=False):
+          picks=None, menu=False, git_actors=False, backfill=None):
     if export and path == "/api/worktrees/inventory":
         return 400, {}
     page = re.fullmatch(r"/api/worktrees/history\?repo=([0-9a-f]{32})&page=([0-9a-f]{32})", path)
@@ -1071,6 +1118,35 @@ def _read(path, allowed_roots, agents, *, managed=None, history=None, runtime=No
         return 400, {}
     scope = _scope(allowed_roots, managed)
     deadline = time.monotonic() + work.REQUEST_BUDGET
+    roots, managed = scope
+    revision = path.endswith("/revision")
+    roster = None
+    roster_partial = False
+    if revision:
+        with _lock:
+            old, watched, keys, created = _watch.get(export, (None, None, None, 0))
+        if old != scope or time.monotonic() - created >= 240:
+            return 200, dict(v=2, revision=_id("expired", scope))
+        # Fetch roster outside _lock so slow tmux/ps refreshes cannot block /history or /detail.
+        try:
+            roster = list(getattr(agents, "revision", agents)())
+        except _errors:
+            return 503, {}
+        with _lock:
+            old, watched, keys, created = _watch.get(export, (None, None, None, 0))
+            if old != scope or time.monotonic() - created >= 240:
+                return 200, dict(v=2, revision=_id("expired", scope))
+            return 200, dict(v=2, revision=_revision(scope, roster, watched, keys))
+    if not dag and not detail:
+        try:
+            if path == "/api/worktrees" and picks is None and not menu:
+                roster, roster_partial = _roster_snapshot(scope, agents)
+            else:
+                roster = list(agents())
+        except _errors:
+            return 503, {}
+        if time.monotonic() >= deadline:
+            return 503, {}
     if not _lock.acquire(timeout=work.GIT_TIMEOUT):
         return 503, {}
 
@@ -1078,15 +1154,6 @@ def _read(path, allowed_roots, agents, *, managed=None, history=None, runtime=No
     # behind that refresh or hold the HTTP handler until the roster recovers.
     def observe():
         try:
-            roots, managed = scope
-            revision = path.endswith("/revision")
-            if revision:
-                old, watched, keys, created = _watch.get(export, (None, None, None, 0))
-                if old != scope or time.monotonic()-created >= 240:
-                    # Renew the scoped history/detail references with the next catalog read.
-                    return 200, dict(v=2, revision=_id("expired", scope))
-                roster = list(getattr(agents,"revision",agents)())
-                return 200, dict(v=2, revision=_revision(scope, roster, watched, keys))
             try:
                 entries = _entries(Path(runtime) / "worktree-titles.json" if runtime else None)
             except _errors:
@@ -1096,13 +1163,17 @@ def _read(path, allowed_roots, agents, *, managed=None, history=None, runtime=No
                     return 403, {}
                 return agents.reader(dag.reader)
             if dag:
-                return _dag().read(dag, page[2], entries, runtime, deadline)
+                return _dag().read(dag, page[2], entries, runtime, deadline,
+                                   git_actors=git_actors, backfill=backfill)
             if detail:
                 return _detail(detail[1], scope, agents, deadline, entries)
-            roster = list(agents())
-            if not export and hasattr(agents, "owner") and path == "/api/worktrees":
-                roster = [dict(a, _owner=agents.owner(a)) for a in roster]
-            sources, active = _occupied(roots, roster, deadline, managed)
+            rows = roster
+            if roster_partial:
+                # Stale roster is display-only: never grant actions or assert stale live state.
+                rows = [dict(a, session_action_revision="", grants=(), act_state="", act_disp="") for a in rows]
+            elif not export and hasattr(agents, "owner") and path == "/api/worktrees":
+                rows = [dict(a, _owner=agents.owner(a)) for a in rows]
+            sources, active = _occupied(roots, rows, deadline, managed)
             if history and len(sources) < _MAX_REPOS:
                 _discover(scope, sources, history(deadline), deadline)
             prefs = picks
@@ -1112,8 +1183,10 @@ def _read(path, allowed_roots, agents, *, managed=None, history=None, runtime=No
                 listing = _selected(scope, sources, active, prefs or {}, menu, export)
                 if menu:
                     return 200, listing
-            result = _list(scope, sources, active, deadline, entries, roster, export,
+            result = _list(scope, sources, active, deadline, entries, rows, export,
                            path.endswith("/inventory"), runtime, bool(picks))
+            if roster_partial:
+                result["partial"] = True
             return 200, result
         finally:
             _lock.release()

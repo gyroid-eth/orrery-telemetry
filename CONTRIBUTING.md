@@ -333,6 +333,13 @@ regression. If what you need does not fit, open an issue with a screenshot
 before writing code. Include dark and light screenshots in the PR (light is
 one console call away, see the design document's light-theme section).
 
+Demo mode is handled centrally by the shared masking scripts (`demo_mask.js`
+and `demo_mode.js`) across the whole page, same-origin iframes, inputs, and
+mobile. Feature code must not inspect Demo state or hide/disable UI for Demo;
+if something fails to mask, fix the shared component instead. Only text leaving
+the page (OS notifications, `confirm`, canvas, speech, settings switches) may
+check Demo. `tests/test_no_feature_demo_checks.py` enforces this ratchet.
+
 ## License of contributions
 
 Work written for ORRERY Telemetry in this repository ("AgentStack" in file names is the former project name) is under the

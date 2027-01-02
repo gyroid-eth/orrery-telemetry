@@ -266,7 +266,6 @@ SOFTWARE.
       return more;
     }
     function revealDetail(panel,content){
-      if(root.OrreryDemo?.on)root.OrreryDemo.maskContent?.(content);
       panel.replaceChildren(content);
     }
     function diffContent(panel,diff,stepPath){

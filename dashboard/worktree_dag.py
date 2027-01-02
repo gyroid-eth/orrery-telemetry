@@ -1,8 +1,11 @@
 """Bounded, request-driven Git graph pages for the Worktrees view."""
 from collections import OrderedDict, defaultdict
 from dataclasses import dataclass, replace
+import hashlib
 import json
+import os
 import re
+import stat
 import threading
 import time
 
@@ -20,7 +23,14 @@ PROBES = 3
 _pages = OrderedDict()
 _details = OrderedDict()
 _checks = OrderedDict()
+_reflogs = OrderedDict()
+_commit_keys = OrderedDict()
+_remotes = OrderedDict()
+_places = OrderedDict()
 _guard = threading.Lock()
+_REFLOG_TAIL = 128 * 1024
+_MAX_COMMIT_LAG = 86400
+_PLACE_WALK = 2000
 
 
 @dataclass(frozen=True)
@@ -37,6 +47,7 @@ class Source:
     owners: tuple = ()
     inspect: tuple = ()
     reader: tuple = ()
+    launches: tuple = ()
 
 
 def _grant(source):
@@ -44,10 +55,10 @@ def _grant(source):
         # Avoid serializing the full checkout inventory once per merge.
         token = wt._id("detail", source.scope, source.export, source.common, source.place,
                        source.repo["id"], source.owners, source.inspect, source.reader)
-        source = replace(source, trees={}, pending=(), frontier=())
+        source = replace(source, trees={}, pending=(), frontier=(), launches=())
     else:
         token = wt._id("graph", source.scope, source.export, source.common, source.repo,
-                       source.trees, source.pending, source.frontier, source.owners)
+                       source.trees, source.pending, source.frontier, source.owners, source.launches)
     with _guard:
         table = _details if source.inspect or source.reader else _pages
         table[token] = time.monotonic() + 300, source
@@ -57,8 +68,9 @@ def _grant(source):
     return token
 
 
-def issue(scope, export, common, place, repo, key, trees, owners=()):
-    return _grant(Source(scope, export, common, place, repo, key, {t["id"]: t for t in trees}, owners=owners))
+def issue(scope, export, common, place, repo, key, trees, owners=(), launches=()):
+    return _grant(Source(scope, export, common, place, repo, key, {t["id"]: t for t in trees},
+                         owners=owners, launches=launches))
 
 
 def resolve(scope, export, repo, token):
@@ -111,12 +123,12 @@ def _catalog(src, refs, checkouts, entries, snapshot, observations, deadline, ro
         uid = wt._id(src.common, item.folder, branch)
         tree = src.trees.get(uid, {})
         agents = tree.get("agents", []) if tree.get("head") == sha[:10] else []
+        agents = [dict(a) for a in agents]
         if agents and not src.export:
-            agents = [dict(a) for a in agents]
             for agent in agents:
                 owners = [o for o in src.owners if o[1] == agent["name"] and o[5] == agent.get("revision")]
                 if len(owners) == 1:
-                    agent.update(reader=_grant(replace(src, reader=owners[0])), actorId=wt._id(owners[0][0]))
+                    agent.update(reader=_grant(replace(src, reader=owners[0])))
         date = refs.get("refs/heads/"+(branch or ""), (None, 0))[1]
         # Once a checkout has had a turn, leave room for unobserved paths.
         priority = (not agents, branch not in reserved, -date, uid)
@@ -244,22 +256,413 @@ def _reservation_task(node, records, operations):
             return titles.pop()
 
 
-def _actors(nodes, evidence, src, operations):
+def _place_key(git_dir, st):
+    return hashlib.sha256(json.dumps(
+        [str(git_dir), st.st_dev, st.st_ino, getattr(st, "st_birthtime", None)]
+    ).encode()).hexdigest()
+
+
+def _reflog_events(git_dir):
+    """Read a bounded tail of logs/HEAD without following symlinks. Cache by stat."""
+    logs = git_dir / "logs"
+    head = logs / "HEAD"
+    try:
+        for directory in (git_dir, logs):
+            if not stat.S_ISDIR(os.lstat(directory).st_mode):
+                return ()
+        st = os.lstat(head)
+        if not stat.S_ISREG(st.st_mode):
+            return ()
+        stamp = (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
+        with _guard:
+            cached = _reflogs.get(str(git_dir))
+            if cached and cached[0] == stamp:
+                _reflogs.move_to_end(str(git_dir))
+                return cached[1]
+        with os.fdopen(os.open(head, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as f:
+            fst = os.fstat(f.fileno())
+            if not stat.S_ISREG(fst.st_mode):
+                return ()
+            truncated = fst.st_size > _REFLOG_TAIL
+            if truncated:
+                os.lseek(f.fileno(), -_REFLOG_TAIL, os.SEEK_END)
+            raw = f.read(_REFLOG_TAIL)
+    except OSError:
+        return ()
+    lines = raw.decode("utf-8", "replace").splitlines()
+    if truncated and lines:
+        lines = lines[1:]
+    events = []
+    for line in lines:
+        meta, sep, action = line.partition("\t")
+        if not sep:
+            continue
+        parts = meta.split()
+        if len(parts) < 4 or not history._SHA.fullmatch(parts[0]) or not history._SHA.fullmatch(parts[1]):
+            continue
+        try:
+            at = int(parts[-2])
+        except ValueError:
+            continue
+        kind = "commit" if action.startswith("commit") else "boundary"
+        events.append((parts[0], parts[1], at, kind))
+    result = tuple(events)
+    with _guard:
+        _reflogs[str(git_dir)] = stamp, result
+        _reflogs.move_to_end(str(git_dir))
+        while len(_reflogs) > 256:
+            _reflogs.popitem(last=False)
+    return result
+
+
+def _twin_keys(src, deadline, oids):
+    """Map commit OIDs to immutable (author_ts, author_name, subject) in memory only."""
+    found = {}
+    missing = []
+    with _guard:
+        for oid in oids:
+            if not oid or not history._SHA.fullmatch(oid):
+                continue
+            key = (src.common, oid)
+            if key in _commit_keys:
+                _commit_keys.move_to_end(key)
+                value = _commit_keys[key]
+                if value:
+                    found[oid] = value
+            else:
+                missing.append(oid)
+    for start in range(0, min(len(missing), 1024), 256):
+        if time.monotonic() >= deadline - .05:
+            break
+        batch = missing[start:start + 256]
+        try:
+            raw = history._git(src.place, deadline, "log", "--no-walk=unsorted", "--ignore-missing",
+                               "--no-notes", "-z", "--format=%H%x00%at%x00%an%x00%s", *batch, "--")
+        except wt._errors:
+            break
+        parts = raw.removesuffix("\0").split("\0") if raw else []
+        loaded = {oid: None for oid in batch}
+        for i in range(0, len(parts) - 3, 4):
+            oid, at, author, subject = parts[i:i + 4]
+            if history._SHA.fullmatch(oid):
+                value = (at, author, subject) if at and subject else None
+                loaded[oid] = value
+                if value:
+                    found[oid] = value
+        with _guard:
+            for oid, value in loaded.items():
+                key = (src.common, oid)
+                _commit_keys[key] = value
+                _commit_keys.move_to_end(key)
+            while len(_commit_keys) > 4096:
+                _commit_keys.popitem(last=False)
+    return found
+
+
+def _enrich_evidence(src, evidence, target_oids, deadline):
+    """Infer next commits after reservations and cherry-pick twins. Returns (rows, suppressed_heads)."""
+    reserved = [r for r in evidence if r.get("kind") == "reserved"]
+    ops = [r for r in evidence if r.get("head_sha") and r.get("kind") in (
+        "committed", "picked", "applied", "rebased", "reverted")]
+    if not reserved and not ops:
+        return evidence, set()
+    suppressed = set()
+    by_place = defaultdict(list)
+    for r in reserved:
+        if r.get("resolved"):
+            continue
+        if r.get("head_sha") and r.get("end_sha") and r["end_sha"] != r["head_sha"]:
+            suppressed.add((r["actor"], r.get("place"), r["head_sha"]))
+        if r.get("place"):
+            by_place[r["place"]].append(r)
+
+    inferred = defaultdict(list)
+    if by_place and src.common is not None:
+        git_dirs = [src.common]
+        worktrees = src.common / "worktrees"
+        try:
+            if stat.S_ISDIR(os.lstat(worktrees).st_mode):
+                with os.scandir(worktrees) as children:
+                    for entry in children:
+                        if entry.is_dir(follow_symlinks=False):
+                            git_dirs.append(src.common / "worktrees" / entry.name)
+        except OSError:
+            pass
+        for git_dir in git_dirs:
+            try:
+                st = os.lstat(git_dir)
+                if not stat.S_ISDIR(st.st_mode):
+                    continue
+                place = _place_key(git_dir, st)
+            except OSError:
+                continue
+            records = by_place.get(place)
+            if not records:
+                continue
+            prev = 0
+            chain = None
+            for old_sha, new_sha, at, kind in _reflog_events(git_dir):
+                if kind == "commit":
+                    window = [r for r in records if r["first_ts"] <= at and r["last_ts"] > prev
+                              and at - r["last_ts"] <= _MAX_COMMIT_LAG]
+                    hits = [r for r in window if old_sha in (r["head_sha"], r.get("end_sha"))]
+                    c_actor, c_rows, c_tip = chain or (None, (), None)
+                    chained = [r for r in c_rows if r["first_ts"] <= at
+                               and at - r["last_ts"] <= _MAX_COMMIT_LAG] if c_tip == old_sha else []
+                    other = [r for r in window if r["actor"] != c_actor] if chained else []
+                    chosen = None
+                    if hits:
+                        for r in hits:
+                            if r["head_sha"] == old_sha:
+                                suppressed.add((r["actor"], r.get("place"), old_sha))
+                        if len({r["actor"] for r in hits}) == 1 and not (
+                                chained and any(r["actor"] != c_actor for r in hits)):
+                            chosen = hits
+                    elif chained and not other:
+                        chosen = chained
+                    if chosen:
+                        for r in chosen:
+                            row = dict(r, head_sha=new_sha, last_ts=max(r["first_ts"], at))
+                            row.pop("end_sha", None)
+                            inferred[new_sha].append(row)
+                        chain = (chosen[0]["actor"], chosen, new_sha)
+                    else:
+                        chain = None
+                else:
+                    chain = None
+                prev = at
+
+    # Seed twins ONLY from commits that actually progressed (end_sha != head_sha,
+    # inferred next commits, and direct commit ops) — never from reservation head_sha.
+    seeds = defaultdict(dict)
+    for r in reserved:
+        if r.get("resolved") and r.get("head_sha"):
+            seeds[r["head_sha"]].setdefault(r["actor"], []).append(r)
+        elif r.get("end_sha") and r["end_sha"] != r.get("head_sha"):
+            seeds[r["end_sha"]].setdefault(r["actor"], []).append(r)
+    for r in ops:
+        seeds[r["head_sha"]].setdefault(r["actor"], []).append(r)
+    for oid, rows in inferred.items():
+        for r in rows:
+            seeds[oid].setdefault(r["actor"], []).append(r)
+
+    extra = [row for rows in inferred.values() for row in rows]
+    known = set(seeds)
+    need_twins = [oid for oid in target_oids if oid not in known]
+    if need_twins and seeds and src.place is not None and src.common is not None and time.monotonic() < deadline - .1:
+        unique_seeds = [oid for oid, actors_map in seeds.items() if len(actors_map) == 1]
+        meta = _twin_keys(src, deadline, [*unique_seeds, *need_twins])
+        by_twin = defaultdict(dict)
+        for oid in unique_seeds:
+            key = meta.get(oid)
+            if not key:
+                continue
+            actor, rows = next(iter(seeds[oid].items()))
+            by_twin[key].setdefault(actor, []).extend(rows)
+        for oid in need_twins:
+            key = meta.get(oid)
+            if not key:
+                continue
+            actors_map = by_twin.get(key)
+            if not actors_map or len(actors_map) != 1:
+                continue
+            author_ts = int(key[0]) if key[0].isdigit() else None
+            for r in next(iter(actors_map.values())):
+                last_ts = max(r["first_ts"], min(r["last_ts"], author_ts)) if author_ts is not None else r["last_ts"]
+                row = dict(r, head_sha=oid, last_ts=last_ts)
+                row.pop("end_sha", None)
+                extra.append(row)
+    return evidence + extra, suppressed
+
+
+def _actors(nodes, evidence, src, operations, boxes, suppressed=()):
     """Keep direct observations separate from merged branch observations."""
     by_sha = defaultdict(list)
     for row in evidence:
-        for oid in {row["head_sha"], row.get("end_sha")}:
-            if oid:
-                by_sha[oid].append(row)
+        head = row.get("head_sha")
+        end = row.get("end_sha")
+        if head and not (row.get("kind") == "reserved" and (row["actor"], row.get("place"), head) in suppressed):
+            by_sha[head].append(row)
+        if end and end != head:
+            by_sha[end].append(row)
+    launches = {(name, revision): (actor, born) for name, revision, actor, born in src.launches}
     for n in nodes:
         matches = by_sha.get(n["oid"], ())
         if matches:
             n["actors"] = _people(matches, src)
+            # A Mail ID can outlive a launch. Link only evidence from this launch,
+            # independently of whether an archive Reader grant is available.
+            for tree in boxes.get(n["oid"], ()):
+                for agent in tree["agents"]:
+                    launch = launches.get((agent["name"], agent.get("revision")))
+                    if launch:
+                        actor, born = launch
+                        times = [r["first_ts"] for r in matches if r["actor"] == actor and r["agent"] == agent["name"]]
+                        if times and min(times) >= born:
+                            agent["actorId"] = wt._id(actor)
             if task := _reservation_task(n, matches, operations.get(n["oid"], ())):
                 n["task"] = task
 
 
 _differences = OrderedDict()
+
+
+def _is_network_remote(url):
+    return (bool(url) and not url.startswith(("/", "./", "../", "~", "file://"))
+            and not re.match(r"^[A-Za-z]:[\\/]", url) and not url.endswith(".bundle"))
+
+
+def _remote_info(src, deadline, stamp):
+    """Return (mode: 'none'|'github'|'other', tuple_of_matching_remote_names)."""
+    key = (src.common, stamp)
+    if stamp:
+        with _guard:
+            cached = _remotes.get(key)
+            if cached and cached[0] > time.monotonic():
+                _remotes.move_to_end(key)
+                return cached[1]
+    net_remotes, parsed, github = set(), {}, set()
+    try:
+        raw = history._git(src.place, deadline, "config", "--get-regexp", r"^remote\.[^.]+\.url$")
+    except wt._errors:
+        raw = ""
+    for line in raw.splitlines():
+        name_key, _, url = line.partition(" ")
+        parts = name_key.split(".")
+        if len(parts) == 3 and parts[0] == "remote" and parts[2] == "url":
+            url = url.strip()
+            if not _is_network_remote(url):
+                continue
+            net_remotes.add(parts[1])
+            rkey = wt.prs.repository_key(url)
+            if rkey:
+                parsed.setdefault(parts[1], set()).add(rkey)
+                if wt.prs.repository(url):
+                    github.add(rkey)
+    if not net_remotes:
+        result = ("none", ())
+    else:
+        origin_keys = parsed.get("origin", set())
+        all_keys = set().union(*parsed.values()) if parsed else set()
+        target = (next(iter(origin_keys)) if len(origin_keys) == 1
+                  else next(iter(all_keys)) if len(all_keys) == 1 else None)
+        if target:
+            matching = tuple(sorted(name for name, keys in parsed.items() if keys == {target}))
+            result = ("github" if target in github else "other", matching)
+        else:
+            # SSH alias or authenticated URL: still a remote, never assume all Local.
+            matching = ("origin",) if "origin" in net_remotes else tuple(sorted(net_remotes))
+            result = ("other", matching)
+    if stamp:
+        with _guard:
+            _remotes[key] = time.monotonic() + 60, result
+            _remotes.move_to_end(key)
+            while len(_remotes) > 64:
+                _remotes.popitem(last=False)
+    return result
+
+
+def _place_sets(src, deadline, stamp, master_tips, pushed_tips):
+    """One bounded rev-list pair over merged (default, pushed) tip sets."""
+    m_key = tuple(sorted(master_tips))
+    p_key = tuple(sorted(pushed_tips))
+    key = (src.common, stamp, m_key, p_key)
+    if stamp:
+        with _guard:
+            cached = _places.get(key)
+            if cached and cached[0] > time.monotonic():
+                _places.move_to_end(key)
+                return cached[1]
+    all_tips = list(dict.fromkeys([*m_key, *p_key]))
+    existing = set()
+    if all_tips:
+        try:
+            raw = history._git(src.place, deadline, "log", "--no-walk=unsorted", "--ignore-missing",
+                               "--no-notes", "--format=%H", *all_tips, "--")
+            existing = {line for line in raw.splitlines() if history._SHA.fullmatch(line)}
+        except wt._errors:
+            existing = set()
+    local_m = [t for t in m_key if t in existing]
+    local_p = [t for t in p_key if t in existing]
+    in_master, in_pushed, oldest_master_at = set(), set(), None
+    if local_m:
+        try:
+            lines = history._git(src.place, deadline, "rev-list", f"--max-count={_PLACE_WALK}",
+                                 *local_m, "--").splitlines()
+            in_master = set(lines)
+            if len(lines) >= _PLACE_WALK:
+                ts = history._git(src.place, deadline, "log", "-1", "--no-notes",
+                                  "--format=%ct", lines[-1], "--").strip()
+                oldest_master_at = int(ts) if ts.isdigit() else 0
+        except wt._errors:
+            pass
+    if local_p:
+        try:
+            in_pushed = set(history._git(src.place, deadline, "rev-list", f"--max-count={_PLACE_WALK}",
+                                         *local_p, *(f"^{t}" for t in local_m), "--").splitlines())
+        except wt._errors:
+            pass
+    result = (frozenset(in_master), frozenset(in_pushed), oldest_master_at)
+    if stamp:
+        with _guard:
+            _places[key] = time.monotonic() + 60, result
+            _places.move_to_end(key)
+            while len(_places) > 32:
+                _places.popitem(last=False)
+    return result
+
+
+def _place_context(src, refs, nodes, snapshot, deadline, stamp):
+    """Unify remote refs and PR heads into 2 tip sets; probe unreached OIDs via GraphQL."""
+    mode, matched = _remote_info(src, deadline, stamp)
+    default_branch = src.repo.get("tracking") or None
+    if mode == "none":
+        return default_branch, None, "github", lambda oid, at: "local"
+    place_host = "github" if mode == "github" else "remote"
+    master_tips, pushed_tips = set(), set()
+    for remote in matched:
+        prefix = f"refs/remotes/{remote}/"
+        for ref, (oid, _) in refs.items():
+            if not ref.startswith(prefix) or not history._SHA.fullmatch(oid):
+                continue
+            name = ref[len(prefix):]
+            if name != "HEAD":
+                (master_tips if default_branch and name == default_branch else pushed_tips).add(oid)
+    for oid, rows in ((snapshot or ({},))[0]).items():
+        if not history._SHA.fullmatch(oid):
+            continue
+        if any(m[0] == "MERGED" for m in rows):
+            master_tips.add(oid)
+        elif any(m[0] in ("OPEN", "CLOSED") for m in rows):
+            pushed_tips.add(oid)
+    in_master, in_pushed, oldest_master_at = _place_sets(src, deadline, stamp, master_tips, pushed_tips)
+    known, checked_at, pending = {}, None, frozenset()
+    if mode == "github" and src.key:
+        unreached = [n["oid"] for n in nodes if n["oid"].strip("0")
+                     and n["oid"] not in in_master and n["oid"] not in in_pushed]
+        d_name, known, ts, pending = wt.prs.objects_lookup(src.key, unreached)
+        default_branch = d_name or default_branch
+        checked_at = ts or None
+
+    def classify(oid, at):
+        if not oid.strip("0"):
+            return "local"
+        if oid in in_master:
+            return "default"
+        if oid in in_pushed:
+            return "pushed"
+        if oid in known:
+            if not known[oid]:
+                return "local"
+            # Past the rev-list walk cap, we cannot tell default from unmerged pushed.
+            if oldest_master_at is not None and at <= oldest_master_at:
+                return "unknown"
+            return "pushed"
+        if oid in pending:
+            return "pending"
+        return "unknown"
+
+    return default_branch, checked_at, place_host, classify
 
 
 def _shallow(src, deadline):
@@ -304,13 +707,16 @@ def _inspect(src, evidence, deadline, stamp):
             result["limitation"] = "timeout"
         except wt._errors:
             result["limitation"] = "unavailable"
-    rows = [r for r in evidence if r["last_ts"] <= at and
-            (r["head_sha"] in included or r.get("end_sha") in included)]
+    enriched, suppressed = _enrich_evidence(src, evidence, included, deadline)
+    rows = [r for r in enriched if r["last_ts"] <= at and (
+        (r.get("head_sha") in included and not (
+            r.get("kind") == "reserved" and (r["actor"], r.get("place"), r["head_sha"]) in suppressed))
+        or r.get("end_sha") in included)]
     result["actors"] = _people(rows, src)
     return result
 
 
-def read(src, token, entries, runtime, deadline):
+def read(src, token, entries, runtime, deadline, *, git_actors=False, backfill=None):
     roots, managed = src.scope
     roots = roots + (managed,) if managed else roots
     if wt._locate(src.place.folder, roots) != (src.place, src.common):
@@ -323,7 +729,9 @@ def read(src, token, entries, runtime, deadline):
             return 409, {}
     snapshot = wt.prs.lookup(src.key) if src.key else None
     evidence = history._observations(runtime, src.common)[2] if runtime else []
-    # Keep the peer schema unchanged: legacy projections reject new kinds.
+    # Legacy validators reject the entire page for a new kind or extra field.
+    if src.export and not git_actors:
+        src = replace(src, launches=())
     by_commit = defaultdict(list)
     if runtime:
         if __package__:
@@ -333,8 +741,19 @@ def read(src, token, entries, runtime, deadline):
         operations = worktree_git_ops.read(runtime, src.common)
         for op in operations:
             by_commit[op["head_sha"]].append(op)
-        if not src.export:
+        if not src.export or git_actors:
             evidence = operations + evidence
+    if backfill is not None and (not src.export or git_actors):
+        try:
+            bf_rows = backfill(src.common, src.place, roots, deadline)
+        except Exception:
+            bf_rows = []
+        if bf_rows:
+            covered = {(r["actor"], r.get("place"), r.get("end_sha") or r.get("head_sha")) for r in evidence}
+            evidence = evidence + [
+                r for r in bf_rows
+                if (r["actor"], r.get("place"), r.get("head_sha")) not in covered
+            ]
     if src.inspect:
         return 200, dict(v=2, page=token, dag=[_inspect(src, evidence, deadline, stamp)],
                          root=None, base="HEAD", older=None, more=None)
@@ -422,10 +841,22 @@ def read(src, token, entries, runtime, deadline):
                 keep.add(n["oid"])
         nodes = [n for n in nodes if n["oid"] in keep]
 
+    enriched = []
     if evidence:
-        _actors(nodes, evidence, src, by_commit)
+        enriched, suppressed = _enrich_evidence(src, evidence, [n["oid"] for n in nodes], deadline)
+        _actors(nodes, enriched, src, by_commit, boxes, suppressed)
+    if (not src.export or git_actors) and (exp_fn := getattr(backfill, "exp_merges", None)):
+        if extra := exp_fn(src.common, src.place, nodes, deadline):
+            _actors(nodes, extra, src, by_commit, boxes)
+            enriched.extend(extra)
+    enriched_tasks = defaultdict(set)
+    for r in enriched:
+        if r.get("task") and r.get("resolved") and r.get("head_sha"):
+            enriched_tasks[r["head_sha"]].add(r["task"])
     if titles is None:
         titles = _pr_titles(src.place, deadline, nodes)
+    default_branch, place_checked_at, place_host, classify_place = _place_context(
+        src, refs, nodes, snapshot, deadline, stamp)
     costs = 0
     visible = []
     parent_ids = set()
@@ -449,11 +880,16 @@ def read(src, token, entries, runtime, deadline):
         matched = (snapshot or ({},))[0].get(oid, [])
         if len(matched) == 1 and len(matched[0]) == 3 and matched[0][2]:
             n.update(pr=matched[0][2], state=matched[0][0], title=matched[0][1])
+        n["place"] = classify_place(oid, n["at"])
         goals = {op["task"] for op in by_commit.get(oid, ()) if op.get("task")}
         if goals:
             n.pop("task", None)
             if len(goals) == 1:
                 n["task"] = goals.pop()
+        elif "task" not in n and len(n.get("actors") or ()) == 1:
+            tset = enriched_tasks.get(oid)
+            if tset and len(tset) == 1:
+                n["task"] = next(iter(tset))
         if len(n["parents"]) > 1:
             n["inspect"] = _grant(replace(src, inspect=(oid, tuple(n["parents"]), n["at"])))
         size = len(json.dumps(n)) + 2
@@ -464,7 +900,12 @@ def read(src, token, entries, runtime, deadline):
         parent_ids.update(n["parents"])
     found = {n["oid"] for n in visible}
     frontier = sorted((parent_ids | set(selected) | set(src.frontier[TIPS:])) - found)
+    place_pending = any(n.get("place") == "pending" for n in visible)
     return 200, dict(v=2, page=token, dag=visible, root=root, base=base_name or "HEAD",
+                     **({"defaultBranch": default_branch} if default_branch else {}),
+                     **({"placeHost": place_host} if place_host == "remote" else {}),
+                     **({"placePending": True} if place_pending else {}),
+                     **({"placeCheckedAt": place_checked_at} if isinstance(place_checked_at, int) and place_checked_at > 0 else {}),
                      **({} if src.export else {"shallow": shallow}),
                      older=_grant(replace(src, frontier=tuple(frontier), pending=())) if frontier and found else None,
                      more=_grant(replace(src, pending=tuple(remaining))) if remaining else None)

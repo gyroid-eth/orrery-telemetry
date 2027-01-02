@@ -330,6 +330,275 @@ def test_tablet_reader_keeps_settings(phone):
     assert {'Usage', 'Machine resources', 'Theme', 'Pen wheel sound'} <= set(labels)
 
 
+@pytest.mark.parametrize('phone', [(393, 844), (820, 1180)], indirect=True)
+def test_focus_network_depth(phone):
+    client, js, wait, state = phone
+    graph(js, wait, state, 5)
+    chain = ['Agent0', 'Agent1', 'Agent2', 'Agent3', 'Agent4']
+    edges = [dict(source=chain[i], target=chain[i + 1], count=1, ts=1) for i in range(3)]
+    js(f"""window.q=s=>document.querySelector(s);window.tap=s=>q(s).click();window.panel=q('#orbit-controls');
+      window.setupDepth=()=>{{
+        const snap=structuredClone(testNetwork.snapshot);
+        snap.graph.edges={edges!r};
+        testNetwork.selected='Agent0';testNetwork.mode='focus';testNetwork.layoutKey='';
+        testNetwork.update(snap);
+      }};
+      setupDepth();""")
+    opener = '#home-orbit' if js("innerWidth<700") else '#entry-open'
+    wait(f"q({opener!r})?.offsetWidth>0")
+    js(f"tap({opener!r})")
+    wait("!panel.hidden")
+    # Default is 2 hops: Agent0, Agent1, Agent2 (3 nodes).
+    assert js("q('#orbit-depth') && !q('#orbit-depth').hidden")
+    assert js("q('#orbit-depth [data-depth=\"2\"]').getAttribute('aria-pressed')==='true'")
+    assert js("testNetwork.map.size") == 3
+    # Keep user zoom/pan when changing depth.
+    js("testNetwork.userView=true;testNetwork.view={vx:42,vy:-17,k:1.25};tap('#orbit-depth [data-depth=\"1\"]')")
+    wait("testNetwork.map.size===2")
+    assert js("testNetwork.selected==='Agent0'&&testNetwork.view.vx===42&&testNetwork.view.vy===-17&&testNetwork.view.k===1.25")
+    js("tap('#orbit-depth [data-depth=\"3\"]')")
+    wait("testNetwork.map.size===4")
+    assert js("!testNetwork.map.has('Agent4')&&testNetwork.map.has('Agent3')")
+    assert js("q('#orbit-depth [data-depth=\"3\"]').getAttribute('aria-pressed')==='true'")
+    assert js("panel.scrollHeight<=panel.clientHeight+1")
+    # All active hides/disables depth controls.
+    js("tap('#orbit-all')")
+    assert js("testNetwork.mode==='all'&&testNetwork.map.size===5")
+    assert js("q('#orbit-depth').hidden&&[...q('#orbit-depth').querySelectorAll('button')].every(b=>b.disabled)")
+    # Persists across reload.
+    client.call('Page.reload', ignoreCache=True)
+    wait("window.OrreryMobileTerminal?.available()")
+    graph(js, wait, state, 5)
+    js("window.q=s=>document.querySelector(s);window.tap=s=>q(s).click();window.panel=q('#orbit-controls');")
+    js(f"""const snap=structuredClone(testNetwork.snapshot);snap.graph.edges={edges!r};
+      testNetwork.selected='Agent0';testNetwork.mode='focus';testNetwork.layoutKey='';testNetwork.update(snap);""")
+    wait(f"q({opener!r})?.offsetWidth>0")
+    js(f"tap({opener!r})")
+    wait("!panel.hidden")
+    assert js("testNetwork.depth===3&&testNetwork.map.size===4")
+    assert js("q('#orbit-depth [data-depth=\"3\"]').getAttribute('aria-pressed')==='true'")
+
+
+def assert_badges_closest_to_own_face(js):
+    assert js("""(()=>{
+      const badges=all('.focus-name-badges foreignObject').filter(b=>b.style.visibility!=='hidden'&&b.dataset.name!=='Agent0');
+      const faces=[...testNetwork.dragActiveSet].map(n=>{
+        const ring=q('#gsvg .node[data-name="'+n+'"] .ring')||q('#gsvg .node[data-name="'+n+'"]');
+        const r=ring.getBoundingClientRect();
+        return [n,r.left+r.width/2,r.top+r.height/2];
+      });
+      return badges.length>0 && badges.every(b=>{
+        const pill=b.querySelector('.drag-badge').getBoundingClientRect();
+        const cx=pill.left+pill.width/2,cy=pill.top+pill.height/2;
+        const own=faces.find(([n])=>n===b.dataset.name);
+        const ownD2=(cx-own[1])**2+(cy-own[2])**2;
+        return faces.every(([n,fx,fy])=>n===b.dataset.name||(cx-fx)**2+(cy-fy)**2>ownD2);
+      });
+    })()""")
+
+
+@pytest.mark.parametrize('phone', [(393, 844), (820, 1180)], indirect=True)
+def test_drag_shows_grabbed_and_direct_neighbor_names_with_roles(phone):
+    client, js, wait, state = phone
+    graph(js, wait, state, 6)
+    js("""window.q=s=>document.querySelector(s);window.all=s=>[...document.querySelectorAll(s)];
+      const snap=structuredClone(testNetwork.snapshot);
+      const roles={Agent0:'Coordinator',Agent1:'Researcher',Agent2:'',Agent3:'Tester',Agent4:'Reviewer',Agent5:'Unrelated'};
+      for(const a of snap.agents)a.role=roles[a.name];
+      snap.graph.edges=[
+        {source:'Agent0',target:'Agent1',count:1,ts:1},
+        {source:'Agent0',target:'Agent2',count:1,ts:1},
+        {source:'Agent0',target:'Agent3',count:1,ts:1},
+        {source:'Agent0',target:'Agent4',count:1,ts:1},
+      ];
+      testNetwork.selected='Agent0';testNetwork.mode='focus';testNetwork.layoutKey='';
+      testNetwork.update(snap);testNetwork.pause();testNetwork.hot=0;
+      const coords={Agent0:[196,320],Agent1:[110,200],Agent2:[285,200],Agent3:[110,440],Agent4:[285,440],Agent5:[360,600]};
+      for(const [n,[x,y]] of Object.entries(coords)){const g=testNetwork.map.get(n);if(g){g.x=x;g.y=y;}}
+      testNetwork.view={vx:0,vy:0,k:1};testNetwork.userView=true;testNetwork.applyView();
+      OrreryNetworkCore.paint(testNetwork.map,testNetwork.elements,testNetwork.params.NSIZE);
+      window.grab=()=>{
+        const el=q('#gsvg .node[data-name="Agent0"]'),r=el.getBoundingClientRect();
+        const x=r.left+r.width/2,y=r.top+r.height/2;
+        el.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,button:0,pointerId:7,pointerType:'touch',clientX:x,clientY:y}));
+        for(let step=1;step<=4;step++)
+          q('#gsvg').dispatchEvent(new PointerEvent('pointermove',{bubbles:true,pointerId:7,pointerType:'touch',clientX:x+step*10,clientY:y+step*8}));
+        return {x:x+40,y:y+32};
+      };
+      window.release=pt=>q('#gsvg').dispatchEvent(new PointerEvent('pointerup',{bubbles:true,pointerId:7,pointerType:'touch',clientX:pt.x,clientY:pt.y}));
+    """)
+    pt = js("grab()")
+    # Grabbed badge stays visible and shows role; all 4 direct neighbors show names + roles (Agent2 name-only).
+    assert js("""(()=>{
+      const badges=all('.focus-name-badges foreignObject');
+      const byName=Object.fromEntries(badges.map(b=>[b.dataset.name,b]));
+      const vis=n=>byName[n]&&byName[n].style.visibility!=='hidden';
+      return vis('Agent0') && byName.Agent0.textContent.includes('Coordinator') &&
+        vis('Agent1') && byName.Agent1.textContent.includes('Researcher') &&
+        vis('Agent2') && !byName.Agent2.querySelector('.drag-badge-role') &&
+        vis('Agent3') && byName.Agent3.textContent.includes('Tester') &&
+        vis('Agent4') && byName.Agent4.textContent.includes('Reviewer') &&
+        !byName.Agent5;
+    })()""")
+    # Every visible neighbor badge must be strictly closer to its own highlighted portrait than any other.
+    assert_badges_closest_to_own_face(js)
+    js(f"release({pt!r})")
+    # After release, drag role badges disappear and idle view returns.
+    assert js("!q('.focus-name-badges .drag-badge') && !q('#net').classList.contains('drag-names')")
+
+
+def test_drag_badges_stay_closest_to_own_face_when_crowded(phone):
+    client, js, wait, state = phone
+    graph(js, wait, state, 30)
+    js("""window.q=s=>document.querySelector(s);window.all=s=>[...document.querySelectorAll(s)];
+      const snap=structuredClone(testNetwork.snapshot);
+      const roles=['Coordinator','Researcher','','Tester','Reviewer','Builder','Planner','Verifier'];
+      for(let i=0;i<30;i++)snap.agents[i].role=roles[i%roles.length];
+      const edges=[];
+      for(let i=1;i<=20;i++)edges.push({source:'Agent0',target:'Agent'+i,count:1,ts:1});
+      snap.graph.edges=edges;
+      testNetwork.selected='Agent0';testNetwork.mode='all';testNetwork.layoutKey='';
+      testNetwork.update(snap);testNetwork.pause();testNetwork.hot=0;
+      const cx=196,cy=360,sx=155,sy=235;
+      testNetwork.map.forEach((g,n)=>{
+        if(n==='Agent0'){g.x=cx;g.y=cy;return;}
+        const i=Number(n.slice(5)),ang=i*2.3999632297,rad=0.34+0.64*Math.sqrt(i/29);
+        g.x=Math.round(cx+Math.cos(ang)*sx*rad);g.y=Math.round(cy+Math.sin(ang)*sy*rad);
+      });
+      testNetwork.view={vx:0,vy:0,k:1};testNetwork.userView=true;testNetwork.applyView();
+      OrreryNetworkCore.paint(testNetwork.map,testNetwork.elements,testNetwork.params.NSIZE);
+      const origRun=testNetwork.run;testNetwork.run=()=>{};
+      const el=q('#gsvg .node[data-name="Agent0"]'),r=el.getBoundingClientRect();
+      const x=r.left+r.width/2,y=r.top+r.height/2;
+      el.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,button:0,pointerId:1,pointerType:'touch',clientX:x,clientY:y}));
+      q('#gsvg').dispatchEvent(new PointerEvent('pointermove',{bubbles:true,pointerId:1,pointerType:'touch',clientX:x+10,clientY:y+8}));
+      testNetwork.run=origRun;
+    """)
+    assert_badges_closest_to_own_face(js)
+    assert js("(()=>{const shown=all('.focus-name-badges foreignObject').filter(b=>b.style.visibility!=='hidden'&&b.dataset.name!=='Agent0').length;const more=q('.drag-badge-more');return shown===20?more.hidden:more.textContent==='+'+(20-shown)})()")
+
+
+def test_drag_names_fills_cap_past_offscreen_and_blocked_neighbors(phone):
+    _, js, wait, state = phone
+    graph(js, wait, state, 11)
+    js("""window.q=s=>document.querySelector(s);window.all=s=>[...document.querySelectorAll(s)];
+      const snap=structuredClone(testNetwork.snapshot);
+      for(let i=0;i<=10;i++){snap.agents[i].role='Builder';snap.agents[i].act_state=i<=2?'ask':'work';}
+      snap.graph.edges=[];
+      for(let i=1;i<=10;i++)snap.graph.edges.push({source:'Agent0',target:'Agent'+i,count:1,ts:1});
+      testNetwork.params.DRAG_NAMES=5;testNetwork.params.DRAG_ROLES=30;
+      testNetwork.selected='Agent0';testNetwork.mode='all';testNetwork.layoutKey='';
+      testNetwork.update(snap);testNetwork.pause();testNetwork.hot=0;
+      const coords={
+        Agent0:[196,360],
+        Agent1:[-220,200],Agent2:[920,200],
+        Agent3:[80,140],Agent4:[300,140],Agent5:[80,290],Agent6:[300,290],
+        Agent7:[80,450],Agent8:[300,450],Agent9:[110,590],Agent10:[280,590],
+      };
+      for(const [n,[x,y]] of Object.entries(coords)){const g=testNetwork.map.get(n);if(g){g.x=x;g.y=y;}}
+      testNetwork.view={vx:0,vy:0,k:1};testNetwork.userView=true;testNetwork.applyView();
+      OrreryNetworkCore.paint(testNetwork.map,testNetwork.elements,testNetwork.params.NSIZE);
+      const el=q('#gsvg .node[data-name="Agent0"]'),r=el.getBoundingClientRect();
+      const x=r.left+r.width/2,y=r.top+r.height/2;
+      el.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,button:0,pointerId:1,pointerType:'touch',clientX:x,clientY:y}));
+      q('#gsvg').dispatchEvent(new PointerEvent('pointermove',{bubbles:true,pointerId:1,pointerType:'touch',clientX:x+10,clientY:y+8}));
+    """)
+    assert js("""(()=>{
+      const vis=all('.focus-name-badges foreignObject').filter(b=>b.style.visibility!=='hidden'&&b.dataset.name!=='Agent0').map(b=>b.dataset.name);
+      return vis.length===5 && !vis.includes('Agent1') && !vis.includes('Agent2') && q('.drag-badge-more').textContent==='+5';
+    })()""")
+    assert_badges_closest_to_own_face(js)
+
+
+@pytest.mark.parametrize('phone', [(393, 844), (820, 1180)], indirect=True)
+def test_drag_labels_stay_steady_while_dragging(phone):
+    _, js, wait, state = phone
+    width = js('innerWidth')
+    graph(js, wait, state, 40)
+    js(f"""(() => {{
+      window.q=s=>document.querySelector(s);window.all=s=>[...document.querySelectorAll(s)];
+      const snap=structuredClone(testNetwork.snapshot);
+      const roles=['Coordinator','Researcher','','Tester','Reviewer','Builder','Planner','Verifier'];
+      const states=['ask','work','work','wait','idle'];
+      for(let i=0;i<40;i++){{
+        snap.agents[i].role=roles[i%roles.length];
+        snap.agents[i].act_state=states[i%states.length];
+        if(i>=16&&i<28){{snap.agents[i].machineSlug='node-b';snap.agents[i].machineName='node-b';}}
+        else if(i>=28){{snap.agents[i].machineSlug='node-c';snap.agents[i].machineName='node-c';}}
+      }}
+      const edges=[];
+      for(let i=1;i<=25;i++)edges.push({{source:'Agent0',target:'Agent'+i,count:1+(26-i),ts:1}});
+      for(let i=1;i<15;i++)edges.push({{source:'Agent'+i,target:'Agent'+(i+1),count:1,ts:1}});
+      for(let i=16;i<27;i++)edges.push({{source:'Agent'+i,target:'Agent'+(i+1),count:1,ts:1}});
+      for(let i=28;i<39;i++)edges.push({{source:'Agent'+i,target:'Agent'+(i+1),count:1,ts:1}});
+      snap.graph.edges=edges;
+      delete testNetwork.params.DRAG_NAMES;testNetwork.params.DRAG_ROLES=30;
+      testNetwork.selected='Agent0';testNetwork.mode='all';testNetwork.layoutKey='';
+      testNetwork.map.clear();testNetwork.userView=false;testNetwork.update(snap);
+      // Settle initial 2D layout deterministically (no wall-clock dependency).
+      for(let i=0;i<60;i++)OrreryNetworkCore.step(testNetwork.map,testNetwork.edges,testNetwork.spawn,testNetwork.world(),testNetwork.params,i<40?1:0.7);
+      testNetwork.pause();testNetwork.hot=0;
+      testNetwork.fit();
+      OrreryNetworkCore.paint(testNetwork.map,testNetwork.elements,testNetwork.params.NSIZE);
+    }})()""")
+    res = js(f"""(() => {{
+      const el=q('#gsvg .node[data-name="Agent0"]'),r0=el.getBoundingClientRect();
+      const sx=r0.left+r0.width/2,sy=r0.top+r0.height/2,svg=q('#gsvg');
+      const rx={42 if width < 600 else 75},ry={36 if width < 600 else 60};
+      const origRun=testNetwork.run;testNetwork.run=()=>{{}};
+      el.dispatchEvent(new PointerEvent('pointerdown',{{bubbles:true,button:0,pointerId:1,pointerType:'touch',clientX:sx,clientY:sy}}));
+      svg.dispatchEvent(new PointerEvent('pointermove',{{bubbles:true,pointerId:1,pointerType:'touch',clientX:sx+10,clientY:sy+8}}));
+      const snapBadges=()=>all('.focus-name-badges foreignObject').filter(b=>b.style.visibility!=='hidden'&&b.dataset.name!=='Agent0');
+      const offsets=list=>new Map(list.map(b=>{{
+        const pr=b.querySelector('.drag-badge').getBoundingClientRect();
+        const rr=(q('#gsvg .node[data-name="'+b.dataset.name+'"] .ring')||q('#gsvg .node[data-name="'+b.dataset.name+'"]')).getBoundingClientRect();
+        return [b.dataset.name,[pr.left-rr.left,pr.top-rr.top]];
+      }}));
+      const initial=snapBadges();
+      const initNames=initial.map(b=>b.dataset.name).sort().join(',');
+      const initOff=offsets(initial);
+      const grabbedOnTop=q('.focus-name-badges').lastElementChild?.dataset.name==='Agent0';
+      let swaps=0,maxDelta=0;
+      const g0=testNetwork.map.get('Agent0'),ox=g0.x,oy=g0.y;
+      for(let i=1;i<=8;i++){{
+        const ang=i*(Math.PI*2/8);
+        g0.x=ox+Math.cos(ang)*rx/testNetwork.view.k;
+        g0.y=oy+Math.sin(ang)*ry/testNetwork.view.k;
+        OrreryNetworkCore.paint(testNetwork.map,testNetwork.elements,testNetwork.params.NSIZE);
+        testNetwork.placeFocusNames();
+        const cur=snapBadges();
+        if(cur.map(b=>b.dataset.name).sort().join(',')!==initNames)swaps++;
+        for(const [n,[dx,dy]] of offsets(cur)){{
+          const p=initOff.get(n);
+          if(p)maxDelta=Math.max(maxDelta,Math.hypot(dx-p[0],dy-p[1]));
+        }}
+      }}
+      // Settling re-places strictly once.
+      testNetwork.dragPlaced=false;testNetwork.placeFocusNames();
+      const settled=snapBadges();
+      const faces=[...testNetwork.dragActiveSet].map(n=>{{
+        const rr=(q('#gsvg .node[data-name="'+n+'"] .ring')||q('#gsvg .node[data-name="'+n+'"]')).getBoundingClientRect();
+        return [n,rr.left+rr.width/2,rr.top+rr.height/2];
+      }});
+      const fm=new Map(faces.map(([n,fx,fy])=>[n,[fx,fy]]));
+      let badSettled=0;
+      for(const b of settled){{
+        const pr=b.querySelector('.drag-badge').getBoundingClientRect();
+        const bx=pr.left+pr.width/2,by=pr.top+pr.height/2,own=fm.get(b.dataset.name);
+        const ownD2=(bx-own[0])**2+(by-own[1])**2;
+        for(const [n,fx,fy] of faces)if(n!==b.dataset.name&&(bx-fx)**2+(by-fy)**2<=ownD2){{badSettled++;break;}}
+      }}
+      testNetwork.run=origRun;
+      svg.dispatchEvent(new PointerEvent('pointerup',{{bubbles:true,pointerId:1,pointerType:'touch'}}));
+      return {{init:initial.length,settled:settled.length,swaps,maxDelta:+maxDelta.toFixed(2),grabbedOnTop,badSettled}};
+    }})()""")
+    assert res['init'] >= 10, res
+    assert res['swaps'] == 0, res
+    assert res['maxDelta'] < 0.5, res
+    assert res['grabbedOnTop'] is True, res
+    assert res['badSettled'] == 0, res
+
+
 def test_orbit_controls(phone):
     client, js, wait, state = phone
     graph(js, wait, state, 3)
@@ -342,7 +611,8 @@ def test_orbit_controls(phone):
     wait("panel.hidden&&!q('#settings').hidden")
     assert js("testNetwork.mode==='all'")
     assert js("[...q('#nctl-rows').children].filter(r=>!r.hidden).map(r=>r.querySelector('.lab').textContent)") == [
-        'Node size', 'Link distance', 'Link width', 'Repel force', 'Center gravity', 'Link spring', 'Frame repel']
+        'Node size', 'Link distance', 'Link width', 'Repel force', 'Center gravity', 'Link spring', 'Frame repel',
+        'Drag names', 'Drag roles']
     js("let width=q('#net-LWMUL');width.value=1.2;width.dispatchEvent(new Event('input'))")
     assert js("testNetwork.params.LWMUL===1.2&&!q('#settings').hidden")
     js("tap('#settings-close')")
@@ -378,7 +648,8 @@ def test_graph_parameters_opens_network_settings_directly_phone_and_tablet(phone
     assert js("q('#settings-title').textContent") == 'Network settings'
     assert js("document.activeElement.id") == 'settings-close'
     assert js("q('#orbit-detail').hidden&&q('#orbit-detail').children.length===0")
-    labels = ['Node size', 'Link distance', 'Link width', 'Repel force', 'Center gravity', 'Link spring', 'Frame repel']
+    labels = ['Node size', 'Link distance', 'Link width', 'Repel force', 'Center gravity', 'Link spring', 'Frame repel',
+              'Drag names', 'Drag roles']
     assert js("[...q('#nctl-rows').children].filter(r=>!r.hidden).map(r=>r.querySelector('.lab').textContent)") == labels
     assert js("[...q('#nctl-rows').querySelectorAll('input[type=range]')].filter(i=>!i.closest('.st-row').hidden).map(i=>i.getAttribute('aria-label'))") == labels
     js("document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))")
@@ -389,6 +660,64 @@ def test_graph_parameters_opens_network_settings_directly_phone_and_tablet(phone
     js("history.back()")
     wait("q('#settings').hidden&&!history.state?.orreryLayer")
     assert js("document.activeElement.id") == 'entry-open'
+
+
+@pytest.mark.parametrize('phone', [(393, 844), (820, 1180)], indirect=True)
+def test_settings_agent_graph_and_drag_thresholds(phone):
+    client, js, wait, state = phone
+    width = js('innerWidth')
+    expected_cap = 18 if width < 600 else 24
+    graph(js, wait, state, 30)
+    js("OrreryMobileTerminal.close();window.q=s=>document.querySelector(s);window.all=s=>[...document.querySelectorAll(s)];window.tap=s=>q(s).click()")
+    wait("q('#home-more')?.offsetWidth>0")
+    js("tap('#home-more')")
+    wait("q('[data-home=settings]').offsetWidth>0")
+    js("tap('[data-home=settings]')")
+    wait("q('[data-page=graph]')?.offsetWidth>0 && q('[data-page=graph]').textContent.trim()==='Agent graph'")
+    js("tap('[data-page=graph]')")
+    wait("!q('#settings').hidden && history.state?.orreryLayer===3")
+    assert js("q('#settings-title').textContent") == 'Network settings'
+    assert js("Number(q('#net-DRAG_NAMES').value)") == expected_cap
+    assert js("Number(q('#net-DRAG_ROLES').value)") == 30
+    js("let a=q('#net-DRAG_NAMES');a.value=1;a.dispatchEvent(new Event('input'));let b=q('#net-DRAG_ROLES');b.value=0;b.dispatchEvent(new Event('input'))")
+    assert js("JSON.parse(localStorage.getItem('orrery.mobile.network')).DRAG_NAMES===1 && JSON.parse(localStorage.getItem('orrery.mobile.network')).DRAG_ROLES===0")
+    js("history.back()")
+    wait("q('#settings').hidden && !q('#home-settings').hidden && history.state?.orreryLayer===2")
+    assert js("document.activeElement===q('[data-page=graph]')")
+    js("tap('[data-page=graph]');document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))")
+    wait("q('#settings').hidden && !q('#home-settings').hidden")
+    js("tap('#home-settings-back');tap('#home-shade')")
+    wait("q('#home-menu').hidden")
+    client.call('Page.reload', ignoreCache=True)
+    wait("window.OrreryMobileTerminal?.available()")
+    graph(js, wait, state, 30)
+    js("""window.q=s=>document.querySelector(s);window.all=s=>[...document.querySelectorAll(s)];window.tap=s=>q(s).click();
+      const snap=structuredClone(testNetwork.snapshot);
+      const roles=['Coordinator','Researcher','Tester','Reviewer','Builder','Planner','Verifier'];
+      for(let i=0;i<30;i++)snap.agents[i].role=roles[i%roles.length];
+      const edges=[];
+      for(let i=1;i<=20;i++)edges.push({source:'Agent0',target:'Agent'+i,count:1,ts:1});
+      snap.graph.edges=edges;
+      testNetwork.selected='Agent0';testNetwork.mode='all';testNetwork.layoutKey='';
+      testNetwork.update(snap);testNetwork.pause();testNetwork.hot=0;
+      const cx=innerWidth/2,cy=Math.round(innerHeight*0.43),sx=innerWidth<600?155:290,sy=innerWidth<600?235:320;
+      testNetwork.map.forEach((g,n)=>{
+        if(n==='Agent0'){g.x=cx;g.y=cy;return;}
+        const i=Number(n.slice(5)),ang=i*2.3999632297,rad=0.34+0.64*Math.sqrt(i/29);
+        g.x=Math.round(cx+Math.cos(ang)*sx*rad);g.y=Math.round(cy+Math.sin(ang)*sy*rad);
+      });
+      testNetwork.view={vx:0,vy:0,k:1};testNetwork.userView=true;testNetwork.applyView();
+      OrreryNetworkCore.paint(testNetwork.map,testNetwork.elements,testNetwork.params.NSIZE);
+      const el=q('#gsvg .node[data-name="Agent0"]'),r=el.getBoundingClientRect();
+      const x=r.left+r.width/2,y=r.top+r.height/2;
+      el.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,button:0,pointerId:1,pointerType:'touch',clientX:x,clientY:y}));
+      q('#gsvg').dispatchEvent(new PointerEvent('pointermove',{bubbles:true,pointerId:1,pointerType:'touch',clientX:x+10,clientY:y+8}));
+    """)
+    assert js("(()=>{const b=all('.focus-name-badges foreignObject').filter(e=>e.style.visibility!=='hidden'&&e.dataset.name!=='Agent0');return b.length===1 && !b[0].querySelector('.drag-badge-role') && q('.drag-badge-more').textContent==='+19';})()")
+    js("let a=q('#net-DRAG_NAMES');a.value=30;a.dispatchEvent(new Event('input'));let b=q('#net-DRAG_ROLES');b.value=30;b.dispatchEvent(new Event('input'))")
+    assert js("(()=>{const b=all('.focus-name-badges foreignObject').filter(e=>e.style.visibility!=='hidden'&&e.dataset.name!=='Agent0');return b.length>=10 && b.some(e=>!!e.querySelector('.drag-badge-role'));})()")
+    js("tap('#nc-reset')")
+    assert js(f"Number(q('#net-DRAG_NAMES').value)==={expected_cap} && Number(q('#net-DRAG_ROLES').value)===30")
 
 
 def test_network_settings_keeps_graph_details_select_agents_and_fullscreen(phone):
@@ -511,20 +840,16 @@ def test_tap_face_and_empty_space_while_adjusting(phone):
     wait("panel.hidden")
 
 
-def test_demo_remasks_open_computer_and_menu(phone):
+def test_demo_keeps_computer_and_menu_labels(phone):
     _, js, wait, _ = phone
     start(js, wait)
     js("tap('#home-more');window.hostLabel=q('[data-home=computer] small')")
     assert js("hostLabel.textContent===location.hostname")
     js("document.documentElement.dataset.demo='on'")
-    wait("hostLabel.textContent==='•••'")
-    js("document.documentElement.dataset.demo='off'")
-    wait("hostLabel.textContent===location.hostname")
+    assert js("hostLabel.textContent===location.hostname")
     js("tap('[data-home=computer]')")
     assert js("q('.home-address').textContent===location.host")
-    js("document.documentElement.dataset.demo='on'")
-    wait("q('.home-address').textContent==='•••'&&hostLabel.textContent==='•••'")
-    assert js("!q('#phone-home').textContent.includes(location.hostname)")
+    assert js("hostLabel.textContent===location.hostname")
 
 
 @pytest.mark.parametrize('tab', ['orbit', 'activity', 'trees'])
@@ -679,15 +1004,13 @@ def test_single_pane_first_frame_and_unavailable(phone):
         q('.reader-bar').getBoundingClientRect().bottom""")
     js("""q('#terminal-sheet [aria-label="Add SampleAgent to the workspace"]').click()""")
     assert js("""(()=>{
-      document.documentElement.dataset.demoSync='pending';
       q('.workspace-picker .workspace-commit').click();
       const c=q('.workspace-card'), f=c.firstElementChild;
       return f.tagName==='IFRAME' && f.inert && c.getAttribute('aria-busy')==='true' &&
-        c.querySelector('.workspace-loading strong').textContent==='Agent' &&
-        c.querySelector('.workspace-loading').offsetWidth>0 && !f.title.includes('SampleAgent')
+        c.querySelector('.workspace-loading strong').textContent==='SampleAgent' &&
+        c.querySelector('.workspace-loading').offsetWidth>0 && f.title.includes('SampleAgent')
     })()""")
-    js("""document.documentElement.dataset.demoSync='ready';
-        window.first=q('.workspace-card iframe');
+    js("""window.first=q('.workspace-card iframe');
         window.oldBinding=OrreryMobileWorkspace.viewFor(first);
         oldBinding.unavailable()""")
     wait("!!q('.workspace-unavailable') && !first.inert")
@@ -904,8 +1227,8 @@ def test_person_search_and_composition(phone):
     assert js("q('.agent-result-open strong').textContent")== 'Agent0'
     assert js("!q('.agent-result-open .person-role')&&q('.agent-result-open').offsetHeight===48")
     js("document.documentElement.dataset.demo='on'")
-    wait("field.value==='' && !q('.agent-result-open')")
-    assert js("!OrreryPeople.matches(people[1],'検索') && !OrreryPeople.matches(people[1],'wsl')")
+    assert js("field.value==='Agent0' && q('.agent-result-open strong').textContent==='Agent0'")
+    assert js("OrreryPeople.matches(people[1],'検索') && OrreryPeople.matches(people[1],'wsl')")
 
 
 def test_peer_search_both_pickers(phone):
@@ -936,7 +1259,7 @@ def test_peer_search_both_pickers(phone):
     js("field.dispatchEvent(new CompositionEvent('compositionend'))")
     assert js("q('.workspace-agent-choice input').dataset.agent")=='RemoteFeynman@node-b'
     js("document.documentElement.dataset.demoSync='failed'")
-    wait("field.value==='' && !q('.workspace-roster').textContent.includes('翻訳')")
+    assert js("field.value==='翻訳' && getComputedStyle(q('.workspace-roster')).visibility==='hidden'")
 
 
 def test_legacy_entry_and_long_currency(phone):
@@ -977,7 +1300,7 @@ def test_same_demo_sync_preserves_search_during_and_after_ime(phone,picker):
     assert js("field.value==='Agent2' && rows().length===1 && rows()[0].textContent.includes('Agent2')")
 
 
-def test_demo_clears_roster_attributes_and_attention_targets(phone):
+def test_demo_keeps_roster_and_attention_targets(phone):
     from test_mobile_graph_no_redraw import peer_snapshot
     _,js,wait,state=phone
     state['snapshot']['agents'][0].update(act_state='question',role='Private role')
@@ -985,21 +1308,22 @@ def test_demo_clears_roster_attributes_and_attention_targets(phone):
     js("location.reload()")
     wait("window.OrreryMobileGraph?.agents().some(a=>a.isRemote)")
     start(js,wait)
-    js("""window.safeRows=()=>['#attention','#orbit-detail','#home-notice','.graph-status-agents','.workspace-roster']
-         .every(s=>[...document.querySelectorAll(s)].every(e=>!/SampleAgent|Private role|RemoteFeynman|node-b/i.test(e.outerHTML)));
-         tap('#entry-wait')""")
+    js("tap('#entry-wait')")
     wait("!!q('#attention .terminal-entry') && !!q('#orbit-detail .person-row')")
-    assert not js("safeRows()")
     js("document.documentElement.dataset.demo='on'")
-    wait("safeRows()")
-    assert js("q('#attention .terminal-entry').ariaLabel.includes('Agent')")
+    assert js("q('#attention .terminal-entry').ariaLabel.includes('SampleAgent')")
+    assert js("q('#orbit-detail').textContent.includes('Private role')")
+    def check_hidden(selector):
+        for status in ('pending', 'failed'):
+            js(f"document.documentElement.dataset.demoSync='{status}'")
+            assert js(f"getComputedStyle(q('{selector}')).visibility==='hidden'")
+        js("document.documentElement.dataset.demoSync='ready'")
+
+    check_hidden('#attention .terminal-entry')
+    check_hidden('#orbit-detail .person-row')
     js("tap('#orbit-back');tap('#home-more');tap('[data-home=split]')")
     wait("!!q('.workspace-agent-choice input')")
-    assert js("safeRows() && !q('.workspace-agent-choice [data-agent]')")
-    js("document.documentElement.dataset.demo='off'")
-    wait("!!q('.workspace-agent-choice [data-agent]')")
-    js("document.documentElement.dataset.demoSync='pending'")
-    wait("safeRows()")
+    check_hidden('.workspace-agent-choice [data-agent]')
 
 
 @pytest.mark.parametrize('count',range(1,6))
@@ -1025,7 +1349,7 @@ def test_provider_ring_and_detail_pace_colors(phone,count):
 
 
 @pytest.mark.parametrize('word', ['node-b', 'RemoteFeynman'])
-def test_partial_demo_mask_hides_both_sides_of_activity_target(phone, word):
+def test_partial_demo_mask_keeps_other_half_of_activity_target(phone, word):
     import os
     from test_mobile_demo_sync import ON, OFF
     if not os.environ.get('ORRERY_DEMO_BRIDGE_ROOT'):
@@ -1058,15 +1382,14 @@ def test_partial_demo_mask_hides_both_sides_of_activity_target(phone, word):
     state['demo'] = dict(ON, words=[word])
     js("OrreryMobileDemo.refresh()")
     wait("window.OrreryDemo?.on && document.documentElement.dataset.demoSync==='ready'")
-    assert js("OrreryDemo.mask('RemoteFeynman@node-b')") == target.replace(word, '*' * len(word))
-    wait("""['#attention','#events'].every(s=>{
+    masked = target.replace(word, '*' * len(word))
+    wait(f"""['#attention','#events'].every(s=>{{
         const button=q(s+' .terminal-entry');
-        return button?.title.endsWith(' for Agent') && button.ariaLabel===button.title;
-    })""")
-    assert js("['#attention','#events'].every(s=>!/RemoteFeynman|node-b/i.test(q(s).outerHTML))")
-    assert js("q('#events .activity-mail').ariaLabel.startsWith('Read Mail from Agent · To Agent')")
-    wait("childLabels().length===4 && childLabels().every(x=>x.endsWith(' for Agent'))")
-    assert js("!q('#events .activity-mail .badge')")
+        return button?.title.endsWith(' for {masked}') && button.ariaLabel===button.title;
+    }})""")
+    assert masked.replace('@', ' · ') in js("q('#events .activity-mail').ariaLabel")
+    wait(f"childLabels().filter(x=>x.endsWith(' for {masked}')).length===2")
+    assert js("childLabels().filter(x=>x.endsWith(' for Peer')).length===2")
     state['demo'] = OFF
     js("OrreryMobileDemo.refresh()")
     wait(visible)

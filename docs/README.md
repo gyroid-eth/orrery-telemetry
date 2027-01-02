@@ -26,6 +26,7 @@
 | [Native catalog and effort capabilities](managed-catalog.md) | Native モデルカタログ・Effort 能力（[OpenCode Go の接続と利用枠](managed-catalog.md#現在の組合せ)） |
 | [Native context and helper models](native-capabilities.md) | Native コンテキスト管理とヘルパーモデルの仕様 |
 | [Embedded interaction notifications](embedded-tour-events.md) | 初回ガイド（Your first flight）の組み込み操作イベント通知契約 |
+| [起動時の画面と入力待ちの判定](startup-screens.md) | 5 ハーネス（Claude Code・Codex・dsh・Hermes・Antigravity）の起動画面と入力待ち・予備判定の契約 |
 
 ---
 
@@ -79,7 +80,6 @@
 - [ORRERY の指示を移行する](instruction-migration.md)
 - [Telemetry 単体を導入・更新・削除する](install.md)
 - [agent を起動・再開する](launchers.md)
-- [起動時の画面と入力待ちの判定](startup-screens.md)
 - [スマホで見る・指示を送る](mobile.md)
 - [OpenCode Go・DeepSeek・Local LLM を設定する](native-setup.md)
 - [Obsidian と一緒に使う](obsidian.md)

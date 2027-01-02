@@ -1734,7 +1734,7 @@ def _user_instruction_alternatives():
             sources.add(item["template"].encode())
     blocks = set()
     sources |= {renderer[before](source) for source in sources
-                for before in ("before_acknowledge_rule", "before_find_guidance")}
+                for before in ("before_task_titles", "before_acknowledge_rule", "before_find_guidance")}
     for template in sources:
         for instance in (False, True):
             for project in projects:

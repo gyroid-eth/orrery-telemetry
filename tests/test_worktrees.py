@@ -528,8 +528,6 @@ def test_large_graph(phone):
     js("type('Title614')")
     assert js("calls.filter(u=>u.endsWith('/inventory')).length===1 && !calls.join().includes('Private')")
     assert js("q('.wt-view').scrollWidth<=q('.wt-view').clientWidth")
-    js("document.documentElement.dataset.demo='pending'")
-    wait("!q('.wt-view').textContent.includes('Private')")
     js("q('.wt-switch button').click()")
     assert js("q('.wt-view').hidden")
 
@@ -579,6 +577,33 @@ def test_phone_title_permissions(repos, request_card):
             code, cache, body = post(port, raw, target, **headers)
             assert code == 200 and "no-store" in cache and json.loads(body)["title"] == "Mobile"
             assert post(port, raw, target, **headers)[0] == 409
+
+
+def test_phone_translate_permissions(repos, request_card, monkeypatch):
+    from dashboard import worktree_translation as wt
+    route = wt.Route('local', 'fixture-model')
+    monkeypatch.setattr(server, '_title_routes', lambda *args, **kwargs: [route])
+    monkeypatch.setattr(wt, '_request', lambda route, lang, titles: ['訳した題'] * len(titles))
+    row = worktree_api(request_card)["repos"][0]["trees"][0]
+    server.RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
+    headers = {"Host":"viewer.example.ts.net:9443", "Tailscale-User-Login":"owner@example.test",
+               "Origin":"https://viewer.example.ts.net:9443"}
+    with serving(dashboard_http_fixture(server)) as upstream:
+        cfg = mobile_relay.Config("owner@example.test", headers["Origin"], history_enabled=True,
+                                  upstream_port=upstream, phone_policy_reviewed=True)
+        enabled = False
+        with serving(mobile_relay.make_server(cfg, store=Store(), test_port=0, can_send=lambda: enabled)) as port:
+            def translate(fields):
+                code, _, body = post(port, json.dumps(fields).encode(), "/view/worktrees/translate", **headers)
+                return code, json.loads(body) if body else {}
+            assert translate({"op": "state"}) == (200, {"version": 1, "selected": ""})
+            assert translate({"op": "select", "id": route.key})[0] == 403
+            assert post(port, title_request(row, "Mobile"), "/view/worktrees/title", **headers)[0] == 403
+            enabled = True
+            assert translate({"op": "select", "id": route.key}) == (200, {"selected": route.key})
+            enabled = False
+            assert translate({"op": "batch", "id": route.key, "translate": "ja",
+                              "rows": [["id", "Plan review"]]}) == (200, ["訳した題"])
 
 
 def test_edit_contract(repos, request_card, monkeypatch):
@@ -723,11 +748,11 @@ def test_phone_conflict_and_mask(phone, lose_reply):
       document.querySelector('.wt-switch button:last-child').click()""")
     wait("!!q('pick')")
     js("q('pick').click()")
-    wait("q('title')?.textContent==='*** work'")
+    wait("q('title')?.textContent==='Secret work'")
     js("q('title').click()")
-    assert js("q('input').value==='' && !q('view').outerHTML.includes('Secret')")
+    assert js("q('input').value==='Secret work'")
     js("""const editor=q('input'), save=()=>editor.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter'}));
-       save();editor.value='Revised';save();save()""")
+       editor.value='Revised';save();save()""")
     wait("q('hint')?.textContent.includes('Another title')")
     assert js("q('input')===editor && editor.value==='Revised' && submitted.length===1")
     js("save()")
@@ -739,15 +764,8 @@ def test_phone_conflict_and_mask(phone, lose_reply):
       local.switchTo(true)""")
     wait("!!host.querySelector('.wt-pick')")
     js("host.querySelector('.wt-pick').click()")
-    wait("!!host.querySelector('.wt-agent')")
-    assert js("!host.querySelector('button.wt-agent,.wt-reader') && !sent.length")
-    js("window.OrreryDemo.on=false;document.documentElement.dataset.demo='off'")
-    wait("!!host.querySelector('.wt-pick')")
-    js("if(!host.querySelector('button.wt-agent'))host.querySelector('.wt-pick').click()")
-    wait("!!host.querySelector('button.wt-agent')")
-    # Let the newly mounted panel's ResizeObserver finish its initial redraw.
-    js("new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))))")
-    js("host.querySelector('.wt-agent').click()")
+    wait("!!host.querySelector('button.wt-agent,.wt-reader')")
+    js("host.querySelector('button.wt-agent').click()")
     wait("sent.length===1")
     assert js("sent[0]") == "Example"
 
@@ -1034,8 +1052,9 @@ def test_repo_picker_phone_mask_and_back(phone):
             const {query,offset}=JSON.parse(opts.body);
             folderQueries.push(query);
             const extra={...item,name:'Extra',key:'c'.repeat(32)};
-            return Response.json({more:offset===0,folders:offset===0?
-              [item,...Array.from({length:47},(_,i)=>({...extra,name:'Folder '+i}))]:[extra]});
+            const catalog=[item,...Array.from({length:47},(_,i)=>({...extra,name:'Folder '+i})),extra];
+            const filtered=query?catalog.filter(f=>f.name.toLowerCase().includes(query.toLowerCase())):catalog;
+            return Response.json({more:offset+48<filtered.length,folders:filtered.slice(offset,offset+48)});
           }
           return Response.json({rows:[item]});
         }
@@ -1047,7 +1066,6 @@ def test_repo_picker_phone_mask_and_back(phone):
     wait("!!q('.wh-filter[aria-haspopup]')")
     js("q('.wh-filter').click()")
     wait("!!q('.wr-menu button[title^=Hide]')")
-    assert js("!q('.wr-menu').outerHTML.includes('Secret')")
     js("q('.wr-menu button[title^=Hide]').click()")
     wait("!!q('.wr-menu button[title^=Restore]')")
     js("q('.wr-notice button').click()")
@@ -1058,12 +1076,12 @@ def test_repo_picker_phone_mask_and_back(phone):
     wait("q('.wr-items button[title^=Already]') && !q('.wr-items button[title^=Add]')")
     js("q('.wr-search input').value='Extra';q('.wr-search input').oninput()")
     wait("!!q('.wr-items button[title=\"Add Extra\"]')")
-    assert js("folderQueries.every(q=>q==='') && !q('.wr-more')")
+    assert js("folderQueries.includes('Secret') && folderQueries.includes('Extra') && !q('.wr-more')")
     js("q('.wr-search input').value='';q('.wr-search input').oninput()")
     wait("q('.wr-items .wr-more') && document.querySelectorAll('.wr-items .wr-row').length===48")
     assert js("!q('.wr-tabs') && q('.wr-items button[title^=Already]').disabled && !!q('.wr-search svg')")
     wait("Math.abs(q('.wr-menu').getBoundingClientRect().top-q('.wh-filter').getBoundingClientRect().bottom-6)<1")
-    assert js("!q('.wr-menu').outerHTML.includes('Secret') && q('.wr-menu').scrollWidth<=innerWidth")
+    assert js("q('.wr-menu').scrollWidth<=innerWidth")
     js("history.back()")
     wait("!!q('.wr-add')")
     js("history.back()")

@@ -239,6 +239,30 @@ def test_demo_hides_only_the_chosen_words(phone):  # noqa: F811
     assert js('window.sent[0].text') == 'Yes, Orchid'
 
 
+def test_markdown_sticker_file_renders_properties(phone):  # noqa: F811
+    _, js, wait, _ = phone
+    text = '''---
+title: Sticker plan
+tags:
+  - docs
+---
+
+# Sticker plan
+
+> [!note] Check
+> Keep the ==highlight==.
+'''
+    open_deck(js, wait, 'plan.md', dict(ok=True, kind='text', label='plan.md', text=text,
+                                       truncated=False, notice=''))
+    js("document.querySelector('.sticker-file-toggle').click()")
+    wait("document.querySelector('.sticker-file .markdown-properties')!==null")
+    assert js("""[...document.querySelectorAll('.sticker-file .markdown-property dt')].map(n=>n.textContent)""") == [
+        'title', 'tags']
+    assert js("document.querySelector('.sticker-file .markdown-front-matter')===null")
+    assert js("document.querySelector('.sticker-file .markdown-callout')!==null")
+    assert js("document.querySelector('.sticker-file .markdown-highlight')!==null")
+
+
 @pytest.mark.parametrize('phone', [(390, 844), (320, 640)], indirect=True)
 @pytest.mark.parametrize('panned', [0, 300])
 def test_keyboard_leaves_the_reply_and_part_of_the_file(phone, panned):  # noqa: F811
@@ -323,8 +347,10 @@ def test_sticker_reader_formats(phone, ext):
     state['visual_assets']['/view/conversation/html.js']=(bridge/'conversation_html.js').read_bytes()
     # Observe the real session without replacing its editor or its send path.
     comments=Path(__file__).parents[1]/'dashboard/mobile/conversation_doc_comments.js'
-    state['visual_assets']['/conversation_doc_comments.js']=comments.read_bytes().replace(
-        b'return {penUnavailable,', b'return window.selectionSession={penUnavailable,')
+    source, hook = comments.read_bytes(), b'return {dockVideo('
+    assert source.count(hook) == 1
+    state['visual_assets']['/conversation_doc_comments.js']=source.replace(
+        hook, b'return window.selectionSession={dockVideo(')
     route = ext if ext.startswith('png_') else ''
     if route:
         ext = 'png'

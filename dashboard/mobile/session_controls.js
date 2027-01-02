@@ -37,7 +37,6 @@
     let offered = '';  // An open approval that the last answer offered to decline.
     const again = () => ['working', 'waiting'].includes(catalog.exit_after_turn) ? catalog.exit_after_turn : offered;
     let revision = 0;
-    const mask = value => window.OrreryDemo?.mask?.(value) ?? value;
     const call = (target, payload, timeout) =>
       request('session', {epoch:target.epoch, ...payload}, new AbortController(), timeout);
     const close = (force = false) => {
@@ -73,7 +72,7 @@
 
     function notice(title, message, action = null) {
       const body = frame(title, !running);
-      const messageBox = el('p', 'reader-session-message', mask(message));
+      const messageBox = el('p', 'reader-session-message', message);
       messageBox.setAttribute('role', 'status');
       body.append(messageBox);
       if (action) body.append(button(action.label, 'reader-session-submit', action.run));
@@ -105,10 +104,10 @@
         heading.append(status);
         group.append(heading);
         if (setting.value === null || setting.observation) {
-          group.append(el('p', 'reader-session-reason', mask(setting.observation || 'Current permission could not be verified.')));
+          group.append(el('p', 'reader-session-reason', setting.observation || 'Current permission could not be verified.'));
         }
         if (setting.reason && setting.reason !== sharedReason) {
-          group.append(el('p', 'reader-session-reason', mask(setting.reason)));
+          group.append(el('p', 'reader-session-reason', setting.reason));
         } else if (!setting.reason) {
           const choices = el('div', 'reader-session-options');
           choices.setAttribute('role', 'group');
@@ -140,21 +139,21 @@
           const unavailable = Object.entries(setting.unavailable).filter(([, reason]) => reason);
           if (unavailable.length) {
             const list = el('ul', 'reader-session-reason');
-            const reasons = [...new Set(unavailable.map(([, reason]) => mask(reason)))];
+            const reasons = [...new Set(unavailable.map(([, reason]) => reason))];
             if (reasons.length === 1) {
               list.append(el('li', '', unavailable.map(([value]) => options[value]).join(' / ') + ' · ' + reasons[0]));
             } else {
-              for (const [value, reason] of unavailable) list.append(el('li', '', options[value] + ' · ' + mask(reason)));
+              for (const [value, reason] of unavailable) list.append(el('li', '', options[value] + ' · ' + reason));
             }
             group.append(list);
           }
         }
         body.append(group);
       }
-      if (sharedReason) body.append(el('p', 'reader-session-reason', mask(sharedReason)));
+      if (sharedReason) body.append(el('p', 'reader-session-reason', sharedReason));
       if (stagePermissions) {
         const verb = effect === 'restart' ? 'Restart' : 'Resume';
-        const name = mask(subject.name);
+        const name = subject.name;
         const interruption = effect === 'restart' ? ' Any work in progress will be interrupted.' : '';
         const managed = catalog.managed_launch ? ' This session will move to an ORRERY-managed launch.' : '';
         if (!resumeWithSettings) {
@@ -200,7 +199,7 @@
         resume.prepend(glyph('forward'));
         body.append(resume);
       } else if (catalog.resume_reason) {
-        body.append(el('p', 'reader-session-reason', mask(catalog.resume_reason)));
+        body.append(el('p', 'reader-session-reason', catalog.resume_reason));
       }
     }
 
@@ -209,7 +208,7 @@
       const exit = action === 'exit';
       const resume = action === 'resume';
       const verb = exit ? 'Exit' : effect === 'restart' ? 'Restart' : 'Resume';
-      const body = frame(verb + ' ' + mask(subject.name) + '?');
+      const body = frame(verb + ' ' + subject.name + '?');
       const text = exit ? {working:'This stops the work now and closes the agent.', waiting:'This declines the request and closes the agent.'}[again()]
           || (catalog.exit_after_turn ? 'The agent closes when its work is done.' : 'This stops the current session.')
         : resume ? 'The same conversation will resume with its saved permissions.'
@@ -295,7 +294,7 @@
       });
       entry.disabled = target.inputBusy;
       entry.setAttribute('aria-haspopup', 'dialog');
-      entry.dataset.label = 'Session controls for ' + mask(target.name);
+      entry.dataset.label = 'Session controls for ' + target.name;
       box.sessionControl = entry; triggerButton = entry;
       delete box.dataset.signature;
       paint(box);

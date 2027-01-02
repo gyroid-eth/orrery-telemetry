@@ -86,7 +86,7 @@ def test_only_bound_apps_offer_the_switch(phone):
     js("document.querySelector('#spawn-task').value='draft'")
     assert js("OrreryComputers.state()") == 'draft'
     js("document.documentElement.dataset.demo='on'")
-    wait("document.querySelector('#switch-computer').title==='Switch computer'")
+    wait("document.querySelector('#switch-computer').title.startsWith('Switch computer')")
     for selector in ('#home-more', '[data-home=computer]'):
         wait(f"document.querySelector('{selector}')?.offsetWidth>0")
         x, y = js(f"""(()=>{{const r=document.querySelector('{selector}').getBoundingClientRect();

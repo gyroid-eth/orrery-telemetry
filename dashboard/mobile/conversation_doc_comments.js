@@ -100,7 +100,7 @@
     writeDraft(key,draft);
   }
 
-  function bindRegionDraw(layer,{isActive,onCommit}){
+  function bindRegionDraw(layer,{isActive,onCommit,onSmall}){
     let activeId=null,start=null,draftEl=null;
     const toUnit=(cx,cy)=>{
       const r=layer.getBoundingClientRect();
@@ -138,7 +138,7 @@
       const x0=Math.min(start[0],cx),x1=Math.max(start[0],cx),y0=Math.min(start[1],cy),y1=Math.max(start[1],cy);
       const rect=draftEl?.getBoundingClientRect()||layer.getBoundingClientRect();
       clear();
-      if(x1-x0<200||y1-y0<200)return;
+      if(x1-x0<200||y1-y0<200)return onSmall?.();
       onCommit?.([x0,y0,x1,y1],rect);
     });
     layer.addEventListener('pointercancel',ev=>{if(ev.pointerId===activeId)clear();});
@@ -276,7 +276,7 @@
     const bar=make('div','doc-comment-pop-bar');
     const quoteBtn=btn('doc-comment-act','reply','Reply with quote');
     const saveBtn=btn('doc-comment-act is-primary','pin','Save pin');
-    let draft=null;
+    let draft=null,videoNote;
     const tools=commentTools(callbacks,input,()=>change(),saveBtn,()=>ensureVisible(draft.getRect?.()||draft.rect));
     const {voicePill,attRow,status,micBtn,clipBtn,finishDictation,holdUploads}=tools;
     meta.append(voicePill,headingEl,closeX);
@@ -286,7 +286,7 @@
     const autoGrow=()=>{input.style.height='auto';if(input.scrollHeight)input.style.height=Math.min(132,Math.max(36,input.scrollHeight))+'px';};
     const syncSaveLabel=()=>{
       if(draft?.editingId)decorate(saveBtn,'check','Save');
-      else if(input.value.trim())decorate(saveBtn,'plus','Add');
+      else if(input.value.trim()&&!videoNote)decorate(saveBtn,'plus','Add');
       else decorate(saveBtn,'pin','Save pin');
     };
     const setKbOffset=()=>{
@@ -311,7 +311,11 @@
     for(const type of ['pointerdown','mousedown','touchstart'])pop.addEventListener(type,e=>e.stopPropagation());
     const close=()=>{
       tools.close();
-      const wasOpen=!pop.hidden;pop.hidden=true;draft=null;
+      const wasOpen=!!draft;pop.hidden=!videoNote;draft=null;
+      if(videoNote){
+        input.value='';input.blur();closeX.hidden=true;status.textContent='';
+        attRow.hidden=true;syncSaveLabel();pop.removeAttribute('data-editing');
+      }
       if(wasOpen){root.OrreryStickers?.avoidComment?.(null);syncBack();}
     };
     decorate(closeX,'close','Close');
@@ -322,7 +326,19 @@
       const saved={...draft,comment:input.value.trim(),attachments:[...draft.attachments]};
       close();callbacks.onSave?.(saved);
     };
-    function open(next){
+    function dockVideo(controls,note){
+      videoNote=note;pop.hidden=false;quoteBtn.hidden=closeX.hidden=true;
+      controls.dock(pop,bar);
+      const begin=()=>{
+        if(draft)return;
+        const target=note();
+        if(!target){input.blur();return;}
+        open({kind:'text',heading:target.heading,text:target.text,videoRange:target.range},false);
+      };
+      input.addEventListener('focus',begin);
+      for(const button of [micBtn,clipBtn,saveBtn])button.addEventListener('click',begin,true);
+    }
+    function open(next,focus=true){
       if(holdUploads())return;
       if(draft)close();
       draft={...next,attachments:Array.isArray(next.attachments)?[...next.attachments]:[]};
@@ -330,22 +346,23 @@
       quoteBtn.hidden=!callbacks.canQuickQuote?.(next);
       if(next.box&&!next.editingId)change();
       tools.bind(draft);syncSaveLabel();pop.hidden=false;autoGrow();setKbOffset();
+      if(videoNote){closeX.hidden=false;pop.dataset.editing='';}
       root.OrreryStickers?.avoidComment?.(pop);
-      input.focus({preventScroll:true});
-      ensureVisible(next.getRect?.()||next.rect);
+      if(focus)input.focus({preventScroll:true});
+      if(!videoNote)ensureVisible(next.getRect?.()||next.rect);
       syncBack();
     }
-    const reposition=()=>{if(draft&&!pop.hidden){setKbOffset();ensureVisible(draft.getRect?.()||draft.rect);}};
+    const reposition=()=>{if(!videoNote&&draft&&!pop.hidden){setKbOffset();ensureVisible(draft.getRect?.()||draft.rect);}};
     const size=root.ResizeObserver&&new root.ResizeObserver(reposition);
     size?.observe(host);
     root.visualViewport?.addEventListener('resize',reposition);
     root.visualViewport?.addEventListener('scroll',reposition);
     function canResume(){
-      if(pop.hidden)return true;
-      if(holdUploads()||finishDictation()||!draft.editingId)return false;
+      if(!draft)return true;
+      if(holdUploads()||finishDictation()||!draft.editingId&&(!videoNote||input.value||draft.attachments.length))return false;
       close();return true;
     }
-    return {open,close,canResume,holdUploads,isOpen:()=>!pop.hidden,destroy:()=>{
+    return {open,close,canResume,holdUploads,dockVideo,isOpen:()=>!!draft,destroy:()=>{
       close();
       size?.disconnect();
       root.visualViewport?.removeEventListener('resize',reposition);
@@ -515,7 +532,12 @@
           ink.clear();pages.clear();
           options.onMode(enabled,(node,height)=>inkPage(node,1,height));
         }:undefined,
-        ready:()=>!batch.pending&&options.current()&&popover.canResume(),
+        ready:()=>{
+          if(!options.current())return false;
+          if(!batch.pending&&popover.canResume())return true;
+          options.notify?.(batch.pending?'Check the previous send before drawing.':'Finish the open note or voice input first.');
+          return false;
+        },
         edit(page,box,comment,attachments,inkEdit){
           const note=draft.find(page);
           const getRect=()=>{
@@ -597,9 +619,9 @@
     });
 
     function clearAllMarks(){
-      const single=getMarksHost?.();if(single)single.replaceChildren();
+      const single=getMarksHost?.();if(single){single.replaceChildren();single.classList.remove('has-tags');}
       const docRoot=getDocEl?.();
-      if(getPageMarksHost&&docRoot)for(const m of docRoot.querySelectorAll('.doc-comment-marks'))m.replaceChildren();
+      if(getPageMarksHost&&docRoot)for(const m of docRoot.querySelectorAll('.doc-comment-marks')){m.replaceChildren();m.classList.remove('has-tags');}
     }
 
     // Screen positions only. Keep the saved quote and offsets intact for review and send.
@@ -629,6 +651,9 @@
         Object.assign(tag.style,pos);return tag;
       };
       const usedPinY=new Map();
+      // Reserve the Markdown right gutter before measuring rects so highlights match wrapped lines.
+      const single=getMarksHost?.();
+      if(single&&!getPageMarksHost&&notes.some(n=>!n.ink&&n.kind!=='area'&&(!visible||visible(n))&&position(n)))single.classList.add('has-tags');
       notes.forEach((n,idx)=>{
         if(durable(storageKey))idx=batch.notes.indexOf(n);
         if(n.ink)return;
@@ -661,6 +686,10 @@
         ys.push(pinY);usedPinY.set(layer,ys);
         layer.append(makeTag(n,idx,{left:'auto',right:'2px',top:pinY+'px'},first,()=>range.getBoundingClientRect()));
       });
+      if(single&&!getPageMarksHost){
+        const hasTags=Boolean(single.querySelector(':scope > .doc-comment-tag'));
+        single.classList.toggle('has-tags',hasTags);
+      }
     }
 
     let sheetTools=[];
@@ -802,9 +831,18 @@
       syncBadge();paintMarks();
     }
     const openForSelection=({heading,text,rect,htmlScene,cellVersion,videoRange})=>{
-      if(!popover.isOpen()&&!sheetEl)popover.open({kind:'text',heading,text,htmlScene,cellVersion,videoRange,selectionTitle:videoRange?heading:text,rect,getRect:()=>rect});
+      if(popover.isOpen()||sheetEl)return false;
+      popover.open({kind:'text',heading,text,htmlScene,cellVersion,videoRange,selectionTitle:videoRange?heading:text,rect,getRect:()=>rect});
+      return popover.isOpen();
     };
-    return {penUnavailable,enablePaper,enableInk,inkPage,showInk,drawInk,identify,canResume:popover.canResume,openForRange,openForArea,openForHtml:openForSelection,openForSelection,checkCells,paintMarks,relocate,dismissLayer,destroy,jump,
+    return {dockVideo(controls,note){
+      if(draft){
+        draft.classList.add('icon-button');
+        decorate(draft,'reply','Return to draft');
+        head.insertBefore(draft,badge);
+      }
+      popover.dockVideo(controls,note);
+    },penUnavailable,enablePaper,enableInk,inkPage,showInk,drawInk,identify,canResume:popover.canResume,openForRange,openForArea,openForHtml:openForSelection,openForSelection,checkCells,paintMarks,relocate,dismissLayer,destroy,jump,
       hasDraft:()=>popover.isOpen()||!!sheetEl||notes.length>0};
   }
 

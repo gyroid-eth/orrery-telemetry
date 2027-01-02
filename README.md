@@ -32,8 +32,8 @@ ORRERY は 2 つの repository で構成されています。[`gyroid-eth/orrery
 | --- | --- | --- |
 | **Dashboard & API** | エージェントの稼働状態・会話履歴・関係図・利用枠・コンテキスト残量などを観測し、Cockpit と CLI へ HTTP API を提供 | `127.0.0.1:8770` |
 | **ORRERY Mail** | エージェント同士の依頼・報告・受信通知・ファイル予約（同時編集の衝突防止）を担うローカル MCP サーバー | loopback（既定 `127.0.0.1:18765`・`/mcp`） |
-| **Multi-harness Launcher & Hooks** | Claude Code・Codex・Gemini（Antigravity）・dsh・Hermes の起動・再起動・権限切替・会話引き継ぎ・モデル切替を共通化 | ローカル `tmux` |
-| **Mobile Relay** | スマホ・タブレット向け画面の配信と、Tailscale 経由の安全な状態閲覧・割込指示（Steer）を中継 | `127.0.0.1:8781`（任意で Tailscale Serve） |
+| **Multi-harness Launcher & Hooks** | Claude Code・Codex・Gemini（Antigravity）・dsh・Hermes の起動・再起動・権限切替・会話引き継ぎ・モデル／速度切替を共通化 | ローカル `tmux` |
+| **Mobile Relay** | スマホ・タブレット向け画面（ホーム・Activity・Worktrees・Settings・使用量の輪）の配信と、Tailscale 経由の安全な閲覧・割込指示（Steer）を中継 | `127.0.0.1:8781`（任意で Tailscale Serve） |
 | **Installer & Diagnostics** | macOS / Ubuntu / WSL2 向け導入（`scripts/install.sh`）・診断（`agentstack-doctor`）・自己検査（`agentstack-selftest`） | ローカル CLI |
 
 ---

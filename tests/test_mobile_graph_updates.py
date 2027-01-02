@@ -131,7 +131,8 @@ def test_activity_refresh_waits_for_pan_but_snapshot_does_not(phone):
     graph(js, wait, state)
     snapshot = state['snapshot']
     snapshot['timeline']['states'] = [dict(name='Agent0', to='wait', observed_at=snapshot['observed_at'])]
-    js("""testNetwork.moveView({...testNetwork.view,vx:20},true);
+    js("""testNetwork.ios=true;
+          testNetwork.moveView({...testNetwork.view,vx:20},true);
           window.dispatchEvent(new Event('online'))""")
     wait("testNetwork.snapshot.timeline.states.length===1")
     assert js("!!testNetwork.preview && !document.querySelector('#events .status-line')")
@@ -194,6 +195,67 @@ def test_ios_split_preview_covers_the_panel_within_fullscreen_budget(phone):
         const after=n.elements.node.get('Agent1').grp.getScreenCTM();
         return !n.preview&&!n.svg.style.transform&&Math.hypot(before.e-after.e,before.f-after.f)<1;
     })()""")
+
+
+def test_android_touch_updates_viewbox_without_preview_layer(phone):
+    client, js, wait, state = phone
+    client.call('Emulation.setDeviceMetricsOverride', width=412, height=915, deviceScaleFactor=2, mobile=True)
+    graph(js, wait, state)
+    assert js("""(()=>{
+        const n=testNetwork,svg=n.svg,net=n.net;
+        if(n.ios)return 'unexpected-ios';
+        const r=svg.getBoundingClientRect(),cx=r.left+r.width/2,cy=r.top+r.height/2;
+        const baseView={...n.view};
+        const fire=(type,id,x,y)=>svg.dispatchEvent(new PointerEvent(type,{
+            bubbles:true,cancelable:true,pointerId:id,pointerType:'touch',button:0,clientX:x,clientY:y
+        }));
+        const checkFrame=()=>{
+            if(n.preview||net.classList.contains('graph-preview')||svg.style.transform)return false;
+            return true;
+        };
+        const finish=(fn)=>{
+            const before=n.elements.node.get('Agent1').grp.getScreenCTM();
+            fn();
+            const after=n.elements.node.get('Agent1').grp.getScreenCTM();
+            if(n.preview||svg.style.transform||net.classList.contains('graph-preview')||
+               Math.hypot(before.e-after.e,before.f-after.f)>=1)throw Error('bad-finish');
+        };
+        const steps=12;
+        const box=()=>svg.getAttribute('viewBox');
+        for(let cycle=0;cycle<3;cycle++){
+            n.view={...baseView,k:0.45};n.applyView();
+            fire('pointerdown',1,cx-25,cy);fire('pointerdown',2,cx+25,cy);
+            const initial=box();
+            for(let i=1;i<=steps;i++){
+                const s=25+225*i/steps;
+                fire('pointermove',1,cx-s,cy);fire('pointermove',2,cx+s,cy);
+                if(!checkFrame())throw Error('preview-in-'+cycle+'-'+i);
+            }
+            if(box()===initial)return 'no-zoom-in';
+            finish(()=>{fire('pointerup',2,cx+250,cy);fire('pointerup',1,cx-250,cy);});
+
+            fire('pointerdown',3,cx-180,cy);fire('pointerdown',4,cx+180,cy);
+            const zoomed=box();
+            for(let i=1;i<=steps;i++){
+                const s=180-168*i/steps;
+                fire('pointermove',3,cx-s,cy);fire('pointermove',4,cx+s,cy);
+                if(!checkFrame())throw Error('preview-out-'+cycle+'-'+i);
+            }
+            if(box()===zoomed)return 'no-zoom-out';
+            finish(()=>{fire('pointerup',4,cx+12,cy);fire('pointerup',3,cx-12,cy);});
+
+            n.view={...baseView,k:3.0};n.applyView();
+            fire('pointerdown',5,cx,cy);
+            const stationary=box();
+            for(let i=1;i<=steps;i++){
+                fire('pointermove',5,cx-i*35,cy-i*45);
+                if(!checkFrame())throw Error('preview-pan-'+cycle+'-'+i);
+            }
+            if(box()===stationary)return 'no-pan';
+            finish(()=>{fire('pointerup',5,cx-steps*35,cy-steps*45);});
+        }
+        return 'ok';
+    })()""") == 'ok'
 
 
 def test_ios_clouds_share_the_desktop_raster_under_an_open_reader(phone):

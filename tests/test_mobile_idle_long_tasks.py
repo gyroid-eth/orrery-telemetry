@@ -98,15 +98,17 @@ def test_repeated_snapshot_and_one_new_mail_build_only_what_changed(phone):
     client, js, wait, state = phone
     js("OrreryMobileTerminal.close()")
     load(js, state)
-    wait("testNetwork?.agents.length===20&&document.querySelectorAll('#events article').length===60", 12)
+    wait("testNetwork?.agents.length===20&&document.querySelectorAll('#events .activity-mail').length===48", 12)
     js("testNetwork.pause();new Promise(r=>setTimeout(r,1200))")
     install(js)
+    # The agents' current states stay above the Mail rows, three of them shown.
+    assert js("document.querySelectorAll('#events .summary-state').length") == 3
     js("window.savedRow=document.querySelector('#events article')")
     for _ in range(3):
         same = work(js, wait, "OrreryMobileAgents.refresh()")
         assert same['rows'] == same['measured'] == 0 and same['made'] <= SMALL, same
     assert js("document.querySelector('#events article')===savedRow")
-    assert js("document.querySelectorAll('#events article').length") == 60
+    assert js("document.querySelectorAll('#events article').length") == 51
 
     # One new Mail event rebuilds only that row.
     js("window.savedRows=[...document.querySelectorAll('#events article')]")
@@ -115,17 +117,18 @@ def test_repeated_snapshot_and_one_new_mail_build_only_what_changed(phone):
         event_at=state['snapshot']['timeline']['mail'][0]['event_at'] + 120))
     one = work(js, wait, "OrreryMobileAgents.refresh()", "work.rows>0")
     assert one['rows'] == 1 and one['measured'] == 0 and one['made'] <= SMALL + 30, one
-    assert js("document.querySelectorAll('#events article').length") == 61
-    assert js("document.querySelectorAll('#events article')[1]===savedRows[0]")
-    assert js("savedRows.filter(row=>row.isConnected).length") == 60
-    assert 'Agent01' in js("document.querySelector('#events article').textContent")
+    assert js("document.querySelectorAll('#events article').length") == 52
+    assert js("document.querySelectorAll('#events article')[0]===savedRows[0]")
+    assert js("document.querySelectorAll('#events article')[4]===savedRows[3]")
+    assert js("savedRows.filter(row=>row.isConnected).length") == 51
+    assert 'Agent01' in js("document.querySelector('#events .activity-mail').textContent")
 
     # Context readings move every poll; they must repaint rings, not rows.
     for agent in state['snapshot']['agents']:
         agent['ctx_used'] = (agent['ctx_used'] + 5) % 100
     moved = work(js, wait, "OrreryMobileAgents.refresh()")
     assert moved['rows'] == moved['measured'] == 0 and moved['made'] <= SMALL, moved
-    assert js("document.querySelectorAll('#events article').length") == 61
+    assert js("document.querySelectorAll('#events article').length") == 52
 
 
 def test_peer_refresh_updates_meters_without_rebuilding_the_menu(phone):

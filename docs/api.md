@@ -38,8 +38,9 @@ POST の Origin は、検証済み Host に対応する固定 origin とだけ�
 | Method | Path | Request | Response |
 | --- | --- | --- | --- |
 | GET | `/` | optional `?embed=1` | dashboard HTML |
-| GET | `/api/version` | なし | `{name, version, api, session_action_revision, resume_target_proof, effort_change, connection_efforts, machine_resources, scope_mode, mail_instance_id?, commit?}` |
+| GET | `/api/version` | なし | `{name, version, api, session_action_revision, resume_target_proof, reconfigure_v1, effort_change, connection_efforts, machine_resources, scope_mode, mail_instance_id?, commit?}` |
 | GET | `/api/spawn-names` | なし | name / dir / provider catalog |
+| GET | `/api/spawn-worktrees` | `path`（`X-Orrery-Worktrees: 1`） | Git リポジトリの既存 worktree・新規作成可否（`create`・`create_reason`） |
 | GET | `/api/model-load` | `name`（任意） | `name` あり: その子が待つモデル `{supported, load}`。なし: 読み込み中のモデル `{loads}`。鍵の要らない Local の接続だけ |
 | GET | `/api/name-status` | `name` | exact identity status |
 | GET | `/api/suggest-name` | `scientist` | verified `Adjective-Scientist`（要求形。実登録名は register 応答の read-back が正） |
@@ -76,8 +77,13 @@ POST の Origin は、検証済み Host に対応する固定 origin とだけ�
 | POST | `/api/peer-relay/<machine>/api/agent-role` | `{name, role}` | 接続先の role を保存または解除（API 73） |
 | GET | `/api/peer-relay/<machine>/api/machine-resources` | なし | 接続先の負荷と自動化ブラウザー（`machine_resources: true`） |
 | POST | `/api/peer-relay/<machine>/api/machine-resources/browsers/close` | `{id}` | 接続先の自動化ブラウザーへの終了要求（`machine_resources: true`） |
-| GET | `/api/peer-relay/<machine>/api/model-inventory` | なし | 接続先のローカルモデル一覧と利用状況（`ORRERY_MODEL_COMMAND` 設定時は直接 HTTP 検出を無効化し併用不可） |
+| GET | `/api/peer-relay/<machine>/api/model-inventory` | なし | 接続先のローカルモデル一覧と利用状況（直接検出・`model-profiles.json`・`ORRERY_MODEL_COMMAND` を併用可。同一接続では `ORRERY_MODEL_COMMAND` を優先） |
 | POST | `/api/peer-relay/<machine>/api/model-control` | `{token}` | 接続先のローカルモデルの載せる・降ろす要求（512 byte 上限） |
+| GET | `/api/peer-relay/<machine>/voice/status` | `X-Orrery-Voice: 1`（WebSocket・`orrery-voice-v1`） | 接続先の音声リレー状態（loopback・`Origin` なし） |
+| GET | `/api/peer-relay/<machine>/voice/ws` | `X-Orrery-Voice: 1`（WebSocket・`orrery-voice-v1`） | 接続先の音声 WebSocket 中継（loopback・`Origin` なし） |
+| GET | `/api/worktrees` | 任意（`X-Orrery-Worktrees: 1`） | Worktrees 一覧（`/detail`・`/history`・`/inventory`・`/revision`・`/peers`・`/peers/revision` も同様） |
+| GET | `/api/worktrees/export` | 任意（`X-Orrery-Worktrees-Export: 1`） | Worktrees の共有用出力（`/export/revision` も同様。`Origin`・`Referer`・`Cookie`・`Sec-Fetch-*` は 403 で拒否） |
+| POST | `/api/worktrees/title` | JSON（最大 4096 byte・`X-Orrery-Worktrees: 1`） | 仕事名の保存または表示対象リポジトリ設定（`repos`） |
 | POST | `/api/spawn` | spawn payload | child launch result |
 
 ## Machine resources
@@ -947,6 +953,26 @@ overlay、高解像度 bundle、64px bundle の順で PNG を探します。安�
 
 `POST /api/switch` はこの処理の中の「起動」だけを受け持ちます。`session`、`history_session_id`、起動先（`/api/spawn` と同じ `provider`・`harness`・`model`・`effort`・`url_index`・`url_key`・`dsh_approval_mode`）、`task`、`past`（渡す会話の配列）を受け取ります。`url_index` だけを渡すと、対応する `url_key` を補います。`whole:true` は同じ会話を開き直し、`task` を文として送って `arrived` を返します。`check_only:true` は起動せず、`{ok, changes, past, request, window, same, held}` を返します。`request` は親から本人に宛てた最初の Mail（`sender`・`subject`・`body`）で、無ければ `null` です。`same` は同じ会話を開き直せること、`held` は `held` で渡したモデルの窓です。閉じていない agent は断ります。
 
+記録済みの親を持つ別 PC のエージェントは、親の PC が一時的に到達不能でもモデルの切り替えを続けられます。親の PC に接続できて親が不在・引退・別人と確認できた場合は従来どおり断ります。
+
+### New agent の Full access
+
+新規の単独起動のみ `access_mode: "full"` を要求できます。親ありの要求、登録 ID 付きの要求、switch・jump 要求、別 PC の子の引き継ぎでは HTTP 400 で拒否します。ローカル API は OS 境界で呼び出し元を信頼し、人のクリック自体は検証しません。Mail 本文は承認になりません。
+
+`POST /api/spawn` に `standalone: true`（親は未指定または `null`）とともに送ります。既定を使うときは `access_mode` を省略します。`dsh_approval_mode` や `hermes_permission` とは併用できません。この指定はその 1 回の起動だけで機体の既定を上書きし、別のフォームや下書き、設定を変えた再試行へはコピーしません。
+
+モバイルや別 PC の起動では、送信先の現在のカタログに `full_access: true` がある場合だけ `access_mode: "full"` を送ります。非対応なら拒否し、更新が必要であることを伝えます。項目を外して再送しません。Full access の受領には静的な `consent_hint` が付きます。Claude や Codex が確認を求めたときは、ランチャーは自動回答せず CLI に委ねます。
+
+| ハーネス | 新規起動 | 管理再起動・再開 |
+| --- | --- | --- |
+| Claude | CLI の許可プロンプトをスキップ | 確認済みの同じ会話に同じスキップ指定を再適用 |
+| Codex | danger full access と approval never | 確認済みの rollout に両設定を復元 |
+| Antigravity | サンドボックス無効＋CLI の許可プロンプトをスキップ | 確認済みの会話に両設定を復元 |
+| dsh | 明示的な danger full access | 後の Workspace・Auto review 選択を含む最新の保存モードを維持 |
+| Hermes | local terminal と `--yolo` | 確認済みの native セッションに両設定を復元 |
+
+新規 Full access 起動は登録世代と所有者を非公開の子状態に記録し、最初の会話受領で対象セッション ID を確定します。管理再開と Reboot では、登録・プログラム・確認済みの会話がすべて一致する場合だけ上書きを再利用します。新しいエージェント、委譲された子、別プロバイダー／ハーネスへは引き継ぎません。`GET /api/agents` は、この明示上書きを持つ稼働中かつ確認済みの会話にだけ `access_mode: "full"` を返します。
+
 ### API 83 の承認設定
 
 **新しい dsh は設定がなければ Full access で起動します。** OS ユーザーの権限で作業フォルダ外にも書き込めます。制限するには New Agent で Workspace を選ぶか、env.sh に `AGENTSTACK_DSH_APPROVAL_MODE=workspace-write` を設定します。既存の会話は保存値を維持し、古い記録に値がなければ Workspace を使います。Hermes の既定は変わりません。
@@ -1459,7 +1485,22 @@ previewは既存shared helperのfresh legacy admissionとkernel birthを使い�
 
 ### モバイルから稼働中のターンに送信
 
-Reader は `GET /view/terminal` に `X-ORRERY-Mobile-Steer: 1` を付けます。応答が `enabled: true` と `steer: true` を返し、選択中のペインと対応エディタの稼働状態を確認できた場合は **Current turn** を表示します。既定は **Queue** です。Current turn の確認では `prepare` に `mode: "steer"` を付け、応答に同じモードがある場合だけ確認を進めます。対象は 4 KiB 以下の平文 1 行です。添付、参照、承認回答を含む入力は対象外です。
+Reader は `GET /view/terminal` に `X-ORRERY-Mobile-Steer: 1`（添付・複数行・待ち列の促進を使う場合は `2`）を付けます。応答が `enabled: true` と `steer: true` を返し、選択中のペインと対応エディタの稼働状態を確認できた場合は **Current turn** を表示します。既定は **Queue** です。Current turn の確認では `prepare` に `mode: "steer"` を付け、応答に同じモードがある場合だけ確認を進めます。`X-ORRERY-Mobile-Steer: 2` では添付・資料への書き込み・複数行の文も対象になり、待ち列の項目は送信先を確認できたときだけ `action: "promote"`（`queueId` 指定）で現在のターンへ送れます。`queue` 要求には `X-ORRERY-Mobile-Queue-Reason: 1` を添えます。
+
+共有線のチケットを使う送信では、`commit` または `queue`（`action: "queue"`）に 48 桁小文字 16 進の `X-ORRERY-Ink-Ticket` ヘッダーを渡せます。
+
+#### 貼ったスクショと共有線のモバイル経路
+
+History が有効かつ本人認証・送信許可がある場合、以下の 2 つの経路を利用できます。
+
+- `POST /view/conversation/pasted-image`（上限 14,000,000 byte）: 会話に貼ったスクリーンショットの画像と注釈・コメントを、同じ PC に接続された端末間で共有します。
+- `POST /view/conversation/ink`（上限 550,000 byte）: 同じ会話で同じ画像や PDF に描いたペン線を共有します。
+
+どちらも active な対象エージェント（貼付画像共有は稼働中かつ対応エージェント）のみ受け付け、拒否時は `403 {"ok":false,"error":"forbidden"}` を返します。
+
+#### モバイルの Worktrees 経路
+
+History が有効な場合、`GET /view/worktrees`、`/view/worktrees/detail?id=<32桁hex>`、`/view/worktrees/history?repo=<32桁hex>[&(before|page|entry)=<32桁hex>]`、`/view/worktrees/peers`（同じクエリ形式）、`/view/worktrees/peers/revision`、`/view/worktrees/revision`、`/view/worktrees/inventory` を利用できます。`POST /view/worktrees/title`（上限 4096 byte）は送信許可と同一オリジン確認が必要です。
 
 relay は capability・prepare・commit・status・cancel に限り、単一の opt-in ヘッダーを受け付けて転送します。確定・照会・取消でも Steer のモードを保持し、ホストが送信前に実際のペインを再照合します。拒否時は下書きを保持します。結果が不明な場合は送信結果を照会できます。いずれの場合も自動再送は行いません。
 
@@ -1507,3 +1548,7 @@ Phone access のファイル preview は、cockpit が発行した文書参照�
 
 最初のファイル予約の `reason` を `Task: 短い目的`（目的は利用者の言葉で 72 文字以内、改行・秘密・パスなし）にすると、予約と照合できた管理下 Git 更新に題が残ります。手動の題を優先し、Git の件名は変えません。通常の理由は題に使いません。
 認証済みの Worktrees 共有では、新しい受信側が `X-Orrery-Worktree-Tasks: 1` を要求した場合だけ、任意の `task`、手動優先の印 `manual`、送信者別の未回答件数 `waiting`（取得不能時は null）を返します。質問本文は含めません。
+
+### New agent の worktree 候補（`GET /api/spawn-worktrees`）
+
+`X-Orrery-Worktrees: 1` を付けて `GET /api/spawn-worktrees?path=<dir>` を呼ぶと、そのフォルダーが Git リポジトリの場合に既存 worktree と管理用ルート（`AGENTSTACK_WORKTREE_ROOT`、既定 `<install_root>/worktrees`）での新規作成可否を返します。作成不可のときは `create: false` と理由文字列 `create_reason`（非対応 OS、`..`、相対パス、symlink、非ディレクトリ、`Syncthing` / `Obsidian`、書き込み不可）を返します。起動前には対象が変化していないか再検証します。

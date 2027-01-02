@@ -68,7 +68,7 @@ OPERATIONS={'targets':{'epoch','name'},'preview':{'epoch','choice'},'prepare':{'
             'session':{'epoch','action'}}
 KEYS={'up','down','left','right','enter','esc','tab','backspace','ctrl-c',
       'pageup','pagedown','wheelup','wheeldown'}
-KEY_ERRORS=frozenset({'input_key_invalid','input_key_rate_limited','input_busy','input_disabled',
+KEY_ERRORS=frozenset({'input_key_invalid','input_key_rate_limited','input_command_mismatch','input_busy','input_disabled',
     'input_choice_unavailable','input_target_changed','input_epoch_changed'})
 RECEIPT_ERROR=re.compile(r'[a-z][a-z0-9_-]{0,63}\Z')
 STOP_NOW=('working','waiting')  # What the person's screen said when they pressed Exit again.

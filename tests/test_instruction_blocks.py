@@ -74,7 +74,9 @@ def test_the_block_released_before_the_acknowledge_line_is_still_recognized(env,
             ' — act on it directly.'.encode(),
             ' — the whole message is there.\n  Act on it directly; a fetch is wasted.'.encode())
     project = engine(env, provider)
-    earlier = released(project.block)
+    prior = m.before_task_titles(project.block)
+    assert prior != project.block and project.known(prior, project.target)
+    earlier = released(prior)
     assert project.known(earlier, project.target)
     assert not project.known(earlier.replace(b'a fetch is wasted', b'edited'), project.target)
     descriptor = project.install / 'connections/local.json'
@@ -82,7 +84,9 @@ def test_the_block_released_before_the_acknowledge_line_is_still_recognized(env,
     descriptor.write_text(json.dumps({'scope_mode': 'instance', 'expected_server_instance_id': 'test-scope',
                                       'canonical_project_key': env['AGENTSTACK_PROJECT_KEY']}))
     instance = engine(env, provider)
-    assert instance.known(released(instance.block), instance.target)
+    prior = m.before_task_titles(instance.block)
+    assert prior != instance.block and instance.known(prior, instance.target)
+    assert instance.known(released(prior), instance.target)
     assert instance.known(earlier, instance.target)  # installed before the move to instance scope
 
 

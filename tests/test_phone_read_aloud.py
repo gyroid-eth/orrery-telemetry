@@ -86,6 +86,49 @@ def tap(client, js, selector):
         client.call('Input.dispatchMouseEvent', type=kind, x=x, y=y, button='left', clickCount=1)
 
 
+@pytest.mark.skipif(not os.getenv('VISUAL_BRIDGE'), reason='shared speech module required')
+@pytest.mark.parametrize('phone', [(393,852),(820,1180)], indirect=True)
+def test_read_whole_reply(phone):
+    _,js,wait,state=phone
+    js((Path(os.environ['VISUAL_BRIDGE'])/'conversation_pdf_speech.js').read_text())
+    js("""window.spoken=[];
+      window.OrreryPdfSpeech={...OrreryPdfSpeech,controls:null,
+        makePlayer:()=>({newRun(){},listen(){},stop(){},state:()=>({})}),
+        read:async({viewer,signal})=>{
+          window.readSignal=signal;
+          for(let i=1;i<=viewer.pageCount();i++)spoken.push(viewer.body(i).text);
+          return new Promise(()=>{});
+        }}""")
+    story='夜の森で。'*2000
+    state['file_preview']=dict(ok=True,kind='reply',text=story+'\n\n`/log` を送ります\n\n```js\nsecret()\n```\n\n[End](https://example.com)')
+    state['events'].append(dict(id='story',kind='text',role='assistant',text=story[:100],ts='',truncated=True,reply_ref='a'*32))
+    js("OrreryMobileConversation.refresh()")
+    wait("!!document.querySelector('[data-id=story] .read-reply')")
+    js("window.speak=document.querySelector('[data-id=story] .read-reply');window.idleColor=getComputedStyle(speak).color;speak.click()")
+    wait("spoken.length>0")
+    words=js("spoken.join('')")
+    assert words.startswith(story) and words.endswith('End') and 'secret' not in words and 'https:' not in words
+    assert '/log を送ります' in words
+    assert js("idleColor===getComputedStyle(document.querySelector('.conversation-reply-actions')).color && idleColor!==getComputedStyle(speak.querySelector('path')).fill")
+    assert js("speak.title")=='Stop reading'
+    assert js("document.querySelector('.read-bar').getBoundingClientRect().bottom<=document.querySelector('.reader-input-bar').getBoundingClientRect().top")
+    js("speak.click()")
+    assert js("readSignal.aborted && speak.title==='Read reply'")
+    js("speak.click()")
+    wait("!readSignal.aborted")
+    js("OrreryMobileTerminal.close()")
+    assert js("!readSignal.aborted")
+    js("OrreryMobileTerminal.open('SampleAgent')")
+    wait("!!document.querySelector('.conversation>.read-bar')")
+    assert js("!readSignal.aborted")
+    js("readerPlayback.abort()")
+    state['file_preview']=dict(ok=False,error='preview_expired')
+    wait("!!document.querySelector('[data-id=story] .read-reply')")
+    js("spoken.length=0;document.querySelector('[data-id=story] .read-reply').click()")
+    wait("document.querySelector('.read-bar')?.textContent.includes('Full reply unavailable')")
+    assert js("spoken.length")==0
+
+
 @pytest.mark.parametrize('phone', [dict(block_quota=True)], indirect=True)
 def test_read_selection(phone):
     client, js, wait, state = phone
@@ -106,6 +149,8 @@ def test_read_selection(phone):
             a=document.querySelector('.reader-selection-reference')?.getBoundingClientRect();
             return a&&Math.abs(b.top-a.top)<2&&b.left>=a.right&&b.left-a.right<=10})()""",2)
     assert js("spoken") == []
+    # Let the resize and selection layout finish before pressing the moving button.
+    js("new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done(true))))")
     tap(client, js, '.read-selection')
     wait('spoken.length')
     assert js("document.querySelector('.read-bar').offsetHeight===62 && CSS.highlights.has('reader-passage')")
@@ -313,7 +358,18 @@ def test_selected_document(kind,width,remote):
         js("""(()=>{const el=document.querySelector('.pdf-text-span,.conversation-preview-markdown p').firstChild;
           getSelection().setBaseAndExtent(el,1,el,6);window.expected=getSelection().toString().trim()})()""")
         wait("!!document.querySelector('.read-selection')")
-        if kind in ('pdf','docx','pptx') or width==360:
+        if kind=='md' and width==360:
+            wait("""(()=>{
+              const buttons=['.doc-comment-trigger','.document-quote-button','.read-selection']
+                .map(s=>document.querySelector(s+':not([hidden])'));
+              return buttons.every((el,i)=>{
+                if(!el)return false;
+                const r=el.getBoundingClientRect(), prev=buttons[i-1]?.getBoundingClientRect();
+                return r.width>=44&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))
+                  &&(!prev||Math.abs(prev.top-r.top)<2&&r.left>=prev.right&&r.left-prev.right<=6);
+              });
+            })()""",2)
+        elif kind in ('pdf','docx','pptx'):
             wait("""(()=>{const b=document.querySelector('.read-selection').getBoundingClientRect();
                 return [...document.querySelectorAll('.doc-comment-trigger:not([hidden])')].some(el=>{
                   const r=el.getBoundingClientRect();return Math.abs(r.top-b.top)<2&&Math.abs(b.left-r.right)<=6
@@ -419,7 +475,8 @@ def test_relay_restart_rechecks_shown_file(same):
 
 def test_pdf_selection_tracks_ink():
     from test_mobile_pdf_viewer_browser import make_text_pdf
-    pdf=make_text_pdf(1,title_prefix='O Amount1234 O Amount1234 O ')
+    # Separate words by more than the gaps within a word on substitute fonts.
+    pdf=make_text_pdf(1,title_prefix='O  Amount1234  O  Amount1234  O  ')
     with document('pdf', (412,915), False, pdf) as (_,js,wait):
         # Compare the selectable letter centres with ink on the actual PDF canvas.
         offsets=js("""(()=>{
@@ -428,7 +485,7 @@ def test_pdf_selection_tracks_ink():
           const runs=[];
           for(let x=0;x<image.width;x++)for(let y=0;y<image.height;y++){
             if(image.data[4*(y*image.width+x)]>=80)continue;
-            if(!runs.length||x-runs.at(-1)[1]>6*scale)runs.push([x,x]);
+            if(!runs.length||x-runs.at(-1)[1]>10*scale)runs.push([x,x]);
             runs.at(-1)[1]=x;break;
           }
           const rect=canvas.getBoundingClientRect(), node=document.querySelector('.pdf-text-span').firstChild;
@@ -559,8 +616,8 @@ def test_hidden_reading_follows_progress_and_releases_controls(pause_ms):
         js("handlers.seekbackward();handlers.nexttrack()")
         assert js("seek===-10&&step===1")
         js("document.documentElement.dataset.demo='on'")
-        wait("navigator.mediaSession.metadata.title==='ORRERY'")
-        assert js("!OrreryReading.state.artist&&!navigator.mediaSession.metadata.artwork.length")
+        assert js("navigator.mediaSession.metadata.title==='report.md' && OrreryReading.state.artist==='Curie'")
+        assert js("navigator.mediaSession.metadata.artwork[0].src.endsWith('/Curie.png')")
         js("OrreryReading.actions.seekforward();handlers.previoustrack()")
         assert js("seek===10&&step===-1")
         tap(client,js,'.reading-more')
@@ -616,7 +673,7 @@ def test_mobile_pdf_slider_keeps_scale_and_pause():
         assert js("OrreryReading.state.duration===scale&&OrreryReading.motion.ms===scale/4")
         assert js("OrreryReading.state.artist.endsWith('min left')")
         js("document.documentElement.dataset.demo='on'")
-        wait("OrreryReading.state.title==='ORRERY'")
+        assert js("OrreryReading.state.title==='report.pdf'")
         js("OrreryReading.actions.pause();OrreryReading.seek(1)")
         assert js("target.page===2&&target.fraction===1&&OrreryReading.state.paused&&OrreryReading.motion.waiting")
         assert js("OrreryReading.state.artist.includes('Preparing p.')")

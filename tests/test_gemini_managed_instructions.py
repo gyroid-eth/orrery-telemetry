@@ -94,7 +94,14 @@ def test_setup_writes_the_shared_block_and_keeps_other_servers(tmp_path):
         return block.replace(rule, b"").replace(
             " — act on it directly.".encode(),
             " — the whole message is there.\n  Act on it directly; a fetch is wasted.".encode())
-    earlier = before_the_rule(before)
+    import runpy
+    before_titles = runpy.run_path(str(ROOT / "bin/lib/instruction_blocks.py"))["before_task_titles"]
+    prior = before_titles(before)
+    assert prior != before
+    target.write_bytes(prior)
+    assert _run(home, env).returncode == 0
+    assert target.read_bytes() == before
+    earlier = before_the_rule(prior)
     target.write_bytes(earlier)
     assert _run(home, env).returncode == 0
     assert target.read_bytes() == before
@@ -138,7 +145,7 @@ def test_setup_writes_the_shared_block_and_keeps_other_servers(tmp_path):
     instance_block = target.read_text(encoding="utf-8")
     assert "# Applicability" in instance_block and PROJECT not in instance_block
     assert _run(home, env, "--check-instructions").returncode == 0
-    target.write_bytes(before_the_rule(instance_block.encode()))
+    target.write_bytes(before_the_rule(before_titles(instance_block.encode())))
     assert _run(home, env).returncode == 0
     assert target.read_text(encoding="utf-8") == instance_block
 

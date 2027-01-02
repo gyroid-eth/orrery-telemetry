@@ -3,6 +3,7 @@ import base64
 import io
 import json
 import os
+import shutil
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -17,6 +18,79 @@ from test_sticker_file import make_ledger, add
 from test_mobile_history import Store, serving
 from test_mobile_measure import plate
 import test_peer_relay_bridge as peers
+
+
+@pytest.mark.parametrize('phone', [{'block_quota': True}], indirect=True)
+def test_expanded_video_notes_above_keyboard(phone, tmp_path):
+    from test_sticker_file_browser import open_deck, tap_file
+    bridge = os.getenv('VISUAL_BRIDGE')
+    if not bridge or not shutil.which('ffmpeg'):
+        pytest.skip('VISUAL_BRIDGE and ffmpeg required')
+    client, js, wait, state = phone
+    clip = tmp_path/'sample.webm'
+    subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=10:duration=6',
+                    '-c:v', 'libvpx', '-threads', '1', '-deadline', 'realtime', str(clip)], check=True)
+    identity = dict(mail_instance_id='c'*32, mail_agent_id=1)
+    state.update(live_identity=identity, images=True, files=True, silent_video=clip.read_bytes(),
+                 file_preview=dict(ok=True, document_path='/work/sample.webm', ref='e'*32, **identity),
+                 visual_assets={'/view/visual/'+p.name:p.read_bytes() for p in Path(bridge).glob('conversation_*.js')})
+    client.call('Emulation.setTouchEmulationEnabled', enabled=True)
+    open_deck(js, wait, clip.name, dict(ok=True, label=clip.name, expand='d'*32, kind='video',
+                                        mime='video/webm', media_ref='a'*32))
+    tap_file(client, js)
+    wait("document.querySelector('.sticker-file video')?.readyState>=2")
+    tap_file(client, js, '.sticker-expand')
+    js("""window.q=s=>document.querySelector('.sticker-preview iframe')?.contentDocument?.querySelector(s)""")
+    wait("q('.conversation-video-range')?.offsetWidth && q('video').readyState>=2 && !!q('.doc-comment-popover')")
+    wait("!document.querySelector('.sticker-preview').getAnimations().length")
+
+    def gesture(selector, *fractions):
+        x, y, width = js("(()=>{const r=q("+repr(selector)+").getBoundingClientRect();return [r.x,r.y+r.height/2,r.width]})()")
+        for i, fraction in enumerate(fractions or [.5]):
+            client.call('Input.dispatchTouchEvent', type='touchMove' if i else 'touchStart',
+                        touchPoints=[dict(id=1,x=x+fraction*width,y=y)])
+        client.call('Input.dispatchTouchEvent', type='touchEnd', touchPoints=[])
+
+    gesture('.conversation-preview-add-video-note')
+    wait("q('.doc-region-layer.is-active')?.offsetWidth")
+    gesture('.conversation-video-from')
+    wait("q('video').offsetWidth>0")
+    gesture('.conversation-video-range', .6)
+    wait("!q('.conversation-video-to').disabled")
+    gesture('.conversation-video-to')
+    wait("q('.conversation-video-end').offsetWidth>0")
+    before=js("q('.conversation-video-end').title")
+    gesture('.conversation-preview-add-video-note')
+    wait("q('.doc-region-layer.is-active')?.offsetWidth")
+    x,y=js("""(()=>{const r=q('.conversation-video-end').getBoundingClientRect();return [r.x+22,r.y+22]})()""")
+    client.call('Input.dispatchTouchEvent',type='touchStart',touchPoints=[dict(x=x,y=y,id=1)])
+    wait("q('.conversation-video-bubble').textContent.includes('0.1s')")
+    client.call('Input.dispatchTouchEvent',type='touchMove',touchPoints=[dict(x=x-60,y=y,id=1)])
+    client.call('Input.dispatchTouchEvent',type='touchEnd',touchPoints=[])
+    wait("q('.doc-region-layer.is-active')?.offsetWidth&&!q('.conversation-preview-add-video-note').disabled")
+    after=js("q('.conversation-video-end').title")
+    end=float(after.split()[-1][:-1])
+    assert float(before.split()[-1][:-1])-end==pytest.approx(.5)
+    assert end-.01 < js("q('video').currentTime") < end
+    gesture('.conversation-preview-add-video-note')
+    wait("q('video').offsetWidth>0")
+    gesture('.doc-comment-input')
+    wait("q('.doc-comment-input').ownerDocument.activeElement===q('.doc-comment-input')")
+    js("""Object.defineProperty(visualViewport,'height',{value:460,configurable:true});
+          visualViewport.dispatchEvent(new Event('resize'))""")
+    wait("q('.doc-comment-popover').getBoundingClientRect().bottom<=460 && q('.doc-comment-input').offsetWidth")
+    js("delete visualViewport.height;visualViewport.dispatchEvent(new Event('resize'))")
+    wait("q('.doc-comment-popover').getBoundingClientRect().bottom>460")
+    gesture('.doc-comment-close-x')
+    wait("!q('.video-comment[data-editing]')")
+    # No presented frame: never attach the wrong frame or leave controls inert.
+    js("q('video').requestVideoFrameCallback=()=>0;q('video').currentTime=5")
+    wait("!q('video').seeking && q('video').readyState>=2")
+    # Drain the callback registered before the stub was installed.
+    js("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))")
+    gesture('.conversation-preview-add-video-note')
+    wait("q('.pin-warning[role=status]')?.textContent.includes('Frame unavailable')")
+    assert js("!q('.conversation-video-tools').inert && !q('.conversation-preview-add-video-note').disabled")
 
 
 @pytest.fixture

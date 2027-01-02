@@ -101,6 +101,11 @@ def _locate(pattern, roots):
         return _Place(candidate, "git", git_dir, common.parent.name if common.name == ".git" else None)
 
 
+# The Antigravity launcher writes these into each worktree it creates.
+_LAUNCHER_FILES = ("/.agents/.gitignore", "/.agents/hooks.json", "/.agents/mcp_config.json",
+                   "/.agents/rules/orrery-tool-refusals.md")
+
+
 def _uncommitted(git):
     # A status refresh can run a clean/process driver. A configured driver
     # such as Git LFS need not make unrelated checkouts unreadable.
@@ -118,7 +123,13 @@ def _uncommitted(git):
         drivers.add(match[1].decode("ascii"))
     if drivers and git("ls-files", "--", *(f":(top,attr:filter={driver})" for driver in sorted(drivers))):
         return None
-    return bool(git("status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=all"))
+    status = git("status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=all")
+    if not status:
+        return False
+    if any(not line.startswith(b"?? .agents/") for line in status.splitlines()):
+        return True
+    return bool(git("ls-files", "--others", "--exclude-standard",
+                    *(f"--exclude={name}" for name in _LAUNCHER_FILES), "--", ".agents/"))
 
 
 def _git_reader(place, deadline):

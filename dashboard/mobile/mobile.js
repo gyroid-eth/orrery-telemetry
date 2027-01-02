@@ -59,10 +59,10 @@ window.OrreryComputers={state:computerState,bind(){
  };
  bar.prepend(button);
  const html=document.documentElement;
+ button.title='Switch computer · '+location.hostname.split('.')[0];
+ button.setAttribute('aria-label',button.title);
  function label(){
   const mask=window.OrreryDemo?.on||html.dataset.demo==='on'||['pending','failed'].includes(html.dataset.demoSync);
-  button.title=mask?'Switch computer':'Switch computer · '+location.hostname.split('.')[0];
-  button.setAttribute('aria-label',button.title);
   window.prompt('orrery:maskComputers',mask?'on':'off');
  }
  new MutationObserver(label).observe(html,{attributes:true,attributeFilter:['data-demo','data-demo-sync']});
@@ -319,6 +319,11 @@ function treeIdentity(name,machine,snap){
  if(!a)return;
  return JSON.stringify([a.machine_id,a.machine_slug,a.mail_instance_id,a.agent_id,a.created]);
 }
+function treeLocal(name){
+ if(!OrreryMobileIdentity.roster())return;
+ const entry=findAgentEntry(name);
+ if(entry?.isRemote===false&&entry.agent.running===true)return entry.agent;
+}
 const treesView=window.OrreryWorktrees?.mount({
  host:$('#graph-panel'),toolbar:$('#graph-panel .graph-toolbar'),phone:true,
  portrait:(a,historical)=>{
@@ -328,6 +333,8 @@ const treesView=window.OrreryWorktrees?.mount({
   return key?face(a,2,()=>'/portraits/'+key+'.png'):node('span','face');
  },
  peerIdentity:treeIdentity,
+ localLaunch:name=>treeLocal(name)?.launch_revision,
+ rosterMatch:(name,machine)=>!!(machine?treePeer(name,machine):treeLocal(name)),
  async verifyPeer(name,machine,launch,signal,unchanged){
   const a=treePeer(name,machine);
   if(!a||!launch||treeIdentity(name,machine)!==launch)return false;
@@ -796,8 +803,7 @@ function activityRow(e,merged,messages){
  }else{
   article.appendChild(stamp);
   const row=node('div','status-line'+(e.to==='ask'||e.to==='question'?' review':''));
-  const masked=OrreryPeople.masked();
-  const displayName=masked?'Agent':e._agentName||shortAgentName(e.name);
+  const displayName=e._agentName||shortAgentName(e.name);
   const targetName=e._targetName||e.name;
   markRef(row,targetName===e.name?e:{...e,name:targetName});
   const status=messages[e.to]||'Status changed',who=findAgentEntry(targetName)?.agent||snapshot.agents.find(a=>a.name===targetName)||{name:displayName,qualified_name:targetName};
@@ -805,14 +811,14 @@ function activityRow(e,merged,messages){
   const state=review?attentionFilter(targetName,status):node('span','event-state',status);
   state.title=status;
   const nameEl=node('span','name',displayName);
-  if(!masked&&e._machineColor)nameEl.style.setProperty('color',String(e._machineColor));
-  if(!masked&&e._machineName){
+  if(e._machineColor)nameEl.style.setProperty('color',String(e._machineColor));
+  if(e._machineName){
    row.title=displayName+' · '+e._machineName+' · '+status;
    nameEl.title=displayName+' · '+e._machineName;
    nameEl.setAttribute('aria-label',displayName+' ('+e._machineName+')');
   }
   const button=window.OrreryMobileTerminal.mail(targetName,e);
-  button.append(face(masked?{name:displayName}:who),nameEl);
+  button.append(face(who),nameEl);
   row.append(button,state);article.appendChild(row);
   if(e.changes){
    article.classList.add('summary-state');
@@ -867,7 +873,7 @@ function renderActivity(keepPosition=true){
  const container=$('#events');
  const messages={work:'Started working',wait:'Now waiting',ask:'Awaiting review',question:'Needs an answer',finished:'Finished',gone:'Stopped',retired:'Retired',idle:'Idle'};
  const down=merged?remoteMail.sources.filter(s=>s.machine&&remoteMail.errors[s.key]).map(s=>String(s.machine.name||s.machine.slug||s.key)):[];
- const mergedNote=merged?[down.length?'Other machine unavailable: '+(OrreryPeople.masked()?'Computer':down.join(', ')):'',remoteMail.errors.local?'This machine’s Mail unavailable':''].filter(Boolean).join(' · '):'';
+ const mergedNote=merged?[down.length?'Other machine unavailable: '+down.join(', '):'',remoteMail.errors.local?'This machine’s Mail unavailable':''].filter(Boolean).join(' · '):'';
  // Rows keep their element while their event and the agents it names stay
  // the same, so an unchanged poll touches no list DOM and a new Mail event
  // only builds one row.
@@ -878,7 +884,7 @@ function renderActivity(keepPosition=true){
  for(const a of snapshot.agents)visuals.set(a.name,
   [a.displayName||'',a.provider||'',a.model||'',a.isRemote?1:0,a.machineSlug||'',a.machineName||'',a.machineColor||'',a.qualified_name||''].join('\u0000'));
  const visual=name=>visuals.get(name)||'';
- const base=JSON.stringify([OrreryPeople.masked(),snapshot.window,kind,agentFilter]);
+ const base=JSON.stringify([snapshot.window,kind,agentFilter]);
  // The roster can drop a past agent while its Mail filter is still active.
  const exactMail=agentFilter&&mailParty(agentFilter);
  const rows=[],seenKeys=new Set(),shownReviews=new Map();
@@ -976,7 +982,7 @@ function renderActivity(keepPosition=true){
  const cacheNote=$('#mail-cache-note');
  cacheNote.hidden=!cache;
  cacheNote.textContent=cache?'Mac 24h cache: '+cache.status+' · '+cache.messages+' messages. Cache coverage does not limit older message viewing.':'';
- $('#agent-filter').hidden=!agentFilter;$('#agent-filter').textContent=(OrreryPeople.masked()?'Agent':agentFilter)+' ×';
+ $('#agent-filter').hidden=!agentFilter;$('#agent-filter').textContent=agentFilter+' ×';
 }
 function showNotices(notices,data,label){
  lastNotices=notices;
@@ -1142,8 +1148,7 @@ function renderGraphCounts(data,observed,fresh){
   if(counts.multiMachine){
    for(const {mg,agents} of groupedItems){
     const header=node('div','graph-status-machine');
-    if(OrreryPeople.masked())header.append(node('span','machine-badge','•••'));
-    else if(core?.machineBadgeNode){
+    if(core?.machineBadgeNode){
      header.append(core.machineBadgeNode(mg,mg.isLocal));
     }else{
      const badge=node('span','machine-badge',(mg.emoji?mg.emoji+' ':'')+mg.machineName);
@@ -1205,7 +1210,7 @@ function render(data){
 }
 function attentionFilter(name,reason){
  const button=node('button','event-state',reason);button.type='button';
- button.setAttribute('aria-label',reason+' · Filter activity for '+(OrreryPeople.masked()?'Agent':name));
+ button.setAttribute('aria-label',reason+' · Filter activity for '+name);
  button.onclick=()=>showAgentActivity(name,mailOnly(findAgentEntry(name)?.agent)?'mail':'all');
  return button;
 }
@@ -1430,12 +1435,12 @@ $('#settings-graph-details')?.addEventListener?.('click',()=>{
 $('#settings-select-agents')?.addEventListener?.('click',()=>{
  const select=$('[aria-label="Select agents on the graph"]');
  if(!select||select.hidden)return;
- settings(false);select.click();
+ settings(false);closeHome(false,true);select.click();
 });
 $('#settings-fullscreen')?.addEventListener?.('click',()=>{
- settings(false);$('#graph-fullscreen')?.click?.();
+ settings(false);closeHome(false,true);$('#graph-fullscreen')?.click?.();
 });
-document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('#settings').hidden)settings(false);});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('#settings').hidden){settings(false);e.stopImmediatePropagation();}});
 let periodTimer=0;
 const range=$('#time-window');
 const periodSheet=$('#period-sheet'),periodButtons=[...document.querySelectorAll('[data-period]')];
@@ -1502,26 +1507,25 @@ let openRoute=null;
 function mailButton(event,period,stamp=null,relay=''){
  const route=node('div','mail-route'+(stamp?' activity-mail':''));
  route.dataset.event=event.key;
- const masked=OrreryPeople.masked();
- const fromName=masked?'Agent':event._from||event.source,toName=masked?'Agent':event._to||event.target;
+ const fromName=event._from||event.source,toName=event._to||event.target;
  const origin=relay?{slug:decodeURIComponent(relay.split('/').pop())}:null;
  const parties=event._parties||[event.source,event.target].map(n=>mailParty(n,eventMachine(n,origin)));
  if(event._from&&event._to&&!event._parties){parties[0]=event._from;parties[1]=event._to;}
- const from=person(fromName,masked?null:parties[0]),to=person(toName,masked?null:parties[1]);
+ const from=person(fromName,parties[0]),to=person(toName,parties[1]);
  const recipient=event.kind==='cc'?'Cc':'To';
  const path=node('div','mail-parties');
  const labels=[];
  for(const [el,name,target,machine,color,id] of [
   [from,fromName,parties[0],event._fromMachine,event._fromColor,event.source_agent_id],
   [to,toName,parties[1],event._toMachine,event._toColor,event.target_agent_id]]){
-  const label=!masked&&machine?name+' · '+machine:name;
+  const label=machine?name+' · '+machine:name;
   labels.push(label);
-  if(!masked&&machine){
+  if(machine){
    el.title=label;el.setAttribute('aria-label',name+' ('+machine+')');
    if(target.includes('@'))el.append(node('small','mail-machine',machine));
   }
   const tint=color||machineForAgentName(target)?.color;
-  if(!masked&&tint)el.querySelector('.name').style.setProperty('color',String(tint));
+  if(tint)el.querySelector('.name').style.setProperty('color',String(tint));
   const button=window.OrreryMobileTerminal.mail(target,{mail_instance_id:event.mail_instance_id,mail_agent_id:id});
   button.append(el);
   if(el===to)path.append(recipient==='Cc'?node('span','mail-arrow mail-cc','Cc'):node('span','mail-arrow','→'));
@@ -1752,9 +1756,9 @@ setInterval(()=>{
 /* How to close each open roster panel, front first. */
 const openMenus=()=>[
  inline&&endInline,
+ !$('#settings').hidden&&(()=>settings(false)),
  ...homeParents.map(()=>homeBack),
  (!controls.hidden||!more.hidden)&&(()=>closeHome()),
- !$('#settings').hidden&&(()=>settings(false)),
  graphMenus.some(details=>details.open)&&(()=>closeGraphMenus()),
  !$('#graph-search').hidden&&dismissSearch,
  (readingView==='activity'||searchOrigin==='activity')&&!tabletLayout&&!$('#mobile-main').matches('.workspace-active,.workspace-picking')&&(()=>showView('graph')),
@@ -2210,6 +2214,14 @@ function syncOrbit(){
  $('#orbit-focus').setAttribute('aria-pressed',String(network.mode==='focus'));
  $('#orbit-all').setAttribute('aria-pressed',String(network.mode==='all'));
  $('#orbit-all').textContent=network.showPast?'All incl. exited':'All active';
+ const isFocus=network.mode==='focus',depthRow=$('#orbit-depth');
+ if(depthRow){
+  depthRow.hidden=!isFocus;
+  for(const b of depthRow.querySelectorAll('[data-depth]')){
+   b.disabled=!isFocus;
+   b.setAttribute('aria-pressed',String(Number(b.dataset.depth)===network.depth));
+  }
+ }
 }
 function panelPage(title='',parents=title?[()=>showOrbit()]:[]){
  controls.scrollTop=0;
@@ -2262,7 +2274,7 @@ orbit.onclick=()=>{
 $('#home-trees').onclick=()=>homeTab(true);
 $('#home-activity').onclick=()=>{if(readingView!=='activity')showView('activity');};
 $('#orbit-back').onclick=homeBack;
-$('#orbit-done').onclick=$('#home-shade').onclick=()=>closeHome();
+$('#orbit-done').onclick=$('#home-shade').onclick=()=>!$('#settings').hidden?settings(false):closeHome();
 network.onEmptyTap=()=>{
  if(!$('#graph-search').hidden)dismissSearch();
  closeHome(false);
@@ -2299,10 +2311,13 @@ slider.oninput=()=>{
  range.dispatchEvent(new Event('input',{bubbles:true}));syncOrbit();
 };
 $('#orbit-history').onclick=()=>{$('#all-history').click();syncOrbit();};
-$('#orbit-focus').onclick=()=>{$('[data-mode=focus]').click();syncOrbit();};
+$('#orbit-focus').onclick=()=>{$('[data-mode=focus]').click();syncOrbit();fitPanel();};
 $('#orbit-all').onclick=()=>{
  if(network.showPast)$('#graph-past').click();
- $('[data-mode=all]').click();syncOrbit();
+ $('[data-mode=all]').click();syncOrbit();fitPanel();
+};
+for(const b of $('#orbit-depth')?.querySelectorAll('[data-depth]')||[])b.onclick=()=>{
+ network.setDepth(b.dataset.depth);syncOrbit();
 };
 function homeButton(text,action){
  const b=node('button','',text);b.onclick=action;detail.append(b);return b;
@@ -2361,11 +2376,6 @@ extras.onclick=()=>{
  }
  more.querySelector('.home-handle').focus({preventScroll:true});
 };
-function computerLabel(){
- const html=document.documentElement;
- return window.OrreryDemo?.on||html.dataset.demo==='on'||['pending','failed'].includes(html.dataset.demoSync)
-  ?'•••':location.hostname.replace(/\.tail[a-z0-9]+\.ts\.net$/i,'');
-}
 function syncPenSound(toggle=false){
  const button=homeAction('sound');
  let on=false;
@@ -2384,20 +2394,10 @@ function syncPenSound(toggle=false){
  button.querySelector('small').textContent=on?'On':'Off';
 }
 function syncComputer(){
- const label=computerLabel();
- homeAction('computer').querySelector('small').textContent=label;
+ homeAction('computer').querySelector('small').textContent=location.hostname.replace(/\.tail[a-z0-9]+\.ts\.net$/i,'');
  const address=detail.querySelector('.home-address');
- if(address)address.textContent=label==='•••'?label:location.host;
+ if(address)address.textContent=location.host;
 }
-OrreryPeople.onDemoChange(()=>{
- clearDetail();clearPair();
- syncComputer();
- if(!snapshot)return;
- renderGraphCounts(snapshot,lastRosterObserved,lastRosterFresh);
- renderAttention(snapshot,lastRosterObserved,lastRosterFresh);
- renderActivity();
- if(activeRoster!==null)roster(activeRoster);
-});
 function returnToMore(){
  closeHome(false);extras.onclick();
 }
@@ -2412,6 +2412,8 @@ window.addEventListener('keydown',e=>{
  if(e.key==='Tab'||e.key==='Enter'||e.key===' '||e.key==='Escape')prefBack.classList.add('keyboard-focus');
 },true);
 const prefIcons={
+ worktrees:'M6 3v12a4 4 0 0 0 8 0v-4M14 11a5 5 0 0 0 5-5V3M6 20v1',
+ graph:'M3.5 9a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0 -5 0M15.5 6a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0 -5 0M13.5 18a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0 -5 0M8.4 8.4l7.2-1.8M8 10.5l6 5.8M17.6 8.5l-1.2 7',
  demo:'M3 12Q12 -2 21 12Q12 26 3 12M5 19L19 5',
  display:'M12 4a8 8 0 1 0 .01 0M12 4v16',
  voice:'M9 6a3 3 0 0 1 6 0v5a3 3 0 0 1-6 0ZM6 11a6 6 0 0 0 12 0M12 17v4',
@@ -2452,7 +2454,7 @@ function prefChoices(label,options,value,set,host=prefs){
   b.dataset.choice=key;b.setAttribute('aria-pressed',String(key===value));group.append(b);
  }
 }
-const prefTitles={rings:'Usage rings',main:'Settings',demo:'Demo mode',display:'Display',voice:'Voice',notifications:'Notifications',pen:'Pen'};
+const prefTitles={rings:'Usage rings',main:'Settings',demo:'Demo mode',display:'Display',voice:'Voice',notifications:'Notifications',pen:'Pen',worktrees:'Worktrees'};
 let faceSample;
 function menuSettings(page,from){
  const show=!!page;
@@ -2484,7 +2486,13 @@ function menuSettings(page,from){
    faceSample=new Image();faceSample.hidden=true;
    faceSample.src='/portraits/photo/Curie.png';
   }
-  prefLink('display','Display',theme.mode[0].toUpperCase()+theme.mode.slice(1)).append(faceSample);
+  const display=prefLink('display','Display',theme.mode[0].toUpperCase()+theme.mode.slice(1));
+  display.append(faceSample);
+  const graph=prefLink('graph','Agent graph');
+  graph.onclick=()=>settings(true,graph);
+  window.OrreryTitleSettings?.supported(true).then(ok=>{
+   if(ok&&display.isConnected)display.after(prefLink('worktrees','Worktrees'));
+  });
   if(voice&&window.OrreryMobileTerminal?.inputAvailable())prefLink('voice','Voice',({ja:'日本語',en:'English'})[voice.currentLanguage()]||'Auto');
   const notifications=prefLink('notifications','Notifications');
   window.OrreryMobilePush?.enabled().then(on=>{
@@ -2498,6 +2506,8 @@ function menuSettings(page,from){
   input.value=(state.words||[]).join(', ');
   input.onchange=()=>demo.change({words:[...new Set(input.value.split(/[,\n]/).map(w=>w.trim()).filter(w=>w.length>=2))]});
   label.append(input);prefs.append(label);
+ }else if(page==='worktrees'){
+  window.OrreryTitleSettings.mount(prefs,true);
  }else if(page==='display'){
   prefChoices('Theme',[['dark','Dark'],['light','Light'],['auto','Auto']],theme.mode,theme.set);
   let size=theme.textSize();
@@ -2536,7 +2546,7 @@ function menuSettings(page,from){
   else{
    const select=node('select'),host=node('div');
    select.setAttribute('aria-label','Agent for work finished notifications');
-   for(const a of agents)select.append(node('option','',window.OrreryDemo?.on?OrreryDemo.mask(a.name):a.name));
+   for(const a of agents)select.append(node('option','',a.name));
    select.onchange=()=>{if(!select.disabled)push.open(agents[select.selectedIndex].name,host,select);};
    prefs.append(host);select.onchange();
   }
@@ -2842,7 +2852,7 @@ const voiceIdle=()=>voiceReady()&&!attachmentController&&
 let voiceProvider,providerNow,providerMoves=0,sendPlace='',heldUntil=0;
 function voiceTarget(){
  if(commentDictation?.taskOpen)return commentDictation.taskOpen()?'spawn-task':'';
- const commentOpen=!!document.querySelector('.doc-comment-popover:not([hidden]),.doc-comment-sheet .doc-comment-pop-bar:not([hidden])');
+ const commentOpen=!!document.querySelector('.doc-comment-popover:not([hidden]):not(.video-comment:not([data-editing])),.doc-comment-sheet .doc-comment-pop-bar:not([hidden])');
  if(!identityVerified()||(!commentOpen&&(document.documentElement?.dataset?.workspaceComposer==='collapsed'||
     window.OrreryMobileComposer?.voiceVisible?.()===false)))return '';
  if(switching()||document.hidden||!sheet.open||tab!=='conversation'||!history||!enabled||!target||!choice||
@@ -3490,6 +3500,7 @@ async function request(operation,payload,controller,timeout=8000,steer=false,rel
    throw Object.assign(Error(value?.error==='peer_relay_unavailable'?'peer_relay_unavailable':'peer_relay_unavailable'),{status:response.status});
   }
   if(!response.ok||!value||value.contract!==contract||operation&&value.epoch!==payload.epoch){
+   if(operation==='keys'&&value?.error==='input_command_mismatch')throw Error(value.error);
    const error=(operation==='image'&&/^image_[a-z_]+$/.test(value?.error)||operation==='file'&&/^file_[a-z_]+$/.test(value?.error))?value.error:'unavailable';
    throw Object.assign(Error(error),{status:response.status});
   }
@@ -3590,7 +3601,7 @@ function updateEntry(b){
  const label=onlyMail?'Mail':history?'History':'Terminal';
  const ended=agent?.running===false;
  b.disabled=!onlyMail&&!history&&(!enabled||(ended&&b.classList.contains('activity-person')));
- const actionLabel='Open '+label+' for '+(OrreryPeople.masked()?'Agent':target);
+ const actionLabel='Open '+label+' for '+target;
  b.title=b.disabled?'Reader unavailable':actionLabel;
  b.setAttribute('aria-label',actionLabel);
  if(b.classList.contains('activity-person')||b.dataset.entryKind===label)return;
@@ -4239,7 +4250,7 @@ function mountAttachments(panel){
   if(!field.isConnected||field.disabled||field.readOnly)return;
   const picker=panel.querySelector('#terminal-image-file');
   const canAttach=picker&&!picker.disabled&&target&&previewOK&&!document.hidden&&
-     !conversation()?.reading?.()&&pasteSync&&!pasteSync.demo();
+     !conversation()?.reading?.()&&pasteSync&&!pasteSync.sample?.();
   // Keep the caption even when image upload is unavailable.
   const plain=data.getData('text/plain').split(/\r\n?|\n/).filter(line=>!/^\s*file:\/\//i.test(line)).join('\n');
   if(plain){
@@ -4259,14 +4270,14 @@ function renderAttachments(slot){
  for(const attachment of attachments){
   const box=make('div','reader-image');
   const caption=attachment.kind==='image'?'Image '+(++imageIndex)+' of '+imageTotal:attachment.label;
-  if(attachment.url&&!(attachment.paste&&pasteSync?.demo())){
+  if(attachment.url&&!(attachment.paste&&pasteSync?.sample?.())){
    const image=make('img','reader-image-thumb');image.src=attachment.url;image.alt='Attached image '+imageIndex;box.append(image);
    if(attachment.paste)void pasteSync?.decorate(attachment,image);
   }else{
    const icon=make('span','reader-file-mark');icon.innerHTML='<svg class="mobile-icon" aria-hidden="true"><use href="#icon-file"/></svg>';box.append(icon);
   }
   const label=make('span','reader-attachment-label',caption);label.title=caption;box.append(label);
-  if(attachment.paste&&pasteSync&&!pasteSync.demo()){
+  if(attachment.paste&&pasteSync&&!pasteSync.sample?.()){
    const notice=pasteSync.label(attachment.paste);
    if(notice){label.textContent+=' · '+notice;label.style.whiteSpace='normal';}
   }
@@ -4653,7 +4664,7 @@ async function nativeQueueRequest(action,p,choice,controller){
   if(action==='queue')p.queueId=result.queueId;
   else if(result.state==='accepted'&&result.queueId!==p.queueId)return 'unknown';
   if(action==='queue'&&result.state==='refused')p.error=result.error;
-  if(action==='queue'&&(p.voiceSend||p.converse)&&p.pending)p.pending.commitMs=result.commit_received_ms;
+  if(action==='queue')(p.pending??p).commitMs=result.commit_received_ms;
   return ['accepted','refused'].includes(result.state)?result.state:'unknown';
  }catch(error){return error.status===403?'refused':'unknown';}
 }
@@ -4867,10 +4878,8 @@ async function send(voiceSend=false){
    if(g!==generation||!sheet.open||document.hidden)return;
    phase=queued;showSendReceipt(p);return;
   }
-  if((p.voiceSend||p.converse)&&p.pending){
-   p.pending.commitMs=result.commit_received_ms;
-  }
-  if(p.voiceSend||p.mode==='steer')p.error=result.error;
+  (p.pending??p).commitMs=result.commit_received_ms;
+  p.error=result.error;
   phase=result.state==='accepted'?'accepted':result.state==='refused'||result.state==='cancelled'||result.state==='expired'?'refused':'unknown';
   showSendReceipt(p);
  }catch(_){if(g===generation&&sheet.open){phase=commitStarted?'unknown':'refused';showSendReceipt(p);}}
@@ -4946,7 +4955,7 @@ function showSendReceipt(p){
   // The verified record remains authoritative. The local copy only shows
   // this send while terminal confirmation and the matching record arrive.
   if(p.pending)reader?.finishPending(p.pending,accepted,queueAction);
-  else if(accepted&&!p.question)reader?.addPending(p.text,p.origin,p.display,p.at,queueAction);
+  else if(accepted&&!p.question)reader?.addPending(p.text,p.origin,p.display,p.at,queueAction,p.commitMs);
   if(accepted&&p.converse&&p.pending){reader.voiceTyped(p.pending);voice.follow(p.pending);}
   if(accepted)window.OrreryReaderReplyMotion?.acknowledge(q('.reader-bar h2'));
  }
@@ -4966,7 +4975,7 @@ async function status(){
  try{const result=await request('status',{epoch:p.epoch,intent:p.intent},controller,8000,p.mode==='steer');
   if(g!==generation||!sheet.open)return;
   if(result.intent!==p.intent||result.mode!==p.mode||result.target?.revision!==p.target.revision)throw Error('unavailable');
-  if(p.voiceSend||p.mode==='steer')p.error=result.error;
+  p.error=result.error;
   phase=result.state==='accepted'?'accepted':result.state==='refused'||result.state==='cancelled'||result.state==='expired'?'refused':'unknown';
   showSendReceipt(p);
  }catch(_){if(g===generation&&sheet.open){message='Receipt unavailable. Input was not sent again.';render();}}
@@ -5050,7 +5059,7 @@ const refreshLabel=()=>phase==='changed'&&hasDraft()?'Discard draft and refresh'
 function paneButton(label,cls='',press=changePane){const b=action(label,'terminal-pane-button '+cls,press);b.disabled=busy()||phase==='unknown';return b;}
 let closeDetailAtRest=null;
 // What dismissLayer() can close, so Back has one entry for each.
-function layers(){return sheet.querySelectorAll('.reader-reference-body[open],.conversation-find.open,.conversation-record-bar:not([hidden]),.reader-attachment-sources:not([hidden]),.terminal-send-menu:not([hidden]),.reader-detail[data-open],.voice-dock[data-open],.conversation-preview,.doc-comment-popover:not([hidden]),.doc-comment-sheet-backdrop,:is(.reading-menu:popover-open,.reader-tools:popover-open)').length;}
+function layers(){return sheet.querySelectorAll('.reader-reference-body[open],.conversation-find.open,.conversation-record-bar:not([hidden]),.reader-attachment-sources:not([hidden]),.terminal-send-menu:not([hidden]),.reader-detail[data-open],.voice-dock[data-open],.conversation-preview,.doc-comment-popover:not([hidden]):not(.video-comment:not([data-editing])),.doc-comment-sheet-backdrop,:is(.reading-menu:popover-open,.reader-tools:popover-open)').length;}
 /* A scrubber the reader can drag or step with the keyboard. The value is sent
    once, on release (pointerup/Enter), never on every intermediate stop. */
 function scrubberInput(track, {levels, index, onChange, onCommit}) {
@@ -5558,7 +5567,7 @@ function readerBar(){
  const phone=owner.document.body.matches('[data-phone-shell],.tablet-layout')&&!pane?.sticker&&!!tools.showPopover;
  bar.toggleAttribute('data-compact',phone);
  if(phone){
-  if(!pane&&!window.OrreryPeople.masked()){
+  if(!pane){
    title.setAttribute('aria-label',shortName);
    window.OrreryPeople.fitNames.observe(title);
   }
@@ -5777,7 +5786,8 @@ async function sendKey(key){
   if(g!==generation||!sheet.open||document.hidden)return;
   if(value.target?.choice!==chosen||value.target?.revision!==revision||value.key!==key)throw Error('unavailable');
   message=value.state==='accepted'?'':value.state==='unknown'?'Key result unknown. Check the terminal.':'Key was not sent.';
- }catch(_){if(g===generation)message='Key was not sent.';}
+ }catch(error){if(g===generation)message=error.message==='input_command_mismatch'?
+  'Enter blocked. Check the selected command and the text in the terminal.':'Key was not sent.';}
  finally{if(keyOperation===operation)keyBusy='';if(g===generation){render();previewController?.abort();previewController=null;clearTimeout(pollTimer);poll(true);}}
 }
 async function interrupt(){
@@ -5924,6 +5934,7 @@ function readerInputBar(){
  if(typeof ResizeObserver!=='undefined'){inputObserver=new ResizeObserver(()=>layoutInputBar(panel));inputObserver.observe(panel);}
 }
 function queueRefusal(fallback){
+ if(receipt?.error==='unsafe-slash-prefix')return 'Incomplete command. Check the skill name or type the full command.';
  if(receipt?.error==='steer-reopen')return 'Reopen this agent to enable Steer.';
  if(!receipt?.nativeQueue)return fallback;
  switch(receipt.error){
@@ -5942,9 +5953,13 @@ function queueRefusal(fallback){
 function receiptTitle(){
  return phase==='accepted'?(receipt?.nativeQueue?'Queued':'Sent to terminal'):phase==='unknown'?'Delivery unknown':phase==='sending'?'Sending…':'Not sent';
 }
+function unknownReceipt(fallback){
+ return ['completion-mismatch','completion-unverified'].includes(receipt?.error)?
+  'The command may still be in the terminal. Check it before pressing Enter.':fallback;
+}
 function readerReceipt(host){
  const unknown=phase==='unknown',box=make('div','reader-receipt '+phase);box.setAttribute('role','status');
- box.append(make('strong','',receiptTitle()),make('small','',unknown?'Check the terminal before sending again.':phase==='refused'?queueRefusal(receipt?.question?'Check that the request is still current.':'Check the terminal.'):receipt?.queueNotice||''));
+ box.append(make('strong','',receiptTitle()),make('small','',unknown?unknownReceipt('Check the terminal before sending again.'):phase==='refused'?queueRefusal(receipt?.question?'Check that the request is still current.':'Check the terminal.'):receipt?.queueNotice||''));
  if(unknown&&!receipt?.nativeQueue)box.append(action('Check receipt','',status));
  host.append(box);return box;
 }
@@ -6084,7 +6099,7 @@ function render({restoreFocus=true}={}){
   scroll.append(make('p','terminal-compose-label','This message may already have arrived. Send again?'),make('pre','terminal-exact',prepared.text));
   const actions=make('div','terminal-actions');actions.append(action('Edit','',()=>{cancelIntent();phase='editing';render();}),action('Send again','terminal-primary terminal-confirm',send));actionsHost.append(actions);
  }else{
-  const accepted=phase==='accepted',unknown=phase==='unknown';scroll.append(make('p','terminal-result',receiptTitle()),make('p','terminal-receipt',accepted?(receipt?.queueNotice||(receipt?.nativeQueue?'The terminal accepted the input.':'Input and Enter received. This does not confirm the task is complete.')):unknown?'Some input may have arrived. No automatic retry. Check the pane before writing again.':phase==='sending'?'Waiting for the terminal receipt.':queueRefusal('Check the request and pane before trying again.')));
+  const accepted=phase==='accepted',unknown=phase==='unknown';scroll.append(make('p','terminal-result',receiptTitle()),make('p','terminal-receipt',accepted?(receipt?.queueNotice||(receipt?.nativeQueue?'The terminal accepted the input.':'Input and Enter received. This does not confirm the task is complete.')):unknown?unknownReceipt('Some input may have arrived. No automatic retry. Check the pane before writing again.'):phase==='sending'?'Waiting for the terminal receipt.':queueRefusal('Check the request and pane before trying again.')));
   if(accepted)scroll.append(make('p','terminal-result-note','The pane keeps updating while this sheet is open.'));
   const actions=make('div','terminal-actions');actions.append(action('Close','',close));if(unknown){if(!receipt?.nativeQueue)actions.append(action('Check receipt','terminal-primary',status));}else if(phase!=='sending')actions.append(action(accepted?'Write again':'Edit draft','terminal-primary',()=>{cancelIntent();phase='editing';render();}));sheet.append(actions);
  }
@@ -6190,7 +6205,7 @@ function keepGraphReader(next,identity,onSameTarget){
  }
  if(window.OrreryMobileTerminal.computerState()==='clear'&&!hasPins(pinKey())&&
     !window.OrreryMobileDocComments?.hasUnsentDraft?.()&&
-    !sheet.querySelector('.doc-comment-popover:not([hidden]),.conversation-ink-layer canvas,.pin-group'))return false;
+    !sheet.querySelector('.doc-comment-popover:not([hidden]):not(.video-comment:not([data-editing])),.conversation-ink-layer canvas,.pin-group'))return false;
  settingsWarning('Finish or clear the current draft before switching agents.');
  readerToast._hide=setTimeout(()=>readerToast.classList.remove('on'),3500);
  return true;

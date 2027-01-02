@@ -1,4 +1,4 @@
-// Source: gyroid-eth/orrery bridge/conversation_markdown.js @ 5dd166ab (Apache License 2.0 with the Commons Clause License Condition v1.0).
+// Source: gyroid-eth/orrery bridge/conversation_markdown.js @ blob f7c5fb489d859446ec2d188866aaff0ee48c011e (Apache License 2.0 with the Commons Clause License Condition v1.0).
 /* Small Markdown projection. HTML stays text. Document attachments go
    through the Reader's local preview service. */
 (function(root){
@@ -187,7 +187,7 @@
   // Keep each original text node identifiable for live Demo mode changes.
   function userText(text,user){
     let run,start=0;
-    if(!user||(root.OrreryDemo??root.OrreryDemoBootstrap)?.on)return document.createTextNode(text);
+    if(!user)return document.createTextNode(text);
     for(const match of text.matchAll(/[!-~]{6,}/g)){
       if(!/[\/\\]|[a-z0-9_]{24}/i.test(match[0]))continue;
       run??=el('span','conversation-wrap');
@@ -319,7 +319,6 @@
   function imageLink(alt,target,linked){
     const local=/^(?:\/(?!\/)|~\/)/.test(target);
     const caption=alt?alt+' · '+target:target;
-    const maskPath=local&&root.OrreryDemo?.on&&root.OrreryDemo.storedLocations?.();
     const href=safeUrl(target),remote=href&&/^https?:/i.test(href);
     if(!linked){
       if(remote){
@@ -332,13 +331,13 @@
         const node=el('a','markdown-image');node.href='#';node.dataset.localPath=target;node.dataset.markdownImage=alt;
         node.title='Preview '+target;
         const label=el('span','markdown-image-label');label.textContent=caption;
-        if(maskPath){node.dataset.demoPathValue=target;label.dataset.demoPathValue=target;}
+        node.dataset.demoPathValue=target;label.dataset.demoPathValue=target;
         node.appendChild(label);return node;
       }
     }
     const label=el('span','markdown-image');label.textContent='[image'+(alt?': '+alt:'')+']';label.title=target;
     if(linked&&remote)markRemoteImage(label,href,alt);
-    if(maskPath)label.dataset.demoPathValue=target;
+    if(local)label.dataset.demoPathValue=target;
     return label;
   }
   function documentEmbed(render,alt,target,wiki,dimensions=''){
@@ -577,6 +576,13 @@
     }
     if(keys.length===1&&keys[0]==='local-command-caveat')return {command:null,notice:values[keys[0]],outputs:[]};
     return null;
+  }
+  // The owning bridge may convert a leading /skill to $skill for Codex.
+  function skillEcho(text,provider){
+    if(provider!=='Codex'&&provider!=='codex')return;
+    const name=/^\/([\w-]+(?::[\w-]+)*)(?=\s|$)/.exec(text)?.[1];
+    if(!name||/^(login|logout|clear|exit|quit|new|compact|model|approvals|status|skills|permissions|review|mcp|plan|diff|copy|resume|help)$/i.test(name))return;
+    return '$'+text.slice(1);
   }
   function submissionText(text){
     const record=commandRecord(text);
@@ -818,5 +824,5 @@
     blocks(options.obsidian?stripObsidianComments(body):body,host,0,false,options);
     return host;
   }
-  root.OrreryConversationMarkdown=Object.freeze({parse,render,renderDocument,renderText,observePaths,renderCommand,submissionText,commandRecord,copyWith});
+  root.OrreryConversationMarkdown=Object.freeze({parse,render,renderDocument,renderText,observePaths,renderCommand,submissionText,skillEcho,commandRecord,copyWith});
 })(typeof window==='undefined'?globalThis:window);

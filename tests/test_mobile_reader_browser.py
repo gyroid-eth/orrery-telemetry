@@ -1382,6 +1382,111 @@ def test_markdown_file_preview_renders_and_downloads_edited_source(phone):
     assert len([path for path in state['get_calls'] if '/view/conversation/preview?' in path]) == 1
 
 
+MARKDOWN_FILE_WITH_PROPERTIES = '''---
+title: Release notes
+tags:
+  - docs
+  - mobile
+---
+
+# Release notes
+
+> [!note] Remember
+> Check the ==highlight==.
+'''
+
+
+@pytest.mark.parametrize('reference', [True, False], ids=['with-reference', 'without-reference'])
+def test_markdown_file_preview_renders_properties_with_and_without_reference(phone, reference):
+    _, js, wait, state = phone
+    preview = dict(ok=True, kind='text', text=MARKDOWN_FILE_WITH_PROPERTIES, truncated=False)
+    if reference:
+        preview['document'] = 'd' * 32
+    state['file_preview'] = preview
+    state['events'].append(dict(id='properties-file', kind='tool', role='assistant', text='Read',
+                                files=[dict(ref='a' * 32, kind='file', label='notes.md')], ts=''))
+    js("OrreryMobileConversation.refresh()")
+    wait("document.querySelector('.previewable')!==null", 8)
+    js("document.querySelector('.previewable').click()")
+    wait("document.querySelector('.conversation-preview-markdown')!==null", 8)
+    wait("document.querySelector('.conversation-preview-markdown .markdown-properties')!==null")
+    assert js("""[...document.querySelectorAll('.conversation-preview-markdown .markdown-property dt')].map(n=>n.textContent)""") == [
+        'title', 'tags']
+    assert js("document.querySelector('.conversation-preview-markdown .markdown-property dd').textContent") == 'Release notes'
+    assert js("""[...document.querySelectorAll('.conversation-preview-markdown .markdown-property-tag')].map(n=>n.textContent)""") == [
+        'docs', 'mobile']
+    assert js("!document.querySelector('.conversation-preview-markdown .markdown-front-matter')")
+    assert js("!!document.querySelector('.conversation-preview-markdown .markdown-callout')")
+    assert js("!!document.querySelector('.conversation-preview-markdown .markdown-highlight')")
+
+
+def test_markdown_reply_leading_front_matter_stays_a_code_block(phone):
+    _, js, wait, state = phone
+    state['events'].append(dict(id='reply-front-matter', kind='text', role='assistant', ts='',
+                                text='---\ntitle: Reply\n---\n\nVisible answer.'))
+    js("OrreryMobileConversation.refresh()")
+    wait("document.querySelector('[data-id=reply-front-matter] .conversation-text')!==null", 8)
+    assert js("document.querySelector('[data-id=reply-front-matter] .markdown-front-matter')!==null")
+    assert js("document.querySelector('[data-id=reply-front-matter] .markdown-properties')===null")
+
+
+@pytest.mark.parametrize('phone', [(393, 852)], indirect=True)
+@pytest.mark.parametrize('skew', [-5000, 5000])
+def test_pending_mid_turn_attachment_before_seen_tool(phone, skew):
+    from dashboard.mobile_history import project_event
+
+    _, js, wait, state = phone
+    text = "Check the circled word [image: '/workspace/.orrery-input-images/" + 'a'*32 + ".png']"
+    js(f"""window.realNow = Date.now;
+        Date.now = () => realNow() + {skew};
+        const field = document.querySelector('#terminal-text');
+        field.value = {json.dumps(text)};
+        field.dispatchEvent(new Event('input'));
+        document.querySelector('#terminal-review').click()""")
+    wait("!!document.querySelector('.conversation-pending[data-state=accepted]')")
+    sent = js("realNow()")
+
+    def stamp(offset):
+        return js(f"new Date({sent + offset}).toISOString()")
+
+    state['events'].append(dict(id='compact', kind='tool', role='assistant', text='Context compacted', ts=stamp(-2000)))
+    js("OrreryMobileConversation.refresh()")
+    wait("!!document.querySelector('[data-id=compact]')")
+    # Enqueue and remove are separate queue events. Only the queued_command
+    # attachment reaches the phone, with the original prompt timestamp.
+    state['events'].append(dict(id='work', kind='tool', role='assistant', text='Reading', ts=stamp(9000)))
+    js("OrreryMobileConversation.refresh()")
+    wait("!!document.querySelector('[data-id=work]')")
+    receipt = dict(kind='text', role='user', text=text, queue_attachment=True)
+    for key, offset in [('prior', -3000), ('delivered', 100)]:
+        state['events'].insert(-1, project_event(dict(receipt, id=key, ts=stamp(offset))))
+        js("OrreryMobileConversation.refresh()")
+        wait(f"!!document.querySelector('[data-id={key}]')")
+        pending = js("document.querySelector('.conversation-pending')?.textContent")
+        if offset < 0:
+            assert 'Sent to terminal' in pending
+        else:
+            assert pending is None
+
+
+def test_pending_codex_skill_needs_a_new_matching_record(phone):
+    _, js, wait, state = phone
+    state['provider'] = 'codex'
+
+    def record(key, text):
+        state['events'].append(dict(id=key, kind='text', role='user', text=text, ts=''))
+        js('OrreryMobileConversation.refresh()')
+        wait(f"!!document.querySelector('[data-id={key}]')", 8)
+
+    record('old', '$log 引数')
+    js("OrreryMobileConversation.addPending('/log 引数')")
+    record('other', '$logout 引数')
+    record('args', '$log 別')
+    assert js("!!document.querySelector('.conversation-pending')")
+    record('fresh', '$log 引数')
+    wait("!document.querySelector('.conversation-pending')")
+
+
 def test_pending_shell_matching_and_dismiss_keep_focus(phone):
     _, js, wait, state = phone
     state['events'].append(dict(id='old-shell', kind='text', role='user', text='<bash-input>echo ok</bash-input>', ts=''))

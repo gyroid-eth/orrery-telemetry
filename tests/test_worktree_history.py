@@ -270,9 +270,7 @@ def test_history_phone_mask(phone):
       q('.wt-switch button:last-child').click()""")
     wait("!!q('.wh-external')")
     assert js("q('.wh-legend').textContent") == "Private"
-    js("""q('.wh-row').click();q('.wt-search-toggle').click();q('.wt-search').value=secret;
-      document.documentElement.dataset.demo='pending'""")
-    wait("!q('.wt-view').innerHTML.includes('Private') && !q('.wt-search').value")
+    js("q('.wh-row').click();q('.wt-search-toggle').click();q('.wt-search').value=secret")
     assert js("q('.wt-view').scrollWidth<=q('.wt-view').clientWidth")
     assert js("calls.filter(c=>c.includes('history?')).length") == 2
 

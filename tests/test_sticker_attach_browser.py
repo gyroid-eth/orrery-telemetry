@@ -213,7 +213,8 @@ def test_demo_hides_words_in_file_names_and_nothing_stops_working(phone):  # noq
     choose(deck, 'file', 'Orchid-plan.md')
     attached(deck, 1)
     deck.js('new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)))')
-    assert deck.js("getComputedStyle("+CARD+".querySelector('.reader-attachment-label')).visibility==='hidden'")
+    assert deck.js("getComputedStyle("+CARD+".querySelector('.reader-attachment-label')).visibility==='visible'")
+    assert deck.js(CARD + ".querySelector('.reader-attachment-label').textContent") == '******-plan.md'
     assert 'Orchid' not in deck.js(CARD + '.outerHTML')
     deck.tap('[title="Send reply"]')
     deck.wait('window.sent.length===1')

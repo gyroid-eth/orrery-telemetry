@@ -9,11 +9,40 @@ This guide moved to the ORRERY documentation. [Read this guide in ORRERY](https:
 <a id="enable-manually"></a><a id="verify-on-real-devices"></a><a id="inspect-a-pane-and-send-input-from-your-phone"></a><a id="follow-an-agents-work-in-reader"></a>
 <a id="disable-and-restore"></a><a id="explicit-fresh-use"></a><a id="read-an-agents-conversation-history-on-your-phone"></a>
 
-## Full access in New agent
+## Full access and worktree choices in New agent
 
 Tap **New agent** on the rail. **Full access** lets the agent run commands and edit files without asking each time. The switch starts off for every new launch. Turning it on applies only to the standalone agent you start here. Child agents and switches to another provider do not inherit it. Reopening the same verified conversation can retain it.
 
+Choosing a Git repository in the folder picker lets you pick **New worktree** (creates a new worktree under `AGENTSTACK_WORKTREE_ROOT`) or **Join** (joins an existing worktree). Computers that restrict spawn folders can still create new worktrees under the managed root when it passes validation. When creation is unavailable, the reason (`create_reason`) is displayed. You can still launch directly in any allowed folder.
+
 Claude may show a warning on first use. Read it and answer it yourself in the conversation. ORRERY never answers automatically. If the full warning or choices are missing, open Terminal.
+
+## Phone and iPad home, Settings, Activity, and usage
+
+- **Bottom navigation and home `⋯` menu**: Compact bottom tabs (**Orbit**, **Worktrees**, **Activity**) give more room to the graph and lists. Home **⋯** contains **+ New agent**, **Find agent**, **Split view**, **Machine resources**, **Computer**, and **Settings**. The duplicate **Usage** row was removed from home **⋯**; open usage from the top rings (still available in conversations and split view).
+- **Settings**: Home **⋯** → **Settings** groups:
+  - **Demo mode**: toggle Demo on this device without changing the computer's setting, with **Hide URLs and file paths** and **Also hide these words**. Notifications also mask configured words and omit message bodies. When Demo is enabled on the computer, the sheet shows `On from this computer` and disables the local switch.
+  - **Display**: **Theme** (`Dark`, `Light`, `Auto`), **Text size** for **Conversations** (90%–150%), **Agent faces** (`Pixel`, `Photo` when photos are available), and **Usage rings** toggles.
+  - **Voice**: **Language** (`Auto`, `日本語`, `English`), **Interruption sensitivity** (`Low`, `Std`, `High`), and **Scientist voices** when supported.
+  - **Notifications**: per-agent **Work finished** notifications.
+  - **Pen**: **Pen wheel sound** on/off (retains your previous setting).
+- **Usage rings**: The top bar shows usage as rings (on iPad, remaining numbers appear inside the rings). Tap to open **Provider usage**.
+- **Activity**: Phone **Activity** summarizes agents one line each at the top (agents awaiting confirmation or reply first) and lists Mail with route, subject, and excerpt (`preview=1`), expanding inline to full text. Older peers show participants and time only. The graph pauses redraws while Activity is visible.
+- **Split-view close button**: Each pane in phone/tablet split view has a top-right **×** button. If closing is refused, the reason appears in that pane.
+
+## Worktrees on phone and iPad
+
+- Search stays pinned to the right end of the header; unreachable machine names and sync status appear underneath.
+- Uncommitted changes appear as hollow yellow circles with dashed lines, and skipped rows connect straight to the visible ancestor.
+- Add local or connected full-access peer repositories from **All repos** (up to 12); restore hidden ones from **Hidden**.
+- The `● Your turn` banner appears on phones and tablets only (removed from desktop Worktrees).
+
+## Desktop sticker voice and mobile voice
+
+- **Desktop sticker cards**: Voice input on Mac and Windows desktop sticker cards runs in the cockpit desktop app, not the mobile relay.
+- **Mobile sticker cards**: Sticker cards on the phone have their own microphone button (**Dictate reply**).
+- **Cross-machine voice relay**: Cockpit voice across machines uses telemetry's authenticated Peer Mail WebSocket routes (`/api/peer-relay/<machine>/voice/status` and `/voice/ws`, subprotocol `orrery-voice-v1`).
+- **Deferred speech during a call**: Speech spoken while an agent is busy stays in order until it is ready. Hanging up while speech is waiting appends it to the draft for the same agent.
 
 ## Stickers on your phone
 
@@ -107,8 +136,9 @@ If the connection drops, you can still review the parts already loaded in the op
 
 Word (.docx) and PowerPoint (.pptx) open as PDFs with LibreOffice on the computer holding the file. In Excel (.xlsx), select cells to inspect formulas, then tap the pencil. Add comments across sheets and return to a cell from the list. Only recalculating missing results needs LibreOffice, which works on a copy.
 
-- **Pen**. Tap the small round button that appears after the pencil. You can draw on PDFs, Word, PowerPoint, still images, HTML, Markdown, 3D models and a paused video. Choose tools and colors from the wheel. Three dials around the center set the width (upper left), opacity (upper right) and smoothing (bottom). The color ring clicks by default as you turn it. To mute it, switch off **•••** → **Pen wheel sound** above the conversation. The tool for drawing around a target adds a number and a comment box. Two fingers still scroll and zoom while you draw. See [how to use the pen](https://github.com/gyroid-eth/orrery/blob/master/docs/en/read-a-file.md#mark-up-a-file-with-the-pen).
+- **Pen**. Tap the small round button that appears after the pencil. You can draw on PDFs, Word, PowerPoint, still images, HTML, Markdown, 3D models and a paused video. Choose tools and colors from the wheel. Three dials around the center set the width (upper left), opacity (upper right) and smoothing (bottom). The color ring clicks by default as you turn it. To mute it, switch off **⋯** → **Settings** → **Pen** → **Pen wheel sound** on the home screen. The tool for drawing around a target adds a number and a comment box. Two fingers still scroll and zoom while you draw. See [how to use the pen](https://github.com/gyroid-eth/orrery/blob/master/docs/en/read-a-file.md#mark-up-a-file-with-the-pen).
   - Open the same image or PDF in the same conversation on devices connected to one computer. Each stroke appears on the other device when you lift the pen. Either device can send the combined strokes. Erase and Undo affect only strokes drawn on that device. Send pages with comments or attachments from the device where you added them.
+  - **Pasted screenshot annotations**. On phone and iPad, open a pasted image to draw or add region comments and share pre-send annotations with the desktop conversation connected to the same computer (remote conversations stay local to the device; briefly leaving for a screenshot keeps the image and annotations for the same recipient and device). Expired image references recover when the original can be verified, offer sending comments and positions without images, and explain the 8-megapixel preview limit.
 - **Video**. Pause and box an area with the pencil to include the time and a crop. Tap the number to return to that frame or press **▶** below the video to resume. To select a time range, drag along the bar below the video or tap the current time once for the start and once for the end. Use **‹** and **›** to adjust by 0.1 s, then **+** to comment on the range.
 - **3D** (STL or OBJ, up to 4 MiB). Rotate with one finger and zoom or pan with two. Mark the surface with the pencil to send the position and viewing angle. You can also measure the distance between two points, hole diameters and sections, then comment on the value. See [how to measure a 3D model](https://github.com/gyroid-eth/orrery/blob/master/docs/en/read-a-file.md#measure-a-3d-model).
 - **HTML** (up to 8 MiB). On the slide, tap the pencil, then text or blank space. To quote a passage, press and hold a word, adjust the handles and tap the pencil beside the selection. **Select area** records one box as drawn and restores normal controls. Edit text on desktop. For comments, update cockpit and Telemetry on both computers. Older versions offer **Open in browser** locally or source text on a remote computer.
@@ -126,6 +156,13 @@ Tap the magnifier above a conversation, enter words and select a hit to jump to 
 Tap **Copy** on a message you sent to copy your words without the quoted passages or attachment details. Individual comments come in display order, followed by your overall message. A blank line separates each part. Line breaks and Markdown within each part stay intact. The button is hidden when the text was shortened, or when the Reader cannot separate your words from quotes or attachments. Text in the same form as the record's own headings, such as a line with only `Message:`, may be left out.
 
 Use **Copy** on a reply to copy the original Markdown. If you sent more than three comments, tap the remaining count in the message to expand it. Selecting dot or Muse without a terminal opens the Mail exchanged with that agent.
+
+## Approval cards, usage limits, and model switching
+
+- **Approval cards (five harnesses)**: Claude Code, Codex CLI, Antigravity, dsh, and Hermes confirmation screens show supported choices as **Approval needed** cards, including Antigravity 1.6 `⚑ 1 needs you` and stacked questions, dsh approval cards, and wrapped Codex approval screens. When choices or full text cannot be verified, the card shows **Approval needs terminal review** with **Open terminal** instead of guessing keys.
+- **Switching at a usage limit**: While a usage-limit screen is open, **Usage limit reached** → **Switch model** (or choosing a model in the composer) switches to the next model without treating the screen as a regular question. Real questions and approvals are never turned into model switches.
+- **Live Codex Fast toggle**: Running Codex CLI conversations that support Fast show **Fast** beside the effort control in details and phone Reader. It can be toggled while Codex is working and applies from the next reply once accepted.
+- **Steer with attachments and queue promotion**: Attachments, document notes, and multi-line text can be sent to the current turn (Steer). Queued items can be promoted to the current turn with **⚡** only when the target is verified.
 
 ## Close an agent after its current task
 

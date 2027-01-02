@@ -1478,11 +1478,16 @@ def test_pending_launch_is_not_a_conversation(roster_world, http, monkeypatch, p
         assert live()[name]["history_binding"] == "bound"
 
 
-def test_worktrees_mail_capability_without_agents(roster_world, http):
+@pytest.mark.parametrize("commit", [None, "a" * 40])
+def test_worktrees_mail_capability_without_agents(roster_world, http, monkeypatch, commit):
+    monkeypatch.setattr(server, "INSTALLED_COMMIT", commit)
     roster_world(0, running=0)
     live = http("/api/agents?scope=live")
     assert live["agents"] == [] and live["worktrees_mail_v1"] is True
-    assert "worktrees_mail_v1" not in http("/api/agents")
+    assert live.get("telemetry_commit") == commit
+    assert ("telemetry_commit" in live) == bool(commit)
+    full = http("/api/agents")
+    assert "worktrees_mail_v1" not in full and "telemetry_commit" not in full
 
 
 def test_live_formats_only_visible_models_and_preserves_response_bytes(roster_world):
@@ -2032,6 +2037,15 @@ def test_every_other_post_still_invalidates_the_roster_answer(http, monkeypatch,
     except HTTPError as error:
         assert error.code >= 400
     assert calls
+
+
+def test_worktree_translation_post_keeps_the_roster_cached(http, monkeypatch):
+    calls = []
+    monkeypatch.setattr(server, "invalidate_display_reuse", lambda: calls.append(1))
+    with pytest.raises(HTTPError) as error:
+        http("/api/worktrees/translate", body=[])
+    assert error.value.code == 403
+    assert not calls
 
 
 def test_stopped_rows_stay_cached_when_the_running_codex_catalog_changes(mixed_roster, monkeypatch):

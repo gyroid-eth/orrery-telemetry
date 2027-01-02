@@ -282,7 +282,7 @@ pattern の正本は Mail の `_patterns_overlap` だけです。hook に照合�
 
 **配備順序:** この hook には更新済みの Mail が必要です。Mail の更新を先に行い、その後に hook を配備してください。新 hook × 旧 Mail は `conflict_check` 欠落として拒否し、Mail の更新を案内します。旧 hook（#269 より前）× 新 Mail は追加 field を無視して従来どおり動きます。resource は引き続き非公開で、予約の一覧を hook 用に公開しません。
 
-Codex は guard の exit 2 と stderr を編集前の拒否として扱います。対象のうち1つでも必要な予約が無ければ tool call 全体を実行しません。予約照会の上限は25秒です。作業が終わったら Codex の予約を明示的に解放します。
+Codex は guard の exit 2 と stderr を編集前の拒否として扱います。対象のうち1つでも必要な予約が無ければ tool call 全体を実行しません。予約照会の上限は編集全体で25秒（外側の30秒 hook 制限より前に終了）で、超過時は何件目の確認で止まったかと予約確認・分割編集の案内を出します。作業が終わったら Codex の予約を明示的に解放します。
 
 ### 管理された Codex CLI の shell 書き込み
 

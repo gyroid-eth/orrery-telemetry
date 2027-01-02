@@ -201,7 +201,8 @@ def test_sent_notes(case):
                 assert 'てすと' not in visible and 'あ' in visible and 'い' in visible
             else:
                 js("document.documentElement.dataset.demo='on'")
-            assert js("getComputedStyle(document.querySelector('.sent-notes img')).opacity")== '0'
+            # Demo masks chosen words only; the picture stays visible.
+            assert js("getComputedStyle(document.querySelector('.sent-notes img')).opacity")== '1'
         js("document.fonts.ready")
 
         if case == 'pending':

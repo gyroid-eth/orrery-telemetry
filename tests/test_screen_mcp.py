@@ -103,8 +103,16 @@ def upstream(tmp_path):
     return config, log
 
 
+@pytest.fixture
+def slow_start_allowed(monkeypatch):
+    # The fixture driver is a Python process. A busy test machine can need more than the
+    # three seconds the real driver gets, and is then stopped before it writes its log.
+    from dashboard import screen_driver_probe as mod
+    monkeypatch.setattr(mod, "Relay", lambda *args, **kw: Relay(*args, **{**kw, "timeout": 30}))
+
+
 @pytest.mark.parametrize("scenario", ["normal", "schema"])
-def test_windows_catalog_probe_uses_only_read_only_permission_check(tmp_path, scenario):
+def test_windows_catalog_probe_uses_only_read_only_permission_check(tmp_path, scenario, slow_start_allowed):
     from dashboard.screen_driver_probe import DRIVER_INCOMPATIBLE, probe
 
     driver, log = tmp_path / "driver.py", tmp_path / "calls"
@@ -118,7 +126,7 @@ def test_windows_catalog_probe_uses_only_read_only_permission_check(tmp_path, sc
         assert status == 0 and calls == ["started", '["check_permissions", {"prompt": false}]']
 
 
-def test_windows_catalog_probe_reports_a_running_but_unanswering_daemon(tmp_path):
+def test_windows_catalog_probe_reports_a_running_but_unanswering_daemon(tmp_path, slow_start_allowed):
     from dashboard.screen_driver_probe import DRIVER_NOT_ANSWERING, probe
 
     driver, log = tmp_path / "driver.py", tmp_path / "calls"

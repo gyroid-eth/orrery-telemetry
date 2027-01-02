@@ -400,8 +400,6 @@
   }
 
   function loadingName(name) {
-    const {demoSync, demo} = document.documentElement.dataset;
-    if (demoSync !== 'ready' || demo === 'on' || window.OrreryDemo?.on) return 'Agent';
     const agent = graphView().agents().find(a => a.name === name);
     return agent?.displayName || agent?.name || 'Agent';
   }
@@ -409,7 +407,7 @@
   function cardFor(name) {
     if (cards.has(name)) return cards.get(name);
     const card = node('section', 'workspace-card');
-    OrreryPeople.identify(card,name);
+    OrreryPeople.identify(card,name,'name');
     const loading = node('div', 'workspace-loading');
     const label = node('strong');
     const status = node('span', '', 'Loading conversation…');
@@ -417,14 +415,9 @@
     loading.append(label,status);
     card.setAttribute('aria-busy','true');
     const frame = node('iframe', 'workspace-reader-frame');
-    function title() {
-      if (OrreryPeople.masked()) delete card.dataset.name;
-      else card.dataset.name = name;
-      label.textContent = loadingName(name);
-      frame.title = 'Reading View for ' + label.textContent;
-      card.setAttribute('aria-label', label.textContent);
-    }
-    title();
+    label.textContent = loadingName(name);
+    frame.title = 'Reading View for ' + label.textContent;
+    card.setAttribute('aria-label', label.textContent);
     const current = () => cards.get(name) === card && card.firstElementChild === frame;
     const delay = setTimeout(() => {status.textContent='Still loading conversation…';}, 8000);
     function complete() {
@@ -452,7 +445,6 @@
         }
         cardFor(agent).firstElementChild.focus({preventScroll:true});
       },
-      title,
       ready: () => requestAnimationFrame(() => {
         if (current() && loading.isConnected) {complete();paneHeaders();}
       }),
@@ -486,19 +478,11 @@
   }
 
   function labelPin(pin) {
-    const agent = OrreryPeople.masked() ? 'Agent' : OrreryPeople.target(pin);
+    const agent = OrreryPeople.target(pin);
     pin.title = 'Add ' + agent + ' to the workspace';
     pin.setAttribute('aria-label',pin.title);
   }
 
-  OrreryPeople.onDemoChange(() => {
-    document.querySelectorAll('.workspace-add-agent').forEach(labelPin);
-    for (const card of cards.values()) {
-      const frame = card.firstElementChild;
-      bindings.get(frame)?.title();
-      frame.contentWindow?.OrreryMobileComposer?.updateLabels();
-    }
-  });
 
   const composeBackdrop = node('div', 'workspace-compose-backdrop');
   composeBackdrop.hidden = true;
@@ -836,11 +820,10 @@
     collapse.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>';
     collapse.title = 'Close input';
     function updateLabels() {
-      const agent = OrreryPeople.masked() || workspace.parent.OrreryPeople.masked() ? 'Agent' : workspace.name;
+      const agent = workspace.name;
       collapse.setAttribute('aria-label', 'Close input for ' + agent);
       command.setAttribute('aria-label', command.title + ' for ' + agent);
     }
-    OrreryPeople.onDemoChange(updateLabels);
     command.setAttribute('aria-controls', 'workspace-compose-panel');
 
     let compact = workspace.compact(), expanded = false;
@@ -960,7 +943,6 @@
       return accepted;
     };
     window.OrreryMobileComposer = {
-      updateLabels,
       voiceVisible: () => !compact || expanded,
       setCompact(value) {
         if (compact === value) return;

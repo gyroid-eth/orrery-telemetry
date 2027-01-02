@@ -777,6 +777,8 @@ def test_sender_revalidates_the_child_parent_and_mail_enabled(tmp_path, monkeypa
     owner_file.write_text("fixture-owner")
     owner_file.chmod(0o600)
     monkeypatch.setattr(server, "RUNTIME_DIR", str(tmp_path))
+    monkeypatch.setenv("AGENTSTACK_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("AGENTSTACK_CHILD_RESUME_HELPER", str(Path(__file__).resolve().parents[1] / "hooks/child_resume.py"))
     session = dict(created=101, session_id="$1", pane_pid=17, server_pid="23" if generation_ok else "24",
                    mail_disabled=disabled)
     monkeypatch.setattr(server, "tmux_state", lambda: {"ChildCurie": session})
@@ -901,6 +903,9 @@ async def _isolated_mail_scenario(tmp_path, monkeypatch):
             owner.write_text("fixture-child")
             owner.chmod(0o600)
             monkeypatch.setattr(server, "RUNTIME_DIR", str(tmp_path))
+            monkeypatch.setenv("AGENTSTACK_HOME", str(tmp_path / "home"))
+            monkeypatch.setenv("AGENTSTACK_CHILD_RESUME_HELPER", str(Path(__file__).resolve().parents[1] / "hooks/child_resume.py"))
+            monkeypatch.setattr(server, "_INSTANCE_SCOPE", None)
             monkeypatch.setattr(server, "DB_PATH", str(database))
             monkeypatch.setattr(server, "_project_key", lambda: project)
             session = dict(created=101, session_id="$1", pane_pid=17, server_pid="23")
@@ -1289,6 +1294,8 @@ def test_peer_parent_observation_mail_uses_longer_timeout(
     owner_file.write_text("fixture-owner")
     owner_file.chmod(0o600)
     monkeypatch.setattr(server, "RUNTIME_DIR", str(tmp_path))
+    monkeypatch.setenv("AGENTSTACK_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("AGENTSTACK_CHILD_RESUME_HELPER", str(Path(__file__).resolve().parents[1] / "hooks/child_resume.py"))
     session = dict(created=101, session_id="$1", pane_pid=17, server_pid="23")
     monkeypatch.setattr(server, "tmux_state", lambda: {"ChildCurie": session})
     monkeypatch.setattr(server, "_tmux", lambda argv: f"PARENT_AGENT={parent}\n")
@@ -1744,7 +1751,7 @@ def test_parentless_sticker_send_keeps_offline_for_phone_and_closes_disabled(
     assert len(calls) == expected_calls
     first_args = calls[0][1]
     assert first_args["sender_name"] == "SoloAgent"
-    assert "SoloAgent（Mac/pro）" in first_args["question"]
+    assert "SoloAgent（pro）" in first_args["question"]
     assert "許可確認" in first_args["question"]
     assert "返信では許可になりません" in first_args["detail"]
     assert "tab to amend" not in first_args["question"] and "tab to amend" not in first_args["detail"]
@@ -1758,6 +1765,20 @@ def test_parentless_sticker_send_keeps_offline_for_phone_and_closes_disabled(
         assert len(calls) == before_clear + 1 and calls[-1][1].get("close") is True
     else:
         assert len(calls) == before_clear
+
+
+@pytest.mark.parametrize("platform,wsl,label,expected", [
+    ("darwin", False, "node-a", "node-a"),
+    ("linux", True, "node-b", "node-b"),
+    ("darwin", False, "", "Mac"),
+    ("linux", True, "", "WSL"),
+    ("linux", False, "", "Linux"),
+])
+def test_local_sticker_machine_label_uses_name_or_os_tag(monkeypatch, platform, wsl, label, expected):
+    monkeypatch.setattr(server.sys, "platform", platform)
+    monkeypatch.setattr(server, "_is_wsl", lambda: wsl)
+    monkeypatch.setattr(server, "_load_peer_snapshot_config", lambda: {"self_label": label})
+    assert server._local_sticker_machine_label() == expected
 
 
 def test_parentless_sticker_send_rejects_child_or_unverified_session(tmp_path, monkeypatch):

@@ -143,9 +143,10 @@ def test_graph_view(phone, repos, request_card):
     };
     q('.wt-switch button:last-child').click()""")
     wait("!!q('.wd-dirty')")
-    assert js("q('.wd-status.wd-dirty').textContent") == "Uncommitted"
+    assert js("q('.wd-group').textContent") == "Needs you"
+    assert js("q('.wd-status.wd-dirty').innerText.includes('Local')")
     assert js("!!q('.wd-edge') && !!q('.wd-point') && !q('.wh-row')")
-    assert js("q('.wd-body').innerText.includes('Merged')")
+    assert js("!q('.wd-body').innerText.includes('Merged') && !!q('.wd-place')")
     js("const row=q('.wd-status.wd-dirty').closest('.wd-row').querySelector('.wd-select');row.focus()")
     if js("innerWidth>700"):
         client.call("Input.dispatchKeyEvent", type="keyDown", key="ArrowDown", code="ArrowDown")
@@ -160,13 +161,9 @@ def test_graph_view(phone, repos, request_card):
     wait("!!q('.wd-card:not(.wd-hover)')")
     assert js("q('.wd-card').innerText.includes('feat/test') && !!q('.wd-lit')")
     assert js("q('.wt-view').scrollWidth<=q('.wt-view').clientWidth")
-    js("document.documentElement.dataset.demo='pending'")
-    wait("!q('.wt-view').innerHTML.includes('feat/test')")
-    assert js("!q('.wd-faces img') && !q('.wt-view').innerHTML.includes('launch')")
-    js("q('.wt-switch button:first-child').click();window.count=calls.length")
-    js("document.dispatchEvent(new Event('visibilitychange'))")
-    js("new Promise(done=>setTimeout(done,350))")
-    assert js("!q('.wd-row') && calls.length===count && !errors.length")
+    js("q('.wd-close').click()")
+    assert js("q('.wt-view').scrollWidth<=q('.wt-view').clientWidth")
+    assert js("!errors.length")
 
 
 def test_old_dirty_head_keeps_connecting_parents(repos, request_card, monkeypatch):
@@ -288,7 +285,7 @@ def test_dirty_link_skips_folded_day_without_following_merge_side(phone):
         point('head',['base','side'],{pr:7,at:now-86400,checkouts:[
           {id,dirty:true,branch:'Draft',agents:[]} ]})];
     """)
-    js("all('.wd-fold')[1].click()")
+    js("q('.wd-unassigned').click();all('.wd-fold')[1].click()")
     assert js("all('.wd-edge').length===1 && q('.wd-edge').getAttribute('stroke-dasharray')==='3 3'")
     js("q('.wd-row').click()")
     assert js("all('.wd-origin').map(e=>e.textContent)") == ['Based on · Private head ›','Earlier · Private base ›']
@@ -314,8 +311,10 @@ def test_hidden_dirty_head_and_unloaded_parent(phone):
     assert js("!q('.wd-origin') && q('.wd-drawer').innerText.includes('From · missing')")
 
 
+@pytest.mark.parametrize("phone", [(280,844),(1440,900),(393,844),(820,1180)], indirect=True)
 def test_uncommitted_ring_and_missing_parent(phone):
-    js, _ = setup_graph(phone, """
+    js, wait = setup_graph(phone, """
+      if(innerWidth===280)document.documentElement.classList.add('wt-rail');
       graph.dag=[
         point('topic',['base'],{title:'Notifications',refs:['notifications'],checkouts:[{id,branch:'notifications',title:'Notifications',dirty:true,agents:[]}]}),
         point('base',['start','side'],{title:'Search',pr:42,at:now-180}),
@@ -323,23 +322,34 @@ def test_uncommitted_ring_and_missing_parent(phone):
         point('start',[],{title:'List',at:now-600}),
         point('other',['outside'],{title:'History',refs:['history'],at:now-900})];
     """)
-    assert js("q('.wd-status.wd-dirty').textContent==='Uncommitted'")
+    if js("innerWidth===1440"):
+        js("q('.wt-view').style.cssText='width:1000px!important;max-width:none!important'")
+        wait("!q('.wt-view').classList.contains('wt-small')")
+    js("q('.wd-unassigned').click()")
+    assert js("q('.wd-group').textContent==='Uncommitted'")
     assert js("all('.wd-point').map(g=>[...g.children].map(e=>Number(e.getAttribute('r'))))") == [
         [5.5], [4], [5, 2.3], [3], [4]]
     assert js("all('.wd-edge[stroke-dasharray=\"3 3\"]').length===1")
     assert js("all('.wd-edge').length===4")
-    js("document.documentElement.classList.add('wt-rail')")
-    assert js("""(() => {
-      const r=q('.wd-point.wd-dirty').getBoundingClientRect();
-      return r.width===r.height && r.width>0;
-    })()""")
+    assert js("""all('.wd-point circle').every(c=>{
+      const r=c.getBoundingClientRect();
+      return r.width>0 && Math.abs(r.width-r.height)<=0.5;
+    })""")
+    assert js("q('.wd-edge').getScreenCTM().a===q('.wd-edge').getScreenCTM().d")
 
 
 @pytest.mark.parametrize("phone", [(320, 720), (360, 800), (390, 844)], indirect=True)
 def test_phone_timeline_search_stays_with_heading(phone):
     js, wait = setup_graph(phone, """
+      const later=window.setTimeout;
+      let retried=false;
+      window.setTimeout=(fn,ms,...args)=>{
+        if(ms===2000&&!retried){retried=true;return later(fn,0,...args);}
+        return later(fn,ms,...args);
+      };
       repo.name='sample-dashboard'.repeat(3);
       remote.status={one:'unavailable',two:'unavailable'};""")
+    wait("retried && q('.wh-actions small').innerText && !q('.wh-header').innerText.includes('Syncing')")
     js("""window.aligned=()=>{
       const rect=s=>q(s).getBoundingClientRect(), h=rect('.wh-header h3'), b=rect('.wt-search-toggle');
       return b.width===44 && b.height===44 && Math.abs(h.top+h.height/2-b.top-22)<1 &&
@@ -384,17 +394,30 @@ def test_repo_filter_scopes_activity_and_inventory(phone):
     wait("['LocalB','PeerB','Unknown','StockB'].every(x=>displayed().includes(x))")
 
 
+@pytest.mark.parametrize("phone", [(393,844),(820,1180),(1440,900)], indirect=True)
+def test_combined_overflow_keeps_staffed_branches(phone):
+    js, _ = setup_graph(phone, """
+      for(let i=0;i<24;i++){
+        const branch='topic/'+i,agents=i<8?[{name:'Worker'+i,state:'work',role:'Task '+i}]:[];
+        graph.dag.push(point('tip'+i,['base'],{refs:[branch],
+          checkouts:[{id:'tree'+i,branch,agents,dirty:true}]}));
+      }
+    """)
+    assert js("all('.wd-point.wd-dirty').length===8 && all('.wd-unassigned').length===1")
+    assert js("all('.wt-more').filter(b=>b.textContent.includes('more branches')).length===1")
+    assert js("all('.wd-row').filter(r=>!r.querySelector('.wd-dirty') && /^Private tip[0-7]$/.test(r.querySelector('.wd-label').textContent)).length") == 8
+    js("const before=all('.wd-row').length,hidden=parseInt(q('.wd-unassigned').textContent);q('.wd-unassigned').click()")
+    assert js("hidden>16 && all('.wd-row').length===before+hidden && all('.wd-point.wd-dirty').length===24")
+    js("q('.wd-unassigned').click()")
+    assert js("all('.wd-row').length===before")
+
+
 def test_demo_overflow_never_writes_search(phone):
     js, wait = setup_graph(phone, """
       for(let i=0;i<10;i++)graph.dag.push(point('child'+i,['base'],{refs:['PrivateBranch'+i]}));
     """)
-    js("document.documentElement.dataset.demo='pending'")
-    wait("!q('.wt-view').innerHTML.includes('Private')")
-    js("window.OrreryDemo={on:true,mask:()=>'(hidden)'};document.documentElement.dataset.demo='on'")
-    wait("!!q('.wd-row') && !q('.wt-view').innerHTML.includes('Private')")
     js("all('.wt-more').find(e=>e.innerText.includes('more branches')).click()")
     assert js("q('.wt-search').value")==''
-    assert js("!q('.wt-view').innerHTML.includes('Private')")
 
 
 def test_reachability_per_machine(phone):
@@ -405,7 +428,7 @@ def test_reachability_per_machine(phone):
       peer={page:id,base:'main',root:'ahead',dag:[point('ahead',['base']),point('base',[])]};
     """)
     assert js("!row('Private side').innerText.includes('Off main')")
-    assert js("row('Private open').innerText.includes('PR #51 open')")
+    assert js("row('Private open').innerText.includes('#51 open')")
     assert js("!row('Private ahead').innerText.includes('Off main')")
     js("row('Private ahead').click()")
     js("q('.wd-git summary').click()")
@@ -419,6 +442,99 @@ def test_gap_defers_off_label(phone):
     assert js("!row('Private old').innerText.includes('Incomplete')")
     js("row('Private old').click()")
     assert js("q('.wd-card').innerText.includes('Incomplete')")
+
+
+@pytest.mark.parametrize("stale", [False, True])
+def test_graph_local_portrait_requires_fresh_roster(phone, stale):
+    js, _ = setup_graph(phone, """
+      graph.dag[0].actors=[{name:'SampleAgent',id:'sample',kind:'reserved',observed:now}];
+    """ + ("OrreryMobileIdentity.roster=()=>null;" if stale else ""))
+    assert js("!!row('Private base').querySelector('.wt-face.face')") is not stale
+
+
+def test_uncertain_folded_tip_keeps_first_title_without_inheriting_people(phone):
+    js, _ = setup_graph(phone, """
+      graph.shallow=true;
+      graph.dag.push(point('first',['base'],{actors:[
+        {name:'SampleAgent',id:'sample',kind:'reserved',observed:now}]}),
+        point('last',['first']));
+    """)
+    assert js("!row('Private last') && !!row('Private first').querySelector('.wd-unknown')")
+
+
+def test_graph_job_titles_and_distinct_commits(phone):
+    js, _ = setup_graph(phone, """
+      graph.dag[0].checkouts=[
+        {id:'a',branch:'exp/Sample',dirty:true,agents:[{name:'Sample',role:'Review'}]},
+        {id:'b',branch:'exp/Old',dirty:true,agents:[]},
+        {id:'c',branch:'exp/custom',dirty:true,agents:[{name:'Sample',role:'Review'}]},
+        {id:'e',branch:'exp/Blank',dirty:true,agents:[{name:'Blank'}]}];
+      graph.dag.push(point('11111111a',['base'],{title:'Shared'}),
+        point('22222222b',['base'],{title:'Shared'}),
+        point('middle',['base'],{checkouts:[{id:'d',branch:'topic',agents:[]}]}),
+        point('tip',['middle']));
+    """)
+    assert js("!!row('Review') && !row('exp/custom') && !row('exp/Old')")
+    js("q('.wd-unassigned').click()")
+    assert js("all('.wd-row').some(r=>r.querySelector('.wd-label')?.textContent==='Private base' && !r.querySelector('.wd-who') && !r.innerText.includes('Now') && !r.querySelector('.wd-when'))")
+    assert js("!!row('Untitled work')")
+    assert js("!!row('Private tip') && !!row('Private middle')")
+    assert js("all('.wd-sha').map(e=>e.textContent).sort().join()") == "11111111,22222222"
+
+
+@pytest.mark.parametrize("phone", [(393,844),(820,1180),(1440,900),(280,844)], indirect=True)
+def test_grouped_jobs_and_unassigned_branches(phone):
+    js, wait = setup_graph(phone, """
+      const job=(name,state,role,task)=>({id:name,dirty:true,branch:'exp/'+name,
+        agents:state?[{name,state,role,task}]:[]});
+      const jobs=[job('First','work','Build'),job('Second','wait','Check'),
+        job('Third','ask','Initial','Review'),{...job('Fourth','work','Initial','Plan'),manual:true,title:'Chosen'}];
+      graph.dag[0].title='Common subject';
+      graph.dag[0].checkouts=jobs;
+      graph.dag.push(point('own',['base'],{title:'Own subject',refs:['exp/Fifth'],
+        checkouts:[job('Fifth','work','Fallback')]}));
+      remote.repos=[{...repo,graphs:{other:id}}];
+      peer={...graph,dag:[point('base',[],{checkouts:[job('Sixth','question','Reply'),
+        ...Array.from({length:14},(_,i)=>job('Past'+i)),{...job('Custom'),branch:'study/preview'}]})]};
+      repo.trees=[{...job('Seventh','work','Packaging'),title:'Common subject',source:'commit'}];
+      if(innerWidth===280)document.documentElement.classList.add('wt-rail');
+    """)
+    if js("innerWidth===1440"):
+        js("q('.wt-view').style.cssText='width:1000px!important;max-width:none!important'")
+        wait("!q('.wt-view').classList.contains('wt-small')")
+    assert js("all('.wd-group').map(e=>e.textContent)") == ['Needs you','Working','Idle']
+    assert js("all('.wd-label').slice(0,6).map(e=>e.textContent).sort()") == [
+        'Build','Check','Chosen','Own subject','Reply','Review']
+    assert js("q('.wt-current .wt-pick').textContent") == 'Packaging'
+    assert js("q('.wd-unassigned').textContent==='15 more branches' && !row('study/preview')")
+    assert js("!q('.wd-body').innerText.includes('exp/') && !q('.wd-body').innerText.includes('Uncommitted')")
+    js("q('.wd-unassigned').click()")
+    assert js("all('.wd-point.wd-dirty').length===21 && !!row('study/preview')")
+    js("q('.wd-unassigned').click();row('Check').click()")
+    assert js("q('.wd-drawer').innerText.includes('Uncommitted') && q('.wd-git').textContent.includes('exp/Second') && !all('.wd-drawer > .wd-meta').some(e=>e.textContent.includes('exp/'))")
+
+
+def test_state_refresh_does_not_replace_pressed_row(phone):
+    js, wait = setup_graph(phone, """
+      let tick;
+      const later=window.setTimeout;
+      window.setTimeout=(fn,ms,...args)=>{
+        if(ms===30000&&String(fn).includes('refresh(signal')){tick=fn;return 0;}
+        return later(fn,ms,...args);
+      };
+      const agent={name:'Sample',role:'Review',state:'work'};
+      graph.dag[0].checkouts=[{id,branch:'exp/Sample',agents:[agent],dirty:true}];
+    """)
+    wait("!!tick && !!row('Review')")
+    js("""const held=row('Review');
+      held.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,isPrimary:true}));
+      agent.state='wait';local.revision='2';
+      const run=tick;tick=null;void run()""")
+    wait("!!tick")
+    js("new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done(true))))")
+    assert js("held.isConnected && q('.wd-group').textContent==='Working'")
+    js("window.dispatchEvent(new PointerEvent('pointerup'));held.click()")
+    wait("q('.wd-group')?.textContent==='Idle' && q('.wd-drawer')?.innerText.includes('Review')")
 
 
 def test_checkout_titles_keep_their_owner(phone):
@@ -516,6 +632,72 @@ def test_small_first_page_reaches_all_parents(repos, request_card, monkeypatch):
     assert set(git(main, "rev-list", "HEAD").decode().splitlines()) <= found
 
 
+@pytest.mark.parametrize("phone", [(390,844),(820,1180),(1440,872),(280,680)], indirect=True)
+def test_history_scroll_across_refresh(phone):
+    js, wait = setup_graph(phone, """
+      const commits=start=>Array.from({length:75},(_,i)=>{
+        const k=start+i;
+        return point('c'+k,['c'+(k+1)],{at:now-k});
+      });
+      Object.assign(graph,{root:'c0',dag:commits(0),older:'p1'});
+    """)
+    js("""q('.wt-switch button:first-child').click();
+      const ok=window.fetch,later=window.setTimeout;
+      let tick,release,headReady,requestCount=0;
+      window.setTimeout=(fn,ms,...args)=>{
+        if(ms===30000&&String(fn).includes('refresh(signal')){tick=fn;return 0;}
+        return later(fn,ms,...args);
+      };
+      window.fetch=async (url,opts)=>{
+        const u=url.replace('/api/worktrees','/view/worktrees');
+        if(u.includes('history?')){
+          requestCount++;
+          if(u.endsWith('page=new'))await new Promise(done=>{headReady=done});
+          if(u.endsWith('page=p1'))return Response.json({...graph,page:'p1',dag:commits(75),older:'p2'});
+          if(u.endsWith('page=p2'))return Response.json({...graph,page:'p2',dag:commits(150),older:null});
+        }
+        if(u.includes('peers?'))return new Promise(done=>{
+          release=()=>done(Response.json({page:'peer',root:'extra',base:'main',
+            dag:[point('extra',['c0'],{at:now+2})]}));
+        });
+        return ok(u,opts);
+      };
+      const host=document.body.appendChild(document.createElement('div'));
+      const view=OrreryWorktrees.mount({host,toolbar:host.appendChild(document.createElement('nav')),
+          phone:[390,820].includes(innerWidth),rail:innerWidth===280,change:()=>{}});
+      const pane=host.querySelector('.wt-view');
+      pane.style.cssText='position:fixed;inset:0;height:100vh;overflow:auto;z-index:9999';
+      const more=label=>[...pane.querySelectorAll('.wt-more')].find(b=>b.textContent===label);
+      const count=()=>pane.querySelectorAll('.wd-row').length;
+      view.switchTo(true)""")
+    wait("count()===75 && !!tick")
+    js("more('Load earlier').click()")
+    wait("count()===100")
+    js("more('Show more').click();more('Load earlier').click()")
+    wait("count()===200")
+    js("""const rowY=()=>row('Private c160')?.getBoundingClientRect().top;
+      pane.scrollTop+=rowY()-pane.clientHeight/2;
+      const y=rowY(),before=count();
+      local.revision='2';repo.dag=graph.page='new';
+      graph.root='new';graph.dag=[point('new',['c0'],{at:now+1}),...commits(0).slice(0,74)];
+      remote.revision='2';remote.repos=[{...repo,id:'peer',graphs:{Other:'peer'},machines:['Other']}];
+      const run=tick;tick=null;void run()
+    """)
+    wait("!!headReady && !!release && q('.wh-header').textContent.includes('Syncing')")
+    snapshot = "[count(),rowY()??null]"
+    loading = js(snapshot)
+    js("headReady()")
+    wait("!!row('Private new')")
+    middle = js(snapshot)
+    js("release()")
+    wait("!!tick && !!row('Private extra')")
+    after = js(snapshot)
+    before, y = js("[before,y]")
+    for size, pos in (loading, middle, after):
+        assert size >= before and pos is not None and abs(pos-y) <= 2, (before, y, loading, middle, after)
+    assert js("requestCount") == 4
+
+
 def test_graph_immediate_reopen_and_late_response(phone):
     js, wait = setup_graph(phone, "")
     js("""const closeTrees=()=>q('.wt-switch button:first-child').click();
@@ -534,17 +716,15 @@ def test_graph_immediate_reopen_and_late_response(phone):
     wait("q('.wd-body').textContent.includes('Fresh')")
     js("finish(0,'Late');new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))")
     assert js("q('.wd-body').textContent.includes('Fresh')&&!q('.wd-body').textContent.includes('Late')")
-    js("closeTrees();document.documentElement.dataset.demo='pending';openTrees()")
-    assert js("!q('.wt-view').textContent.includes('Fresh')")
 
 
 @pytest.mark.parametrize("errors", [[503], [503, 503], [403]])
-def test_list_retries_once_before_clearing(phone, errors):
+def test_list_keeps_rows_and_retries_on_transient_errors(phone, errors):
     js, wait = setup_graph(phone, """
       const later=window.setTimeout;
-      let poll, resume, attempts=0;
+      let poll, pollMs=0, resume, attempts=0;
       window.setTimeout=(fn,ms,...args)=>{
-        if(ms===30000&&String(fn).includes('refresh(signal')){poll=fn;return 0;}
+        if(String(fn).includes('refresh(signal')){poll=fn;pollMs=ms;return 0;}
         if(ms===2000&&attempts){resume=fn;return 0;}
         return later(fn,ms,...args);
       };
@@ -559,8 +739,8 @@ def test_list_retries_once_before_clearing(phone, errors):
         return ok(url,opts);
       };
       row('Private base').click();const paper=q('.wd-drawer');
-      graph.dag[0].title='Recovered';
-      const run=poll;poll=null;void run()""")
+      if(errors.length===1)graph.dag[0].title='Recovered';
+      const run=poll;poll=null;pollMs=0;void run()""")
     if errors[0] == 503:
         wait("!!resume")
         assert js("attempts===1 && paper.isConnected && !!row('Private base')")
@@ -568,10 +748,111 @@ def test_list_retries_once_before_clearing(phone, errors):
     wait("!!poll")
     if errors == [503]:
         wait("!!row('Recovered')")
-        assert js("paper.isConnected && attempts===2")
+        assert js("paper.isConnected && attempts===2 && pollMs===30000 && !q('.wh-actions small').innerText.includes('unavailable')")
+    elif errors == [503, 503]:
+        wait("paper.isConnected && !!row('Private base') && q('.wh-actions small').innerText.includes('unavailable')")
+        assert js("attempts===2 && pollMs>0 && pollMs<30000")
+        js("graph.dag[0].title='Recovered';const next=poll;poll=null;pollMs=0;void next()")
+        wait("!!row('Recovered') && !!poll")
+        assert js("paper.isConnected && attempts===3 && pollMs===30000 && !q('.wh-actions small').innerText.includes('unavailable')")
     else:
         wait("!q('.wd-row') && q('.wt-view').innerText.includes('Worktrees unavailable')")
-        assert js("attempts") == len(errors)
+        assert js("attempts===1 && pollMs===30000")
+
+
+@pytest.mark.parametrize("statuses", [
+    ["unavailable", ""],
+    ["unavailable", "unavailable"],
+    ["offline"],
+])
+def test_peer_unavailable_keeps_and_retries_with_backoff(phone, statuses):
+    _, js, wait, _ = phone
+    js(f"const statuses={statuses}")
+    js("""OrreryMobileTerminal.close();OrreryMobileGraph.show();
+      const q=s=>document.querySelector(s), all=s=>[...document.querySelectorAll(s)];
+      const original=window.fetch, now=Math.floor(Date.now()/1000), id='a'.repeat(32), key='f'.repeat(64);
+      const point=(k,parents,extra={})=>({oid:k,parents,title:'Private '+k,at:now,...extra});
+      const graph={shallow:false,page:id,base:'main',root:'base',dag:[point('base',[])]};
+      const local={v:2,can_edit:true,revision:'1',repos:[{id,repoKey:key,name:'Private repo',dag:id,trees:[]}]};
+      const peerRepo={id:'b'.repeat(32),repoKey:'e'.repeat(64),name:'Peer repo',
+        machines:['peer'],graphs:{peer:'b'.repeat(32)}};
+      const peerGraph={shallow:false,page:'b'.repeat(32),base:'main',root:'pbase',
+        dag:[point('pbase',[],{title:'Peer commit'})]};
+      const row=title=>all('.wd-row').find(r=>r.querySelector('.wd-label').textContent===title);
+      const later=window.setTimeout;
+      let poll, pollMs=0, resume, attempts=0;
+      window.setTimeout=(fn,ms,...args)=>{
+        if(String(fn).includes('refresh(signal')){poll=fn;pollMs=ms;return 0;}
+        if(ms===2000&&attempts){resume=fn;return 0;}
+        return later(fn,ms,...args);
+      };
+      window.fetch=async (url,opts)=>{
+        if(!url.startsWith('/view/worktrees'))return original(url,opts);
+        if(url.includes('history?'))return Response.json(graph);
+        if(url.startsWith('/view/worktrees/peers?'))return Response.json(peerGraph);
+        if(url==='/view/worktrees/peers'){
+          const state=statuses[attempts++];
+          if(state)return Response.json({v:2,revision:'u'+attempts,repos:[],activities:[],
+            status:{peer:state}});
+          return Response.json({v:2,revision:'ok',repos:[peerRepo],activities:[],status:{}});
+        }
+        return Response.json(local);
+      };
+      q('.wt-switch button:last-child').click()""")
+    wait("!!row('Private base')")
+    if statuses[0] == "unavailable":
+        wait("!!resume")
+        assert js("attempts===1 && !poll && !q('.wh-actions small').innerText.includes('unavailable')")
+        js("resume()")
+    wait("!!poll")
+    if statuses == ["unavailable", ""]:
+        wait("!!row('Peer commit')")
+        assert js("attempts===2 && pollMs===30000 && !q('.wh-actions small').innerText.includes('unavailable')")
+    elif statuses == ["unavailable", "unavailable"]:
+        wait("q('.wh-actions small').innerText.includes('peer unavailable')")
+        assert js("attempts===2 && pollMs>0 && pollMs<30000")
+        js("const next=poll;poll=null;pollMs=0;void next()")
+        wait("!!row('Peer commit') && !!poll")
+        assert js("attempts===3 && pollMs===30000 && !q('.wh-actions small').innerText.includes('unavailable')")
+    else:
+        wait("q('.wh-actions small').innerText.includes('peer offline')")
+        assert js("attempts===1 && pollMs===30000")
+
+
+def test_peer_unavailable_on_refresh_keeps_previous_rows(phone):
+    js, wait = setup_graph(phone, """
+      const later=window.setTimeout;
+      let poll, resume, attempts=0;
+      window.setTimeout=(fn,ms,...args)=>{
+        if(ms===30000&&String(fn).includes('refresh(signal')){poll=fn;return 0;}
+        if(ms===2000&&attempts){resume=fn;return 0;}
+        return later(fn,ms,...args);
+      };
+      const peerRepo={id:'b'.repeat(32),repoKey:'e'.repeat(64),name:'Peer repo',
+        machines:['peer'],graphs:{peer:'b'.repeat(32)}};
+      remote.repos=[peerRepo];
+      peer={shallow:false,page:'b'.repeat(32),base:'main',root:'pbase',
+        dag:[point('pbase',[],{title:'Peer commit'})]};
+    """)
+    wait("!!row('Peer commit')")
+    js("""const ok=window.fetch;
+      window.fetch=async (url,opts)=>{
+        if(url==='/view/worktrees/peers/revision')
+          return Response.json({v:2,revision:'changed',status:{peer:'unavailable'}});
+        if(url==='/view/worktrees/peers'){
+          attempts++;
+          if(attempts===1)return Response.json({v:2,revision:'u1',repos:[],activities:[],
+            status:{peer:'unavailable'}});
+          return Response.json({v:2,revision:'ok',repos:remote.repos,activities:[],status:{}});
+        }
+        return ok(url,opts);
+      };
+      const run=poll;poll=null;void run()""")
+    wait("!!resume")
+    assert js("attempts===1 && !!row('Peer commit') && !q('.wh-actions small').innerText.includes('unavailable')")
+    js("resume()")
+    wait("!!poll")
+    assert js("attempts===2 && !!row('Peer commit') && !q('.wh-actions small').innerText.includes('unavailable')")
 
 
 def test_reopen_expires_without_a_background_timer(phone):
@@ -616,6 +897,65 @@ def test_parent_detail_outside_page(repos, request_card, monkeypatch):
     assert shallow["limitation"] == "shallow" and not shallow["actors"]
 
 
+@pytest.mark.parametrize("born,linked", [(40, True), (60, False)])
+def test_checkout_visit_binding_without_reader(born, linked):
+    oid = 'b'*40
+    actor = "private-actor"
+    launch = ('SampleAgent', 'launch', actor, born)
+    src = dag.Source((), False, None, None, {}, None, {}, launches=(launch,))
+    agent = dict(name='SampleAgent', revision='launch', state='work')
+    boxes = {oid: [dict(id='a'*32, dirty=False, agents=[agent])]}
+    rows = [dict(actor=actor, agent=agent['name'], kind='visited', program='codex',
+                 provider='', model='', locality='', first_ts=50, last_ts=70, head_sha=oid)]
+    node = dict(oid=oid, parents=[], at=50, title='Sample', checkouts=boxes[oid])
+    dag._actors([node], rows, src, {}, boxes)
+    assert (agent.get('actorId') == node['actors'][0]['id']) is linked
+    assert 'reader' not in agent
+
+
+def test_unbound_checkout_matches_visit_without_grant(repos, request_card, monkeypatch):
+    roster = json.loads(server._roster_response_body())
+    roster['agents'][0].update(project_key=server._project_key(), mail_agent_id=71)
+    monkeypatch.setattr(server, '_roster_response_body', lambda *a: json.dumps(roster).encode())
+    oid = git(repos[2], 'rev-parse', 'HEAD').decode().strip()
+    actor = server._actor_module()._digest(server._project_key(), 71)
+    visit = dict(actor=actor, agent='One', kind='visited', program='codex', model='', provider='',
+                 locality='', branch='feat/test', first_ts=7, last_ts=8, head_sha=oid)
+    monkeypatch.setattr(dag.history, '_observations', lambda *_: (None, None, [visit]))
+    repo = next(r for r in catalog(request_card)['repos'] if r['name'] == 'launch')
+    page = catalog(request_card, '/history?repo='+repo['id']+'&page='+repo['dag'])
+    point = next(n for n in page['dag'] if n['oid'] == oid)
+    agent = next(a for t in point['checkouts'] for a in t['agents'] if a['name'] == 'One')
+    assert agent['actorId'] == point['actors'][0]['id']
+    assert 'reader' not in agent and actor not in json.dumps(page)
+
+
+@pytest.mark.parametrize("phone", [(393,844),(820,1180),(1440,900)], indirect=True)
+def test_checkout_visit_has_one_card_per_launch_and_machine(phone):
+    js, wait = setup_graph(phone, """
+      const agent={name:'SampleAgent',revision:'live',state:'work',actorId:'same',role:'Writing'};
+      const visit={id:'same',name:agent.name,kind:'visited',observed:now};
+      graph.dag[0].checkouts=[{id,agents:[agent]}];
+      graph.dag[0].actors=[visit,{...visit,id:'prior'}];
+      remote.repos=[{...repo,graphs:{other:id}}];
+      peer={...graph,dag:[point('base',[],{actors:[visit]})]};
+    """)
+    if js("innerWidth===1440"):
+        js("""q('.wt-switch button:first-child').click();
+          const mobileFetch=window.fetch,host=document.body.appendChild(document.createElement('div'));
+          window.fetch=(u,o)=>mobileFetch(u.replace('/api/worktrees','/view/worktrees'),o);
+          const view=OrreryWorktrees.mount({host,toolbar:host.appendChild(document.createElement('nav')),
+            rail:true,change:()=>{},jump:()=>{}});
+          view.roster([agent],1);view.switchTo(true)""")
+        wait("!!q('.wd-row') && !q('.wh-header').innerText.includes('Syncing')")
+    js("q('.wd-select').click()")
+    assert js("all('.wd-record').length") == 1
+    assert js("all('.wd-record .wd-talk,.wd-record button.wd-person').length") == 1
+    assert js("q('.wd-records').textContent.includes('Writing') && !q('.wd-records').textContent.includes('other')")
+    assert js("q('.wd-drawer').textContent.includes('Present in checkout')")
+    assert js("!q('.wd-record').textContent.includes('Visited only')")
+
+
 def test_reader_rechecks_same_name(monkeypatch):
     owner = ("digest", "Example", 55, "session", 12, "revision", "local")
     monkeypatch.setattr(server, "_worktree_agents", lambda: [dict(name="Example")])
@@ -634,7 +974,7 @@ def test_reader_rechecks_same_name(monkeypatch):
 def test_open_drawer_survives_refresh(phone):
     js, wait = setup_graph(phone, """
       repo.trees=graph.dag[0].checkouts=[{id,branch:'topic',revision:'rev',agents:[],dirty:false,title:'Sample'}];
-      graph.dag[0].actors=Array.from({length:12},(_,i)=>({name:'Sample'+i,id:String(i),kind:'visited'}));
+      graph.dag[0].actors=Array.from({length:12},(_,i)=>({name:'Sample'+i,id:String(i),kind:'reserved'}));
       graph.dag.push(point('other',[]));
     """)
     js("""q('.wt-switch button:first-child').click();
@@ -668,6 +1008,46 @@ def test_open_drawer_survives_refresh(phone):
     assert js("!paper.isConnected && q('.wd-drawer').textContent.includes('Private other')")
 
 
+@pytest.mark.parametrize("phone", [(393, 844), (820, 1180), (1440, 900)], indirect=True)
+def test_visited_only_hidden_in_list_and_detail(phone):
+    js, wait = setup_graph(phone, """
+      const live={name:'CheckedOut',revision:'live',state:'work',actorId:'live-visit',role:'Editing'};
+      graph.dag[0].actors=[
+        {id:'author',name:'Author',kind:'reserved',observed:now},
+        {id:'ghost',name:'GhostVisitor',kind:'visited',observed:now},
+      ];
+      graph.dag.push(
+        point('visit-only',[],{title:'Only visited',actors:[
+          {id:'ghost2',name:'GhostOnly',kind:'visited',observed:now}
+        ]}),
+        point('mixed-live',[],{title:'Live checkout visit',
+          checkouts:[{id:'tree-live',agents:[live]}],
+          actors:[{id:'live-visit',name:'CheckedOut',kind:'visited',observed:now}]
+        })
+      );
+    """)
+    # List row with only visited-only actor shows empty circle, no face, no "Visited only".
+    assert js("""(()=>{
+      const r=row('Only visited');
+      return !!r && !!r.querySelector('.wd-unknown') && !r.querySelector('.wt-face,.wd-who') &&
+        !r.innerText.includes('Visited only') && !r.innerText.includes('GhostOnly') && !r.title;
+    })()""")
+    # Detail drawer for visited-only row shows existing "No agent record".
+    js("row('Only visited').click()")
+    assert js("q('.wd-records').textContent==='No agent record'")
+    # Detail drawer with author + visited-only hides the visited-only person.
+    js("q('.wd-close').click();row('Private base').click()")
+    assert js("all('.wd-record strong').map(e=>e.textContent).join()==='Author'")
+    assert js("!q('.wd-drawer').innerText.includes('Visited only') && !q('.wd-drawer').innerText.includes('GhostVisitor')")
+    # Agent present in checkout with only a visited observation stays visible in both list and detail.
+    js("q('.wd-close').click();row('Live checkout visit').click()")
+    assert js("all('.wd-record strong').map(e=>e.textContent).join()==='CheckedOut' && q('.wd-drawer').innerText.includes('Present in checkout')")
+    assert js("!!row('Live checkout visit').querySelector('.wt-face') && !row('Live checkout visit').querySelector('.wd-unknown')")
+    # Search must not match visited-only people.
+    js("q('.wd-close').click();q('.wt-search-toggle').click();q('.wt-search').value='GhostOnly';q('.wt-search').dispatchEvent(new Event('input'))")
+    assert js("!row('Only visited')")
+
+
 def test_contributor_drawer(phone):
     js, wait = setup_graph(phone, """
       graph.dag[0].actors=["One","Two","Three"].map((name,i)=>({id:name,name,
@@ -675,8 +1055,8 @@ def test_contributor_drawer(phone):
       graph.older="older";graph.more="more";
       graph.dag.push(point("visit",[],{actors:[graph.dag[0].actors[2]]}),point("none",[]));
     """)
-    assert js("row('Private base').innerText.includes('One +1')")
-    assert js("row('Private visit').innerText.includes('Visited only')")
+    assert js("row('Private base').title") == "One · Local, Two · Local"
+    assert js("(()=>{const r=row('Private visit');return !!r.querySelector('.wd-unknown')&&!r.querySelector('.wt-face,.wd-who')&&!r.innerText.includes('Visited only')})()")
     assert js("""(()=>{
       const empty=row('Private none'), mark=empty.querySelector('.wd-unknown');
       const box=e=>e.getBoundingClientRect(), rect=box(mark), slot=box(empty.querySelector('.wd-faces'));
@@ -691,11 +1071,8 @@ def test_contributor_drawer(phone):
     assert js("all('.wt-more').filter(b=>b.textContent==='Load earlier').length===1")
     assert js("!q('.wd-row .wt-reader')")
     js("row('Private base').click()")
-    assert js("all('.wd-record').length===3 && !q('.wd-git').open")
-    js("q('.wd-talk').click()")
-    assert js("q('.wd-record').innerText.includes('No unique history')")
-    js("document.documentElement.dataset.demoSync='failed'")
-    wait("!q('.wd-row') && !q('.wt-view').innerHTML.includes('Private')")
+    assert js("all('.wd-record').length===2 && !q('.wd-git').open")
+    assert js("!q('.wd-talk')")
 
 
 def click_face(client, js, selector):
@@ -706,6 +1083,67 @@ def click_face(client, js, selector):
     })()""" % selector)
     for action in ("mousePressed", "mouseReleased"):
         client.call("Input.dispatchMouseEvent", type=action, x=x, y=y, button="left", clickCount=1)
+
+
+@pytest.mark.parametrize("phone", [(393,844),(820,1180)], indirect=True)
+@pytest.mark.parametrize("restarted", [False, True])
+@pytest.mark.parametrize("history", [False, True])
+def test_reader_while_writing_uses_launch_not_git_detail(phone, restarted, history):
+    js, wait = setup_graph(phone, """
+      const agent={name:'SampleAgent',revision:'a'.repeat(64),state:'work',role:'Writing'};
+      const live=OrreryMobileIdentity.roster().find(a=>a.name===agent.name);
+      live.launch_revision=agent.revision;
+      const tree={id,branch:'exp/SampleAgent',dirty:true,agents:[agent]};
+      repo.trees=[tree];
+    """ + ("""
+      graph.dag[0].actors=[{name:agent.name,id:'past',kind:'reserved',observed:now}];
+    """ if history else "graph.dag[0].checkouts=[tree];"))
+    js("""q('.wd-select').click();
+      let details=0;
+      const read=window.fetch;
+      window.fetch=async (u,o)=>{if(u.includes('/detail?')){details++;return new Response(null,{status:503})}
+        return read(u,o)};""")
+    wait("!!q('.wd-record .wt-reader')")
+    js("local.revision='changed';" + ("live.launch_revision='b'.repeat(64);" if restarted else "") +
+       "q('.wd-record .wt-reader').click()")
+    if restarted:
+        wait("q('.wd-record').innerText.includes('Agent unavailable')")
+        assert js("!q('#terminal-sheet').open")
+    else:
+        wait("q('#terminal-sheet').open")
+    assert js("details===0")
+
+
+@pytest.mark.parametrize("phone", [(393,844),(820,1180)], indirect=True)
+@pytest.mark.parametrize("back", ["button", "history", "cancel"])
+def test_reader_returns_to_selected_checkout(phone, back):
+    js, wait = setup_graph(phone, """
+      const person={name:'SampleAgent',state:'work',revision:'a'.repeat(64),role:'Writing'};
+      OrreryMobileIdentity.roster()[0].launch_revision=person.revision;
+      graph.root='c0';
+      graph.dag=Array.from({length:85},(_,i)=>point('c'+i,['c'+(i+1)],{at:now-i,
+        checkouts:i===39?[{id,branch:'topic',dirty:false,agents:[person]}]:[]}));
+      const pane=q('.wt-view'),target=()=>row('Private c39');
+    """)
+    js("target().scrollIntoView({block:'center'});target().click()")
+    wait("!!q('.wd-talk') && !q('.wd-drawer').getAnimations().length")
+    js("""const pos=()=>target().getBoundingClientRect().top,y=pos(),topBefore=pane.scrollTop;
+      const previous=window.fetch;let release;
+      window.fetch=async(u,o)=>{
+        if(u.includes('history?'))await new Promise(r=>{release=r});
+        return previous(u,o);
+      };
+      q('.wd-talk').click()""")
+    wait("q('#terminal-sheet').open && !!q('#terminal-sheet [data-id=question]')")
+    js("""local.revision='next';repo.dag=graph.page='next';
+      graph.root='added';graph.dag.unshift(point('added',['c0'],{at:now+1}))""")
+    js({"button":"q('#terminal-sheet .terminal-close').click()", "history":"history.back()",
+        "cancel":"q('#terminal-sheet').requestClose()"}[back])
+    wait("!q('#terminal-sheet').open && !!release")
+    assert js("topBefore>0 && Math.abs(pos()-y)<=1 && !!q('.wd-drawer')")
+    js("release()")
+    wait("!!row('Private added') && !q('.wh-header').innerText.includes('Syncing')")
+    assert js("Math.abs(pos()-y)<=1 && target().querySelector('.wd-select').ariaExpanded==='true' && !!q('.wd-talk')")
 
 
 @pytest.mark.parametrize("phone", [(390,844),(1440,900)], indirect=True)
@@ -777,8 +1215,6 @@ def test_embedded_reader_generation_and_peer(phone):
     wait("q('.wd-record').innerText.includes('Agent unavailable')")
     js("remote.revision='1';remote.activities=[];q('.wd-record .wt-reader').click()")
     wait("!q('.wd-record .wt-reader').disabled")
-    js("document.documentElement.dataset.demoSync='pending'")
-    wait("!q('.wt-reader')")
     assert js("out.length===4")
     js("view.dispose()")
 
@@ -803,6 +1239,80 @@ def test_drawer_close_without_reduced_motion(phone):
         click_face(client, js, ".wd-close")
         wait("!q('.wd-drawer')")
         assert js("new Promise(resolve=>setTimeout(()=>resolve(!q('.wd-hover')),400))")
+
+
+@pytest.mark.parametrize("phone", [(393,844),(820,1180)], indirect=True)
+@pytest.mark.parametrize("remote", [False, True])
+@pytest.mark.parametrize("kind", ["now", "commit", "merge"])
+@pytest.mark.parametrize("running", [True, False])
+def test_mobile_row_conversation(phone, remote, kind, running):
+    from test_mobile_graph_no_redraw import peer_snapshot
+    client, js, wait, state = phone
+    name = 'SampleAgent' if running else 'PastAgent'
+    if remote and running:
+        snap = peer_snapshot()
+        agent = snap['agents'][0]
+        agent.update(peer_id='peer', presence_observed=True, created=123, agent_id='7')
+        snap['machines'][1].update(connection=dict(state='connected'))
+        state.update(peer_snapshot=snap, reader_peer='node-b')
+        name = agent['name']
+        js("location.reload()")
+        wait("window.OrreryMobileGraph?.agents().some(a=>a.isRemote)")
+    setup_graph(phone, "const [name,isPeer,kind,running]=" + json.dumps([name,remote,kind,running]) + """;
+      const person={name,state:'work',revision:'one',role:'Review'},
+        actor={id:'past',name,kind:'reserved',observed:now,reader:isPeer?null:'archive'},
+        tree={id,agents:running?[person]:[],branch:'exp/'+name,dirty:true};
+      if(kind==='now')graph.dag[0].checkouts=[tree];
+      else if(kind==='commit')graph.dag[0].actors=[actor];
+      else graph.dag=[point('base',['main','side'],{pr:42}),point('main',[]),
+        point('side',['main'],{actors:[actor]})];
+      if(isPeer){
+        local.repos=[];
+        remote.repos=[{...repo,graphs:{PEER:id}}];
+        remote.activities=running?[{...tree,repo:id,title:tree.branch,machine:'PEER'}]:[];
+        peer=graph;
+      }else if(running){
+        if(kind==='now')repo.trees=[tree];
+        else local.unassigned=[person];
+      }
+    """)
+    js("""const workRequest=window.fetch;
+      window.fetch=(u,o)=>u.includes('page=archive')?
+        Promise.resolve(Response.json({messages:[{role:'user',text:'Stored message'}]})):
+        u.includes('/worktrees/detail?')?Promise.resolve(Response.json(tree)):workRequest(u,o);
+      if(kind==='now'&&!running)q('.wd-unassigned').click();
+      const target=q('.wd-row');""")
+    if not running:
+        assert js("!target.querySelector('.wt-reader')")
+        js("target.click()")
+        if remote or kind=='now':
+            assert js("!q('.wd-talk')")
+        else:
+            js("q('.wd-talk').click()")
+            wait("q('.wd-log')?.innerText.includes('Stored message')")
+        return
+    if kind == 'commit':
+        # The row may still be visible after a same-name restart.
+        if remote:
+            state['peer_snapshot'] = {**snap, 'agents': [{**agent, 'created': 456}]}
+        else:
+            js("local.unassigned=[{...person,revision:'two'}]")
+        js("target.querySelector('.wt-reader').click()")
+        wait("!target.querySelector('.wt-reader').disabled")
+        assert js("!q('#terminal-sheet').open")
+        if remote:
+            state['peer_snapshot'] = snap
+        else:
+            js("local.unassigned=[person]")
+    if kind == 'merge':
+        js("target.click()")
+        wait("!!q('.wd-talk')")
+        js("q('.wd-talk').click()")
+    else:
+        js("target.querySelector('.wt-reader').click()")
+    wait("q('#terminal-sheet').open && !!q('#terminal-sheet [data-id=question]')")
+    if remote:
+        assert any('/peer-relay/node-b/view/conversation' in url for url in state['get_calls'])
 
 
 def test_mobile_peer_reader_uses_qualified_target(phone):
@@ -836,6 +1346,44 @@ def test_mobile_peer_reader_uses_qualified_target(phone):
     assert any('/peer-relay/node-b/view/' in url for url in state['get_calls'])
 
 
+@pytest.mark.parametrize("phone", [(393,844),(300,800),(820,1180)], indirect=True)
+def test_branch_faces(phone):
+    js, wait = setup_graph(phone, """
+      const rail=innerWidth===300;
+      if(rail)document.documentElement.classList.add('wt-rail');
+      const later=window.setTimeout;
+      let tick;
+      window.setTimeout=(fn,ms,...args)=>{
+        if(ms===30000&&String(fn).includes('refresh(signal')){tick=fn;return 0;}
+        return later(fn,ms,...args);
+      };
+      const actors=['MintCurie','SkyEuler','RoseFermi','TinyBell','GrayBohr','GoldGauss']
+        .map((name,i)=>({id:name,name,kind:'reserved',state:i===1?'work':i===3?'ask':'wait',harness_kind:'codex'}));
+      graph.dag=[1,2,4,6].map(i=>point('p'+i,['base'],{refs:['topic'+i],actors:actors.slice(0,i)}))
+        .concat(point('base',['a','b'],{pr:42,actors:[...actors,{...actors[0],id:'other'}]}),point('a',[]),point('b',[]));
+    """)
+    js("""const pane=q('.wt-view');
+      pane.style.cssText='position:fixed;inset:0;width:100vw!important;max-width:none!important';
+      const item=i=>row('Private p'+i), width=()=>item(1).querySelector('.wd-label').offsetWidth""")
+    wait("item(6) && pane.classList.contains('wt-small')===(innerWidth<730)")
+    assert js("""[2,4,6].every(i=>{
+      const r=item(i),who=r.querySelector('.wd-who'),count=Math.min(i,rail?3:innerWidth===393?5:4);
+      return r.offsetHeight===(rail?40:44)&&r.querySelector('.wd-label').offsetWidth===width()&&
+        r.querySelectorAll('.wt-face').length===count&&!who.querySelector('button')&&
+        who.getAttribute('aria-label')===r.title&&r.title.split(', ').length===i&&
+        r.title.startsWith(i===2?'SkyEuler':'TinyBell · Local, SkyEuler')&&
+        who.textContent===(i>count?'+'+(i-count):innerWidth===820&&i===2?'SkyEuler':'');
+    })""")
+    assert js("""row('Private base').title.split(', ').length===6 &&
+      row('Private base').querySelector('.wd-status').textContent.includes('#42')""")
+    js("const pics=item(6).querySelector('.wd-others'),run=tick;tick=null;local.revision='2';void run()")
+    wait("!!tick")
+    js("new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done(true))))")
+    assert js("item(6).querySelector('.wd-others')===pics")
+    js("pics.click()")
+    wait("!!q('.wd-drawer')")
+
+
 MERGED_BRANCH = """
   const actor=(name,kind='reserved',observed=now)=>({name,id:name,kind,observed,program:'codex'});
   graph.dag=[
@@ -860,7 +1408,7 @@ MERGED_BRANCH = """
 @pytest.mark.parametrize("phone", [(390,844),(1440,900)], indirect=True)
 def test_merge_list_actors_across_machines(phone):
     js, wait = setup_graph(phone, MERGED_BRANCH)
-    wait("mergeRow()?.innerText.includes('BlueNewton +1')")
+    wait("mergeRow()?.title.includes('GreenEuler')")
     assert js("!mergeRow().querySelector('.wd-unknown') && !q('.wd-drawer')")
     wide = js("innerWidth>1000")
     if wide:
@@ -868,17 +1416,15 @@ def test_merge_list_actors_across_machines(phone):
         # the shared desktop presentation at its actual list breakpoint.
         js("q('.wt-view').style.cssText='width:1000px!important;max-width:none!important'")
         wait("!q('.wt-view').classList.contains('wt-small')")
-    assert js("mergeRow().querySelectorAll('.wt-face').length") == (2 if wide else 1)
+    assert js("mergeRow().querySelectorAll('.wt-face').length") == 2
+    assert js("mergeRow().title") == "BlueNewton · Local, GreenEuler · other"
     assert js("row('Update examples').innerText.includes('Writer')")
     assert js("calls.filter(u=>u.includes('page=')).length") == 2
     js("mergeRow().click()")
-    assert js("all('.wd-record strong').map(e=>e.textContent).sort()") == ['BlueNewton','GreenEuler','Visitor']
+    assert js("all('.wd-record strong').map(e=>e.textContent).sort()") == ['BlueNewton','GreenEuler']
     assert js("!q('.wd-records').innerText.includes('Observed on') && q('.wd-git').textContent.includes('Observed on merged branch')")
     js("q('.wd-close').click();q('.wt-search-toggle').click();q('.wt-search').value='GreenEuler';q('.wt-search').dispatchEvent(new Event('input'))")
-    assert js("!!mergeRow()")
-    js("""window.OrreryDemo={on:true,mask:()=>'(hidden)'};
-      document.documentElement.dataset.demo='on'""")
-    wait("!!q('.wd-row') && !q('.wd-row .wt-face') && !/BlueNewton|GreenEuler/.test(q('.wt-view').outerHTML)")
+    assert js("!!mergeRow() && !!q('.wd-row .wt-face')")
 
 
 def test_merge_list_missing_parent_inspects_only_on_open(phone):
@@ -908,9 +1454,9 @@ def test_merge_list_side_merge_preserves_direct_evidence(phone):
         point('right',['fork'],{actors:[actor('Direct'),actor('Guest','visited'),actor('Author')]}),
         point('fork',['base'],{actors:[actor('Shared')]}));
     """)
-    assert js("row('Side merge').innerText.includes('Direct +1')")
+    assert js("row('Side merge').title") == "Direct · Local, Author · Local"
     js("row('Side merge').click()")
-    assert js("all('.wd-record strong').map(e=>e.textContent).sort()") == ['Author','Direct','Guest']
+    assert js("all('.wd-record strong').map(e=>e.textContent).sort()") == ['Author','Direct']
     assert js("!all('.wd-git .wd-meta').some(e=>e.textContent.startsWith('Direct')&&e.textContent.includes('Observed on merged branch'))")
 
 
@@ -958,8 +1504,7 @@ def test_merge_list_only_propagates_dated_actor_evidence(phone):
     js("row('Private base').click()")
     assert js("all('.wd-record strong').map(e=>e.textContent)") == ['Original']
     assert js("!q('.wd-record .wt-reader') && !q('.wd-record').innerText.includes('Reserved now')")
-    assert js("""(()=>{q('.wd-talk').click();
-      return q('.wd-record').innerText.includes('No unique history') && !q('#terminal-sheet').open})()""")
+    assert js("!q('.wd-talk') && !q('#terminal-sheet').open")
     assert js("row('Private topic').querySelector('.wd-who').textContent") == 'Original'
 
 
@@ -1068,27 +1613,24 @@ def test_direct_operations_are_local_only(repos, request_card, monkeypatch):
     assert peers.project(wire) == wire
 
 
-def test_demo_opens_masked_origins_without_exposing_hashes(phone):
+def test_opens_origin_links_and_git_details(phone):
     js, wait = setup_graph(phone, """
       graph.dag=[point('tip',['mid'],{task:'Sensitive task',checkouts:[{id,dirty:true,agents:[]}]}),
                  point('mid',['base'],{title:'Sensitive title'}),point('base',['deadbeef1234'])];
-      window.OrreryDemo={on:true,mask:t=>t.replace(/Private/g,'***')};
-      document.documentElement.dataset.demo='on';
     """)
-    wait("!!q('.wd-status.wd-dirty') && !q('.wt-view').outerHTML.includes('Private')")
+    js("q('.wd-unassigned').click()")
+    wait("!!q('.wd-status.wd-dirty')")
     js("q('.wd-status.wd-dirty').click()")
-    assert js("q('.wd-origin').textContent") == 'Based on · … ›'
-    assert not js("document.documentElement.outerHTML.includes('Sensitive task')")
+    assert js("q('.wd-origin').textContent") == 'Based on · Sensitive task ›'
     js("q('.wd-origin').click()")
-    assert js("all('.wd-origin').map(e=>e.textContent)") == ['From · … ›','Earlier · … ›']
-    assert not js("document.documentElement.outerHTML.includes('Sensitive title')")
+    assert js("all('.wd-origin').map(e=>e.textContent)") == ['From · Sensitive title ›','Earlier · Private base ›']
     js("q('.wd-origin').click()")
-    assert js("q('.wd-origin').textContent") == 'From · … ›'
+    assert js("q('.wd-origin').textContent") == 'From · Private base ›'
     js("q('.wd-origin').click()")
-    assert js("q('.wd-drawer').innerText.includes('From · …') && !q('.wd-git') && !/deadbeef|Private/.test(q('.wt-view').outerHTML)")
+    assert js("q('.wd-drawer').innerText.includes('From · deadbeef') && !!q('.wd-git')")
 
 
-def test_operation_labels_and_demo(phone):
+def test_operation_labels(phone):
     js, wait = setup_graph(phone, """
       const person=(name,kind)=>({name,id:name,kind,observed:now,observations:[{kind,at:now}]});
       graph.dag=[point('base',['F','T'],{pr:42,actors:[person('Integrator','merged')]}),
@@ -1097,9 +1639,6 @@ def test_operation_labels_and_demo(phone):
     js("row('Private base').click()")
     assert js("all('.wd-record').some(e=>e.innerText.includes('Integrator')&&e.innerText.includes('Merged'))")
     assert js("all('.wd-record').some(e=>e.innerText.includes('Contributor')&&e.innerText.includes('Committed'))")
-    js("""window.OrreryDemo={on:true,mask:()=>'(hidden)'};
-      document.documentElement.dataset.demo='on'""")
-    wait("!!q('.wd-row') && !/Integrator|Contributor/.test(q('.wt-view').outerHTML)")
 
 
 @pytest.mark.parametrize("phone", [(390, 844)], indirect=True)
@@ -1203,16 +1742,18 @@ def test_desktop_live_person_combines_controls_not_evidence(phone):
       const mobileFetch=window.fetch,host=document.body.appendChild(document.createElement('div'));
       window.fetch=(u,o)=>mobileFetch(u.replace('/api/worktrees','/view/worktrees'),o);
       const view=OrreryWorktrees.mount({host,toolbar:host.appendChild(document.createElement('nav')),
-        rail:true,change:()=>{},jump:()=>{}});
+        portrait:()=>document.createElement('i'),rail:true,change:()=>{},jump:()=>{}});
       host.querySelector('.wt-view').style.cssText='position:fixed;inset:0;width:300px;height:520px';
       view.roster([{name:'River',machine:'',state:'work',role:'Review'}],1);view.switchTo(true)""")
     wait("!!host.querySelector('.wd-select')")
+    assert js("!!host.querySelector('.wd-row i.wt-face')")
     js("host.querySelector('.wd-select').click()")
     wait("!!host.querySelector('button.wd-person')")
     assert js("""const git=host.querySelector('.wd-git');git.open=true;
       host.querySelectorAll('.wd-record').length===1 && git.innerText.includes('Committed') &&
       git.innerText.includes('Reservation recorded')""")
     js("view.roster([],2)")
+    assert js("!host.querySelector('.wd-row i.wt-face')")
     assert js("host.querySelectorAll('button.wd-person[title^=\"Read conversation\"]').length") == 2
     js("view.dispose()")
 
@@ -1220,8 +1761,8 @@ def test_desktop_live_person_combines_controls_not_evidence(phone):
 def test_desktop_archived_person_reads_full_width(phone):
     _, js, wait, _ = phone
     setup_graph(phone, """graph.dag[0].actors=[
-      {name:'River',id:'one',kind:'visited',reader:'archive'},
-      {name:'Hill',id:'two',kind:'visited'}];""")
+      {name:'River',id:'one',kind:'reserved',reader:'archive'},
+      {name:'Hill',id:'two',kind:'reserved'}];""")
     js("""q('.wt-switch button:first-child').click();
       const mobileFetch=window.fetch,host=document.body.appendChild(document.createElement('div'));
       let reads=0;
@@ -1270,11 +1811,8 @@ def test_desktop_detail_origin_and_people(phone, demo):
     wait("!!host.querySelector('.wd-desktop button.wd-person')")
     assert js("""const paper=host.querySelector('.wd-drawer');
       paper.querySelectorAll('.wd-origin').length===2 && !paper.querySelector('.wd-talk')""")
-    if demo:
-        assert js("!paper.outerHTML.includes('River')")
-    else:
-        assert js("""paper.querySelector('.wd-git').textContent.includes('Present in checkout') &&
-          paper.querySelector('.wd-origin').nextSibling.nextSibling.matches('.wt-title')""")
+    assert js("""paper.querySelector('.wd-git').textContent.includes('Present in checkout') &&
+      paper.querySelector('.wd-origin').nextSibling.nextSibling.matches('.wt-title')""")
     for i, cls in enumerate(('.wt-face', 'strong'), 1):
         js(f"paper.querySelector('.wd-person {cls}').click()")
         wait(f"opened.length==={i}")
@@ -1290,8 +1828,7 @@ def test_demo_regular_activity_keeps_face(phone):
       window.OrreryDemo={on:true,mask:()=>'(hidden)'};
       document.documentElement.dataset.demo='on';
       q('.wt-switch button:last-child').click()""")
-    wait("!!q('.wt-current .wt-face.wt-work')")
-    assert js("!q('.wt-current .wt-reader')")
+    wait("!!q('.wt-current .wt-face.wt-work') && !!q('.wt-current .wt-reader')")
 
 
 def test_mail_rail_restores_repo_and_scroll(phone):
@@ -1324,3 +1861,846 @@ def test_mail_rail_restores_repo_and_scroll(phone):
       field.value='Unloaded';field.dispatchEvent(new Event('input'))""")
     wait("railPane.querySelector('.wd-extra .wt-pick')?.innerText.includes('Unloaded branch')")
     js("view.dispose()")
+
+
+def _place_id(git_dir):
+    from agentstack_mail import worktree_actors as actors
+    st = git_dir.stat()
+    return actors._digest(str(git_dir), st.st_dev, st.st_ino, getattr(st, "st_birthtime", None))
+
+
+def test_inferred_next_commit_and_twin_actors(repos, request_card, monkeypatch):
+    import os
+    from agentstack_mail import worktree_actors as actors
+    from pathlib import Path
+    root, main, feature = repos
+    git(main, "remote", "remove", "origin")
+    base_sha = git(feature, "rev-parse", "HEAD").decode().strip()
+    feat_gitdir = Path(git(feature, "rev-parse", "--absolute-git-dir").decode().strip())
+    # Create an isolated synthetic worktree commit with deterministic timestamps.
+    t_res = int(dag.time.time()) - 400
+    t_c1 = t_res + 30
+    t_c2 = t_c1 + 60
+    t_c3 = t_c2 + 60
+    t_c4 = t_c3 + 60
+    env = dict(os.environ, GIT_AUTHOR_NAME="Synth", GIT_AUTHOR_EMAIL="s@example.invalid",
+               GIT_COMMITTER_NAME="Synth", GIT_COMMITTER_EMAIL="s@example.invalid")
+
+    def timed_commit(folder, name, ts):
+        (folder / name).write_text(name)
+        git(folder, "add", name)
+        import subprocess
+        e = dict(env, GIT_AUTHOR_DATE=f"{ts} +0000", GIT_COMMITTER_DATE=f"{ts} +0000")
+        subprocess.run(["git", "-C", str(folder), "commit", "-q", "-m", f"Change {name}"], env=e, check=True)
+        return git(folder, "rev-parse", "HEAD").decode().strip()
+
+    # Work commit by ActorOne (reserved at base_sha, released before commit)
+    work_sha = timed_commit(feature, "work1", t_c1)
+    # Cherry-pick work_sha onto main (different OID, same author date/name/subject)
+    import subprocess
+    subprocess.run(["git", "-C", str(main), "cherry-pick", work_sha],
+                   env=dict(env, GIT_AUTHOR_DATE=f"{t_c1} +0000", GIT_COMMITTER_DATE=f"{t_c1+5} +0000"),
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+    twin_sha = git(main, "rev-parse", "HEAD").decode().strip()
+    assert twin_sha != work_sha
+
+    # Second commit in same worktree AFTER ActorOne's reservation ended (no new reservation)
+    after_sha = timed_commit(feature, "after2", t_c2)
+
+    # Third commit with TWO different actors reserving in the same window (ambiguous)
+    ambig_sha = timed_commit(feature, "ambig3", t_c3)
+
+    # Fourth commit representing a cleaned-up worktree whose end_sha is known
+    end_sha = timed_commit(feature, "end4", t_c4)
+    subprocess.run(["git", "-C", str(main), "cherry-pick", end_sha],
+                   env=dict(env, GIT_AUTHOR_DATE=f"{t_c4} +0000", GIT_COMMITTER_DATE=f"{t_c4+5} +0000"),
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+    end_twin_sha = git(main, "rev-parse", "HEAD").decode().strip()
+
+    place = _place_id(feat_gitdir)
+    repo_key = actors.repo_key(main / ".git")
+    def res_row(actor, name, head, first_ts, last_ts, *, end=None, row_place=place):
+        loc = dict(repo=repo_key, place=row_place, branch="feat/test", head_sha=head)
+        r = actors._row(loc, "fixture", actor, name, "reserved", first_ts, "codex", "")
+        r["last_ts"] = last_ts
+        if end:
+            r["end_sha"] = end
+        return r
+
+    evidence = [
+        res_row(1, "ActorOne", base_sha, t_res, t_c1 - 5),
+        res_row(2, "ActorTwo", after_sha, t_c2 + 5, t_c3 - 5),
+        res_row(3, "ActorThree", after_sha, t_c2 + 10, t_c3 - 2),
+        # Simulate cleaned-up worktree (unknown place) with end_sha != head_sha
+        res_row(4, "ActorFour", ambig_sha, t_c3 + 5, t_c4 - 5, end=end_sha, row_place="f"*64),
+    ]
+    # Also align logs/HEAD commit timestamps to t_c1..t_c4 (git writes real wall clock in logs/HEAD)
+    head_log = feat_gitdir / "logs" / "HEAD"
+    patched = []
+    for line in head_log.read_text().splitlines():
+        meta, sep, act = line.partition("\t")
+        parts = meta.split()
+        if parts[1] == base_sha:
+            parts[-2] = str(t_res - 60)
+        elif parts[1] == work_sha:
+            parts[-2] = str(t_c1)
+        elif parts[1] == after_sha:
+            parts[-2] = str(t_c2)
+        elif parts[1] == ambig_sha:
+            parts[-2] = str(t_c3)
+        elif parts[1] == end_sha:
+            parts[-2] = str(t_c4)
+        patched.append(" ".join(parts) + sep + act)
+    head_log.write_text("\n".join(patched) + "\n")
+
+    monkeypatch.setattr(dag.history, "_observations", lambda *_: (actors, repo_key, evidence))
+    r = next(x for x in catalog(request_card)["repos"] if x["name"] == "launch")
+    page = catalog(request_card, "/history?repo="+r["id"]+"&page="+r["dag"])
+    nodes = {n["oid"]: n for n in page["dag"]}
+
+    def names(oid):
+        return [a["name"] for a in nodes[oid].get("actors", [])]
+
+    assert names(work_sha) == ["ActorOne"]
+    assert names(twin_sha) == ["ActorOne"]
+    assert names(base_sha) == []
+    assert names(after_sha) == ["ActorOne"]
+    assert names(ambig_sha) == []
+    assert names(end_twin_sha) == ["ActorFour"]
+
+    # Peer export must agree on every node (including legacy export without git_actors).
+    src = dag.resolve(wt._scope([root], None), False, r["id"], r["dag"])
+    code, exported = dag.read(dag.replace(src, export=True), r["dag"], {}, server.RUNTIME_DIR, dag.time.monotonic() + 5)
+    assert code == 200
+    wire = peers.project(exported)
+    assert peers.project(wire) == wire
+    exp_nodes = {n["oid"]: n for n in wire["dag"]}
+    for oid in (work_sha, twin_sha, base_sha, after_sha, ambig_sha, end_twin_sha):
+        assert [a["name"] for a in exp_nodes[oid].get("actors", [])] == names(oid)
+
+
+@pytest.mark.parametrize("phone", [(393, 844), (820, 1180), (1440, 900)], indirect=True)
+def test_no_exp_titles_and_branch_faces(phone):
+    js, wait = setup_graph(phone, """
+      const peerNode = point('peerbase', ['root'], {title: 'Latest commit subject'});
+      const emptyNode = point('emptynode', ['root'], {title: ''});
+      const unbornNode = point('0'.repeat(40), [], {title: 'First changes'});
+      graph.dag = [
+        point('base', ['root'], {
+          title: 'Main commit',
+          actors: [{id: 'beta', name: 'BetaActor', kind: 'reserved', role: 'Fix layout', observed: now - 10}],
+          checkouts: [
+            {id: 'a', branch: 'exp/AlphaActor', dirty: true, agents: [{name: 'AlphaActor', state: 'work', role: 'Live task'}]},
+            {id: 'b', branch: 'exp/BetaActor', dirty: true, agents: []},
+            {id: 'c', branch: 'exp/TwoLead', dirty: true, agents: [
+              {name: 'TwoLead', state: 'work', role: 'Pair work'},
+              {name: 'TwoHelper', state: 'work', role: 'Helper'}]},
+            {id: 'd', branch: '', dirty: true, agents: []}
+          ]
+        }),
+        emptyNode,
+        unbornNode,
+        point('root', [], {title: 'Root commit'})
+      ];
+      emptyNode.checkouts = [{id: 'e', branch: 'exp/DeltaActor', dirty: true, agents: []}];
+      unbornNode.checkouts = [{id: 'u', branch: '', dirty: true, agents: []}];
+      remote.repos = [{...repo, id: 'remote', repoKey: 'b'.repeat(64), machines: ['wsl'], graphs: {wsl: id}}];
+      peer = {
+        page: id, base: 'main', root: 'peerbase',
+        dag: [
+          {...peerNode, checkouts: [{id: 'w', branch: 'exp/GammaActor', dirty: true, agents: []}]},
+          point('root', [], {title: 'Peer root'})
+        ]
+      };
+    """)
+    if js("innerWidth===1440"):
+        js("q('.wt-view').style.cssText='width:1000px!important;max-width:none!important'")
+        wait("!q('.wt-view').classList.contains('wt-small')")
+    js("if(q('.wd-unassigned'))q('.wd-unassigned').click()")
+    wait("all('.wd-row').length>=6")
+    # ZERO rows may show exp/ in their title!
+    bad = js("all('.wd-label').map(e=>e.textContent).filter(t=>t.includes('exp/'))")
+    assert bad == [], bad
+    # Every exp/<Name> dirty row has a face and the agent's name!
+    for name in ("AlphaActor", "BetaActor", "GammaActor", "DeltaActor", "TwoLead"):
+        assert js(f"all('.wd-row').some(r=>r.querySelector('.wt-face') && (r.innerText.includes({json.dumps(name)}) || r.title.includes({json.dumps(name)})))"), name
+    # BetaActor inherits role from matching node actor record!
+    assert js("!!row('Fix layout')")
+    # GammaActor (WSL, no agents, no node actors) falls back to commit subject!
+    assert js("all('.wd-row').some(r=>r.querySelector('.wd-label').textContent==='Latest commit subject' && r.innerText.includes('GammaActor'))")
+    # DeltaActor (no title, no commit subject) gets short English fallback, NOT First changes or exp/!
+    assert js("all('.wd-row').some(r=>r.querySelector('.wd-label').textContent==='Uncommitted changes' && r.innerText.includes('DeltaActor'))")
+    # Detached dirty checkout on a real commit shows commit subject, NOT First changes!
+    assert js("all('.wd-row').filter(r=>r.querySelector('.wd-label').textContent==='First changes').length===1")
+    # Open drawer on GammaActor and check Based on link has no exp/!
+    js("all('.wd-row').find(r=>r.innerText.includes('GammaActor')).click()")
+    wait("!!q('.wd-drawer')")
+    assert js("all('.wd-origin').every(e=>!e.textContent.includes('exp/'))")
+
+
+def test_review_fixes_inference_boundaries_and_twins(repos, request_card, monkeypatch):
+    import os
+    import subprocess
+    from pathlib import Path
+    from agentstack_mail import worktree_actors as actors
+    root, main, feature = repos
+    git(main, "remote", "remove", "origin")
+    base_sha = git(feature, "rev-parse", "HEAD").decode().strip()
+    feat_gitdir = Path(git(feature, "rev-parse", "--absolute-git-dir").decode().strip())
+    main_gitdir = main / ".git"
+    t0 = int(dag.time.time()) - 95000
+    env = dict(os.environ, GIT_AUTHOR_NAME="Synth", GIT_AUTHOR_EMAIL="s@example.invalid",
+               GIT_COMMITTER_NAME="Synth", GIT_COMMITTER_EMAIL="s@example.invalid")
+
+    def timed_commit(folder, name, ts, msg=None):
+        (folder / name).write_text(name)
+        git(folder, "add", name)
+        e = dict(env, GIT_AUTHOR_DATE=f"{ts} +0000", GIT_COMMITTER_DATE=f"{ts} +0000")
+        subprocess.run(["git", "-C", str(folder), "commit", "-q", "-m", msg or f"Work {name}"], env=e, check=True)
+        return git(folder, "rev-parse", "HEAD").decode().strip()
+
+    def cherry(folder, oid, author_ts, committer_ts):
+        subprocess.run(["git", "-C", str(folder), "cherry-pick", oid],
+                       env=dict(env, GIT_AUTHOR_DATE=f"{author_ts} +0000", GIT_COMMITTER_DATE=f"{committer_ts} +0000"),
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+        return git(folder, "rev-parse", "HEAD").decode().strip()
+
+    # 1) Create a commit prior to reservation, cherry-pick it to main, reserve on it WITHOUT committing!
+    pre_sha = timed_commit(feature, "pre", t0)
+    pre_twin_sha = cherry(main, pre_sha, t0, t0 + 5)
+
+    # 2) Chained 2 commits after one reservation (Fix 7): both c1 and c2 get ActorChain!
+    t_res1 = t0 + 100
+    t_c1 = t_res1 + 30
+    t_c2 = t_c1 + 60
+    c1_sha = timed_commit(feature, "chain1", t_c1)
+    c2_sha = timed_commit(feature, "chain2", t_c2)
+    # 3) Boundary (merge / pull / rebase / unknown) blocks chaining to c3 (Fix 2).
+    t_c3 = t_c2 + 120
+    c3_sha = timed_commit(feature, "after_boundary", t_c3)
+    # 4) Reservation older than 24h must NOT match c4 (Fix 2).
+    t_c4 = t_res1 + 86400 + 600
+    c4_sha = timed_commit(feature, "too_late", t_c4)
+    # 5) Shared checkout: ActorSecond reserves at c4_sha before c5 -> c5 gets ActorSecond (not StaleActor).
+    t_c5 = t_c4 + 120
+    c5_sha = timed_commit(feature, "shared_next", t_c5)
+    # 6) Commit with committed op only (no reservation) propagates to twin (optional small fix).
+    t_op = t_c5 + 60
+    op_sha = timed_commit(feature, "op_only", t_op)
+    git(main, "checkout", "-q", "-b", "side")
+    op_twin_sha = cherry(main, op_sha, t_op, t_op + 5)
+    git(main, "checkout", "-q", "main")
+    # 7) Twin timestamp check in _inspect (Fix 6): merge `side` containing op_twin_sha at t_m < op_row.last_ts.
+    t_m = t_op + 10
+    git(main, "merge", "--no-ff", "--no-commit", "side")
+    subprocess.run(["git", "-C", str(main), "commit", "-q", "-m", "Merge side"],
+                   env=dict(env, GIT_AUTHOR_DATE=f"{t_m} +0000", GIT_COMMITTER_DATE=f"{t_m} +0000"), check=True)
+    merge_sha = git(main, "rev-parse", "HEAD").decode().strip()
+
+    place = _place_id(feat_gitdir)
+    repo_key = actors.repo_key(main / ".git")
+
+    def res_row(actor, name, head, first_ts, last_ts, *, end=None, row_place=place):
+        loc = dict(repo=repo_key, place=row_place, branch="feat/test", head_sha=head)
+        r = actors._row(loc, "fixture", actor, name, "reserved", first_ts, "codex", "")
+        r["last_ts"] = last_ts
+        if end:
+            r["end_sha"] = end
+        return r
+
+    # Patch logs/HEAD timestamps and inject a "rebase:" boundary between c2 and c3
+    head_log = feat_gitdir / "logs" / "HEAD"
+    patched = []
+    for line in head_log.read_text().splitlines():
+        meta, sep, act = line.partition("\t")
+        parts = meta.split()
+        if parts[1] == base_sha:
+            parts[-2] = str(t0 - 20)
+        elif parts[1] == pre_sha:
+            parts[-2] = str(t0)
+        elif parts[1] == c1_sha:
+            parts[-2] = str(t_c1)
+        elif parts[1] == c2_sha:
+            parts[-2] = str(t_c2)
+        elif parts[1] == c3_sha:
+            patched.append(f"{c2_sha} {c2_sha} Synth <s@example.invalid> {t_c2 + 30} +0000\trebase: finished")
+            parts[-2] = str(t_c3)
+        elif parts[1] == c4_sha:
+            parts[-2] = str(t_c4)
+        elif parts[1] == op_sha:
+            patched.append(f"{c5_sha} {c5_sha} Synth <s@example.invalid> {t_c5 + 10} +0000\tcheckout: moving from feat/test to feat/test")
+            parts[-2] = str(t_op)
+        elif parts[1] == c5_sha:
+            parts[-2] = str(t_c5)
+        patched.append(" ".join(parts) + sep + act)
+    head_log.write_text("\n".join(patched) + "\n")
+
+    evidence = [
+        # Reservation on pre_sha in another checkout that never progressed (must NOT spread to pre_twin_sha)
+        res_row(10, "NoProgress", pre_sha, t_res1, t_res1 + 10, row_place="e" * 64),
+        # Reservation for chain1 & chain2 (released before chain1)
+        res_row(11, "ActorChain", pre_sha, t_res1, t_c1 - 5),
+        # Reservation older than 24h before c4
+        res_row(12, "StaleActor", c3_sha, t_c3 + 5, t_c3 + 10),
+        # Shared checkout: ActorSecond reserves before c5
+        res_row(13, "ActorSecond", c4_sha, t_c5 - 30, t_c5 - 5),
+    ]
+    op_row = actors._row(dict(repo=repo_key, place="0"*64, branch=None, head_sha=op_sha),
+                         "fixture", 14, "OpActor", "committed", t_op, "codex", "")
+    op_row["last_ts"] = t_op + 500  # released after merge_sha's t_m
+
+    monkeypatch.setattr(dag.history, "_observations", lambda *_: (actors, repo_key, evidence))
+    monkeypatch.setattr(dag, "_reflogs", dag.OrderedDict())
+    monkeypatch.setattr(dag, "_commit_keys", dag.OrderedDict())
+    from dashboard import worktree_git_ops as ops
+    monkeypatch.setattr(ops, "read", lambda *_: [op_row])
+
+    r = next(x for x in catalog(request_card)["repos"] if x["name"] == "launch")
+    page = catalog(request_card, "/history?repo="+r["id"]+"&page="+r["dag"])
+    nodes = {n["oid"]: n for n in page["dag"]}
+    def names(oid):
+        return [a["name"] for a in nodes[oid].get("actors", [])]
+
+    assert names(pre_twin_sha) == []
+    assert names(c1_sha) == ["ActorChain"]
+    assert names(c2_sha) == ["ActorChain"]
+    assert "ActorChain" not in names(c3_sha)
+    assert names(c4_sha) == []
+    assert names(c5_sha) == ["ActorSecond"]
+    assert names(op_twin_sha) == ["OpActor"]
+
+    # Fix 6: merge detail must also include OpActor on op_twin_sha (even though op_row.last_ts > t_m)
+    src = dag.resolve(wt._scope([root], None), False, r["id"], r["dag"])
+    # Fix 8: missing OID is cached as None so repeated _twin_keys does not call git log again.
+    missing_oid = "d" * 40
+    calls = []
+    real_git = dag.history._git
+    def count_git(*args):
+        if "log" in args and missing_oid in args:
+            calls.append(args)
+        return real_git(*args)
+    monkeypatch.setattr(dag.history, "_git", count_git)
+    assert dag._twin_keys(src, dag.time.monotonic() + 5, [missing_oid]) == {}
+    assert dag._twin_keys(src, dag.time.monotonic() + 5, [missing_oid]) == {}
+    assert len(calls) == 1
+
+    # Check _inspect directly (Fix 6)
+    monkeypatch.setattr(dag.history, "_git", real_git)
+    merge_node = nodes[merge_sha]
+    detail = catalog(request_card, "/history?repo="+r["id"]+"&page="+merge_node["inspect"])["dag"][0]
+    assert "OpActor" in [a["name"] for a in detail["actors"]]
+
+
+@pytest.mark.parametrize("phone", [(393, 844), (1440, 900)], indirect=True)
+def test_review_fixes_exp_and_owner_priority(phone):
+    js, wait = setup_graph(phone, """
+      graph.dag = [
+        point('base', ['root'], {
+          title: 'Main commit',
+          actors: [{id: 'resB', name: 'BravoEuler', kind: 'reserved', role: 'Reserved job', observed: now - 10,
+                    observations: [
+                      {kind: 'reserved', at: now - 10, branch: 'exp/AlphaCurie'},
+                      {kind: 'reserved', at: now - 11, branch: 'fix/foo'},
+                      {kind: 'reserved', at: now - 12, branch: 'exp/custom'}]}],
+          checkouts: [
+            {id: 'a', branch: 'exp/AlphaCurie', dirty: true, agents: []},
+            {id: 'b', branch: 'fix/foo', dirty: true, agents: []},
+            {id: 'c', branch: 'exp/custom', dirty: true, agents: []}
+          ]
+        }),
+        point('cleanexp', ['base'], {title: 'Clean branch commit', refs: ['exp/CleanNewton']}),
+        point('root', [], {title: 'Root commit'})
+      ];
+      repo.trees = [
+        {id: 'p1', source: 'role', branch: 'exp/RoleOnly', agents: [{name: 'RoleOnly', state: 'work', subject: 'exp/RoleOnly', role: 'Review PR'}]},
+        {id: 'p2', source: 'commit', branch: 'topic', title: 'Topic title', agents: [{name: 'PrefRole', state: 'work', prefer_role: true, role: 'exp/PrefRole'}]}
+      ];
+      local.unassigned = repo.trees.flatMap(t => t.agents);
+    """)
+    if js("innerWidth===1440"):
+        js("q('.wt-view').style.cssText='width:1000px!important;max-width:none!important'")
+        wait("!q('.wt-view').classList.contains('wt-small')")
+    js("if(q('.wd-unassigned'))q('.wd-unassigned').click()")
+    wait("all('.wd-row').length>=4")
+    # Fix 3: unique reserved actor BravoEuler wins on exp/AlphaCurie AND fix/foo AND exp/custom
+    for label_text in ("Reserved job",):
+        assert js(f"all('.wd-row').filter(r=>r.innerText.includes('BravoEuler') && r.querySelector('.wt-face')).length>=3")
+    # Fix 5: clean exp/ branch must NOT render wd-ref with exp/
+    assert js("all('.wd-ref').every(e=>!e.textContent.includes('exp/'))")
+    # Fix 5: drawer 2nd line must NOT contain exp/, while Git details keeps branch fact
+    js("all('.wd-row').find(r=>r.querySelector('.wd-label').textContent==='Reserved job').click()")
+    wait("!!q('.wd-drawer')")
+    assert js("all('.wd-drawer > .wd-meta').every(e=>!e.textContent.includes('exp/'))")
+    assert js("q('.wd-git').textContent.includes('exp/')")
+    # Fix 5: activityTitle must never emit exp/
+    assert js("all('.wt-pick').every(e=>!e.textContent.includes('exp/'))")
+    js("q('.wd-close').click()")
+    # Fix 4: exp/custom with NO reserved actor and NOT a two-word ORRERY name must NOT invent a fake person!
+    js("graph.dag[0].actors=[];local.revision='2';void 0")
+    js("q('.wt-switch button:first-child').click();q('.wt-switch button:last-child').click()")
+    wait("!!q('.wd-row')")
+    js("if(q('.wd-unassigned'))q('.wd-unassigned').click()")
+    assert js("!all('.wd-row').some(r=>r.querySelector('.wd-who')?.textContent==='custom')")
+    assert js("all('.wd-label').every(e=>!e.textContent.includes('exp/'))")
+
+
+@pytest.mark.parametrize("phone", [(393, 844), (1440, 900)], indirect=True)
+def test_sibling_worktrees_do_not_share_reservation_face(phone):
+    js, wait = setup_graph(phone, """
+      graph.dag = [
+        point('base', ['root'], {
+          title: 'Shared base',
+          actors: [{id: 'alice', name: 'AliceCurie', kind: 'reserved', role: 'Alice job', observed: now - 10,
+                    observations: [{kind: 'reserved', at: now - 10, branch: 'exp/AliceCurie'}]}],
+          checkouts: [
+            {id: 'a', branch: 'exp/AliceCurie', dirty: true, agents: []},
+            {id: 'b', branch: 'exp/BobNewton', dirty: true, agents: []},
+            {id: 'c', branch: '', dirty: true, agents: []}
+          ]
+        }),
+        point('solo', ['root'], {
+          title: 'Solo detached base',
+          actors: [{id: 'dana', name: 'DanaBohr', kind: 'reserved', role: 'Dana job', observed: now - 10,
+                    observations: [{kind: 'reserved', at: now - 10, branch: null}]}],
+          checkouts: [{id: 'd', branch: '', dirty: true, agents: []}]
+        }),
+        point('root', [], {title: 'Root'})
+      ];
+    """)
+    if js("innerWidth===1440"):
+        js("q('.wt-view').style.cssText='width:1000px!important;max-width:none!important'")
+        wait("!q('.wt-view').classList.contains('wt-small')")
+    js("if(q('.wd-unassigned'))q('.wd-unassigned').click()")
+    wait("!q('.wh-header').innerText.includes('Syncing') && all('.wd-row').length>=5")
+    # Alice's row = AliceCurie, Bob's row = BobNewton (NEVER AliceCurie)
+    assert js("all('.wd-row').some(r=>r.querySelector('.wd-label')?.textContent==='Alice job' && r.querySelector('.wd-who')?.textContent==='AliceCurie')")
+    assert js("all('.wd-row').some(r=>r.querySelector('.wd-who')?.textContent==='BobNewton' && !r.innerText.includes('AliceCurie'))")
+    # Detached checkout sharing a commit with other checkouts must NOT inherit AliceCurie
+    assert js("!all('.wd-row').some(r=>r.querySelector('.wd-status.wd-dirty') && r.querySelector('.wd-label')?.textContent==='Shared base' && r.querySelector('.wd-who')?.textContent==='AliceCurie')")
+    # Solo detached checkout on a commit with 1 checkout on that machine DOES inherit DanaBohr
+    assert js("all('.wd-row').some(r=>r.querySelector('.wd-label')?.textContent==='Dana job' && r.querySelector('.wd-who')?.textContent==='DanaBohr')")
+
+
+@pytest.mark.parametrize("phone", [(393, 844), (1440, 900)], indirect=True)
+def test_untitled_row_uses_sole_role_or_status_word(phone):
+    js, wait = setup_graph(phone, """
+      remote.repos = [{...repo, id: 'remote', repoKey: 'b'.repeat(64), machines: ['wsl'], graphs: {wsl: id}}];
+      peer = {
+        page: id, base: 'main', root: 'root',
+        dag: [
+          point('solehead', ['root'], {
+            title: '',
+            actors: [{id: 'v1', name: 'VioletCurie', kind: 'reserved', observed: now - 10}],
+            checkouts: [{id: 's1', branch: 'exp/VioletCurie', dirty: true, agents: [
+              {name: 'VioletCurie', state: 'work', role: '古いworktree安全掃除CLI'}]}]
+          }),
+          point('soleclean', ['root'], {
+            title: '',
+            checkouts: [{id: 's2', branch: 'exp/IndigoGauss', dirty: false, agents: [
+              {name: 'IndigoGauss', state: 'work', role: '単独の役割'}]}]
+          }),
+          point('twohead', ['root'], {
+            title: '',
+            checkouts: [{id: 't1', branch: 'exp/TwoAlpha', dirty: true, agents: [
+              {name: 'TwoAlpha', state: 'work', role: 'Alpha role'},
+              {name: 'TwoBeta', state: 'work', role: 'Beta role'}]}]
+          }),
+          point('emptyhead', ['root'], {title: ''}),
+          point('root', [], {title: 'Root'})
+        ]
+      };
+    """)
+    if js("innerWidth===1440"):
+        js("q('.wt-view').style.cssText='width:1000px!important;max-width:none!important'")
+        wait("!q('.wt-view').classList.contains('wt-small')")
+    wait("!q('.wh-header').innerText.includes('Syncing') && all('.wd-row').length>=6")
+    js("all('.wt-more').forEach(b=>{if(b.textContent.includes('more branches'))b.click()})")
+    wait("all('.wd-row').length>=8")
+    # ZERO rows may display bare 'Untitled'!
+    assert js("all('.wd-label').every(e=>e.textContent!=='Untitled')")
+    # Option B: dirty row keeps the role, commit head below avoids repeating the exact same title
+    assert js("all('.wd-row').filter(r=>r.querySelector('.wd-label')?.textContent==='古いworktree安全掃除CLI').length===1")
+    assert js("all('.wd-row').some(r=>!r.querySelector('.wd-status.wd-dirty') && r.querySelector('.wd-label')?.textContent==='Branch head' && r.innerText.includes('VioletCurie'))")
+    # Clean sole-agent commit node (no dirty row above) STILL uses task -> role
+    assert js("all('.wd-row').some(r=>!r.querySelector('.wd-status.wd-dirty') && r.querySelector('.wd-label')?.textContent==='単独の役割' && r.innerText.includes('IndigoGauss'))")
+    # Two-agent commit node must NOT use either person's role; shows short status word
+    assert js("all('.wd-row').some(r=>!r.querySelector('.wd-status.wd-dirty') && r.querySelector('.wd-label')?.textContent==='Branch head')")
+    # No-agent, no-title node shows short status word, NOT 'Untitled'
+    assert js("all('.wd-row').some(r=>r.querySelector('.wd-label')?.textContent==='Branch tip')")
+
+
+def test_place_classification_end_to_end(repos, request_card, monkeypatch):
+    root, main, feature = repos
+    git(main, "remote", "set-url", "origin", "https://github.com/example/demo.git")
+    git(main, "update-ref", "refs/remotes/origin/main", git(main, "rev-parse", "HEAD").decode().strip())
+    gh_main = git(main, "rev-parse", "refs/remotes/origin/main").decode().strip()
+
+    # Create all semantic commit cases:
+    commit(feature, "pushed-no-pr")
+    pushed_no_pr = git(feature, "rev-parse", "HEAD").decode().strip()
+    git(main, "update-ref", "refs/remotes/origin/feat/pushed", pushed_no_pr)
+
+    commit(feature, "extra-after-push")
+    extra_after_push = git(feature, "rev-parse", "HEAD").decode().strip()
+
+    git(main, "checkout", "-q", "-b", "feat/open-pr", gh_main)
+    commit(main, "open-pr")
+    open_pr_sha = git(main, "rev-parse", "HEAD").decode().strip()
+
+    git(main, "checkout", "-q", "-b", "feat/squash", gh_main)
+    commit(main, "squash-pr")
+    squash_sha = git(main, "rev-parse", "HEAD").decode().strip()
+
+    git(main, "checkout", "-q", "-b", "feat/bundle-only", gh_main)
+    commit(main, "bundle-only")
+    bundle_sha = git(main, "rev-parse", "HEAD").decode().strip()
+    git(main, "remote", "add", "bundle", str(root / "local.bundle"))
+    git(main, "update-ref", "refs/remotes/bundle/feat/bundle-only", bundle_sha)
+
+    # Local-only merge into local main (NOT pushed to origin/main!)
+    git(main, "checkout", "-q", "main")
+    git(main, "merge", "--no-ff", "feat/bundle-only", "-m", "Local merge only")
+    local_merge_sha = git(main, "rev-parse", "HEAD").decode().strip()
+
+    checked_at = int(dag.time.time()) - 60
+    # Snapshot with open PR (#84) and squash-merged PR (#83)
+    snapshot = ({
+        open_pr_sha: [("OPEN", "Open PR", 84)],
+        squash_sha: [("MERGED", "Squashed PR", 83)],
+    }, True)
+    monkeypatch.setattr(wt.prs, "lookup", lambda *_: snapshot)
+    monkeypatch.setattr(wt.prs, "objects_lookup", lambda key, oids: (
+        "main", {extra_after_push: False, bundle_sha: False, local_merge_sha: False}, checked_at, frozenset()))
+    monkeypatch.setattr(wt.prs, "snapshots", lambda keys: {k: snapshot for k in keys})
+    dag._remotes.clear()
+    dag._places.clear()
+
+    r = next(x for x in catalog(request_card)["repos"] if x["name"] == "launch")
+    page = catalog(request_card, "/history?repo=" + r["id"] + "&page=" + r["dag"])
+    assert page["defaultBranch"] == "main" and page["placeCheckedAt"] == checked_at
+    by_oid = {n["oid"]: n for n in page["dag"]}
+    assert by_oid[gh_main]["place"] == "default"
+    assert by_oid[squash_sha]["place"] == "default" and by_oid[squash_sha]["pr"] == 83
+    assert by_oid[pushed_no_pr]["place"] == "pushed"
+    assert by_oid[open_pr_sha]["place"] == "pushed" and by_oid[open_pr_sha]["pr"] == 84
+    assert by_oid[extra_after_push]["place"] == "local"
+    assert by_oid[bundle_sha]["place"] == "local"
+    assert by_oid[local_merge_sha]["place"] == "local"
+
+    # Peer export allowlist preserves place, defaultBranch, placeCheckedAt idempotently.
+    wire = peers.project(page)
+    assert peers.project(wire) == wire
+    assert wire["defaultBranch"] == "main" and wire["placeCheckedAt"] == checked_at
+    assert next(n for n in wire["dag"] if n["oid"] == squash_sha)["place"] == "default"
+
+    # When GitHub probe has not checked an OID yet: unreached -> unknown, local refs -> default/pushed!
+    monkeypatch.setattr(wt.prs, "objects_lookup", lambda key, oids: ("main", {}, 0, frozenset()))
+    dag._places.clear()
+    r = next(x for x in catalog(request_card)["repos"] if x["name"] == "launch")
+    stale_page = catalog(request_card, "/history?repo=" + r["id"] + "&page=" + r["dag"])
+    stale_by = {n["oid"]: n for n in stale_page["dag"]}
+    assert stale_by[gh_main]["place"] == "default"
+    assert stale_by[pushed_no_pr]["place"] == "pushed"
+    assert stale_by[extra_after_push]["place"] == "unknown"
+    assert stale_by[local_merge_sha]["place"] == "unknown"
+
+    # Immediate local push (even when objects_lookup is empty!): pushed ref flips to pushed immediately!
+    monkeypatch.setattr(wt.prs, "objects_lookup", lambda key, oids: (None, {}, 0, frozenset()))
+    git(main, "update-ref", "refs/remotes/origin/feat/immediate", extra_after_push)
+    dag._places.clear()
+    r = next(x for x in catalog(request_card)["repos"] if x["name"] == "launch")
+    imm_page = catalog(request_card, "/history?repo=" + r["id"] + "&page=" + r["dag"])
+    imm_by = {n["oid"]: n for n in imm_page["dag"]}
+    assert imm_by[extra_after_push]["place"] == "pushed"
+    assert imm_by[local_merge_sha]["place"] == "unknown"
+
+    # Repo NOT connected to GitHub -> ALL commits are local!
+    git(main, "remote", "remove", "origin")
+    git(main, "remote", "remove", "bundle")
+    dag._remotes.clear()
+    dag._places.clear()
+    r = next(x for x in catalog(request_card)["repos"] if x["name"] == "launch")
+    off_page = catalog(request_card, "/history?repo=" + r["id"] + "&page=" + r["dag"])
+    assert all(n["place"] == "local" for n in off_page["dag"])
+
+
+@pytest.mark.parametrize("phone", [(393, 844), (820, 1180), (1440, 900)], indirect=True)
+def test_place_labels_and_icons(phone):
+    js, wait = setup_graph(phone, """
+      graph.root = 'm1';
+      graph.defaultBranch = 'master';
+      graph.placeCheckedAt = now - 120;
+      graph.dag = [
+        point('dirty', ['local1'], {title: 'Edit notice', checkouts: [
+          {id: 'd1', branch: 'exp/SkyCurie', dirty: true, agents: [{name: 'SkyCurie', state: 'work', role: 'Edit notice'}]}]}),
+        point('local1', ['pend1'], {title: 'Local only', place: 'local', refs: ['local-only']}),
+        point('pend1', ['m1'], {title: 'Pending row', place: 'pending', refs: ['pend-only']}),
+        point('openpr', ['m1'], {title: 'Open PR row', place: 'pushed', state: 'OPEN', pr: 84, refs: ['open-pr']}),
+        point('pushed1', ['m1'], {title: 'Pushed row', place: 'pushed', refs: ['pushed-only']}),
+        point('m1', ['m2'], {title: 'Merged PR row', place: 'default', state: 'MERGED', pr: 83}),
+        point('m2', [], {title: 'Direct master', place: 'default'})
+      ];
+      remote.repos = [{...repo, id: 'remote', repoKey: 'b'.repeat(64), machines: ['wsl'], graphs: {wsl: id}}];
+      peer = {
+        page: id, base: 'master', root: 'm2',
+        dag: [
+          point('peerunk', ['m2'], {title: 'Legacy peer commit'}),
+          point('peerpend', ['m2'], {title: 'Peer pending commit', place: 'pending'}),
+          point('peerloc', ['m2'], {title: 'Peer local commit', place: 'local'}),
+          point('m2', [], {title: 'Direct master', place: 'default'})
+        ]
+      };
+    """)
+    if js("innerWidth===1440"):
+        js("q('.wt-view').style.cssText='width:1000px!important;max-width:none!important'")
+        wait("!q('.wt-view').classList.contains('wt-small')")
+    wait("!q('.wh-header').innerText.includes('Syncing') && all('.wd-row').length>=10")
+    # Never show old 'Merged' word in status column
+    assert js("all('.wd-status').every(e=>!e.textContent.includes('Merged'))")
+    assert js("row('Edit notice').querySelector('.wd-place-local').innerText.includes('Working') && row('Edit notice').querySelector('.wd-place-local').innerText.includes('Local')")
+    assert js("row('Open PR row').querySelector('.wd-place-pushed').innerText.includes('#84 open') && row('Open PR row').querySelector('.wd-place-pushed').innerText.includes('Pushed')")
+    assert js("row('Pushed row').querySelector('.wd-place-pushed').innerText.includes('Pushed')")
+    assert js("row('Merged PR row').querySelector('.wd-place-default').innerText.includes('#83') && row('Merged PR row').querySelector('.wd-place-default').innerText.includes('Master')")
+    assert js("row('Direct master').querySelector('.wd-place-default').innerText.includes('Master')")
+    assert js("row('Legacy peer commit').querySelector('.wd-place-unknown').innerText.includes('Unknown')")
+    assert js("(()=>{const el=row('Pending row').querySelector('.wd-place-pending');return el&&!el.querySelector('.wd-place-icon')&&!el.querySelector('.wd-place-text')&&el.textContent.trim()===''&&el.getBoundingClientRect().width>=56})()")
+    assert js("(()=>{const el=row('Peer pending commit').querySelector('.wd-place-pending');return el&&!el.querySelector('.wd-place-icon')&&!el.querySelector('.wd-place-text')&&el.textContent.trim()===''&&el.getBoundingClientRect().width>=56})()")
+    assert js("row('Peer local commit').querySelector('.wd-place-local').title.includes('Only on wsl')")
+    assert js("row('Merged PR row').querySelector('.wd-place-default').title.includes('Checked ')")
+    assert js("row('Open PR row').querySelector('.wd-place-pushed').getAttribute('aria-label').includes('#84 open')")
+    # No horizontal overflow on any viewport width
+    assert js("q('.wt-view').scrollWidth <= q('.wt-view').clientWidth")
+
+
+def test_place_non_github_squash_middle_closed_pr(repos, request_card, monkeypatch):
+    root, main, feature = repos
+    git(main, "remote", "set-url", "origin", "https://github.com/example/demo.git")
+    git(main, "update-ref", "refs/remotes/origin/main", git(main, "rev-parse", "HEAD").decode().strip())
+    gh_main = git(main, "rev-parse", "refs/remotes/origin/main").decode().strip()
+
+    # Squash PR with 2 commits (middle + head), branch deleted after merge (not on origin/main)
+    git(main, "checkout", "-q", "-b", "feat/squash-multi", gh_main)
+    commit(main, "squash-mid")
+    squash_mid = git(main, "rev-parse", "HEAD").decode().strip()
+    commit(main, "squash-head")
+    squash_head = git(main, "rev-parse", "HEAD").decode().strip()
+
+    # Closed (unmerged) PR whose branch was deleted after closing
+    git(main, "checkout", "-q", "-b", "feat/closed-pr", gh_main)
+    commit(main, "closed-mid")
+    closed_mid = git(main, "rev-parse", "HEAD").decode().strip()
+    commit(main, "closed-head")
+    closed_head = git(main, "rev-parse", "HEAD").decode().strip()
+
+    git(main, "checkout", "-q", "main")
+    commit(main, "still-local")
+    still_local = git(main, "rev-parse", "HEAD").decode().strip()
+
+    checked_at = int(dag.time.time()) - 30
+    snapshot = ({
+        squash_head: [("MERGED", "Squashed multi", 91)],
+        closed_head: [("CLOSED", "Closed PR", 92)],
+    }, True)
+    monkeypatch.setattr(wt.prs, "lookup", lambda *_: snapshot)
+    monkeypatch.setattr(wt.prs, "objects_lookup", lambda key, oids: (
+        "main", {still_local: False}, checked_at, frozenset()))
+    monkeypatch.setattr(wt.prs, "snapshots", lambda keys: {k: snapshot for k in keys})
+    dag._remotes.clear()
+    dag._places.clear()
+
+    r = next(x for x in catalog(request_card)["repos"] if x["name"] == "launch")
+    page = catalog(request_card, "/history?repo=" + r["id"] + "&page=" + r["dag"])
+    by_oid = {n["oid"]: n for n in page["dag"]}
+    # #2: squash PR's intermediate commit must be default (NOT local!)
+    assert by_oid[squash_head]["place"] == "default"
+    assert by_oid[squash_mid]["place"] == "default"
+    # #3: closed PR's head AND intermediate commit must NOT be local!
+    assert by_oid[closed_head]["place"] == "pushed"
+    assert by_oid[closed_mid]["place"] == "pushed"
+    # Unpushed commit stays local
+    assert by_oid[still_local]["place"] == "local"
+
+    # #1: Non-GitHub remote (GitLab): remote refs give default/pushed, unreached -> unknown (NOT local!)
+    git(main, "remote", "set-url", "origin", "https://gitlab.example/group/demo.git")
+    git(main, "update-ref", "refs/remotes/origin/feat/gl-pushed", closed_head)
+    monkeypatch.setattr(wt.prs, "lookup", lambda *_: None)
+    monkeypatch.setattr(wt.prs, "objects_lookup", lambda key, oids: (None, {}, 0, frozenset()))
+    monkeypatch.setattr(wt.prs, "snapshots", lambda keys: {k: None for k in keys})
+    dag._remotes.clear()
+    dag._places.clear()
+
+    r = next(x for x in catalog(request_card)["repos"] if x["name"] == "launch")
+    gl_page = catalog(request_card, "/history?repo=" + r["id"] + "&page=" + r["dag"])
+    gl_by = {n["oid"]: n for n in gl_page["dag"]}
+    assert gl_page["placeHost"] == "remote"
+    assert gl_by[gh_main]["place"] == "default"
+    assert gl_by[closed_head]["place"] == "pushed"
+    assert gl_by[still_local]["place"] == "unknown"
+
+
+@pytest.mark.parametrize("phone", [(1440, 900)], indirect=True)
+def test_single_pc_hides_machine_column(phone):
+    js, wait = setup_graph(phone, """
+      graph.defaultBranch = 'master';
+      graph.dag = [point('m1', [], {title: 'Only local row', place: 'local'})];
+    """)
+    js("q('.wt-view').style.cssText='width:1000px!important;max-width:none!important'")
+    wait("!q('.wt-view').classList.contains('wt-small')")
+    # Only 1 PC -> must NOT show duplicate 'Local  Local' machine column!
+    assert js("!q('.wd-machine')")
+    assert js("row('Only local row').querySelector('.wd-place-local').innerText.includes('Local')")
+
+
+def test_place_object_probe_and_ssh_alias(repos, request_card, monkeypatch):
+    root, main, feature = repos
+    git(main, "remote", "set-url", "origin", "https://github.com/example/demo.git")
+    git(main, "update-ref", "refs/remotes/origin/main", git(main, "rev-parse", "HEAD").decode().strip())
+    gh_main = git(main, "rev-parse", "refs/remotes/origin/main").decode().strip()
+
+    commit(feature, "my-unpushed")
+    my_unpushed = git(feature, "rev-parse", "HEAD").decode().strip()
+
+    git(main, "checkout", "-q", "-b", "feat/peer-pushed", gh_main)
+    commit(main, "peer-pushed")
+    peer_pushed = git(main, "rev-parse", "HEAD").decode().strip()
+    git(main, "checkout", "-q", "main")
+
+    checked_at = int(dag.time.time()) - 20
+    # Teammate pushed a branch we never fetched: gh default tip isn't local, yet
+    # GraphQL object(oid:) knows exactly which commits exist on GitHub!
+    monkeypatch.setattr(wt.prs, "lookup", lambda *_: ({}, True))
+    monkeypatch.setattr(wt.prs, "snapshots", lambda keys: {k: ({}, True) for k in keys})
+    monkeypatch.setattr(wt.prs, "objects_lookup", lambda key, oids: (
+        "main", {my_unpushed: False, peer_pushed: True}, checked_at, frozenset()))
+    dag._remotes.clear()
+    dag._places.clear()
+
+    r = next(x for x in catalog(request_card)["repos"] if x["name"] == "launch")
+    page = catalog(request_card, "/history?repo=" + r["id"] + "&page=" + r["dag"])
+    by_oid = {n["oid"]: n for n in page["dag"]}
+    # 1) Unpushed commit is Local even when teammate's branch isn't fetched locally!
+    assert by_oid[my_unpushed]["place"] == "local"
+    # 2) Commit already pushed from another PC must NOT be called Local!
+    assert by_oid[peer_pushed]["place"] == "pushed"
+    assert by_oid[gh_main]["place"] == "default"
+
+    # 3) SSH alias remote (git@github-work:owner/repo.git): NOT all Local, placeHost is 'remote'!
+    git(main, "remote", "set-url", "origin", "git@github-work:example/demo.git")
+    monkeypatch.setattr(wt.prs, "lookup", lambda *_: None)
+    monkeypatch.setattr(wt.prs, "snapshots", lambda keys: {k: None for k in keys})
+    monkeypatch.setattr(wt.prs, "objects_lookup", lambda key, oids: (None, {}, 0, frozenset()))
+    dag._remotes.clear()
+    dag._places.clear()
+
+    r = next(x for x in catalog(request_card)["repos"] if x["name"] == "launch")
+    ssh_page = catalog(request_card, "/history?repo=" + r["id"] + "&page=" + r["dag"])
+    ssh_by = {n["oid"]: n for n in ssh_page["dag"]}
+    assert ssh_page["placeHost"] == "remote"
+    assert ssh_by[gh_main]["place"] == "default"
+    assert ssh_by[my_unpushed]["place"] == "unknown"
+    assert ssh_by[peer_pushed]["place"] == "unknown"
+    wire = peers.project(ssh_page)
+    assert peers.project(wire) == wire and wire["placeHost"] == "remote"
+
+
+def test_place_older_than_walk_limit_is_unknown(repos, request_card, monkeypatch):
+    root, main, _ = repos
+    git(main, "remote", "set-url", "origin", "https://github.com/example/demo.git")
+    old_master = git(main, "rev-parse", "HEAD").decode().strip()
+    commit(main, "m2")
+    commit(main, "m3")
+    gh_main = git(main, "rev-parse", "HEAD").decode().strip()
+    git(main, "update-ref", "refs/remotes/origin/main", gh_main)
+    checked_at = int(dag.time.time()) - 10
+    # Shrink _PLACE_WALK so old_master falls past the walk cap; GitHub says it exists -> must be 'unknown', NOT 'pushed'!
+    monkeypatch.setattr(dag, "_PLACE_WALK", 2)
+    monkeypatch.setattr(wt.prs, "lookup", lambda *_: ({}, True))
+    monkeypatch.setattr(wt.prs, "snapshots", lambda keys: {k: ({}, True) for k in keys})
+    real_lookup = wt.prs.objects_lookup
+    monkeypatch.setattr(wt.prs, "objects_lookup", lambda key, oids: (
+        "main", {old_master: True}, checked_at, frozenset()))
+    dag._remotes.clear()
+    dag._places.clear()
+
+    r = next(x for x in catalog(request_card)["repos"] if x["name"] == "launch")
+    page = catalog(request_card, "/history?repo=" + r["id"] + "&page=" + r["dag"])
+    by_oid = {n["oid"]: n for n in page["dag"]}
+    assert by_oid[gh_main]["place"] == "default"
+    assert by_oid[old_master]["place"] == "unknown"
+
+    # Also verify _load_objects caches failures for _TTL so gh isn't respawned every 30s.
+    calls = []
+    monkeypatch.setattr(wt.prs, "_fetch_objects", lambda repo, oids: (calls.append(oids), None)[1])
+    key = ("fixture", "github.com/example/demo", "main")
+    wt.prs._objects.clear()
+    wt.prs._objects[key] = (None, {}, 0, {old_master})
+    wt.prs._load_objects(key, [old_master])
+    monkeypatch.setattr(wt.prs, "_pool", type("P", (), {"submit": lambda self, fn, *a: fn(*a)})())
+    assert real_lookup(key, [old_master]) == (None, {}, 0, frozenset())
+    assert len(calls) == 1
+
+
+def test_place_pending_revision_and_multi_batch(repos, request_card, monkeypatch):
+    root, main, _ = repos
+    git(main, "remote", "set-url", "origin", "https://github.com/example/demo.git")
+    base = git(main, "rev-parse", "HEAD").decode().strip()
+    git(main, "update-ref", "refs/remotes/origin/main", base)
+    commit(main, "unpushed")
+    unpushed = git(main, "rev-parse", "HEAD").decode().strip()
+
+    key = ("fixture", "github.com/example/demo", "main")
+    wt.prs._objects.clear()
+    wt.prs._objects_versions.clear()
+    dag._remotes.clear()
+    dag._places.clear()
+    # One object for every lookup, so only the count of answers can change the revision.
+    same = ({}, True)
+    monkeypatch.setattr(wt.prs, "lookup", lambda *_: same)
+    monkeypatch.setattr(wt.prs, "snapshots", lambda keys: {k: ({}, True) for k in keys})
+    # Hold the background probe until we explicitly run it.
+    queued = []
+    monkeypatch.setattr(wt.prs, "_pool", type("P", (), {"submit": lambda self, fn, *a: queued.append((fn, a))})())
+    monkeypatch.setattr(wt.prs, "_fetch_objects", lambda repo, oids: ("main", {o: False for o in oids}, int(dag.time.time())))
+
+    listing = catalog(request_card)
+    r = next(x for x in listing["repos"] if x["name"] == "launch")
+    first = catalog(request_card, "/history?repo=" + r["id"] + "&page=" + r["dag"])
+    assert first.get("placePending") is True
+    assert next(n for n in first["dag"] if n["oid"] == unpushed)["place"] == "pending"
+
+    # Run the queued probe: revision MUST change, place flips to 'local', placePending clears!
+    assert len(queued) == 1
+    assert catalog(request_card)["revision"] == listing["revision"]
+    fn, args = queued.pop(0)
+    fn(*args)
+    assert catalog(request_card)["revision"] != listing["revision"]
+    second = catalog(request_card, "/history?repo=" + r["id"] + "&page=" + r["dag"])
+    assert not second.get("placePending")
+    assert next(n for n in second["dag"] if n["oid"] == unpushed)["place"] == "local"
+
+    # Peer export allowlist preserves 'pending' and placePending.
+    wire = peers.project(first)
+    assert peers.project(wire) == wire and wire.get("placePending") is True
+    assert next(n for n in wire["dag"] if n["oid"] == unpushed)["place"] == "pending"
+
+    # >100 OIDs (2 batches): after all queued batches finish, pending is empty (nothing left stuck).
+    many = [f"{i:040x}" for i in range(1, 131)]
+    wt.prs._objects.clear()
+    wt.prs._objects_versions.clear()
+    queued.clear()
+    _, known, _, pending = wt.prs.objects_lookup(key, many)
+    assert known == {} and pending == set(many)
+    while queued:
+        fn, args = queued.pop(0)
+        fn(*args)
+    _, known, _, pending = wt.prs.objects_lookup(key, many)
+    assert pending == set() and len(known) == 130 and all(v is False for v in known.values())
+
+
+
+
+
+
+
+
+

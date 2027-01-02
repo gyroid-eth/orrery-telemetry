@@ -148,3 +148,7 @@ and run `PYTHONPATH=. .venv/bin/python -m pytest -q` before you report a
 change as done.
 
 User instruction migration uses the shared setup plan/receipt engine. Read [instruction migration](https://github.com/gyroid-eth/orrery/blob/master/docs/instruction-migration.md) before editing user blocks. Bare sessions do not auto-register; editing guards retain their configured protection.
+
+## Demo mode
+
+Demo は共通の部品（`demo_mask.js`・`demo_mode.js`）がページ全体の文字を隠す。機能の側で Demo の状態を判定せず、共通部品で隠れない所が見つかったら共通部品を直す（ページ外に出る OS 通知・`confirm`・canvas・読み上げ・設定スイッチのみ例外）。`tests/test_no_feature_demo_checks.py` が新規の Demo 判定と既存ファイルの増加を防ぐ。

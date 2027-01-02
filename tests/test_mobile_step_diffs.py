@@ -137,7 +137,7 @@ def browser_setup(phone, provider, payload):
 
 
 @pytest.mark.parametrize('provider,demo', [('claude', False), ('codex', True)])
-def test_inline_diff_loads_on_click_expands_as_text_and_masks_before_render(phone, provider, demo):
+def test_inline_diff_loads_on_click_expands_as_text_and_masks_chosen_words(phone, provider, demo):
     js, wait, state = browser_setup(phone, provider, PAYLOAD)
     if demo:
         if not os.environ.get('ORRERY_DEMO_BRIDGE_ROOT'):
@@ -164,7 +164,9 @@ def test_inline_diff_loads_on_click_expands_as_text_and_masks_before_render(phon
         '/view/conversation/diff?name=SampleAgent&ref='+PHONE_REF]
     assert js("document.querySelector('.conversation-step-diff-more').textContent") == 'Show 5 more lines'
     assert js("firstDiffCopy.includes('<img')&&!document.querySelector('.conversation-step-diff [data-fixture]')")
-    assert js("firstDiffCopy.includes('Fixture Key')") is not demo
+    # The shared Demo script masks what the feature rendered, before the next frame.
+    assert js("firstDiffCopy.includes('Fixture Key')")
+    assert js("document.querySelector('.conversation-step-diff').textContent.includes('Fixture Key')") is not demo
     js("document.querySelector('.conversation-step-diff-more').click()")
     assert js("document.querySelectorAll('.conversation-step-diff-line').length") == 13
     assert len([x for x in state['get_calls'] if '/diff?' in x]) == 1

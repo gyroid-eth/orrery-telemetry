@@ -346,19 +346,27 @@ function readButton(label){
  svg.append(path);b.append(svg);
  return b;
 }
-async function listen(host,source,getViewer,range){
+async function listen(host,source,getViewer,range,reply){
  stopReading();
  const audioHost=playbackHost();
  audioHost.readerPlayback?.abort();
- const control=reading=new AbortController(),signal=control.signal;
+ const control=new AbortController(),signal=control.signal;
+ if(!reply)reading=control;
+ else{
+  reply.paint(true);reply.onclick=()=>control.abort();
+  signal.addEventListener('abort',()=>reply.paint(false));
+ }
  audioHost.readerPlayback=control;
  const bar=make('div','read-bar'),note=make('span','','Preparing…'),exit=previewButton('','close','Stop reading');
+ if(reply)control.replyBar=bar;
  note.setAttribute('role','status');
- exit.title='Stop reading';exit.setAttribute('aria-label',exit.title);exit.onclick=stopReading;
+ exit.title='Stop reading';exit.setAttribute('aria-label',exit.title);exit.onclick=()=>control.abort();
  bar.append(note,exit);host.prepend(bar);
  const observer=new MutationObserver(()=>{if(!source.isConnected||!bar.isConnected)control.abort();});
- observer.observe(host,{childList:true,subtree:true});
- host.addEventListener('close',()=>control.abort(),{signal});
+ if(!reply){
+  observer.observe(host,{childList:true,subtree:true});
+  host.addEventListener('close',()=>control.abort(),{signal});
+ }
  signal.addEventListener('abort',()=>{
   if(audioHost.readerPlayback===control)delete audioHost.readerPlayback;
   if(reading===control)reading=null;
@@ -373,7 +381,7 @@ async function listen(host,source,getViewer,range){
  }
  try{
   const {play}=await import('/read_aloud.js');
-  if(!signal.aborted)await play({bar,note,exit,signal,getViewer,selection:!!range,agent:name});
+  if(!signal.aborted)await play({bar,note,exit,signal,getViewer,selection:!!range||!!reply,agent:name,reply:!!reply});
  }catch{
   if(signal.aborted)return;
   CSS.highlights?.delete('reader-passage');
@@ -664,10 +672,10 @@ function inlineCodePaths(host){
   node.replaceChildren(candidate);
  }
 }
-function body(text,assistant=false,images,user=false){
+function body(text,assistant=false,images,user=false,renderOptions={}){
  const box=make('div','conversation-text'),m=markdown();
  if(m&&assistant){
-  m.renderDocument(text,box,{codeControls:true});
+  m.renderDocument(text,box,{codeControls:true,...renderOptions});
   inlineCodePaths(box);
   renderMarkdownImages(box,images,m,{barePaths:true});
   if(m.observePaths){
@@ -1302,6 +1310,34 @@ function messageCopy(text,owner=null){
  };
  holder.append(button);return holder;
 }
+function replySpeaker(e){
+ const b=readButton('Read reply'),path=b.querySelector('path'),speaker=path.getAttribute('d');
+ const start=()=>{
+  const {prefix,key}=source();
+  listen(root,null,async(api,signal)=>{
+   let text=e.text;
+   if(e.truncated){
+    if(!e.reply_ref)return null;
+    const res=await fetch(prefix+'/view/conversation/preview?name='+encodeURIComponent(key)+'&ref='+encodeURIComponent(e.reply_ref),{signal,cache:'no-store'});
+    const full=res.ok&&await res.json();
+    if(!full.ok||full.kind!=='reply'||!full.text?.startsWith(text))return null;
+    text=full.text;
+   }
+   const doc=make('div');
+   markdown().renderDocument(text,doc);
+   return api.textViewer(api.markdownBlocks(doc).map(({text})=>({text})));
+  },null,b);
+ };
+ b.className='read-reply';b.onclick=start;
+ b.paint=active=>{
+  b.title=active?'Stop reading':'Read reply';b.setAttribute('aria-label',b.title);
+  path.setAttribute('d',active?'M5 5h14v14H5z':speaker);
+  b.style.color=active?'var(--amber)':'';
+  path.style.fill=active?'currentColor':'';
+  if(!active)b.onclick=start;
+ };
+ return b;
+}
 function row(e){
  if(e.kind==='tool'){const r=make('div','conversation-tool');r.append(make('span','conversation-tool-label',e.text));r.dataset.id=e.id;if(Array.isArray(e.mail))e.mail.forEach(m=>r.append(mailCard(m,e.ts,e.markdown_images)));return r;}
  if(e.kind==='mail'){const r=make('div','conversation-mails');r.dataset.id=e.id;e.mail.forEach(m=>r.append(mailCard(m,e.ts,e.markdown_images)));return r;}
@@ -1342,7 +1378,11 @@ function row(e){
   }
  }
  // A progress update is no reply, and copying a shortened one would look complete.
- if(e.role==='assistant'&&e.variant!=='update'&&!e.truncated)r.append(messageCopy(e.text));
+ if(e.role==='assistant'&&e.variant!=='update'){
+  const actions=make('div','conversation-reply-actions');
+  if(!e.truncated)actions.append(messageCopy(e.text));
+  actions.append(replySpeaker(e));r.append(actions);
+ }
  if(command||e.role==='assistant')window.OrreryReaderReplyMotion?.enhanceCopies?.(r);
 
  if(Array.isArray(e.mail))e.mail.forEach(m=>r.append(mailCard(m,e.ts,e.markdown_images)));
@@ -1987,7 +2027,7 @@ function markdownPreview(text,head,close,view,{source:origin,reference,follow,sa
  let mediaObserver=null;
  function draw(value){
   if(!REF.test(reference??'')){
-   const doc=body(value,true);doc.classList.add('conversation-preview-markdown');
+   const doc=body(value,true,undefined,false,{obsidian:true});doc.classList.add('conversation-preview-markdown');
    documentView?.showRemoteImages(doc);
    return doc;
   }
@@ -2047,12 +2087,53 @@ function markdownPreview(text,head,close,view,{source:origin,reference,follow,sa
      onError:reason=>{status.textContent=reason;}},()=>{
      clearSelection();closePreview();
     })});
-   // Room beside the text from the start, so it does not move under a finger that is selecting it.
-   previewIcon(panel.querySelector('.document-quote-button'),'reply');
-   const comment=panel.querySelector('.doc-comment-trigger');
-   if(comment)previewIcon(comment,'pencil');
-   view.classList.add('can-quote');
-   documentQuoting.signal.addEventListener('abort',()=>view.classList.remove('can-quote'),{once:true});
+   // Place Quote beside Comment and Read below (or above) the selection so no right gutter is reserved.
+   const quoteBtn=panel.querySelector('.document-quote-button');
+   const commentBtn=panel.querySelector('.doc-comment-trigger');
+   previewIcon(quoteBtn,'reply');
+   if(commentBtn)previewIcon(commentBtn,'pencil');
+   const placeSelectionBar=()=>{
+    if(signal.aborted||!quoteBtn)return;
+    const speaker=panel.querySelector('.read-selection');
+    const sel=getSelection();
+    if(quoteBtn.hidden){
+     if(speaker&&sel&&!sel.isCollapsed&&sel.rangeCount){
+      const b=sel.getRangeAt(0).getBoundingClientRect(),a=view.getBoundingClientRect();
+      if(b.bottom<=a.top||b.top>=a.bottom){if(!speaker.hidden)speaker.hidden=true;}
+     }
+     return;
+    }
+    if(!sel||sel.isCollapsed||!sel.rangeCount)return;
+    const bounds=sel.getRangeAt(0).getBoundingClientRect(),area=view.getBoundingClientRect();
+    if(!bounds.width&&!bounds.height)return;
+    if(speaker?.hidden)speaker.hidden=false;
+    const items=[commentBtn&&!commentBtn.hidden?commentBtn:null,quoteBtn,speaker].filter(Boolean);
+    const sizes=items.map(el=>[el.offsetWidth||44,el.offsetHeight||44]);
+    const gap=4,total=sizes.reduce((w,[ew])=>w+ew,0)+gap*(items.length-1);
+    const h=Math.max(...sizes.map(([,eh])=>eh));
+    const below=bounds.bottom+22,above=bounds.top-h-22;
+    let top,left;
+    if(below+h<=area.bottom-4){
+     top=Math.round(below);left=Math.max(area.left+8,Math.min(bounds.left,area.right-total-8));
+    }else if(above>=area.top){
+     top=Math.round(above);left=Math.max(area.left+8,Math.min(bounds.left,area.right-total-8));
+    }else{
+     const hr=head.getBoundingClientRect();
+     top=Math.round(hr.top);left=hr.left;
+    }
+    items.forEach((el,i)=>{
+     const l=Math.round(left)+'px',t=top+'px';
+     if(el.style.left!==l)el.style.left=l;
+     if(el.style.top!==t)el.style.top=t;
+     left+=sizes[i][0]+gap;
+    });
+   };
+   const barObserver=new MutationObserver(placeSelectionBar);
+   for(const el of [quoteBtn,commentBtn].filter(Boolean))barObserver.observe(el,{attributes:true,attributeFilter:['style','hidden']});
+   signal.addEventListener('abort',()=>{
+    barObserver.disconnect();
+    const sp=panel.querySelector('.read-selection');if(sp?.hidden)sp.hidden=false;
+   },{once:true});
   }
  }
  let rendered=text,doc=draw(text);
@@ -2810,7 +2891,7 @@ function settleJoinedImages(event){
  if(!Number.isFinite(ts)||!event.text.includes('[image: '))return;
  for(const [i,first] of pending.entries()){
   // A joined record can keep the first send's timestamp.
-  if(!first.choice||first.attachments.length||ts<Math.floor(first.at/1000)*1000)continue;
+  if(!first.choice||first.attachments.length||ts<Math.floor((first.commitMs??first.at)/1000)*1000)continue;
   let text='',images=false;
   for(let j=i;j<pending.length;j++){
    const p=pending[j],files=p.attachments;
@@ -2842,7 +2923,8 @@ function settlePending(){
   if(!pending.length)break;
   if(event.role!=='user'||event.kind!=='text'||matchedSends.has(event.id))continue;
   const text=(markdown()?.submissionText(event.text)||event.text).trim();
-  const item=pending.find(p=>!p.before.has(event.id)&&text===p.text.trim());
+  const item=pending.find(p=>!p.before.has(event.id)&&text===p.text.trim())||
+   (!event.truncated&&text.startsWith('$')&&pending.find(p=>!p.before.has(event.id)&&text===markdown()?.skillEcho?.(p.text.trim(),provider)));
   if(!item){settleJoinedImages(event);continue;}
   const from=replyMotion()?.promptPosition(pendingRows.get(item)?.row);
   const record=list.querySelector('[data-id="'+CSS.escape(event.id)+'"]');
@@ -2949,13 +3031,20 @@ function append(page,replySince){
  if(!detached&&fresh.some(e=>e.shown&&e.files?.length))panel?.look?.();
  const lastKnown=page.findLastIndex(e=>seen.has(e.id));
  for(const item of pending){
-  // A refresh can fill holes before the old tail. They were never new sends.
-  for(let i=0;i<lastKnown;i++)if(!seen.has(page[i].id))item.before.add(page[i].id);
+  // A queued prompt can arrive behind tool output seen since this send.
+  // Only accept backfills after the send-time tail with a fresh timestamp.
+  const tail=page.findIndex(e=>e.id===item.tailId);
+  // The destination relay stamps the send before paste, on the history clock.
+  const sent=item.commitMs??item.at;
+  const current=e=>Date.parse(e.ts)>=(/\.\d+/.test(e.ts)?sent:Math.floor(sent/1000)*1000);
+  for(let i=0;i<lastKnown;i++){
+   const e=page[i];
+   if(!seen.has(e.id)&&(tail<0||i<=tail||!current(e)))item.before.add(e.id);
+  }
   if(!item.awaitingBaseline)continue;
   // When sending from a detached Terminal, the first Reader page can
   // include an older submission with exactly the same text.
-  const earliest=Math.floor(item.at/1000)*1000;
-  for(const event of page)if(!(Date.parse(event.ts)>=earliest))item.before.add(event.id);
+  for(const event of page)if(!current(event))item.before.add(event.id);
   item.awaitingBaseline=false;
  }
  const motion=follow&&replySince!==null&&replyMotion();
@@ -3097,7 +3186,7 @@ async function poll(){
    const page=await joinedPage(v,current);if(!current())return;
    if(record||detached&&!kept){latestPage=page;lastRecordPoll=started;timer=setTimeout(poll,POLL);return;}
    const html=document.documentElement;
-   const layout=[mailWidth,recordHeight,html?.dataset?.colorTheme,html?.dataset?.demo,html?.style?.fontSize].join('/');
+   const layout=[mailWidth,recordHeight,html?.dataset?.colorTheme,html?.style?.fontSize].join('/');
    if(previous?.wire===v.wire&&previous.layout===layout&&lastRecordPoll!==null&&!kept&&!moving&&
       !pending.length&&!olderLoad&&!detached&&page===v.events&&events.length&&status.hidden){
     displayedPoll=previous;lastRecordPoll=started;timer=setTimeout(poll,POLL);return;
@@ -3235,6 +3324,9 @@ function mount(n,options={}){
  relayPrefix=(typeof options?.relayPrefix==='string'&&options.relayPrefix)?options.relayPrefix:(useRemote?target.relayPrefix:'');
  machineSlug=(typeof options?.machine?.slug==='string'&&options.machine.slug)?options.machine.slug:(typeof options?.machineSlug==='string'&&options.machineSlug)?options.machineSlug:(useRemote?target.machineSlug:'');
  root=make('div','conversation');root.id='conversation';
+ // The reply belongs to the player, not the row or the open agent.
+ const bar=playbackHost().readerPlayback?.replyBar;
+ if(bar?.ownerDocument===document)root.append(bar);
  status=make('p','conversation-status','Loading the record…');status.setAttribute('role','status');
  olderButton=make('button','conversation-older','Show older');olderButton.type='button';olderButton.hidden=true;olderButton.onclick=loadOlder;
  list=make('div','conversation-list');list.tabIndex=-1;list.setAttribute('aria-label','Conversation record for '+baseName);
@@ -3289,7 +3381,7 @@ function voiceReply(item,promptExpired=false){
  // together with a queued notice, or filled the page before it took it.
  const marked=/ \[Voice [a-f0-9]{8} · /.test(item.text),asked=item.text.trim();
  const ours=e=>e.kind==='text'&&e.role==='user'&&
-  ((markdown()?.submissionText(e.text)||e.text).trim()===asked||marked&&e.text.includes(asked)||
+  ((markdown()?.submissionText(e.text)||e.text).trim()===asked||!e.truncated&&e.text.trim()===markdown()?.skillEcho?.(asked,provider)||marked&&e.text.includes(asked)||
    typedAsks.has(asked)&&('\n'+e.text+'\n').includes('\n'+asked+'\n'));
  const turn=item.voiceTurn??={prompt:'',at:0,id:null,seen:new Set(),replies:[],ended:false,tools:false};
  if(!turn.prompt){
@@ -3348,7 +3440,10 @@ function voiceReply(item,promptExpired=false){
 }
 // Messages sent by hand in Converse. Their replies are read as well, each one once.
 const typedAsks=new Set();
-function voiceTyped(item){typedAsks.add(item.text.trim());}
+function voiceTyped(item){
+ const asked=item.text.trim(),echo=markdown()?.skillEcho?.(asked,provider);
+ typedAsks.add(asked);if(echo)typedAsks.add(echo);
+}
 // More events than one page holds can arrive between two refreshes. While
 // replies are read aloud, fetch the pages between the last one and this one.
 async function joinedPage(v,current){
@@ -3374,8 +3469,9 @@ function finishPending(item,accepted,queueAction=null){
  }else keepPending(p=>p!==item);
  const landings=settlePending();renderPending();restore();flyLandings(landings);
 }
-function addPending(text,origin,display,at,queueAction){
- const item=beginPending(text,origin,display,true,at);if(item)finishPending(item,true,queueAction);
+function addPending(text,origin,display,at,queueAction,commitMs){
+ const item=beginPending(text,origin,display,true,at);
+ if(item){item.commitMs=commitMs;finishPending(item,true,queueAction);}
 }
 function unmount(){
  displayedPoll=null;

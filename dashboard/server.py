@@ -94,7 +94,7 @@ try:
     from dashboard import codex_speeds, decode_rate
     from dashboard import model_controller
     from dashboard.network_similarity import similarity
-    from dashboard import chrome_readiness, codex_models, conversation_usage, find_all, mail_signals, provider_stalls, human_wait, harness_runtime, harness_helpers, harness_context, harness_activity, exit_after_turn, dsh_history, hermes_gateways, hermes_history, mobile_stickers, model_loading, spawn_failure, terminal_state, turn_outcome, turn_stalls
+    from dashboard import chrome_readiness, codex_models, conversation_usage, find_all, mail_signals, provider_stalls, human_wait, harness_runtime, harness_helpers, harness_context, harness_activity, exit_after_turn, dsh_history, hermes_gateways, hermes_history, mobile_stickers, model_loading, model_profiles, spawn_failure, terminal_state, turn_outcome, turn_stalls
     from dashboard.display_cache import (
         _DisplayBusy, _DisplayReuse, _TimedReuse, _VersionedDisplayCache, directory_identity, file_version,
     )
@@ -126,6 +126,7 @@ except ModuleNotFoundError:  # direct `python dashboard/server.py`
     import hermes_history
     import mobile_stickers
     import model_loading
+    import model_profiles
     import model_controller
     import spawn_failure
     import terminal_state
@@ -244,6 +245,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 INDEX_HTML = os.path.join(HERE, "index.html")
 THEME_ASSETS = {
     "/spawn_worktrees.js": (os.path.join(HERE, "spawn_worktrees.js"), "text/javascript; charset=utf-8"),
+    "/worktree_translation.js": (os.path.join(HERE, "worktree_translation.js"), "text/javascript; charset=utf-8"),
     "/worktrees.js": (os.path.join(HERE, "worktrees.js"), "text/javascript; charset=utf-8"),
     "/assets/dsh.svg": (os.path.join(HERE, "mobile/assets/dsh.svg"), "image/svg+xml"),
     "/assets/hermes.png": (os.path.join(HERE, "mobile/assets/hermes.png"), "image/png"),
@@ -1411,6 +1413,31 @@ def _action_launch_revision(fields, births):
     return hashlib.sha256(json.dumps([fields, *(births[pid] for pid in fields[3:5])]).encode()).hexdigest()
 
 
+def _worktree_backfill(common, place, roots, deadline):
+    project = _project_key()
+    if not project:
+        return []
+    if __package__:
+        from . import worktree_backfill
+    else:
+        import worktree_backfill
+    return worktree_backfill.load(_db, project, common, place, roots, deadline)
+
+
+def _worktree_exp_merges(common, place, nodes, deadline):
+    project = _project_key()
+    if not project:
+        return []
+    if __package__:
+        from . import worktree_backfill
+    else:
+        import worktree_backfill
+    return worktree_backfill.exp_merges(_db, project, common, place, nodes, deadline)
+
+
+_worktree_backfill.exp_merges = _worktree_exp_merges
+
+
 def _worktree_history(deadline):
     """Read only recent local hints, never enrich the entire stopped roster."""
     project = _project_key()
@@ -1473,6 +1500,9 @@ def _worktree_agents(*, version_only=False):
                   if _action_launch_revision(fields, births) == row["session_action_revision"]]
     try:
         if agents and _project_key():
+            for agent in agents:
+                if agent.get("project_key") == _project_key() and agent.get("mail_agent_id") and agent.get("created"):
+                    agent["_actor"] = _actor_module()._digest(agent["project_key"], agent["mail_agent_id"])
             _worktree_grants(agents, _project_key(), time.monotonic() + .4)
     except (sqlite3.Error, OSError, ImportError, ValueError, RuntimeError):
         pass  # Missing proof never removes an agent or promotes an old reservation.
@@ -2100,6 +2130,7 @@ class _AgentsAnswer:
                 **payload,
                 "scope": "live",
                 "worktrees_mail_v1": True,
+                **({"telemetry_commit": INSTALLED_COMMIT} if INSTALLED_COMMIT else {}),
                 "agents": [row for row in rows if _is_live_roster_row(row)],
                 "retired": [row["name"] for row in rows if row.get("category") == "retired"],
             }
@@ -2276,7 +2307,8 @@ _CLAUDE_CANDIDATE_INVENTORIES = _VersionedDisplayCache(4)
 
 # These POSTs change nothing the roster or graph shows. A visible dashboard page
 # renews its WSL lease every 15 seconds, so it must not empty their caches.
-_DISPLAY_NEUTRAL_POSTS = frozenset({"/api/wsl-anchor/lease", "/api/jserr", "/api/find"})
+_DISPLAY_NEUTRAL_POSTS = frozenset({"/api/wsl-anchor/lease", "/api/jserr", "/api/find",
+                                    "/api/worktrees/translate"})
 
 
 def invalidate_display_reuse() -> None:
@@ -4780,6 +4812,7 @@ _MOBILE_FIELDS = (
     "project_key", "created",  # Legacy push identity and pane generation.
 )
 _MOBILE_RUNNING_FIELDS = (
+    "session_action_revision",
     "act_state", "act_disp", "stall_reason_code", "ctx_used", "work_disp", "effort_live", "effort_unavailable",
     "speed_live", "speed",
     "computer_use", "browser_use", "browser_mode", "computer_use_source", "browser_use_source",
@@ -12532,7 +12565,7 @@ def _human_wait_send(row, screen):
 def _local_sticker_machine_label() -> str:
     tag = "Mac" if sys.platform == "darwin" else "WSL" if _is_wsl() else "Linux" if sys.platform.startswith("linux") else sys.platform
     label = str((_load_peer_snapshot_config() or {}).get("self_label") or "").strip()
-    return f"{tag}/{label}" if label and len(label) <= 32 and label.isprintable() and label.casefold() != tag.casefold() else tag
+    return label if label and len(label) <= 32 and label.isprintable() else tag
 
 
 def _sticker_rpc(project: str, name: str, req_id: str, timeout: int, **fields) -> tuple[str, bool]:
@@ -15535,7 +15568,7 @@ def _has_model_inventory():
     # Native Windows cannot import the POSIX launcher used by both backends.
     if sys.platform == "win32":
         return False
-    if model_controller.enabled():
+    if model_controller.enabled() or model_profiles.has_profiles(RUNTIME_DIR):
         return True
     _, _, servers = _keyless_model_servers()
     return bool(servers)
@@ -15550,7 +15583,26 @@ def _builtin_model_request(request):
     return model_loading.builtin_controller(servers, native, labels)(request)
 
 
+def _extra_model_request(request, exclude=()):
+    document, native, servers = _keyless_model_servers()
+    filtered = {k: v for k, v in servers.items() if k not in exclude}
+    labels = {p: s.get("label") for p, s in document.get("backends", {}).items()
+              if isinstance(s, dict) and isinstance(s.get("label"), str)}
+    direct = model_loading.builtin_controller(filtered, native, labels)(request) if filtered else []
+    return model_profiles.read_and_merge(direct, RUNTIME_DIR, native, exclude=exclude)
+
+
+def _dispatch_model_request(command, route):
+    if route == "profile":
+        _, native, _ = _keyless_model_servers()
+        return model_profiles.execute(command, RUNTIME_DIR, native)
+    return _builtin_model_request(command)
+
+
 model_controller._fallback = _builtin_model_request
+model_controller._default_fallback = _builtin_model_request
+model_controller._extra = _extra_model_request
+model_controller._dispatch = _dispatch_model_request
 
 
 def model_load_payload(name=None, *, check=False):
@@ -15567,7 +15619,8 @@ def model_load_payload(name=None, *, check=False):
     if name is None:
         result = {}
         command_on = model_controller.enabled()
-        if not command_on and not servers:
+        profiles_on = model_profiles.has_profiles(RUNTIME_DIR)
+        if not command_on and not profiles_on and not servers:
             return {"loads": []}
         try:
             # Read servers BEFORE agent activity so newly-started work is never missed.
@@ -15589,21 +15642,24 @@ def model_load_payload(name=None, *, check=False):
             result["job"] = model_controller.job_status(() if check else result["inventory"])
         except (ValueError, KeyError, AttributeError, TypeError):
             return {"loads": [], "failed": True, "job": model_controller.job_status()}
-        if command_on:
-            result["loads"] = [dict(provider=s["provider"], url_index=m["url_index"], id=m["id"],
-                                    elapsed=m["elapsed"], phase="loading")
-                               for s in result["inventory"] for m in s["models"] if m["phase"] == "loading"]
-        else:
-            answered = {(e["provider"], e["url_index"]): servers[e["provider"], e["url_index"]]
-                        for e in entries if not e.get("unavailable") and (e["provider"], e["url_index"]) in servers}
-            result["loads"] = [] if check else _model_loads.listing(answered)
-            by_load = {(row["provider"], row["url_index"], row["id"]): row for row in result["loads"]}
-            for host in result["inventory"]:
-                for model in host["models"]:
-                    if (hit := by_load.get((host["provider"], model["url_index"], model["id"]))):
-                        model["elapsed"] = hit.get("elapsed")
-                        if hit.get("estimate") is not None:
-                            model["estimate"] = hit["estimate"]
+        answered = {(e["provider"], e["url_index"]): servers[e["provider"], e["url_index"]]
+                    for e in entries if not e.get("unavailable") and not e.get("_external")
+                    and e.get("kind") in (None, "llama-swap") and (e["provider"], e["url_index"]) in servers}
+        loads = [] if check else _model_loads.listing(answered)
+        by_load = {(row["provider"], row["url_index"], row["id"]): row for row in loads}
+        for host in result["inventory"]:
+            for model in host["models"]:
+                key = (host["provider"], model["url_index"], model["id"])
+                if (hit := by_load.get(key)):
+                    model["elapsed"] = hit.get("elapsed")
+                    if hit.get("estimate") is not None:
+                        model["estimate"] = hit["estimate"]
+                elif model["phase"] == "loading":
+                    row = dict(provider=host["provider"], url_index=model["url_index"], id=model["id"],
+                               elapsed=model["elapsed"], phase="loading")
+                    loads.append(row)
+                    by_load[key] = row
+        result["loads"] = loads
         return result
     launch = _model_launch(name)
     key, model = launch.get("url_key"), launch.get("model")
@@ -16108,6 +16164,62 @@ def _spawn_picker_fields(has_native: bool) -> dict:
         "supports_efficient_file_io": True,
         **_spawn_browser_catalog(),
     }
+
+
+def _translation_folders(fields, provider, rows):
+    native = _standard_catalog_module().thin_launcher().native_connections
+    doc = native.read_manifest(os.environ.get('AGENTSTACK_MANAGED_SPAWN_CONFIG') or '')
+    _, spec = native.resolve_connection(doc, provider)
+    if 'allowed_workspaces' not in spec:
+        return None
+    sources = fields.get('sources')
+    if not isinstance(sources, list) or len(sources) != len(rows):
+        return {}
+    scope = worktrees._scope(_spawn_roots(), _worktree_root())
+    allowed, checks = {}, {}
+    for index, pairs in enumerate(sources):
+        if not isinstance(pairs, list):
+            continue
+        for pair in pairs:
+            if not isinstance(pair, list) or len(pair)!=2 or not all(isinstance(s,str) for s in pair):
+                continue
+            src = worktrees._dag().resolve(scope, False, *pair)
+            if not src:
+                continue
+            folder = str(src.place.folder)
+            if folder not in checks:
+                try:
+                    native.require_workspace(doc, provider, folder)
+                    checks[folder] = True
+                except (OSError, ValueError):
+                    checks[folder] = False
+            if checks[folder]:
+                allowed[index] = folder
+                break
+    return allowed
+
+
+def _title_routes(module, catalog=False, keyed_model=None):
+    """Reuse the New agent model sources and launch paths, without starting an agent."""
+    if sys.platform == 'win32':
+        return
+    document, native, servers = _keyless_model_servers()
+    if keyed_model:
+        yield from module.keyed_routes(document, native, keyed_model)
+        return
+    claude = claude_models_mod.child_cli_path()
+    codex = codex_models.resolve_launcher().binary
+    if claude and shutil.which(claude):
+        models = _claude_models()
+        provider = dict(id='claude', models=models, harnesses=[dict(available=True)],
+                        model_efforts={m: claude_models_mod.effort_policy(m)[0] for m in models})
+        yield from module.cli_routes(dict(providers=[provider]), {'claude': claude})
+    if codex:
+        yield from module.cli_routes(dict(providers=[codex_models.provider_catalog()]), {'codex': codex})
+    if catalog:
+        yield from module.cloud_routes(document)
+        yield from module.keyed_routes(document, native)
+    yield from module.local_routes(native, servers, document)
 
 
 def spawn_names_payload(*, models_only=False) -> dict:
@@ -20012,8 +20124,10 @@ def _mtls_peer_relay(
         if connected is not None:
             connected(conn.sock)
         headers: dict[str, str] = {"Connection": "close"}
-        if relay_path == worktree_peers.EXPORT and req_headers.get("X-Orrery-Worktree-Tasks") == "1":
-            headers["X-Orrery-Worktree-Tasks"] = "1"
+        if relay_path == worktree_peers.EXPORT:
+            for key in ("X-Orrery-Worktree-Tasks", worktree_peers.ACTORS):
+                if req_headers.get(key) == "1":
+                    headers[key] = "1"
         if method == "POST":
             payload = body_bytes if body_bytes is not None else b""
             headers["Content-Type"] = "application/json"
@@ -21731,7 +21845,9 @@ class Handler(BaseHTTPRequestHandler):
                 if not target:
                     return self._send(400, b'{}', "application/json")
                 code, payload = worktrees.read(target, _spawn_roots(), _worktree_agents,
-                    managed=_worktree_root(), history=_worktree_history, runtime=RUNTIME_DIR, export=exporting)
+                    managed=_worktree_root(), history=_worktree_history, runtime=RUNTIME_DIR, export=exporting,
+                    git_actors=exporting and self.headers.get(worktree_peers.ACTORS) == "1",
+                    backfill=_worktree_backfill)
                 if exporting and code == 200:
                     payload = worktree_peers.project(payload, tasks=self.headers.get("X-Orrery-Worktree-Tasks") == "1")
                 elif code == 200 and target == "/api/worktrees":
@@ -22380,7 +22496,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _do_post(self):
         path = urlparse(self.path).path
-        if path == "/api/worktrees/title":
+        if path in ("/api/worktrees/title", "/api/worktrees/translate"):
+            translating = path.endswith("/translate")
             self.close_connection = True
             headers = self.headers
             if (self.path != path or self.requestline.split()[1] != path
@@ -22391,7 +22508,7 @@ class Handler(BaseHTTPRequestHandler):
             if ("Transfer-Encoding" in headers or "Content-Encoding" in headers
                     or headers.get_all("Content-Type") != ["application/json"]
                     or len(lengths) != 1 or not re.fullmatch("[0-9]{1,5}", lengths[0])
-                    or not 0 < int(lengths[0]) <= 4096):
+                    or not 0 < int(lengths[0]) <= (65536 if translating else 4096)):
                 return self._send(400, b'{}', "application/json")
             self.connection.settimeout(5)
             body = self.rfile.read(int(lengths[0]))
@@ -22401,7 +22518,16 @@ class Handler(BaseHTTPRequestHandler):
                 fields = json.loads(body.decode(), object_pairs_hook=worktrees._unique)
             except (ValueError, RecursionError):
                 return self._send(400, b'{}', "application/json")
-            if isinstance(fields, dict) and "repos" in fields:
+            if translating:
+                try:
+                    from dashboard import worktree_translation
+                except ModuleNotFoundError:
+                    import worktree_translation
+                code, result = worktree_translation.translate(
+                    RUNTIME_DIR, fields, lambda model=None: _title_routes(worktree_translation,
+                        fields.get('op') in ('choices', 'select'), model),
+                    lambda provider, rows: _translation_folders(fields, provider, rows))
+            elif isinstance(fields, dict) and "repos" in fields:
                 code, result = self._repo_picker(fields)
             else:
                 code, result = worktrees.save(body, _spawn_roots(), _worktree_root(), RUNTIME_DIR)

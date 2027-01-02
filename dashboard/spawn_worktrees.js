@@ -1,4 +1,5 @@
 // Both launchers import this module only after a destination offers checkouts.
+// Demo hides words over the whole page (demo_mode.js), so nothing here depends on it.
 (() => {
   const node = (tag, text = '') => {
     const el = document.createElement(tag);
@@ -67,7 +68,7 @@
     const wrap = node('span'), img = node('img');
     wrap.className = 'tree-face';
     img.alt = a.name;
-    img.onerror = () => img.replaceWith?.(node('small',a.name.slice(0,2)));
+    img.onerror = () => { const s = node('small',a.name.slice(0,2)); s.className = 'initials'; img.replaceWith?.(s); };
     if (typeof portrait === 'function') img.src = portrait(a.name);
     wrap.append(img);
     const asset = brands.get(a.provider) || brands.get(a.harness_kind) || brands.get(a.program);
@@ -81,7 +82,7 @@
     return wrap;
   }
 
-  function mount(after, data, {machine, portrait, select, resize, demo}) {
+  function mount(after, data, {machine, portrait, select, resize}) {
     if (!styles.isConnected) document.head.append(styles);
     const host = node('div'), panel = node('div'), list = node('div'), search = node('input');
     host.className = 'launch-trees';
@@ -93,8 +94,6 @@
     const rows = data.choices.slice().sort((a,b) => Number(b.people.length>0)-Number(a.people.length>0)
       || b.updated-a.updated);
     const initial = rows.filter(r => r.people.length || (!r.merged && r.updated >= data.now-72*3600));
-    const aliases = new Map(rows.map((row,i)=>[row,'Workspace '+(i+1)]));
-    let lastDemo = Boolean(demo());
     let picked = null;
     function pick(row, create = false) {
       picked = row;
@@ -111,21 +110,21 @@
       return b;
     }
     function paint() {
-      const masked = demo(), q = search.value.trim().toLowerCase();
-      const matches = q ? rows.filter(r => (masked ? [aliases.get(r)] : [r.title,r.branch,...r.people.map(a=>a.name)])
+      const q = search.value.trim().toLowerCase();
+      const matches = q ? rows.filter(r => [r.title,r.branch,...r.people.map(a=>a.name)]
         .some(s=>s.toLowerCase().includes(q))).sort((a,b)=>Number(a.merged)-Number(b.merged)) : initial;
       list.replaceChildren();
       for (const r of matches) {
         const b = option(r,''), title = node('span');
         b.className = 'tree-row';
         title.className = 'tree-title';
-        title.append(node('span',masked?aliases.get(r):r.title),
-          node('small',masked?'Branch':(r.branch||r.sha.slice(0,8))+' · '+machine+(r.merged?' · Merged':'')));
+        title.append(node('span',r.title),
+          node('small',(r.branch||r.sha.slice(0,8))+' · '+machine+(r.merged?' · Merged':'')));
         b.append(title);
-        if (!masked) for (const a of r.people.slice(0,2)) b.append(face(a,portrait));
+        for (const a of r.people.slice(0,2)) b.append(face(a,portrait));
         if (r.people.length) {
           const people = node('small','In use');
-          if (!masked) people.append(node('br'),document.createTextNode(r.people.map(a=>a.name).join(', ')));
+          people.append(node('br'),document.createTextNode(r.people.map(a=>a.name).join(', ')));
           people.style.cssText='max-width:25%;overflow-wrap:anywhere';
           b.append(people);
         }
@@ -156,8 +155,7 @@
     function paintBase() {
       if (!data.create || !bases.length) return;
       const index = Math.max(0,change.selectedIndex);
-      change.replaceChildren(...bases.map((r,i)=>new Option(demo()?'Base '+(i+1):
-        (r.branch||'Detached')+' · '+r.sha.slice(0,8),i)));
+      change.replaceChildren(...bases.map((r,i)=>new Option((r.branch||'Detached')+' · '+r.sha.slice(0,8),i)));
       change.selectedIndex = index;
       const next = option(bases[index],'New from '+change.selectedOptions[0].textContent,true);
       next.style.overflowWrap = 'anywhere';
@@ -175,16 +173,11 @@
     after.after(host);
     resize?.();
     return {remove:()=>host.remove(), refresh:()=>{
-      if (lastDemo !== Boolean(demo())) {
-        lastDemo = Boolean(demo());
-        search.value = '';
-        list.replaceChildren();
-      }
       paintBase();
       if (!panel.hidden) paint();
     }};
   }
-  function mountCompact(host, data, {machine, portrait, select, resize, demo, initialChoice, initialMode}) {
+  function mountCompact(host, data, {machine, portrait, select, resize, initialChoice, initialMode}) {
     if (!styles.isConnected && typeof document.head?.append === 'function') document.head.append(styles);
     host?.replaceChildren?.();
     const root = node('section');
@@ -193,10 +186,8 @@
     const rows = (data.choices || []).slice().sort((a,b) => Number((b.people||[]).length>0)-Number((a.people||[]).length>0)
       || b.updated-a.updated);
     const initial = rows.filter(r => (r.people||[]).length || (!r.merged && r.updated >= data.now-72*3600));
-    const aliases = new Map(rows.map((row,i)=>[row,'Workspace '+(i+1)]));
     const sourcePath = String(data.source || '').replace(/\/+$/,'');
     const viewedRow = rows.find(r => String(r.path || '').replace(/\/+$/,'') === sourcePath);
-    let lastDemo = Boolean(demo());
     let mode = initialMode === 'create' || initialMode === 'join' ? initialMode : 'direct';
     let viewMode = initialMode === 'create' ? 'create' : initialMode === 'join' ? 'join' : 'all';
     let picked = null, pickedCreate = false;
@@ -232,8 +223,7 @@
       }
       creating.hidden = false;
       const index = Math.max(0, baseSelect ? baseSelect.selectedIndex : 0);
-      baseSelect.replaceChildren(...bases.map((r,i)=>new Option(demo() ? 'Base '+(i+1) :
-        (r.branch || 'Detached')+' · '+r.sha.slice(0,8), i)));
+      baseSelect.replaceChildren(...bases.map((r,i)=>new Option((r.branch || 'Detached')+' · '+r.sha.slice(0,8), i)));
       baseSelect.selectedIndex = index;
       const selected = baseSelect.selectedOptions?.[0]?.textContent
         ?? baseSelect.options?.[index]?.textContent ?? '';
@@ -271,13 +261,11 @@
     }
     direct.onclick = () => pick(null);
     function paintDirect() {
-      const masked = demo();
-      const occupants = !masked && viewedRow ? (viewedRow.people || []).map(a => a.name).filter(Boolean) : [];
+      const occupants = viewedRow ? (viewedRow.people || []).map(a => a.name).filter(Boolean) : [];
       direct.setAttribute('aria-pressed', String(picked === null && mode === 'direct'));
-      directText.replaceChildren(node('strong', masked ? 'Workspace' : 'Use this directory'),
-        node('small', masked ? 'Direct'
-          : occupants.length ? 'Direct · In use by ' + occupants.join(', ')
-            : 'Direct · launch in this repo folder'));
+      directText.replaceChildren(node('strong', 'Use this directory'),
+        node('small', occupants.length ? 'Direct · In use by ' + occupants.join(', ')
+          : 'Direct · launch in this repo folder'));
     }
     function applyViewMode() {
       const canCreate = Boolean(data.create && bases.length);
@@ -332,8 +320,8 @@
     }
     function paint() {
       applyViewMode();
-      const masked = demo(), q = search.value.trim().toLowerCase();
-      const matches = q ? rows.filter(r => (masked ? [aliases.get(r)] : [r.title,r.branch,...(r.people||[]).map(a=>a.name)])
+      const q = search.value.trim().toLowerCase();
+      const matches = q ? rows.filter(r => [r.title,r.branch,...(r.people||[]).map(a=>a.name)]
         .some(s=>String(s||'').toLowerCase().includes(q))).sort((a,b)=>Number(a.merged)-Number(b.merged)) : initial;
       paintDirect();
       paintBase();
@@ -345,15 +333,15 @@
         b.className = 'tree-row';
         b.setAttribute('aria-pressed', String(picked === r && !pickedCreate));
         main.className = 'tree-title';
-        main.append(node('span',masked?aliases.get(r):r.title),
-          node('small',masked?'Branch':(r.branch||r.sha.slice(0,8))+' · '+machine+(r.merged?' · Merged':'')));
+        main.append(node('span',r.title),
+          node('small',(r.branch||r.sha.slice(0,8))+' · '+machine+(r.merged?' · Merged':'')));
         b.append(main);
-        if (!masked) for (const a of (r.people||[]).slice(0,2)) b.append(face(a,portrait));
+        for (const a of (r.people||[]).slice(0,2)) b.append(face(a,portrait));
         if ((r.people||[]).length) {
           const people = node('span');
           people.className = 'tree-occupants';
-          people.append(node('span','In use' + (masked ? '' : ' · '+r.people.length)));
-          if (!masked) people.append(node('small',r.people.map(a=>a.name).join(', ')));
+          people.append(node('span','In use · '+r.people.length));
+          people.append(node('small',r.people.map(a=>a.name).join(', ')));
           b.append(people);
         }
         action.className = 'tree-action';
@@ -438,10 +426,6 @@
         root.remove?.();
       },
       refresh: () => {
-        if (lastDemo !== Boolean(demo())) {
-          lastDemo = Boolean(demo());
-          search.value = '';
-        }
         paint();
       },
       focusMode: target => {

@@ -419,3 +419,23 @@ def test_own_receipt_and_current_job_are_distinct(phone,lost):
     if not lost:
         assert not js("document.querySelector('#model-result').matches(':popover-open')")
     assert len(state['controls'])==1
+
+
+def test_unreadable_gpu_slot_shows_dash(phone):
+    client, js, wait, state = prepare(phone)
+    state['snapshot']['model_inventory'] = True
+    state['inventory'] = dict(inventory=[
+        dict(label='Loft', provider='test', url_index=0, inflight=0,
+             models=[dict(id='Oak', phase='ready', slots=[2], users=[])],
+             gpus=[dict(label='Cobalt', total=24576, used=12288, util=50)]),
+        dict(label='Empty', provider='test', url_index=1, inflight=0,
+             models=[dict(id='Pine', phase='ready', slots=[0, 1], users=[])],
+             gpus=[]),
+    ])
+    refresh(js)
+    wait("!document.querySelector('#model-open').hidden", 12)
+    tap(client, js, '#model-open')
+    wait("document.querySelectorAll('.model-item').length===2", 12)
+    items = js("[...document.querySelectorAll('.model-item')].map(el=>el.innerText)")
+    assert 'GPU 2' in items[0] and '—' in items[0]
+    assert '2 GPUs' in items[1] and not js("document.querySelectorAll('.model-item')[1].querySelector('.model-gpu')")

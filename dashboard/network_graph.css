@@ -225,41 +225,18 @@
   stroke-width: 2.8;
 }
 
-:is(#net, .miniorrery.telemetry-physics) .node.sp-none .dot {
-  fill: var(--ink-faint, #5f5c52);
-}
-
-:is(#net, .miniorrery.telemetry-physics) .node.sp-parent .dot {
-  fill: var(--ln-local, #5fb3a3);
-}
-
-:is(#net, .miniorrery.telemetry-physics) .node.sp-child .dot {
-  fill: var(--ln-remote, #b58be0);
-}
-
-:is(#net, .miniorrery.telemetry-physics) .node.sp-both .dot {
-  fill: var(--ln-delegate, #83b06a);
+:is(#net, .miniorrery.telemetry-physics) .node .dot {
+  fill: var(--machine-color, var(--ink-faint, #5f5c52));
 }
 
 :is(#net, .miniorrery.telemetry-physics) .node .prole {
-  stroke: var(--ink-faint, #5f5c52);
-  stroke-width: 1.55;
-}
-
-:is(#net, .miniorrery.telemetry-physics) .node.sp-parent .prole {
-  stroke: var(--ln-local, #5fb3a3);
-}
-
-:is(#net, .miniorrery.telemetry-physics) .node.sp-child .prole {
-  stroke: var(--ln-remote, #b58be0);
-}
-
-:is(#net, .miniorrery.telemetry-physics) .node.sp-both .prole {
-  stroke: var(--ln-delegate, #83b06a);
+  stroke: var(--machine-color, var(--ink-faint, #5f5c52));
+  stroke-opacity: .42;
+  stroke-width: 1.35;
 }
 
 :is(#net, .miniorrery.telemetry-physics) .node.run :is(.dot, .prole) {
-  stroke-width: 2.8;
+  stroke-width: 1.55;
 }
 
 :is(#net, .miniorrery.telemetry-physics) .node:hover :is(.dot, .prole) {

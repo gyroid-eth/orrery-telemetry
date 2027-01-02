@@ -875,11 +875,8 @@ def test_worktree_folder(phone, create):
     assert js("tree().scrollWidth<=tree().clientWidth && tree().querySelector('.tree-row').offsetHeight>=44")
     js("""const lookup=tree().querySelector('input'); lookup.value='feature';
         lookup.dispatchEvent(new Event('input')); document.documentElement.dataset.demo='on'""")
-    assert js("lookup.value === ''")
-    js("lookup.value='Workspace 1';lookup.dispatchEvent(new Event('input'))")
-    assert js("tree().querySelector('.tree-row').innerText.includes('Workspace 1')")
-    assert js("!['spawn-directory','spawn-folder-quick'].some(id=>el(id).outerHTML.includes('/workspace'))")
-    wait("!tree().innerText.includes('FixtureAgent') && !tree().innerText.includes('Active work')")
+    assert js("lookup.value === 'feature'")
+    assert js("el('spawn-directory').options[0].textContent==='Workspace' && tree().innerText.includes('FixtureAgent')")
     js("document.documentElement.dataset.demo='off'")
     wait("tree().innerText.includes('FixtureAgent')")
     js("""const search=tree().querySelector('input');search.value='earlier';search.dispatchEvent(new Event('input'))""")
@@ -894,9 +891,9 @@ def test_worktree_folder(phone, create):
     wait("!!tree()")
     assert js("el('spawn-folder-quick').innerText.trim()") == 'Workspace'
     assert js("el('spawn-directory').options[0].textContent") == 'Workspace'
+    before = js("el('spawn-folder-name').textContent")
     js("document.documentElement.dataset.demo='on'")
-    wait("el('spawn-folder-name').textContent==='Workspace'")
-    assert js("!['spawn-directory','spawn-folder-quick'].some(id=>el(id).outerHTML.includes('/workspace'))")
+    assert js("el('spawn-folder-name').textContent") == before
     js("document.documentElement.dataset.demo='off';el('spawn-folder-chip').click();el('spawn-review-button').click()")
     wait("el('spawn-notice').textContent.includes('is ready')")
     posted, = [body for op,body in state['calls'] if op=='spawn']

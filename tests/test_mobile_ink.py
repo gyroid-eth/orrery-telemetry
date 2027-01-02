@@ -323,10 +323,10 @@ def test_annotated_page(kind, width):
                 wait("!!document.querySelector('.ink-still .conversation-ink-layer button')")
                 js("""window.OrreryDemo={...window.OrreryDemo,on:true,project:text=>({text,ranges:[]})};
                     document.documentElement.dataset.demo='on'""")
-                masked="getComputedStyle(document.querySelector('.ink-still img')).opacity==='0'"
-                assert js("!document.querySelector('.ink-paper').hidden && "+masked)
+                visible="getComputedStyle(document.querySelector('.ink-still img')).opacity==='1'"
+                assert js("!document.querySelector('.ink-paper').hidden && "+visible)
                 for selector in ('.pin-preview img','.pin-mini img'):
-                    assert js(f"getComputedStyle(document.querySelector('{selector}')).opacity==='0'")
+                    assert js(f"getComputedStyle(document.querySelector('{selector}')).opacity==='1'")
                 tap('.conversation-preview-close')
                 js("document.querySelector('.pin-number').click()")
                 wait("!!document.querySelector('.conversation-ink:not([hidden])')")
@@ -338,7 +338,7 @@ def test_annotated_page(kind, width):
                     client.call('Input.dispatchTouchEvent',type='touch'+event,
                                 touchPoints=[dict(x=cx+x,y=cy,id=i+1) for i,x in enumerate(dx)])
                 wait(f"{still}.width>{box['width']}")
-                assert js(masked)
+                assert js(visible)
                 js("document.querySelector('.ink-still .conversation-ink-layer button').click()")
                 wait("document.activeElement?.classList.contains('doc-comment-input')")
                 assert js("document.activeElement.value")=='Check dimensions'
@@ -347,7 +347,7 @@ def test_annotated_page(kind, width):
                 js("document.querySelector('.doc-comment-close-x').click()")
                 js("OrreryDemo.on=false;document.documentElement.dataset.demo='off'")
                 assert js("document.querySelector('.ink-still img').src.split(',')[1]") == original
-                assert not js(masked)
+                assert js(visible)
                 assert js(saved)==original
                 tap('.conversation-preview-close')
             if kind == 'pdf':

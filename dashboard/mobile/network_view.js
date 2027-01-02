@@ -4,13 +4,7 @@
 const core=window.OrreryNetworkCore;
 // Both pickers use only fields already visible to the mobile client.
 const folded=value=>String(value??'').trim().toLocaleLowerCase();
-function masked(){
- const {demo,demoSync}=document.documentElement.dataset;
- return demoSync!=='ready'||demo==='on'||window.OrreryDemo?.on;
-}
 function describe(a){
- // A partial match on name@machine can expose the other half.
- if(masked())return {name:'Agent',label:'Agent',role:'',pc:'',models:[],terms:['agent']};
  const local=a.isRemote?null:window.OrreryMobileProfile?.localMachine?.();
  const slug=a.machineSlug||a.machine_slug||local?.slug||'';
  const pc=slug==='local'?'':slug||a.machineName||a.machine_name||'';
@@ -46,7 +40,7 @@ const fitNames=new ResizeObserver(entries=>{
 function draw(row,a,term='',reason=''){
  const {name,role,pc,models,label}=describe(a);
  row.classList.add('person-row');
- const face=window.OrreryMobileProfile.face(masked()?name:a.name);
+ const face=window.OrreryMobileProfile.face(a.name);
  const copy=document.createElement('span');copy.className='person-copy';
  const line=document.createElement('span');line.className='person-line';
  const title=document.createElement('strong');title.className='graph-status-name name';
@@ -59,22 +53,11 @@ function draw(row,a,term='',reason=''){
  if(role){const sub=document.createElement('span');sub.className='person-role';sub.textContent=role;copy.append(sub);}
  row.append(face,copy);
 }
-function onDemoChange(refresh){
- const html=document.documentElement;
- const state=()=>[html.dataset.demo,html.dataset.demoSync].join(':');
- let previous=state();
- new MutationObserver(()=>{
-  const next=state();
-  if(next===previous)return;
-  previous=next;
-  refresh();
- }).observe(html,{attributes:true,attributeFilter:['data-demo','data-demo-sync']});
-}
-// Identity is independent of the display text and stays out of masked markup.
+// Keep navigation independent of the displayed label.
 const targets=new WeakMap();
 function identify(element,name,attribute){
  targets.set(element,name);
- if(attribute&&!masked())element.dataset[attribute]=name;
+ if(attribute)element.dataset[attribute]=name;
 }
 function bindSearch(input,update){
  input.placeholder='Search by name, role, or model…';
@@ -94,10 +77,9 @@ function bindSearch(input,update){
    e.stopImmediatePropagation();
   }
  },true);
- onDemoChange(()=>{composing=false;committed=undefined;input.value='';update();});
  return ()=>composing;
 }
-window.OrreryPeople={describe,matches,draw,bindSearch,masked,fitNames,onDemoChange,identify,target:element=>targets.get(element)};
+window.OrreryPeople={describe,matches,draw,bindSearch,fitNames,identify,target:element=>targets.get(element)};
 const compare=(a,b)=>a<b?-1:a>b?1:0;
 const edgeKey=({source,target,kind,source_agent_id,target_agent_id})=>
  JSON.stringify([source,target,kind,source_agent_id,target_agent_id]);
@@ -124,8 +106,12 @@ function shortenRole(ctx,full){
  }
  return shown;
 }
+const DRAG_PARAMS=Object.freeze({
+ DRAG_NAMES:{label:'Drag names',min:1,max:30,step:1},
+ DRAG_ROLES:{label:'Drag roles',min:0,max:30,step:1}
+});
 const mobileDefaults=()=>{
- const out={...core.defaults,LWMUL:.6};
+ const out={...core.defaults,LWMUL:.6,DRAG_ROLES:30};
  for(const[k,p]of Object.entries(core.parameters)){
   if(typeof p.mobileDefault==='number'&&Number.isFinite(p.mobileDefault))out[k]=p.mobileDefault;
  }
@@ -147,7 +133,11 @@ class NetworkView{
    this.update(this.snapshot);
   };
   this.map=new Map();this.elements={node:new Map(),edge:[],badge:[]};this.edges=[];this.spawn=[];
-  this.params=mobileDefaults();this.mode='focus';this.selected='';this.agents=[];
+  this.params=mobileDefaults();this.mode='focus';this.depth=2;this.selected='';this.agents=[];
+  try{
+   const savedDepth=Number(localStorage.getItem('orrery.mobile.networkDepth'));
+   if([1,2,3].includes(savedDepth))this.depth=savedDepth;
+  }catch(_){}
   this.view={vx:0,vy:0,k:1};this.raf=0;this.hot=0;this.userView=false;this.onSelect=onSelect;this.onMailPair=onMailPair;this.pointerEnded=-Infinity;
   this.reduced=matchMedia('(prefers-reduced-motion:reduce)').matches;
   this.highlighted='';this.dragged='';this.draggedNodes=new Map();this.bgPointers=new Map();
@@ -158,7 +148,7 @@ class NetworkView{
   this.rect=null;
   if(typeof ResizeObserver!=='undefined')new ResizeObserver(()=>{this.rect=null;}).observe(this.svg);
   this.nameLayer=core.svgEl('g',{'aria-hidden':'true','pointer-events':'none',class:'focus-name-badges'});
-  this.focusNames=new Map();
+  this.focusNames=new Map();this.dragNeighborCount=0;this.dragActiveSet=null;
   this.rolePillText=new WeakMap();this.rolePillFrame=0;this.rolePillFonts=0;this.rolePillsFitted=false;
   const refitRoles=()=>{this.rolePillFonts++;this.scheduleRolePills();};
   document.fonts?.ready.then(refitRoles);
@@ -166,6 +156,7 @@ class NetworkView{
   try{
    const saved=JSON.parse(localStorage.getItem('orrery.mobile.network')||'{}');
    for(const[k,p]of Object.entries(core.parameters))if(typeof saved[k]==='number'&&Number.isFinite(saved[k]))this.params[k]=Math.max(p.min,Math.min(p.max,saved[k]));
+   for(const[k,p]of Object.entries(DRAG_PARAMS))if(typeof saved[k]==='number'&&Number.isFinite(saved[k]))this.params[k]=Math.max(p.min,Math.min(p.max,Math.round(saved[k])));
   }catch(_){}
   core.createDefs(this.svg);
   this.ios=window.CSS?.supports('-webkit-touch-callout','none');
@@ -292,7 +283,7 @@ class NetworkView{
   // a change that moves a row to the top can keep the existing SVG elements.
   const mail=merged.edges.map(edge=>[edgeKey(edge),edge]).sort(([a],[b])=>compare(a,b));
   this.mail=mail.map(([,edge])=>edge);
-  const layoutKey=JSON.stringify([this.mode,this.mode==='focus'?this.selected:'',roster.map(a=>a.name),
+  const layoutKey=JSON.stringify([this.mode,this.mode==='focus'?this.selected:'',this.mode==='focus'?this.depth:'',roster.map(a=>a.name),
    roster.map(a=>a.machineId||''),mail.map(([key])=>key),this.graphSpawn.map(spawnKey)]);
   const renderKey=JSON.stringify(roster.map(a=>[a.name,a.displayName||'',a.machineId||'',a.machineName||'',a.machineSlug||'',a.machineGlyph||'',a.machineGlyphId||'',a.machineEmoji||'',a.machineColor||'',a.machineTone||'',a.isRemote?1:0,
    a.role,a.provider,a.model,a.program||'',a.locality,a.running,a.retired,a.state,a.act_disp??a.act_state,
@@ -514,7 +505,7 @@ class NetworkView{
   }
   // A settled graph has no physics ticks during a pinch. Resolve once on
   // entering the labelled view, never on pan or subsequent zoom frames.
-  if(entering&&this.userView&&[...this.map.values()].some(g=>g.roleLabel)){
+  if(entering&&this.userView&&!this.dragged&&[...this.map.values()].some(g=>g.roleLabel)){
    const origins=Array.from(this.map.values(),g=>[g,g.x,g.y]);
    core.separateNodes(this.map,this.portraitSpacing(),this.map.size<=64?18:6);
    for(const [g,x,y] of origins)g._roleShift={x:g.x-x,y:g.y-y};
@@ -522,6 +513,87 @@ class NetworkView{
   }
  }
  syncFocusNames(){
+  const drag=this.dragged&&this.map.has(this.dragged)?this.dragged:'';
+  this.net.classList.toggle('drag-names',Boolean(drag));
+  if(drag){
+   const neighbors=[],seen=new Set([drag]);
+   for(const {s,t} of this.elements.edge){
+    if(s===drag&&!seen.has(t)&&this.map.has(t)){seen.add(t);neighbors.push(t);}
+    else if(t===drag&&!seen.has(s)&&this.map.has(s)){seen.add(s);neighbors.push(s);}
+   }
+   const rank=name=>{
+    if(name===this.selected)return -1;
+    const st=this.map.get(name)?.actState;
+    return st==='ask'||st==='question'?0:st==='work'?1:st==='wait'?2:3;
+   };
+   neighbors.sort((a,b)=>(rank(a)-rank(b))||((this.map.get(b)?.deg||0)-(this.map.get(a)?.deg||0))||compare(a,b));
+   const width=this.viewport?.w??this.dimensions().w;
+   const showRoles=neighbors.length<=this.dragRoleLimit();
+   const crowded=neighbors.length>8;
+   const names=[drag,...neighbors];
+   this.dragNeighborCount=neighbors.length;
+   this.dragActiveSet=new Set(names);
+   const key=JSON.stringify(['drag',drag,showRoles,crowded,names.map(n=>{const g=this.map.get(n);return [n,g?.displayName||n,(n===drag||showRoles)?g?.roleLabel||'':''];})]);
+   if(key!==this.nameKey){
+    this.nameKey=key;
+    this.dragPlaced=false;this.dragLastGx=null;this.dragLastGy=null;this.dragLastMoveAt=null;
+    if(this.dragSettleTimer){clearTimeout(this.dragSettleTimer);this.dragSettleTimer=0;}
+    this.nameLayer.replaceChildren();this.focusNames.clear();
+    const measured=[];
+    for(const name of names){
+     const g=this.map.get(name),role=(name===drag||showRoles)?String(g?.roleLabel||'').trim():'';
+     const badgeH=role?36:22;
+     const container=core.svgEl('foreignObject',{width:NAME_WIDTH,height:badgeH,'data-name':name});
+     const wrap=document.createElement('div');wrap.className='drag-badge-wrap';wrap.style.height=badgeH+'px';
+     const pill=document.createElement('div');
+     pill.className='drag-badge'+(name===drag?' is-grabbed':'')+(crowded&&name!==drag?' is-crowded':'');
+     const nameRow=document.createElement('div');nameRow.className='drag-badge-name';
+     const text=document.createElement('span');text.textContent=g?.displayName||name;
+     nameRow.appendChild(text);
+     let moreEl=null;
+     if(name===drag&&neighbors.length){
+      moreEl=document.createElement('em');moreEl.className='drag-badge-more';moreEl.hidden=true;
+      nameRow.appendChild(moreEl);
+     }
+     pill.appendChild(nameRow);
+     if(role){
+      const sub=document.createElement('small');sub.className='drag-badge-role';sub.textContent=role;
+      pill.appendChild(sub);
+     }
+     wrap.appendChild(pill);container.appendChild(wrap);this.nameLayer.appendChild(container);
+     this.focusNames.set(name,container);
+     measured.push([name,container,pill,moreEl,badgeH,Boolean(role)]);
+    }
+    // Single batched read on drag start; zero layout reads during drag frames.
+    const withRole=[];
+    for(const item of measured){
+     const [name,container,pill,moreEl,badgeH,hasRole]=item;
+     container.pillEl=pill;
+     container.boxW=Math.min(NAME_WIDTH,Math.max(24,pill.offsetWidth));
+     container.boxH=Math.max(badgeH,pill.offsetHeight);
+     container.nameW=container.boxW;container.nameH=container.boxH;
+     container.wrapH=badgeH;container.hasRole=hasRole;
+     container.lastCompact=false;
+     container.moreEl=moreEl;container.lastOmitted=-1;
+     if(hasRole&&name!==drag)withRole.push(container);
+    }
+    if(withRole.length){
+     for(const c of withRole)c.pillEl.classList.add('is-compact');
+     for(const c of withRole){
+      c.nameW=Math.min(NAME_WIDTH,Math.max(24,c.pillEl.offsetWidth));
+      c.nameH=Math.max(20,c.pillEl.offsetHeight);
+     }
+     for(const c of withRole)c.pillEl.classList.remove('is-compact');
+    }
+    // Paint the grabbed badge last so it stays readable above every neighbor badge while dragging.
+    const grabbedEl=this.focusNames.get(drag);
+    if(grabbedEl)this.nameLayer.appendChild(grabbedEl);
+   }
+   this.placeFocusNames();
+   return;
+  }
+  this.dragNeighborCount=0;this.dragActiveSet=null;this.dragPlaced=false;
+  if(this.dragSettleTimer){clearTimeout(this.dragSettleTimer);this.dragSettleTimer=0;}
   const compact=this.compactFocus();
   if(this.net.classList.contains('compact-focus')!==compact)this.scheduleRolePills();
   this.net.classList.toggle('compact-focus',compact);
@@ -542,15 +614,179 @@ class NetworkView{
   this.placeFocusNames();
  }
  placeFocusNames(){
-  const {k,vx}=this.view,radius=this.portraitRadius()*k;
+  const {k,vx,vy}=this.view,radius=this.portraitRadius()*k;
+  const dims=this.viewport??this.dimensions(),width=dims.w,height=dims.h;
+  if(this.dragActiveSet&&this.dragged&&this.focusNames.has(this.dragged)){
+   const grabbed=this.dragged;
+   const gNode=this.map.get(grabbed);
+   const gx=gNode?(gNode.x-vx)*k:width/2,gy=gNode?(gNode.y-vy)*k:height/2;
+   const now=typeof performance!=='undefined'?performance.now():Date.now();
+   const settleMs=300;
+   // While moving, badges only follow their own faces (no hiding, adding, or jumping).
+   if(this.dragPlaced){
+    if(this.dragLastGx!=null&&Math.hypot(gx-this.dragLastGx,gy-this.dragLastGy)>0.5){
+     this.dragLastGx=gx;this.dragLastGy=gy;this.dragLastMoveAt=now;
+     if(!this.dragSettleTimer){
+      this.dragSettleTimer=setTimeout(()=>{
+       this.dragSettleTimer=0;
+       if(!this.dragged)return;
+       const t=typeof performance!=='undefined'?performance.now():Date.now();
+       const rem=settleMs-(t-(this.dragLastMoveAt??-Infinity));
+       if(rem>0){
+        this.dragSettleTimer=setTimeout(()=>{this.dragSettleTimer=0;if(this.dragged){this.dragPlaced=false;this.placeFocusNames();}},rem);
+       }else{this.dragPlaced=false;this.placeFocusNames();}
+      },settleMs);
+     }
+    }
+    for(const [name,label] of this.focusNames){
+     if(label.lastVis!==true)continue;
+     const node=this.map.get(name);
+     if(!node)continue;
+     const tx=node.x,ty=node.y;
+     if(label.lastTx!==tx||label.lastTy!==ty||label.lastK!==k){
+      label.setAttribute('transform',`translate(${tx} ${ty}) scale(${1/k})`);
+      label.lastTx=tx;label.lastTy=ty;label.lastK=k;
+     }
+    }
+    return;
+   }
+   if(this.dragSettleTimer){clearTimeout(this.dragSettleTimer);this.dragSettleTimer=0;}
+   const top=this.phoneBounds?.top??12;
+   const bottom=this.labelBottom??this.phoneBounds?.bottom??(height-12);
+   const r=radius,cap=this.dragNameLimit(width);
+   const occupied=[];
+   const portraits=[];
+   const portraitIdx=new Map();
+   for(const active of this.dragActiveSet){
+    const p=this.map.get(active);
+    if(p){portraitIdx.set(active,portraits.length);portraits.push([(p.x-vx)*k,(p.y-vy)*k,r,r]);}
+   }
+   const hits=(x,y,hw,hh,ax,ay,aw,ah)=>Math.abs(ax-x)<hw+aw+1&&Math.abs(ay-y)<hh+ah+1;
+   const free=(x,y,hw,hh,ownIdx,sx,sy)=>{
+    if(x-hw<4||x+hw>width-4||y-hh<top||y+hh>bottom)return false;
+    const ownD2=(x-sx)*(x-sx)+(y-sy)*(y-sy);
+    for(let i=0;i<portraits.length;i++){
+     const q=portraits[i];
+     if(hits(x,y,hw,hh,q[0],q[1],q[2],q[3]))return false;
+     // A visible badge must always be strictly closer to its own portrait than any other highlighted portrait.
+     if(ownIdx>=0&&i!==ownIdx){
+      const dx=x-q[0],dy=y-q[1];
+      if(dx*dx+dy*dy<=ownD2)return false;
+     }
+    }
+    for(let i=0;i<occupied.length;i++){const q=occupied[i];if(hits(x,y,hw,hh,q[0],q[1],q[2],q[3]))return false;}
+    return true;
+   };
+   const cand=[[0,0],[0,0],[0,0],[0,0],[0,0],[0,0],[0,0],[0,0],[0,0],[0,0],[0,0],[0,0],[0,0],[0,0],[0,0],[0,0]];
+   const fillCandidates=(sx,sy,hw,hh,isGrabbed)=>{
+    let n=0;
+    if(isGrabbed){
+     const gap=10;
+     cand[n][0]=sx;cand[n++][1]=sy-r-hh-gap;
+     cand[n][0]=sx;cand[n++][1]=sy+r+hh+gap;
+     cand[n][0]=sx+r+hw+gap;cand[n++][1]=sy;
+     cand[n][0]=sx-r-hw-gap;cand[n++][1]=sy;
+     return n;
+    }
+    const dx=sx-gx,dy=sy-gy,dist=Math.hypot(dx,dy);
+    const ux=dist>1?dx/dist:0,uy=dist>1?dy/dist:-1;
+    const px=-uy,py=ux;
+    const clear=Math.abs(ux)*(r+hw+4)+Math.abs(uy)*(r+hh+4);
+    const step=hh*2+6;
+    for(let e=0;e<2;e++){
+     const d=clear+(e===0?0:14);
+     const bx=sx+ux*d,by=sy+uy*d;
+     cand[n][0]=bx;cand[n++][1]=by;
+     cand[n][0]=bx+px*step;cand[n++][1]=by+py*step;
+     cand[n][0]=bx-px*step;cand[n++][1]=by-py*step;
+    }
+    const gap=4;
+    cand[n][0]=sx;cand[n++][1]=sy-r-hh-gap;
+    cand[n][0]=sx;cand[n++][1]=sy+r+hh+gap;
+    cand[n][0]=sx+r+hw+gap;cand[n++][1]=sy;
+    cand[n][0]=sx-r-hw-gap;cand[n++][1]=sy;
+    cand[n][0]=sx+r+hw+gap;cand[n++][1]=sy-r-hh-gap;
+    cand[n][0]=sx-r-hw-gap;cand[n++][1]=sy-r-hh-gap;
+    cand[n][0]=sx+r+hw+gap;cand[n++][1]=sy+r+hh+gap;
+    cand[n][0]=sx-r-hw-gap;cand[n++][1]=sy+r+hh+gap;
+    return n;
+   };
+   let px=0,py=0;
+   const tryPlace=(sx,sy,hw,hh,isGrabbed,ownIdx)=>{
+    const count=fillCandidates(sx,sy,hw,hh,isGrabbed);
+    for(let i=0;i<count;i++){
+     const cx=cand[i][0],cy=cand[i][1];
+     if(free(cx,cy,hw,hh,ownIdx,sx,sy)){px=cx;py=cy;return i;}
+    }
+    return -1;
+   };
+   let placedNeighbors=0;
+   for(const [name,label] of this.focusNames){
+    const node=this.map.get(name);
+    const isGrabbed=name===grabbed;
+    if(!node||(!isGrabbed&&placedNeighbors>=cap)){if(label.lastVis!==false){label.style.visibility='hidden';label.lastVis=false;}continue;}
+    const screenX=(node.x-vx)*k,screenY=(node.y-vy)*k;
+    if(!isGrabbed&&(screenX<-r||screenX>width+r||screenY<top-r||screenY>bottom+r)){
+     if(label.lastVis!==false){label.style.visibility='hidden';label.lastVis=false;}
+     continue;
+    }
+    const ownIdx=isGrabbed?-1:(portraitIdx.get(name)??-1);
+    const hw=(label.boxW||60)/2+(isGrabbed&&label.lastOmitted>0?12:0),hh=(label.boxH||24)/2;
+    let compact=false;
+    let chosen=tryPlace(screenX,screenY,hw,hh,isGrabbed,ownIdx);
+    let x=px,y=py;
+    if(chosen<0&&!isGrabbed&&label.hasRole){
+     const chw=(label.nameW||44)/2,chh=(label.nameH||20)/2;
+     chosen=tryPlace(screenX,screenY,chw,chh,false,ownIdx);
+     if(chosen>=0){compact=true;x=px;y=py;occupied.push([x,y,chw,chh]);}
+    }else if(chosen>=0){
+     occupied.push([x,y,hw,hh]);
+    }
+    if(chosen<0&&isGrabbed){
+     const y0=screenY-r-hh-10;
+     const pyFallback=y0>=top+hh?y0:screenY+r+hh+10;
+     x=Math.max(8+hw,Math.min(width-8-hw,screenX));
+     y=Math.max(top+hh,Math.min(bottom-hh,pyFallback));
+     chosen=y0>=top+hh?0:1;
+     occupied.push([x,y,hw,hh]);
+    }
+    if(chosen<0){if(label.lastVis!==false){label.style.visibility='hidden';label.lastVis=false;}continue;}
+    if(label.lastCompact!==compact&&label.pillEl){
+     label.pillEl.classList.toggle('is-compact',compact);
+     label.lastCompact=compact;
+    }
+    if(label.lastVis!==true){label.style.visibility='';label.lastVis=true;}
+    if(!isGrabbed)placedNeighbors++;
+    const ax=x-screenX-NAME_WIDTH/2,ay=y-screenY-(label.wrapH||label.boxH||24)/2;
+    if(label.lastAx!==ax||label.lastAy!==ay){
+     label.setAttribute('x',ax);label.setAttribute('y',ay);
+     label.lastAx=ax;label.lastAy=ay;
+    }
+    const tx=node.x,ty=node.y;
+    if(label.lastTx!==tx||label.lastTy!==ty||label.lastK!==k){
+     label.setAttribute('transform',`translate(${tx} ${ty}) scale(${1/k})`);
+     label.lastTx=tx;label.lastTy=ty;label.lastK=k;
+    }
+   }
+   const grabbedLabel=this.focusNames.get(grabbed);
+   if(grabbedLabel?.moreEl){
+    const omitted=Math.max(0,this.dragNeighborCount-placedNeighbors);
+    if(omitted!==grabbedLabel.lastOmitted){
+     grabbedLabel.lastOmitted=omitted;
+     grabbedLabel.moreEl.hidden=!omitted;
+     if(omitted)grabbedLabel.moreEl.textContent='+'+omitted;
+    }
+   }
+   this.dragLastGx=gx;this.dragLastGy=gy;this.dragPlaced=true;
+   return;
+  }
   const occupied=[];
   for(const [name,label] of this.focusNames){
    const node=this.map.get(name);
    if(!node)continue;
    const screenX=(node.x-vx)*k;
-   const width=this.viewport?.w??this.dimensions().w;
    if(this.phoneBounds){
-    const {top,labels}=this.phoneBounds,screenY=(node.y-this.view.vy)*k;
+    const {top,labels}=this.phoneBounds,screenY=(node.y-vy)*k;
     const bottom=this.labelBottom??this.phoneBounds.bottom;
     const half=(label.textWidth??=label.querySelector('span').offsetWidth)/2;
     const r=radius+4,h=NAME_HEIGHT/2;
@@ -561,8 +797,10 @@ class NetworkView{
      return !occupied.some(box=>hits(...box))&&!labels.some(([a,b,w,l])=>hits((a-vx)*k,(b-this.view.vy)*k,w*k,l*k));
     };
     const choices=[[screenX,screenY-r-h-8],[screenX,screenY+r+h+8],[screenX+r+half+8,screenY],[screenX-r-half-8,screenY]];
-    if(name===this.selected)for(const x of [width/2,half+13,width-half-13])choices.push([x,bottom-h],[x,top+h]);
-    const spot=choices.find(free);
+    // In a crowd, keep the selected badge by its portrait even if it overlaps a neighbour.
+    const spot=choices.find(free)||(name===this.selected&&[
+     Math.max(4+half,Math.min(width-4-half,screenX)),
+     Math.max(top+h,Math.min(bottom-h,choices[0][1]>=top+h?choices[0][1]:choices[1][1]))]);
     label.style.visibility=spot?'':'hidden';
     if(!spot)continue;
     const [x,y]=spot;occupied.push([x,y,half,h]);
@@ -612,21 +850,39 @@ class NetworkView{
    }
   }
  }
+ setDepth(value){
+  const next=Math.max(1,Math.min(3,Math.round(Number(value)||2)));
+  if(next===this.depth)return false;
+  this.depth=next;
+  try{localStorage.setItem('orrery.mobile.networkDepth',String(next));}catch(_){}
+  if(this.mode==='focus'&&this.snapshot){
+   this.layoutKey='';
+   this.update(this.snapshot);
+  }
+  return true;
+ }
  rebuild(){
   if(!this.snapshot)return;
   if(this.preview)this.applyView();
   const agents=new Map(this.agents.map(a=>[a.name,a]));
   let names=[...agents.keys()];
   if(this.mode==='focus'){
-   // Desktop Network defaults to two undirected Mail/lineage hops.
+   // Match PC Focus hop counting: undirected Mail/lineage BFS up to this.depth (1–3, default 2).
    const neighbors=new Map(names.map(name=>[name,new Set()]));
    for(const {source,target} of [...this.mail,...this.graphSpawn]){
     if(!agents.has(source)||!agents.has(target))continue;
     neighbors.get(source).add(target);neighbors.get(target).add(source);
    }
-   const direct=neighbors.get(this.selected)||[];
-   const focus=new Set([this.selected,...direct].filter(Boolean));
-   for(const peer of direct)for(const name of neighbors.get(peer))focus.add(name);
+   const focus=new Set(this.selected&&agents.has(this.selected)?[this.selected]:[]);
+   let frontier=[...focus];
+   for(let hop=0;hop<this.depth&&frontier.length;hop++){
+    const next=[];
+    for(const name of frontier)for(const other of neighbors.get(name)||[]){
+     if(focus.has(other))continue;
+     focus.add(other);next.push(other);
+    }
+    frontier=next;
+   }
    names=[...focus];
   }
   const keep=new Set(names),old=this.map,world=this.world(names.length);
@@ -649,7 +905,7 @@ class NetworkView{
   for(const e of this.edges){this.map.get(e.source).deg++;this.map.get(e.target).deg++;}
   this.net.classList.toggle('all-scope',this.mode==='all');this.net.classList.toggle('dense',this.map.size>300);
   this.drawElements();this.hot=150;this.run();
-  if(!this.map.size)this.fit();
+  if(!this.map.size||(!this.userView&&!this.worktrees&&!document.getElementById('graph-panel').hidden))this.fit();
  }
  renderNode(name,g){
     const label=g.displayName||name;
@@ -761,8 +1017,10 @@ class NetworkView{
  syncDragState(){
   let lastMoved='';
   for(const d of this.draggedNodes.values())if(d.moved)lastMoved=d.name;
+  const changed=this.dragged!==lastMoved;
   this.dragged=lastMoved;
   this.net.classList.toggle('node-dragging',Boolean(lastMoved));
+  if(changed)this.syncFocusNames();
  }
  screenToWorld(clientX,clientY){
   const r=this.svg.getBoundingClientRect();
@@ -789,8 +1047,10 @@ class NetworkView{
   this.draggedNodes.clear();
   const grabbed=this.map.get(this.dragged);if(grabbed){grabbed.fixed=false;woke=true;}
   if(woke)this.hot=Math.max(this.hot,40);
+  const changed=Boolean(this.dragged);
   this.dragged='';
   this.net.classList.remove('node-dragging');
+  if(changed)this.syncFocusNames();
  }
  run(){
   if(this.worktrees||this.raf||this.covered||document.hidden||document.getElementById('graph-panel').hidden)return;
@@ -850,16 +1110,15 @@ class NetworkView{
   if(view)this.view=view;
   this.applyView();
  }
- // Transform the map and rings together. In a narrow split, 2w still fits
- // within the full-width 1.4x paint budget at any panel height.
+ // Transform the map and rings together on iOS. On Android, the expanded
+ // preview layer caused tile blanking and long stalls during pinch and pan.
  moveView(next,touch){
   let base=this.preview||this.view;
   this.view=next;this.userView=true;
-  if(!touch||this.draggedNodes.size)return this.applyView();
-  const {w,h}=this.dimensions(),wide=this.ios&&w<=innerWidth*.7,mx=wide?.5:.2;
+  if(!this.ios||!touch||this.draggedNodes.size)return this.applyView();
+  const {w,h}=this.dimensions(),wide=w<=innerWidth*.7,mx=wide?.5:.2;
   let scale=next.k/base.k,x=(base.vx-next.vx)*next.k,y=(base.vy-next.vy)*next.k;
   if(scale>2||x>w*mx*scale||y>h*.2*scale||x+w*(1+mx)*scale<w||y+h*1.2*scale<h){
-   if(!this.ios)return this.applyView();
    // Keep the preview layers alive across a rebase instead of painting twice.
    this.applyView(true);base=next;scale=1;x=y=0;
   }
@@ -992,16 +1251,34 @@ class NetworkView{
   results.scrollTop=scroll;
   note.textContent=!matches.length?(this.snapshot?.sources?.agents?.status==='unavailable'?'Agent roster unavailable':'No matching agents'):matches.length+' matching '+(matches.length===1?'agent':'agents');results.append(note);
  }
+ dragNameLimit(width=this.viewport?.w??((typeof window!=='undefined'?window.innerWidth:0)||354)){
+  const saved=this.params.DRAG_NAMES;
+  if(typeof saved==='number'&&Number.isFinite(saved))return Math.max(DRAG_PARAMS.DRAG_NAMES.min,Math.min(DRAG_PARAMS.DRAG_NAMES.max,Math.round(saved)));
+  return width<600?18:24;
+ }
+ dragRoleLimit(){
+  const saved=this.params.DRAG_ROLES;
+  if(typeof saved==='number'&&Number.isFinite(saved))return Math.max(DRAG_PARAMS.DRAG_ROLES.min,Math.min(DRAG_PARAMS.DRAG_ROLES.max,Math.round(saved)));
+  return 30;
+ }
  initControls(){
   const rows=document.getElementById('nctl-rows');
   const bindings=Object.fromEntries(Object.keys(core.defaults).map(k=>[k,{get:()=>this.params[k],set:v=>this.params[k]=v}]));
   const tuning=core.tuning(bindings),scrubbers=new Map();
+  const dragFormat=v=>String(Math.round(v));
   const save=()=>{try{localStorage.setItem('orrery.mobile.network',JSON.stringify(this.params));}catch(_){}};
   this.syncControls=()=>{
    const multi=this.isMultiMachine();
    for(const row of rows.children){
-    const k=row.dataset.p,v=this.params[k];
-    if(!k||!tuning[k])continue;
+    const k=row.dataset.p;
+    if(!k)continue;
+    if(DRAG_PARAMS[k]){
+     const v=k==='DRAG_NAMES'?this.dragNameLimit():this.dragRoleLimit();
+     row.querySelector('input').value=v;row.querySelector('.val').textContent=dragFormat(v);scrubbers.get(k)?.sync();
+     continue;
+    }
+    const v=this.params[k];
+    if(!tuning[k])continue;
     if(row.dataset.multimachine==='1')row.hidden=!multi;
     row.querySelector('input').value=v;row.querySelector('.val').textContent=tuning[k].fmt(v);scrubbers.get(k)?.sync();
    }
@@ -1026,6 +1303,20 @@ class NetworkView{
    const track=document.createElement('div');track.className='mobile-scrubber';track.append(input);
    row.append(label,val,track);rows.appendChild(row);
    scrubbers.set(k,window.OrrerySpawnControls?.mountScrubber(input,{formatValue:tuning[k].fmt,stops:[]}));
+  }
+  for(const[k,p]of Object.entries(DRAG_PARAMS)){
+   const row=document.createElement('div');row.className='st-row';row.dataset.p=k;
+   const label=document.createElement('label');label.className='lab';label.htmlFor='net-'+k;label.textContent=p.label;
+   const val=document.createElement('span');val.className='val';
+   const input=document.createElement('input');input.type='range';input.id='net-'+k;input.min=p.min;input.max=p.max;input.step=p.step;input.setAttribute('aria-label',p.label);
+   input.addEventListener('input',()=>{
+    this.params[k]=Math.max(p.min,Math.min(p.max,Math.round(Number(input.value))));
+    this.dragPlaced=false;
+    this.syncControls();save();this.syncFocusNames();
+   });
+   const track=document.createElement('div');track.className='mobile-scrubber';track.append(input);
+   row.append(label,val,track);rows.appendChild(row);
+   scrubbers.set(k,window.OrrerySpawnControls?.mountScrubber(input,{formatValue:dragFormat,stops:[]}));
   }
   this.syncControls();
   document.getElementById('nc-reset').onclick=()=>{this.params=mobileDefaults();this.syncControls();save();this.drawElements();this.hot=150;this.run();};
@@ -1125,13 +1416,13 @@ class NetworkView{
     const node=this.map.get(held.name)||held.node;
     if(!node||!this.map.has(held.name))return;
     held.node=node;
-    this.syncDragState();
-    if(draggedNodes.size===1&&bgPointers.size===0)highlight(held.name);
     const wp=this.screenToWorld(e.clientX,e.clientY);
     delete node._roleShift;
     node.fixed=true;node.x=wp.x+held.offsetX;node.y=wp.y+held.offsetY;node.vx=node.vy=0;
     this.separateFocusNodes();
     core.paint(this.map,this.elements,this.params.NSIZE);
+    this.syncDragState();
+    if(draggedNodes.size===1&&bgPointers.size===0)highlight(held.name);
     this.placeFocusNames();
     this.hot=Math.max(this.hot,40);this.run();
     return;

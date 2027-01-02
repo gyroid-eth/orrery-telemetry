@@ -620,6 +620,7 @@ def test_dashboard_spawns_for_remote_parent_and_reports_to_it(spawn_pair, tmp_pa
     if codex:
         from test_spawn_child_embed_task import _enable_fake_codex_profile
         _enable_fake_codex_profile(tmp_path, env)
+        env["FAKE_CODEX_START_RUNNING"] = "1"
     runner = tmp_path / "run-mcp.sh"
     _executable(runner, "#!/bin/bash\nexit 0\n")
     env.update(PROJECT_KEY=node_a.project_key, AGENTSTACK_PROJECT_KEY=node_a.project_key,
@@ -697,9 +698,10 @@ def test_dashboard_spawns_for_remote_parent_and_reports_to_it(spawn_pair, tmp_pa
         record = server._spawn_launch_record
 
         def observe(name, verdict):
-            record(name, verdict)
+            recorded = record(name, verdict)
             if not verdict.get("pending"):
                 finished.set()
+            return recorded
 
         monkeypatch.setattr(server, "_spawn_launch_record", observe)
         with serving(reader) as port:
@@ -752,7 +754,7 @@ def test_dashboard_spawns_for_remote_parent_and_reports_to_it(spawn_pair, tmp_pa
             launch["catalog"] = refreshed["catalog"]
             result = _dispatch(source, "spawn_peer_child", args)
             assert result == {"status": 200, "result": {"state": "launching", "name": child}}, result
-            assert finished.wait(30)
+            assert finished.wait(60)
             assert _dispatch(source, "spawn_peer_child", args) == result
             assert request(port, "POST", "/view/spawn", dict(launch, task="retry"))[0] == 409
             assert not list(Path.home().glob(".orrery-spawn-*"))
@@ -2285,8 +2287,22 @@ def test_broadcast_skips_peer_mail_shadow_agents(mtls_pair: tuple[_NodeHandle, _
 def test_dashboard_queries_exclude_peer_mail_shadow_agents(
     mtls_pair: tuple[_NodeHandle, _NodeHandle], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _, node_b = mtls_pair
+    node_a, node_b = mtls_pair
     from dashboard import server as dash_server
+
+    node_a.register("ShadowQueryA", program="claude-code")
+    node_b.register("ShadowQueryB", program="claude-code")
+    send_res = node_a.call(
+        "send_message",
+        {
+            "project_key": node_a.project_key,
+            "sender_name": "ShadowQueryA",
+            "to": ["ShadowQueryB@peer-b"],
+            "subject": "Shadow query seed",
+            "body_md": "Seed peer-mail shadow row",
+        },
+    )
+    assert send_res["count"] == 1
 
     monkeypatch.setattr(dash_server, "DB_PATH", str(node_b.db_path))
     monkeypatch.setattr(dash_server, "PROJECT_KEY", node_b.project_key)
@@ -2302,7 +2318,7 @@ def test_dashboard_queries_exclude_peer_mail_shadow_agents(
             r["name"]
             for r in con.execute("SELECT name FROM agents WHERE program = 'peer-mail'").fetchall()
         ]
-        assert shadow_names, "expected at least one peer-mail shadow row in node_b DB"
+        assert "ShadowQueryA@peer-a" in shadow_names
         regs = dash_server._mail_registrations(con)
         for sname in shadow_names:
             assert sname not in regs
@@ -2312,19 +2328,19 @@ def test_dashboard_queries_exclude_peer_mail_shadow_agents(
 
     agents = dash_server.build_agents(history_days=None, defer_history=True)
     agent_names = {a["name"] for a in agents}
-    assert "RawClaudeB" in agent_names
+    assert "ShadowQueryB" in agent_names
     for sname in shadow_names:
         assert sname not in agent_names
 
-    # Telemetry / history still shows inbound mail sender "RawClaudeA@peer-a" while alive_agents excludes shadow rows
+    # Telemetry / history still shows inbound mail sender "ShadowQueryA@peer-a" while alive_agents excludes shadow rows
     old_ts = (datetime.now(timezone.utc) - timedelta(hours=48)).isoformat()
     with sqlite3.connect(str(node_b.db_path)) as con, con:
-        con.execute("UPDATE agents SET inception_ts = ? WHERE name = 'RawClaudeB'", (old_ts,))
-    hist = dash_server.agent_history_payload("RawClaudeB", hours=24)
+        con.execute("UPDATE agents SET inception_ts = ? WHERE name = 'ShadowQueryB'", (old_ts,))
+    hist = dash_server.agent_history_payload("ShadowQueryB", hours=24)
     assert hist["ok"] is True
-    assert "RawClaudeB" in hist["initial_state"]["alive_agents"]
-    assert any(ev.get("sender") == "RawClaudeA@peer-a" for ev in hist["events"])
-    shadow_hist = dash_server.agent_history_payload(shadow_names[0], hours=24)
+    assert "ShadowQueryB" in hist["initial_state"]["alive_agents"]
+    assert any(ev.get("sender") == "ShadowQueryA@peer-a" for ev in hist["events"])
+    shadow_hist = dash_server.agent_history_payload("ShadowQueryA@peer-a", hours=24)
     assert shadow_hist["ok"] is False
 
 

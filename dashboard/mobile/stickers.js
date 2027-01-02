@@ -660,7 +660,7 @@ async function load(r,view,signal){
  }else if(value.ok&&value.kind==='text'){
   const markdown=/\.(?:md|markdown)$/i.test(label);
   const text=make(markdown?'div':'pre',markdown?'conversation-text conversation-preview-markdown':'conversation-preview-text');
-  if(markdown)window.OrreryConversationMarkdown.renderDocument(value.text,text,{codeControls:true});else text.textContent=value.text;
+  if(markdown)window.OrreryConversationMarkdown.renderDocument(value.text,text,{obsidian:true,codeControls:true});else text.textContent=value.text;
   view.replaceChildren(text);
   if(value.truncated)view.prepend(make('p','sticker-notice','Showing the start of the file.'));
  }else if(value.ok&&['pdf','video'].includes(value.kind)){
@@ -683,7 +683,9 @@ function closeFile(uid){
 // Keep both the deck and the original Reader mounted, including unsent uploads.
 function expandFile(r,view){
  const data=view.preview,workspace=window.OrreryMobileWorkspace;
- if(!data||!workspace?.bindSticker)return;
+ if(!data||!workspace?.bindSticker){
+  view.append(make('p','sticker-notice','Reopen the file to expand it.'));return;
+ }
  const sheet=make('dialog','sticker-preview'),frame=make('iframe','');
  const status=make('p','sticker-notice','Opening preview…');
  const bounds=view.getBoundingClientRect();
@@ -713,7 +715,7 @@ function expandFile(r,view){
  sheet.oncancel=e=>{e.preventDefault();close();};
  const timer=setTimeout(fail,20000);
  sheet.onclose=()=>{clearTimeout(timer);sheet.remove();};
- sheet.showModal();move(false);
+ sheet.showModal();fit();move(false);
  view.querySelector('video')?.pause();
  void grant().then(identity=>{
   if(!sheet.open||closing)return;
@@ -1002,6 +1004,12 @@ deck.addEventListener('click',event=>{
 function fit(){
  const v=window.visualViewport;
  if(!v)return;
+ // Inside the expanded iframe visualViewport still includes the keyboard.
+ const preview=document.querySelector('dialog.sticker-preview[open]');
+ if(preview){
+  preview.style.top=v.scale===1?v.offsetTop+'px':'';
+  preview.style.height=v.scale===1?v.height+'px':'';
+ }
  const reading=deck.querySelector('.sticker-file')&&v.scale===1,covered=reading?Math.max(0,innerHeight-v.height-v.offsetTop):0;
  deck.style.bottom=covered?covered+'px':'';
  deck.style.height=covered||reading&&v.offsetTop?v.height*.94+'px':'';
