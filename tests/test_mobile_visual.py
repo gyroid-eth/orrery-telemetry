@@ -78,7 +78,7 @@ def draw(tab, selector, start=.4, pending=False):
     wait("q('.doc-comment-popover').hidden||!!q('.video-comment:not([data-editing])')")
 
 
-def freeze_video(phone, legacy=False, old_picker=False, scene=False):
+def freeze_video(phone, legacy=False, old_picker=False, scene=False, *, speed=1):
     _, js, wait, state = phone
     # Two red/green frames at known positions, no audio or external material.
     import base64
@@ -131,7 +131,7 @@ def freeze_video(phone, legacy=False, old_picker=False, scene=False):
         if os.getenv('FIRST_SHOT'):
             print('WebM bytes',len(state['silent_video']))
             Path(os.environ['FIRST_SHOT']).write_bytes(base64.b64decode(phone[0].call('Page.captureScreenshot',format='png')['data']))
-    js("q('video').play()")
+    js(f"q('video').playbackRate={speed};q('video').play()")
     wait("q('video').currentTime>.08")
     tap(phone,'.conversation-preview-add-video-note')
     wait("!!q('.doc-region-layer.is-active')")
@@ -290,7 +290,8 @@ def test_video_resume_during_attachments(phone):
 def test_video_frame(phone,legacy):
     import base64
     _, js, wait, state = phone
-    freeze_video(phone,legacy)
+    # Leave time for the two animation frames and touch dispatch before red ends at 0.7 s.
+    freeze_video(phone,legacy,speed=.25)
     if legacy:
         wait("q('.conversation-preview .reader-toast')?.textContent==='Pen unavailable.'")
         assert not js("q('.conversation-preview-status').textContent")
