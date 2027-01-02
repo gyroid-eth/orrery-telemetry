@@ -557,6 +557,72 @@ def test_small_first_page_reaches_all_parents(repos, request_card, monkeypatch):
     assert set(git(main, "rev-list", "HEAD").decode().splitlines()) <= found
 
 
+@pytest.mark.parametrize("phone", [(390,844),(820,1180),(1440,872),(280,680)], indirect=True)
+def test_history_scroll_across_refresh(phone):
+    js, wait = setup_graph(phone, """
+      const commits=start=>Array.from({length:75},(_,i)=>{
+        const k=start+i;
+        return point('c'+k,['c'+(k+1)],{at:now-k});
+      });
+      Object.assign(graph,{root:'c0',dag:commits(0),older:'p1'});
+    """)
+    js("""q('.wt-switch button:first-child').click();
+      const ok=window.fetch,later=window.setTimeout;
+      let tick,release,headReady,requestCount=0;
+      window.setTimeout=(fn,ms,...args)=>{
+        if(ms===30000&&String(fn).includes('refresh(signal')){tick=fn;return 0;}
+        return later(fn,ms,...args);
+      };
+      window.fetch=async (url,opts)=>{
+        const u=url.replace('/api/worktrees','/view/worktrees');
+        if(u.includes('history?')){
+          requestCount++;
+          if(u.endsWith('page=new'))await new Promise(done=>{headReady=done});
+          if(u.endsWith('page=p1'))return Response.json({...graph,page:'p1',dag:commits(75),older:'p2'});
+          if(u.endsWith('page=p2'))return Response.json({...graph,page:'p2',dag:commits(150),older:null});
+        }
+        if(u.includes('peers?'))return new Promise(done=>{
+          release=()=>done(Response.json({page:'peer',root:'extra',base:'main',
+            dag:[point('extra',['c0'],{at:now+2})]}));
+        });
+        return ok(u,opts);
+      };
+      const host=document.body.appendChild(document.createElement('div'));
+      const view=OrreryWorktrees.mount({host,toolbar:host.appendChild(document.createElement('nav')),
+          phone:[390,820].includes(innerWidth),rail:innerWidth===280,change:()=>{}});
+      const pane=host.querySelector('.wt-view');
+      pane.style.cssText='position:fixed;inset:0;height:100vh;overflow:auto;z-index:9999';
+      const more=label=>[...pane.querySelectorAll('.wt-more')].find(b=>b.textContent===label);
+      const count=()=>pane.querySelectorAll('.wd-row').length;
+      view.switchTo(true)""")
+    wait("count()===75 && !!tick")
+    js("more('Load earlier').click()")
+    wait("count()===100")
+    js("more('Show more').click();more('Load earlier').click()")
+    wait("count()===200")
+    js("""const rowY=()=>row('Private c160')?.getBoundingClientRect().top;
+      pane.scrollTop+=rowY()-pane.clientHeight/2;
+      const y=rowY(),before=count();
+      local.revision='2';repo.dag=graph.page='new';
+      graph.root='new';graph.dag=[point('new',['c0'],{at:now+1}),...commits(0).slice(0,74)];
+      remote.revision='2';remote.repos=[{...repo,id:'peer',graphs:{Other:'peer'},machines:['Other']}];
+      const run=tick;tick=null;void run()
+    """)
+    wait("!!headReady && !!release && q('.wh-header').textContent.includes('Syncing')")
+    snapshot = "[count(),rowY()??null]"
+    loading = js(snapshot)
+    js("headReady()")
+    wait("!!row('Private new')")
+    middle = js(snapshot)
+    js("release()")
+    wait("!!tick && !!row('Private extra')")
+    after = js(snapshot)
+    before, y = js("[before,y]")
+    for size, pos in (loading, middle, after):
+        assert size >= before and pos is not None and abs(pos-y) <= 2, (before, y, loading, middle, after)
+    assert js("requestCount") == 4
+
+
 def test_graph_immediate_reopen_and_late_response(phone):
     js, wait = setup_graph(phone, "")
     js("""const closeTrees=()=>q('.wt-switch button:first-child').click();

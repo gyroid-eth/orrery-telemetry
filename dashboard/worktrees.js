@@ -1100,6 +1100,17 @@ window.OrreryWorktrees = (() => {
           if(remote)for(const t of n.checkouts||[])bindPeer(t,machine);
           points.set(n.oid,{...n,batch,peerRevision});
         }
+        // Reuse only ancestors still linked from the new page. Never carry
+        // checkout controls, branch tips or pagination grants across tokens.
+        if(!append&&prior?.extended&&prior.points&&pane.scrollTop>0){
+          for(const n of points.values())for(const oid of n.parents){
+            if(points.has(oid))continue;
+            const old=prior.points.get(oid);
+            if(!old)continue;
+            points.set(oid,{...old,refs:[],checkouts:[],moreCheckouts:0});
+            entry.extended=true;
+          }
+        }
         const cursors=new Set(append?entry.cursors:[]);
         cursors.delete(token);
         for(const next of [page.more,page.older])if(next&&next!==token&&!entry.consumed.has(next))cursors.add(next);
@@ -1125,8 +1136,12 @@ window.OrreryWorktrees = (() => {
           try{
             if(signal.aborted||edit)return;
             const prior=graphs.get(s.key);
-            if(prior?.token!==s.token)graphs.delete(s.key);
-            await graphPage(s,s.token,signal,graphs.get(s.key)?.extended);
+            const changed=prior?.token!==s.token;
+            if(changed&&prior){
+              if(pane.scrollTop>0)graphs.set(s.key,{...prior,busy:false});
+              else graphs.delete(s.key);
+            }
+            await graphPage(s,s.token,signal,!changed&&prior?.extended);
           }finally{done();}
         });
         drainGraphs(pool);
@@ -1146,7 +1161,7 @@ window.OrreryWorktrees = (() => {
         if(!groups.has(s.group))groups.set(s.group,{key:s.group,repo:s.repo,points:new Map(),sources:[]});
         const g=groups.get(s.group);
         g.sources.push(s);
-        if(!page?.points||page.token!==s.token)continue;
+        if(!page?.points||(page.token!==s.token&&!pane.scrollTop))continue;
         g.root ||= page.root;
         const base={name:page.base||'HEAD',machine:s.machine,root:page.root,seen:new Set(),gap:false};
         const todo=[base.root];
@@ -1770,7 +1785,7 @@ window.OrreryWorktrees = (() => {
       showTurns();
       if(top>0)pane.scrollTop=top+turnSlot.offsetHeight-height;
     },{signal:life.signal});
-    function graphView(query,sources){
+    function graphView(query,sources,lastKey){
       if(phone&&rosterMatch)mobileTargets=new Map(currentRows().filter(({a})=>!a.remote).map(({a})=>[a.name,a]));
       const restoreToggle=document.activeElement===searchToggle;
       const drawer=history.querySelector('.wd-drawer');
@@ -1799,6 +1814,7 @@ window.OrreryWorktrees = (() => {
       const selected=graphFilter?groups.filter(g=>g.key===graphFilter):groups.filter(g=>g.jobs.length).slice(0,2);
       const single=selected.length===1;
       const order=graphOrder(selected.flatMap(g=>g.jobs));
+      if(lastKey)graphLimit=Math.max(graphLimit,order.findIndex(n=>n.key===lastKey)+1);
       const selectedRow=order.find(n=>n.key===picked);
       if(selectedRow)graphLimit=Math.max(graphLimit,selectedRow.index+1);
       selected.forEach((g,i)=>{
@@ -1910,6 +1926,7 @@ window.OrreryWorktrees = (() => {
         if(n.crowded||expanded.has('fold:'+n.day))continue;
         shown.push(n);
         const row=n.row=node('div','wd-row'),open=n.key===picked;
+        row.anchorKey=n.key;
         const select=button('wd-select','');
         select.setAttribute('aria-label',n.label);
         select.setAttribute('aria-expanded',String(open));
@@ -2007,6 +2024,7 @@ window.OrreryWorktrees = (() => {
         const signal=session.signal;
         for(const next of earlier)if(!signal.aborted)await next();
       }));
+      return shown;
     }
     let renderedWidth;
     function render(pulse){
@@ -2021,10 +2039,17 @@ window.OrreryWorktrees = (() => {
       const sources=graphSources();
       list.classList.toggle('wd-enabled',!!sources.length);
       if(sources.length){
-        graphView(query,sources);
-        if(railTop!==null&&pane.clientHeight&&history.querySelector('.wd-row')){
+        const rows=old>0?[...history.querySelectorAll('.wd-row')]:[];
+        const middle=old>0&&pane.getBoundingClientRect().top+pane.clientHeight/2;
+        const row=rows.find(r=>r.getBoundingClientRect().bottom>=middle);
+        const top=row?.getBoundingClientRect().top;
+        const shown=graphView(query,sources,rows.at(-1)?.anchorKey);
+        if(railTop!==null&&pane.clientHeight&&shown.length){
           pane.scrollTop=railTop;
           railTop=null;
+        }else if(row){
+          const match=shown.find(n=>n.key===row.anchorKey)?.row;
+          if(match)pane.scrollTop+=match.getBoundingClientRect().top-top;
         }
         return;
       }
