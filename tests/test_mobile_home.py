@@ -379,22 +379,22 @@ def test_focus_network_depth(phone):
     assert js("q('#orbit-depth [data-depth=\"3\"]').getAttribute('aria-pressed')==='true'")
 
 
-def assert_badges_closest_to_own_face(js, vor_mul=1):
-    assert js(f"""(()=>{{
+def assert_badges_closest_to_own_face(js):
+    assert js("""(()=>{
       const badges=all('.focus-name-badges foreignObject').filter(b=>b.style.visibility!=='hidden'&&b.dataset.name!=='Agent0');
-      const faces=[...testNetwork.dragActiveSet].map(n=>{{
+      const faces=[...testNetwork.dragActiveSet].map(n=>{
         const ring=q('#gsvg .node[data-name="'+n+'"] .ring')||q('#gsvg .node[data-name="'+n+'"]');
         const r=ring.getBoundingClientRect();
         return [n,r.left+r.width/2,r.top+r.height/2];
-      }});
-      return badges.length>0 && badges.every(b=>{{
+      });
+      return badges.length>0 && badges.every(b=>{
         const pill=b.querySelector('.drag-badge').getBoundingClientRect();
         const cx=pill.left+pill.width/2,cy=pill.top+pill.height/2;
         const own=faces.find(([n])=>n===b.dataset.name);
         const ownD2=(cx-own[1])**2+(cy-own[2])**2;
-        return faces.every(([n,fx,fy])=>n===b.dataset.name||(cx-fx)**2+(cy-fy)**2>ownD2*{vor_mul});
-      }});
-    }})()""")
+        return faces.every(([n,fx,fy])=>n===b.dataset.name||(cx-fx)**2+(cy-fy)**2>ownD2);
+      });
+    })()""")
 
 
 @pytest.mark.parametrize('phone', [(393, 844), (820, 1180)], indirect=True)
@@ -467,13 +467,13 @@ def test_drag_badges_stay_closest_to_own_face_when_crowded(phone):
       });
       testNetwork.view={vx:0,vy:0,k:1};testNetwork.userView=true;testNetwork.applyView();
       OrreryNetworkCore.paint(testNetwork.map,testNetwork.elements,testNetwork.params.NSIZE);
+      const origRun=testNetwork.run;testNetwork.run=()=>{};
       const el=q('#gsvg .node[data-name="Agent0"]'),r=el.getBoundingClientRect();
       const x=r.left+r.width/2,y=r.top+r.height/2;
       el.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,button:0,pointerId:1,pointerType:'touch',clientX:x,clientY:y}));
       q('#gsvg').dispatchEvent(new PointerEvent('pointermove',{bubbles:true,pointerId:1,pointerType:'touch',clientX:x+10,clientY:y+8}));
+      testNetwork.run=origRun;
     """)
-    assert_badges_closest_to_own_face(js, vor_mul=0.64)
-    js("new Promise(r=>setTimeout(r,400))")
     assert_badges_closest_to_own_face(js)
     assert js("(()=>{const shown=all('.focus-name-badges foreignObject').filter(b=>b.style.visibility!=='hidden'&&b.dataset.name!=='Agent0').length;const more=q('.drag-badge-more');return shown===20?more.hidden:more.textContent==='+'+(20-shown)})()")
 
@@ -515,7 +515,7 @@ def test_drag_labels_stay_steady_while_dragging(phone):
     _, js, wait, state = phone
     width = js('innerWidth')
     graph(js, wait, state, 40)
-    res = js(f"""(async () => {{
+    js(f"""(() => {{
       window.q=s=>document.querySelector(s);window.all=s=>[...document.querySelectorAll(s)];
       const snap=structuredClone(testNetwork.snapshot);
       const roles=['Coordinator','Researcher','','Tester','Reviewer','Builder','Planner','Verifier'];
@@ -534,70 +534,68 @@ def test_drag_labels_stay_steady_while_dragging(phone):
       snap.graph.edges=edges;
       delete testNetwork.params.DRAG_NAMES;testNetwork.params.DRAG_ROLES=30;
       testNetwork.selected='Agent0';testNetwork.mode='all';testNetwork.layoutKey='';
-      // Clear graph() helper's horizontal line so physics runs a realistic 2D layout.
       testNetwork.map.clear();testNetwork.userView=false;testNetwork.update(snap);
-      await new Promise(r=>setTimeout(r,900));
+      // Settle initial 2D layout deterministically (no wall-clock dependency).
+      for(let i=0;i<60;i++)OrreryNetworkCore.step(testNetwork.map,testNetwork.edges,testNetwork.spawn,testNetwork.world(),testNetwork.params,i<40?1:0.7);
+      testNetwork.pause();testNetwork.hot=0;
+      testNetwork.fit();
+      OrreryNetworkCore.paint(testNetwork.map,testNetwork.elements,testNetwork.params.NSIZE);
+    }})()""")
+    res = js(f"""(() => {{
       const el=q('#gsvg .node[data-name="Agent0"]'),r0=el.getBoundingClientRect();
       const sx=r0.left+r0.width/2,sy=r0.top+r0.height/2,svg=q('#gsvg');
+      const rx={42 if width < 600 else 75},ry={36 if width < 600 else 60};
+      const origRun=testNetwork.run;testNetwork.run=()=>{{}};
       el.dispatchEvent(new PointerEvent('pointerdown',{{bubbles:true,button:0,pointerId:1,pointerType:'touch',clientX:sx,clientY:sy}}));
-      let prev=null,prevPos=null,init=null,min=999,fin=0,swaps=0,jumps=0,badMove=0,step=0;
-      const dis=new Map();
-      const tStart=performance.now(),dur=2000;
-      while(performance.now()-tStart<dur){{
-        const t=(performance.now()-tStart)/dur;
-        const cx=sx+Math.sin(t*Math.PI*2)*({42 if width < 600 else 75});
-        const cy=sy+Math.cos(t*Math.PI*2)*({36 if width < 600 else 60});
-        svg.dispatchEvent(new PointerEvent('pointermove',{{bubbles:true,pointerId:1,pointerType:'touch',clientX:cx,clientY:cy}}));
-        await new Promise(r=>requestAnimationFrame(r));
-        step++;if(step<=2)continue;
-        const badges=all('.focus-name-badges foreignObject').filter(b=>b.style.visibility!=='hidden'&&b.dataset.name!=='Agent0');
-        const cur=new Set(badges.map(b=>b.dataset.name));
-        if(init===null)init=cur.size;min=Math.min(min,cur.size);fin=cur.size;
-        if(prev){{
-          let ch=false;
-          for(const n of prev)if(!cur.has(n)){{dis.set(n,(dis.get(n)||0)+1);ch=true;}}
-          for(const n of cur)if(!prev.has(n))ch=true;
-          if(ch)swaps++;
-        }}
-        const faces=[...testNetwork.dragActiveSet].map(n=>{{
-          const ring=q('#gsvg .node[data-name="'+n+'"] .ring')||q('#gsvg .node[data-name="'+n+'"]');
-          const rr=ring.getBoundingClientRect();return [n,rr.left+rr.width/2,rr.top+rr.height/2];
-        }});
-        const faceMap=new Map(faces.map(([n,fx,fy])=>[n,[fx,fy]]));
-        const curPos=new Map();
-        for(const b of badges){{
-          const pr=b.querySelector('.drag-badge').getBoundingClientRect();
-          const bx=pr.left+pr.width/2,by=pr.top+pr.height/2,own=faceMap.get(b.dataset.name);
-          if(!own)continue;
-          const ox=bx-own[0],oy=by-own[1];curPos.set(b.dataset.name,[ox,oy]);
-          const ownD2=ox*ox+oy*oy;
-          for(const [n,fx,fy] of faces)if(n!==b.dataset.name&&(bx-fx)**2+(by-fy)**2<=ownD2*0.62){{badMove++;break;}}
-        }}
-        if(prevPos)for(const [n,[ox,oy]] of curPos){{const p=prevPos.get(n);if(p&&Math.hypot(ox-p[0],oy-p[1])>14)jumps++;}}
-        prev=cur;prevPos=curPos;
-      }}
-      await new Promise(r=>setTimeout(r,450));
-      const sBadges=all('.focus-name-badges foreignObject').filter(b=>b.style.visibility!=='hidden'&&b.dataset.name!=='Agent0');
-      const sFaces=[...testNetwork.dragActiveSet].map(n=>{{
-        const ring=q('#gsvg .node[data-name="'+n+'"] .ring')||q('#gsvg .node[data-name="'+n+'"]');
-        const rr=ring.getBoundingClientRect();return [n,rr.left+rr.width/2,rr.top+rr.height/2];
-      }});
-      const sMap=new Map(sFaces.map(([n,fx,fy])=>[n,[fx,fy]]));
-      let badSettled=0;
-      for(const b of sBadges){{
+      svg.dispatchEvent(new PointerEvent('pointermove',{{bubbles:true,pointerId:1,pointerType:'touch',clientX:sx+10,clientY:sy+8}}));
+      const snapBadges=()=>all('.focus-name-badges foreignObject').filter(b=>b.style.visibility!=='hidden'&&b.dataset.name!=='Agent0');
+      const offsets=list=>new Map(list.map(b=>{{
         const pr=b.querySelector('.drag-badge').getBoundingClientRect();
-        const bx=pr.left+pr.width/2,by=pr.top+pr.height/2,own=sMap.get(b.dataset.name);
-        if(!own)continue;
-        const ownD2=(bx-own[0])**2+(by-own[1])**2;
-        for(const [n,fx,fy] of sFaces)if(n!==b.dataset.name&&(bx-fx)**2+(by-fy)**2<=ownD2){{badSettled++;break;}}
+        const rr=(q('#gsvg .node[data-name="'+b.dataset.name+'"] .ring')||q('#gsvg .node[data-name="'+b.dataset.name+'"]')).getBoundingClientRect();
+        return [b.dataset.name,[pr.left-rr.left,pr.top-rr.top]];
+      }}));
+      const initial=snapBadges();
+      const initNames=initial.map(b=>b.dataset.name).sort().join(',');
+      const initOff=offsets(initial);
+      const grabbedOnTop=q('.focus-name-badges').lastElementChild?.dataset.name==='Agent0';
+      let swaps=0,maxDelta=0;
+      const g0=testNetwork.map.get('Agent0'),ox=g0.x,oy=g0.y;
+      for(let i=1;i<=8;i++){{
+        const ang=i*(Math.PI*2/8);
+        g0.x=ox+Math.cos(ang)*rx/testNetwork.view.k;
+        g0.y=oy+Math.sin(ang)*ry/testNetwork.view.k;
+        OrreryNetworkCore.paint(testNetwork.map,testNetwork.elements,testNetwork.params.NSIZE);
+        testNetwork.placeFocusNames();
+        const cur=snapBadges();
+        if(cur.map(b=>b.dataset.name).sort().join(',')!==initNames)swaps++;
+        for(const [n,[dx,dy]] of offsets(cur)){{
+          const p=initOff.get(n);
+          if(p)maxDelta=Math.max(maxDelta,Math.hypot(dx-p[0],dy-p[1]));
+        }}
       }}
+      // Settling re-places strictly once.
+      testNetwork.dragPlaced=false;testNetwork.placeFocusNames();
+      const settled=snapBadges();
+      const faces=[...testNetwork.dragActiveSet].map(n=>{{
+        const rr=(q('#gsvg .node[data-name="'+n+'"] .ring')||q('#gsvg .node[data-name="'+n+'"]')).getBoundingClientRect();
+        return [n,rr.left+rr.width/2,rr.top+rr.height/2];
+      }});
+      const fm=new Map(faces.map(([n,fx,fy])=>[n,[fx,fy]]));
+      let badSettled=0;
+      for(const b of settled){{
+        const pr=b.querySelector('.drag-badge').getBoundingClientRect();
+        const bx=pr.left+pr.width/2,by=pr.top+pr.height/2,own=fm.get(b.dataset.name);
+        const ownD2=(bx-own[0])**2+(by-own[1])**2;
+        for(const [n,fx,fy] of faces)if(n!==b.dataset.name&&(bx-fx)**2+(by-fy)**2<=ownD2){{badSettled++;break;}}
+      }}
+      testNetwork.run=origRun;
       svg.dispatchEvent(new PointerEvent('pointerup',{{bubbles:true,pointerId:1,pointerType:'touch'}}));
-      return {{init,min,fin,settled:sBadges.length,swaps,jumps,maxDis:Math.max(0,...dis.values()),badMove,badSettled}};
+      return {{init:initial.length,settled:settled.length,swaps,maxDelta:+maxDelta.toFixed(2),grabbedOnTop,badSettled}};
     }})()""")
     assert res['init'] >= 10, res
-    assert res['min'] >= int(res['init'] * (0.45 if width < 600 else 0.65)), res
-    assert res['maxDis'] <= 1, res
-    assert res['badMove'] == 0, res
+    assert res['swaps'] == 0, res
+    assert res['maxDelta'] < 0.5, res
+    assert res['grabbedOnTop'] is True, res
     assert res['badSettled'] == 0, res
 
 
