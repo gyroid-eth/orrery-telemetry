@@ -236,6 +236,16 @@ def read_and_merge(direct_entries, runtime_dir, native, *, exclude=()):
     """Combine direct HTTP entries with `model-profiles.json`, skipping keys owned by external command."""
     merged = list(direct_entries)
     by_key = {(e["provider"], e["url_index"]): e for e in direct_entries}
+    # Stamp every direct action before profile matching so coexistence with
+    # ORRERY_MODEL_COMMAND never misroutes a direct Load/Unload to the external command.
+    for base in direct_entries:
+        direct_rev = base.get("revision")
+        for r in base.get("models", []):
+            for op in ("load", "unload"):
+                if isinstance(r.get(op), dict):
+                    r[op].setdefault("_route", "direct")
+                    if direct_rev:
+                        r[op].setdefault("_direct_revision", direct_rev)
     profiles = [p for p in load_config(runtime_dir, native) if (p["provider"], p["url_index"]) not in exclude]
     key_counts = {}
     for prof in profiles:
@@ -276,13 +286,6 @@ def read_and_merge(direct_entries, runtime_dir, native, *, exclude=()):
         if prof.get("gpu_label"):
             base["gpu_label"] = prof["gpu_label"]
         by_id = {m["id"]: m for m in base["models"]}
-        # Preserve original direct revision so supplementing one row never breaks other direct rows.
-        direct_rev = base.get("revision")
-        for r in base["models"]:
-            for op in ("load", "unload"):
-                if isinstance(r.get(op), dict) and direct_rev:
-                    r[op].setdefault("_route", "direct")
-                    r[op].setdefault("_direct_revision", direct_rev)
         for m in prof["models"]:
             dm = by_id.get(m["id"])
             if dm is None:

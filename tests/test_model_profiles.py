@@ -230,13 +230,27 @@ def test_non_ollama_v1_models_is_not_misidentified(monkeypatch, tmp_path):
 
 def test_external_command_coexists_with_direct_and_wins_same_connection(fake_ollama, monkeypatch):
     monkeypatch.setenv('ORRERY_MODEL_COMMAND', '[]')
+    ext_calls = []
     ext_entry = dict(provider='other', url_index=0, label='External', revision='e1', busy=False, inflight=0,
                      models=[dict(id='river', phase='loading', elapsed=7)])
-    monkeypatch.setattr(controller, 'invoke', lambda req, **kw: [ext_entry])
+    def fake_ext(req, **kw):
+        ext_calls.append(req)
+        return [ext_entry]
+    monkeypatch.setattr(controller, 'invoke', fake_ext)
+    fake_ollama.loaded = []
     payload = server.model_load_payload()
     providers = {(s['provider'], s['url_index']) for s in payload['inventory']}
     assert providers == {('other', 0), ('ollama', 0)}
     assert any(l['provider'] == 'other' and l['id'] == 'river' for l in payload['loads'])
+
+    # Executing Load on direct Ollama while ORRERY_MODEL_COMMAND is active must NOT call external command.
+    ollama_host = next(s for s in payload['inventory'] if s['provider'] == 'ollama')
+    harbor_token = next(m for m in ollama_host['models'] if m['id'] == 'harbor:8b')['review']['token']
+    ext_calls.clear()
+    res = _run_apply(harbor_token)
+    assert res == {'ticket': 'c' * 32, 'phase': 'done', 'message': 'Loaded · verified'}
+    assert all(c.get('operation') == 'status' for c in ext_calls)
+    assert fake_ollama.posts[-1] == ('/api/generate', {'model': 'harbor:8b'})
 
     # Same (provider, url_index) as Ollama: external wins even when unavailable (no fallback!).
     unavailable_ollama = dict(provider='ollama', url_index=0, label='Ollama', unavailable=True, models=[])
