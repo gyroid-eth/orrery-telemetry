@@ -379,6 +379,54 @@ def test_focus_network_depth(phone):
     assert js("q('#orbit-depth [data-depth=\"3\"]').getAttribute('aria-pressed')==='true'")
 
 
+@pytest.mark.parametrize('phone', [(393, 844), (820, 1180)], indirect=True)
+def test_drag_shows_grabbed_and_direct_neighbor_names_with_roles(phone):
+    client, js, wait, state = phone
+    graph(js, wait, state, 6)
+    js("""window.q=s=>document.querySelector(s);window.all=s=>[...document.querySelectorAll(s)];
+      const snap=structuredClone(testNetwork.snapshot);
+      const roles={Agent0:'Coordinator',Agent1:'Researcher',Agent2:'',Agent3:'Tester',Agent4:'Reviewer',Agent5:'Unrelated'};
+      for(const a of snap.agents)a.role=roles[a.name];
+      snap.graph.edges=[
+        {source:'Agent0',target:'Agent1',count:1,ts:1},
+        {source:'Agent0',target:'Agent2',count:1,ts:1},
+        {source:'Agent0',target:'Agent3',count:1,ts:1},
+        {source:'Agent0',target:'Agent4',count:1,ts:1},
+      ];
+      testNetwork.selected='Agent0';testNetwork.mode='focus';testNetwork.layoutKey='';
+      testNetwork.update(snap);testNetwork.pause();testNetwork.hot=0;
+      const coords={Agent0:[196,320],Agent1:[110,200],Agent2:[285,200],Agent3:[110,440],Agent4:[285,440],Agent5:[360,600]};
+      for(const [n,[x,y]] of Object.entries(coords)){const g=testNetwork.map.get(n);if(g){g.x=x;g.y=y;}}
+      testNetwork.view={vx:0,vy:0,k:1};testNetwork.userView=true;testNetwork.applyView();
+      OrreryNetworkCore.paint(testNetwork.map,testNetwork.elements,testNetwork.params.NSIZE);
+      window.grab=()=>{
+        const el=q('#gsvg .node[data-name="Agent0"]'),r=el.getBoundingClientRect();
+        const x=r.left+r.width/2,y=r.top+r.height/2;
+        el.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,button:0,pointerId:7,pointerType:'touch',clientX:x,clientY:y}));
+        for(let step=1;step<=4;step++)
+          q('#gsvg').dispatchEvent(new PointerEvent('pointermove',{bubbles:true,pointerId:7,pointerType:'touch',clientX:x+step*10,clientY:y+step*8}));
+        return {x:x+40,y:y+32};
+      };
+      window.release=pt=>q('#gsvg').dispatchEvent(new PointerEvent('pointerup',{bubbles:true,pointerId:7,pointerType:'touch',clientX:pt.x,clientY:pt.y}));
+    """)
+    pt = js("grab()")
+    # Grabbed badge stays visible and shows role; all 4 direct neighbors show names + roles (Agent2 name-only).
+    assert js("""(()=>{
+      const badges=all('.focus-name-badges foreignObject');
+      const byName=Object.fromEntries(badges.map(b=>[b.dataset.name,b]));
+      const vis=n=>byName[n]&&byName[n].style.visibility!=='hidden';
+      return vis('Agent0') && byName.Agent0.textContent.includes('Coordinator') &&
+        vis('Agent1') && byName.Agent1.textContent.includes('Researcher') &&
+        vis('Agent2') && !byName.Agent2.querySelector('.drag-badge-role') &&
+        vis('Agent3') && byName.Agent3.textContent.includes('Tester') &&
+        vis('Agent4') && byName.Agent4.textContent.includes('Reviewer') &&
+        !byName.Agent5;
+    })()""")
+    js(f"release({pt!r})")
+    # After release, drag role badges disappear and idle view returns.
+    assert js("!q('.focus-name-badges .drag-badge') && !q('#net').classList.contains('drag-names')")
+
+
 def test_orbit_controls(phone):
     client, js, wait, state = phone
     graph(js, wait, state, 3)

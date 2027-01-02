@@ -529,7 +529,36 @@ html[data-color-theme=light] .machine-badge-shape{color:color-mix(in srgb,var(--
   font:600 11px/1.4 'IBM Plex Sans','IBM Plex Sans JP',system-ui,sans-serif;
   white-space:nowrap;text-overflow:ellipsis;overflow:hidden;
 }
-.mobile #net:not(.overview):not(.compact-focus) .node>text:not([class]),.mobile #net:not(.overview):not(.compact-focus) .node .annot-lab,.mobile #net:not(.overview):not(.compact-focus) .node .annot-pill{display:block}
+.mobile #net.drag-names .node :is(text:not([class]),.nlab-subst,.annot-pill,.annot-lab){display:none}
+.mobile .focus-name-badges .drag-badge-wrap{display:flex;align-items:center;justify-content:center;width:100%}
+.mobile .focus-name-badges .drag-badge{
+  display:inline-flex;flex-direction:column;align-items:center;justify-content:center;
+  max-width:154px;padding:2px 7px;background:var(--panel);color:var(--ink);
+  border:1px solid var(--hair);border-radius:7px;box-shadow:0 2px 8px var(--shade);
+  font:600 11px/1.25 'IBM Plex Sans','IBM Plex Sans JP',system-ui,sans-serif;
+  box-sizing:border-box;height:auto;
+}
+.mobile .focus-name-badges .drag-badge.is-grabbed{
+  border-color:color-mix(in srgb,var(--gold) 65%,var(--hair));
+}
+.mobile .focus-name-badges .drag-badge-name{
+  display:flex;align-items:center;gap:4px;max-width:100%;height:auto;white-space:nowrap;
+}
+.mobile .focus-name-badges .drag-badge-name span{
+  padding:0;border:0;background:none;border-radius:0;line-height:1.25;
+}
+.mobile .focus-name-badges .drag-badge-more{
+  font:600 10px/1 var(--mono,monospace);font-style:normal;color:var(--gold);flex:none;
+}
+.mobile .focus-name-badges .drag-badge-role{
+  display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  font:500 9.5px/1.2 'IBM Plex Sans','IBM Plex Sans JP',system-ui,sans-serif;
+  color:var(--ink-dim);
+}
+.mobile .focus-name-badges .drag-badge.is-crowded{padding:1px 5px;max-width:128px;font-size:10.5px;border-radius:6px}
+.mobile .focus-name-badges .drag-badge.is-crowded .drag-badge-role{font-size:9px}
+.mobile .focus-name-badges .drag-badge.is-compact .drag-badge-role{display:none}
+.mobile #net:not(.overview):not(.compact-focus):not(.drag-names) .node>text:not([class]),.mobile #net:not(.overview):not(.compact-focus):not(.drag-names) .node .annot-lab,.mobile #net:not(.overview):not(.compact-focus):not(.drag-names) .node .annot-pill{display:block}
 .mobile #net:not(.overview) .node:not(.selnode)>text:not([class]){font-size:10px}
 .mobile #net .node .annot-lab{fill:var(--ink);font:600 9px var(--mono);letter-spacing:0}
 .mobile #net .node .annot-pill{fill:var(--panel);stroke:var(--hair)}

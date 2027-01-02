@@ -144,7 +144,7 @@ class NetworkView{
   this.rect=null;
   if(typeof ResizeObserver!=='undefined')new ResizeObserver(()=>{this.rect=null;}).observe(this.svg);
   this.nameLayer=core.svgEl('g',{'aria-hidden':'true','pointer-events':'none',class:'focus-name-badges'});
-  this.focusNames=new Map();
+  this.focusNames=new Map();this.dragNeighborCount=0;this.dragActiveSet=null;
   this.rolePillText=new WeakMap();this.rolePillFrame=0;this.rolePillFonts=0;this.rolePillsFitted=false;
   const refitRoles=()=>{this.rolePillFonts++;this.scheduleRolePills();};
   document.fonts?.ready.then(refitRoles);
@@ -508,6 +508,82 @@ class NetworkView{
   }
  }
  syncFocusNames(){
+  const drag=this.dragged&&this.map.has(this.dragged)?this.dragged:'';
+  this.net.classList.toggle('drag-names',Boolean(drag));
+  if(drag){
+   const neighbors=[],seen=new Set([drag]);
+   for(const {s,t} of this.elements.edge){
+    if(s===drag&&!seen.has(t)&&this.map.has(t)){seen.add(t);neighbors.push(t);}
+    else if(t===drag&&!seen.has(s)&&this.map.has(s)){seen.add(s);neighbors.push(s);}
+   }
+   const rank=name=>{
+    if(name===this.selected)return -1;
+    const st=this.map.get(name)?.actState;
+    return st==='ask'||st==='question'?0:st==='work'?1:st==='wait'?2:3;
+   };
+   neighbors.sort((a,b)=>(rank(a)-rank(b))||((this.map.get(b)?.deg||0)-(this.map.get(a)?.deg||0))||compare(a,b));
+   const width=this.viewport?.w??this.dimensions().w;
+   const cap=width<600?18:24;
+   const crowded=neighbors.length>8;
+   const candidates=neighbors.slice(0,cap);
+   const names=[drag,...candidates];
+   this.dragNeighborCount=neighbors.length;
+   this.dragActiveSet=new Set([drag,...neighbors]);
+   const key=JSON.stringify(['drag',drag,cap,crowded,names.map(n=>{const g=this.map.get(n);return [n,g?.displayName||n,g?.roleLabel||''];})]);
+   if(key!==this.nameKey){
+    this.nameKey=key;
+    this.nameLayer.replaceChildren();this.focusNames.clear();
+    const measured=[];
+    for(const name of names){
+     const g=this.map.get(name),role=String(g?.roleLabel||'').trim();
+     const badgeH=role?36:22;
+     const container=core.svgEl('foreignObject',{width:NAME_WIDTH,height:badgeH,'data-name':name});
+     const wrap=document.createElement('div');wrap.className='drag-badge-wrap';wrap.style.height=badgeH+'px';
+     const pill=document.createElement('div');
+     pill.className='drag-badge'+(name===drag?' is-grabbed':'')+(crowded&&name!==drag?' is-crowded':'');
+     const nameRow=document.createElement('div');nameRow.className='drag-badge-name';
+     const text=document.createElement('span');text.textContent=g?.displayName||name;
+     nameRow.appendChild(text);
+     let moreEl=null;
+     if(name===drag&&neighbors.length){
+      moreEl=document.createElement('em');moreEl.className='drag-badge-more';moreEl.hidden=true;
+      nameRow.appendChild(moreEl);
+     }
+     pill.appendChild(nameRow);
+     if(role){
+      const sub=document.createElement('small');sub.className='drag-badge-role';sub.textContent=role;
+      pill.appendChild(sub);
+     }
+     wrap.appendChild(pill);container.appendChild(wrap);this.nameLayer.appendChild(container);
+     this.focusNames.set(name,container);
+     measured.push([name,container,pill,moreEl,badgeH,Boolean(role)]);
+    }
+    // Single batched read on drag start; zero layout reads during drag frames.
+    const withRole=[];
+    for(const item of measured){
+     const [name,container,pill,moreEl,badgeH,hasRole]=item;
+     container.pillEl=pill;
+     container.boxW=Math.min(NAME_WIDTH,Math.max(24,pill.offsetWidth));
+     container.boxH=Math.max(badgeH,pill.offsetHeight);
+     container.nameW=container.boxW;container.nameH=container.boxH;
+     container.wrapH=badgeH;container.hasRole=hasRole;
+     container.lastChoice=name===drag?0:-1;container.lastCompact=false;
+     container.moreEl=moreEl;container.lastOmitted=-1;
+     if(hasRole&&name!==drag)withRole.push(container);
+    }
+    if(withRole.length){
+     for(const c of withRole)c.pillEl.classList.add('is-compact');
+     for(const c of withRole){
+      c.nameW=Math.min(NAME_WIDTH,Math.max(24,c.pillEl.offsetWidth));
+      c.nameH=Math.max(20,c.pillEl.offsetHeight);
+     }
+     for(const c of withRole)c.pillEl.classList.remove('is-compact');
+    }
+   }
+   this.placeFocusNames();
+   return;
+  }
+  this.dragNeighborCount=0;this.dragActiveSet=null;
   const compact=this.compactFocus();
   if(this.net.classList.contains('compact-focus')!==compact)this.scheduleRolePills();
   this.net.classList.toggle('compact-focus',compact);
@@ -528,15 +604,141 @@ class NetworkView{
   this.placeFocusNames();
  }
  placeFocusNames(){
-  const {k,vx}=this.view,radius=this.portraitRadius()*k;
+  const {k,vx,vy}=this.view,radius=this.portraitRadius()*k;
+  const dims=this.viewport??this.dimensions(),width=dims.w,height=dims.h;
+  if(this.dragActiveSet&&this.dragged&&this.focusNames.has(this.dragged)){
+   const top=this.phoneBounds?.top??12;
+   const bottom=this.labelBottom??this.phoneBounds?.bottom??(height-12);
+   const r=radius,cap=width<600?18:24;
+   const occupied=[];
+   const portraits=[];
+   for(const active of this.dragActiveSet){
+    const p=this.map.get(active);
+    if(p)portraits.push([(p.x-vx)*k,(p.y-vy)*k,r,r]);
+   }
+   const hits=(x,y,hw,hh,ax,ay,aw,ah)=>Math.abs(ax-x)<hw+aw+1&&Math.abs(ay-y)<hh+ah+1;
+   const free=(x,y,hw,hh)=>{
+    if(x-hw<4||x+hw>width-4||y-hh<top||y+hh>bottom)return false;
+    for(let i=0;i<portraits.length;i++){const q=portraits[i];if(hits(x,y,hw,hh,q[0],q[1],q[2],q[3]))return false;}
+    for(let i=0;i<occupied.length;i++){const q=occupied[i];if(hits(x,y,hw,hh,q[0],q[1],q[2],q[3]))return false;}
+    return true;
+   };
+   const grabbed=this.dragged;
+   const gNode=this.map.get(grabbed);
+   const gx=gNode?(gNode.x-vx)*k:width/2,gy=gNode?(gNode.y-vy)*k:height/2;
+   const cand=[[0,0],[0,0],[0,0],[0,0],[0,0],[0,0],[0,0],[0,0],[0,0],[0,0],[0,0],[0,0],[0,0],[0,0],[0,0],[0,0]];
+   const fillCandidates=(sx,sy,hw,hh,isGrabbed)=>{
+    let n=0;
+    if(isGrabbed){
+     const gap=10;
+     cand[n][0]=sx;cand[n++][1]=sy-r-hh-gap;
+     cand[n][0]=sx;cand[n++][1]=sy+r+hh+gap;
+     cand[n][0]=sx+r+hw+gap;cand[n++][1]=sy;
+     cand[n][0]=sx-r-hw-gap;cand[n++][1]=sy;
+     return n;
+    }
+    const dx=sx-gx,dy=sy-gy,dist=Math.hypot(dx,dy);
+    const ux=dist>1?dx/dist:0,uy=dist>1?dy/dist:-1;
+    const px=-uy,py=ux;
+    const clear=Math.abs(ux)*(r+hw+4)+Math.abs(uy)*(r+hh+4);
+    const step=hh*2+6;
+    for(let e=0;e<3;e++){
+     const d=clear+(e===0?0:e===1?18:40);
+     const bx=sx+ux*d,by=sy+uy*d;
+     cand[n][0]=bx;cand[n++][1]=by;
+     if(e<2){
+      cand[n][0]=bx+px*step;cand[n++][1]=by+py*step;
+      cand[n][0]=bx-px*step;cand[n++][1]=by-py*step;
+     }
+    }
+    const gap=4;
+    cand[n][0]=sx;cand[n++][1]=sy-r-hh-gap;
+    cand[n][0]=sx;cand[n++][1]=sy+r+hh+gap;
+    cand[n][0]=sx+r+hw+gap;cand[n++][1]=sy;
+    cand[n][0]=sx-r-hw-gap;cand[n++][1]=sy;
+    cand[n][0]=sx+r+hw+gap;cand[n++][1]=sy-r-hh-gap;
+    cand[n][0]=sx-r-hw-gap;cand[n++][1]=sy-r-hh-gap;
+    cand[n][0]=sx+r+hw+gap;cand[n++][1]=sy+r+hh+gap;
+    cand[n][0]=sx-r-hw-gap;cand[n++][1]=sy+r+hh+gap;
+    return n;
+   };
+   let px=0,py=0;
+   const tryPlace=(label,sx,sy,hw,hh,isGrabbed,compact)=>{
+    const count=fillCandidates(sx,sy,hw,hh,isGrabbed);
+    if(label.lastCompact===compact&&label.lastChoice>=0&&label.lastChoice<count){
+     const lx=cand[label.lastChoice][0],ly=cand[label.lastChoice][1];
+     if(free(lx,ly,hw,hh)){px=lx;py=ly;return label.lastChoice;}
+    }
+    for(let i=0;i<count;i++){
+     const cx=cand[i][0],cy=cand[i][1];
+     if(free(cx,cy,hw,hh)){px=cx;py=cy;return i;}
+    }
+    return -1;
+   };
+   let placedNeighbors=0;
+   for(const [name,label] of this.focusNames){
+    const node=this.map.get(name);
+    if(!node){if(label.lastVis!==false){label.style.visibility='hidden';label.lastVis=false;}continue;}
+    const isGrabbed=name===grabbed;
+    if(!isGrabbed&&placedNeighbors>=cap){if(label.lastVis!==false){label.style.visibility='hidden';label.lastVis=false;}continue;}
+    const screenX=(node.x-vx)*k,screenY=(node.y-vy)*k;
+    const hw=(label.boxW||60)/2+(isGrabbed&&label.lastOmitted>0?12:0),hh=(label.boxH||24)/2;
+    let compact=false;
+    let chosen=tryPlace(label,screenX,screenY,hw,hh,isGrabbed,false);
+    let x=px,y=py;
+    // Keep more people visible on narrow screens by dropping role before dropping the person.
+    if(chosen<0&&!isGrabbed&&label.hasRole){
+     const chw=(label.nameW||44)/2,chh=(label.nameH||20)/2;
+     chosen=tryPlace(label,screenX,screenY,chw,chh,false,true);
+     if(chosen>=0){compact=true;x=px;y=py;occupied.push([x,y,chw,chh]);}
+    }else if(chosen>=0){
+     occupied.push([x,y,hw,hh]);
+    }
+    if(chosen<0&&isGrabbed){
+     const y0=screenY-r-hh-10;
+     const pyFallback=y0>=top+hh?y0:screenY+r+hh+10;
+     x=Math.max(8+hw,Math.min(width-8-hw,screenX));
+     y=Math.max(top+hh,Math.min(bottom-hh,pyFallback));
+     chosen=y0>=top+hh?0:1;
+     occupied.push([x,y,hw,hh]);
+    }
+    if(chosen<0){if(label.lastVis!==false){label.style.visibility='hidden';label.lastVis=false;}continue;}
+    if(label.lastCompact!==compact&&label.pillEl){
+     label.pillEl.classList.toggle('is-compact',compact);
+     label.lastCompact=compact;
+    }
+    label.lastChoice=chosen;
+    if(label.lastVis!==true){label.style.visibility='';label.lastVis=true;}
+    if(!isGrabbed)placedNeighbors++;
+    const ax=x-screenX-NAME_WIDTH/2,ay=y-screenY-(label.wrapH||label.boxH||24)/2;
+    if(label.lastAx!==ax||label.lastAy!==ay){
+     label.setAttribute('x',ax);label.setAttribute('y',ay);
+     label.lastAx=ax;label.lastAy=ay;
+    }
+    const tx=node.x,ty=node.y;
+    if(label.lastTx!==tx||label.lastTy!==ty||label.lastK!==k){
+     label.setAttribute('transform',`translate(${tx} ${ty}) scale(${1/k})`);
+     label.lastTx=tx;label.lastTy=ty;label.lastK=k;
+    }
+   }
+   const grabbedLabel=this.focusNames.get(grabbed);
+   if(grabbedLabel?.moreEl){
+    const omitted=Math.max(0,this.dragNeighborCount-placedNeighbors);
+    if(omitted!==grabbedLabel.lastOmitted){
+     grabbedLabel.lastOmitted=omitted;
+     grabbedLabel.moreEl.hidden=!omitted;
+     if(omitted)grabbedLabel.moreEl.textContent='+'+omitted;
+    }
+   }
+   return;
+  }
   const occupied=[];
   for(const [name,label] of this.focusNames){
    const node=this.map.get(name);
    if(!node)continue;
    const screenX=(node.x-vx)*k;
-   const width=this.viewport?.w??this.dimensions().w;
    if(this.phoneBounds){
-    const {top,labels}=this.phoneBounds,screenY=(node.y-this.view.vy)*k;
+    const {top,labels}=this.phoneBounds,screenY=(node.y-vy)*k;
     const bottom=this.labelBottom??this.phoneBounds.bottom;
     const half=(label.textWidth??=label.querySelector('span').offsetWidth)/2;
     const r=radius+4,h=NAME_HEIGHT/2;
@@ -767,8 +969,10 @@ class NetworkView{
  syncDragState(){
   let lastMoved='';
   for(const d of this.draggedNodes.values())if(d.moved)lastMoved=d.name;
+  const changed=this.dragged!==lastMoved;
   this.dragged=lastMoved;
   this.net.classList.toggle('node-dragging',Boolean(lastMoved));
+  if(changed)this.syncFocusNames();
  }
  screenToWorld(clientX,clientY){
   const r=this.svg.getBoundingClientRect();
@@ -795,8 +999,10 @@ class NetworkView{
   this.draggedNodes.clear();
   const grabbed=this.map.get(this.dragged);if(grabbed){grabbed.fixed=false;woke=true;}
   if(woke)this.hot=Math.max(this.hot,40);
+  const changed=Boolean(this.dragged);
   this.dragged='';
   this.net.classList.remove('node-dragging');
+  if(changed)this.syncFocusNames();
  }
  run(){
   if(this.worktrees||this.raf||this.covered||document.hidden||document.getElementById('graph-panel').hidden)return;
