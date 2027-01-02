@@ -2220,7 +2220,7 @@ def test_sibling_worktrees_do_not_share_reservation_face(phone):
         js("q('.wt-view').style.cssText='width:1000px!important;max-width:none!important'")
         wait("!q('.wt-view').classList.contains('wt-small')")
     js("if(q('.wd-unassigned'))q('.wd-unassigned').click()")
-    wait("all('.wd-row').length>=5")
+    wait("!q('.wh-header').innerText.includes('Syncing') && all('.wd-row').length>=5")
     # Alice's row = AliceCurie, Bob's row = BobNewton (NEVER AliceCurie)
     assert js("all('.wd-row').some(r=>r.querySelector('.wd-label')?.textContent==='Alice job' && r.querySelector('.wd-who')?.textContent==='AliceCurie')")
     assert js("all('.wd-row').some(r=>r.querySelector('.wd-who')?.textContent==='BobNewton' && !r.innerText.includes('AliceCurie'))")
@@ -2228,6 +2228,55 @@ def test_sibling_worktrees_do_not_share_reservation_face(phone):
     assert js("!all('.wd-row').some(r=>r.querySelector('.wd-status.wd-dirty') && r.querySelector('.wd-label')?.textContent==='Shared base' && r.querySelector('.wd-who')?.textContent==='AliceCurie')")
     # Solo detached checkout on a commit with 1 checkout on that machine DOES inherit DanaBohr
     assert js("all('.wd-row').some(r=>r.querySelector('.wd-label')?.textContent==='Dana job' && r.querySelector('.wd-who')?.textContent==='DanaBohr')")
+
+
+@pytest.mark.parametrize("phone", [(393, 844), (1440, 900)], indirect=True)
+def test_untitled_row_uses_sole_role_or_status_word(phone):
+    js, wait = setup_graph(phone, """
+      remote.repos = [{...repo, id: 'remote', repoKey: 'b'.repeat(64), machines: ['wsl'], graphs: {wsl: id}}];
+      peer = {
+        page: id, base: 'main', root: 'root',
+        dag: [
+          point('solehead', ['root'], {
+            title: '',
+            actors: [{id: 'v1', name: 'VioletCurie', kind: 'reserved', observed: now - 10}],
+            checkouts: [{id: 's1', branch: 'exp/VioletCurie', dirty: true, agents: [
+              {name: 'VioletCurie', state: 'work', role: '古いworktree安全掃除CLI'}]}]
+          }),
+          point('soleclean', ['root'], {
+            title: '',
+            checkouts: [{id: 's2', branch: 'exp/IndigoGauss', dirty: false, agents: [
+              {name: 'IndigoGauss', state: 'work', role: '単独の役割'}]}]
+          }),
+          point('twohead', ['root'], {
+            title: '',
+            checkouts: [{id: 't1', branch: 'exp/TwoAlpha', dirty: true, agents: [
+              {name: 'TwoAlpha', state: 'work', role: 'Alpha role'},
+              {name: 'TwoBeta', state: 'work', role: 'Beta role'}]}]
+          }),
+          point('emptyhead', ['root'], {title: ''}),
+          point('root', [], {title: 'Root'})
+        ]
+      };
+    """)
+    if js("innerWidth===1440"):
+        js("q('.wt-view').style.cssText='width:1000px!important;max-width:none!important'")
+        wait("!q('.wt-view').classList.contains('wt-small')")
+    wait("!q('.wh-header').innerText.includes('Syncing') && all('.wd-row').length>=6")
+    js("all('.wt-more').forEach(b=>{if(b.textContent.includes('more branches'))b.click()})")
+    wait("all('.wd-row').length>=8")
+    # ZERO rows may display bare 'Untitled'!
+    assert js("all('.wd-label').every(e=>e.textContent!=='Untitled')")
+    # Option B: dirty row keeps the role, commit head below avoids repeating the exact same title
+    assert js("all('.wd-row').filter(r=>r.querySelector('.wd-label')?.textContent==='古いworktree安全掃除CLI').length===1")
+    assert js("all('.wd-row').some(r=>!r.querySelector('.wd-status.wd-dirty') && r.querySelector('.wd-label')?.textContent==='Branch head' && r.innerText.includes('VioletCurie'))")
+    # Clean sole-agent commit node (no dirty row above) STILL uses task -> role
+    assert js("all('.wd-row').some(r=>!r.querySelector('.wd-status.wd-dirty') && r.querySelector('.wd-label')?.textContent==='単独の役割' && r.innerText.includes('IndigoGauss'))")
+    # Two-agent commit node must NOT use either person's role; shows short status word
+    assert js("all('.wd-row').some(r=>!r.querySelector('.wd-status.wd-dirty') && r.querySelector('.wd-label')?.textContent==='Branch head')")
+    # No-agent, no-title node shows short status word, NOT 'Untitled'
+    assert js("all('.wd-row').some(r=>r.querySelector('.wd-label')?.textContent==='Branch tip')")
+
 
 
 

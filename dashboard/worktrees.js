@@ -1355,9 +1355,13 @@ window.OrreryWorktrees = (() => {
         const owner=n.boxes.find(t=>t.manual)||n.boxes.find(t=>t.title);
         const goal=n.goals;
         n.branch=owner?.branch||n.branch||n.boxes.find(t=>t.branch)?.branch||[...n.refs][0]||'';
+        const distinct=displayPeople(n.people);
+        const sole=new Set(distinct.map(a=>keyOf(a))).size===1?distinct.find(a=>a.task||a.role?.trim())||distinct[0]:null;
+        const statusWord=merge?'Merged commit':n.children.length>1?'Branch point':n.boxes.length?'Branch head':tip?'Branch tip':'Commit';
         n.label=(owner?.manual&&nonExp(owner.title))||(goal?.size===1&&nonExp([...goal][0]))||nonExp(owner?.title)||(n.pr&&n.title!==n.branch?nonExp(n.title):null)||
           (merge&&n.branch?nonExp(first?.title):null)||
-          (n.tip&&folded&&!query&&first?.key!==picked?nonExp(first?.title):null)||nonExp(n.title)||nonExp(n.branch)||'Untitled';
+          (n.tip&&folded&&!query&&first?.key!==picked?nonExp(first?.title):null)||nonExp(n.title)||nonExp(n.branch)||
+          nonExp(sole?.task)||nonExp(sole?.role?.trim())||statusWord;
         n.status=n.state==='OPEN'?'PR #'+n.pr+' open':n.state==='MERGED'?'#'+n.pr+' merged':
           reached.length&&reached.length<n.bases.length?'On '+reached[0].machine:
           gap?'Incomplete history':!reached.length?'Off '+n.bases[0].name:
@@ -1386,6 +1390,8 @@ window.OrreryWorktrees = (() => {
               nonExp(ownerActor?.role?.trim())||nonExp(t.branch)||nonExp(n.title)||'Uncommitted changes');
           const rowPeople=lead?new Map(agents.map(a=>[a.name,a])):
             ownerActor?new Map([[ownerActor.machine+'/'+(ownerActor.id||ownerActor.name),ownerActor]]):new Map();
+          if(!unborn&&!nonExp(n.title)&&sole&&ownerActor&&keyOf(sole)===keyOf(ownerActor)&&n.label===label)
+            n.label=statusWord;
           jobs.push({...n,key:n.key+':'+t.machine+t.id,dirty:true,merge:false,tip:false,
             branch:t.branch||'',label,rank:lead?workRank(lead):3,status:unborn?'First changes':'Uncommitted',
             boxes:[t],people:rowPeople,machines:new Set([t.machine]),
