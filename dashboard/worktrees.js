@@ -2319,7 +2319,7 @@ window.OrreryWorktrees = (() => {
         hadTransient=!!(localFail||remoteFail||[...graphs.values()].some(g=>g.failed&&!g.permanent));
       }
       if(!signal.aborted&&!fictional){
-        const hasPending=data?.partial===true||[...graphs.values()].some(g=>g.placePending&&!g.failed);
+        const hasPending=data?.partial===true||peers?.partial===true||[...graphs.values()].some(g=>g.placePending&&!g.failed);
         if(!hasPending)pendingStep=0;
         const waitPending=hasPending&&pendingStep<4;
         if(hadTransient||waitPending){
