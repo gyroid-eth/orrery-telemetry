@@ -424,6 +424,9 @@ def project_agents(raw, *, retain_decode_at=False, codex_catalog=None):
         if 'mail_instance_id' in row or 'mail_agent_id' in row:
             mail_tagged.add(index)
         projected = project_agent(row, retain_decode_at=retain_decode_at, codex_catalog=codex_catalog)
+        launch = row.get('session_action_revision')
+        if projected['running'] and isinstance(launch, str) and re.fullmatch('[0-9a-f]{64}', launch):
+            projected['launch_revision'] = launch
         if 'mail_instance_id' in projected and raw_has_instance:
             if raw_instance is None or projected['mail_instance_id'] != raw_instance:
                 projected.pop('mail_instance_id', None)

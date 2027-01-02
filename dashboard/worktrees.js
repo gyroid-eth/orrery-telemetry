@@ -23,7 +23,7 @@ window.OrreryWorktrees = (() => {
     return el;
   }
   let searchUid = 0;
-  function mount({host, toolbar, phone = false, rail = false, visible = () => true, change, jump, portrait, avatarKey, peerIdentity, verifyPeer, rosterMatch}) {
+  function mount({host, toolbar, phone = false, rail = false, visible = () => true, change, jump, portrait, avatarKey, peerIdentity, verifyPeer, rosterMatch, localLaunch}) {
     const url = phone ? '/view/worktrees' : '/api/worktrees';
     const toggle = node('div', 'wt-switch');
     const pane = node('section', 'wt-view');
@@ -166,6 +166,12 @@ window.OrreryWorktrees = (() => {
         generation===version&&liveTarget(a,row);
       if(a.rosterOnly){
         if(current())jump(a.name,control,a.machine,version);
+        return;
+      }
+      const launch=phone&&!a.remote&&localLaunch?.(a.name);
+      if(launch){
+        if(launch===a.revision&&current()&&jump(a.name,control,'',version)!==false)return;
+        note.textContent='Agent unavailable';
         return;
       }
       control.disabled=true;
@@ -1726,14 +1732,16 @@ window.OrreryWorktrees = (() => {
         }else if(p.chain)p.chain.start=Math.min(p.chain.start,n.index);
       });
       for(const c of chains)c.priority=c.nodes.some(n=>n.key===picked)?0:
-        c.nodes.some(n=>n.boxes.some(t=>t.dirty||t.agents.length))?1:2;
+        c.nodes.some(n=>n.boxes.some(t=>t.agents.length))?1:
+        c.nodes.some(n=>n.boxes.some(t=>t.dirty))?2:3;
       chains.sort((a,b)=>a.priority-b.priority||(a.end-a.start)-(b.end-b.start)||a.start-b.start);
       for(const c of chains){
         const slot=occupied.findIndex(entries=>entries.every(e=>e.end<=c.start||c.end<=e.start));
         if(slot!==-1){occupied[slot].push(c);c.x=center+lanes[slot]*step;}
         for(const n of c.nodes){
-          if(slot===-1)n.crowded=true;
-          else n.x=c.x;
+          // Keep staffed checkouts visible even when every lane is occupied.
+          n.crowded=slot===-1&&!n.boxes.some(t=>t.agents.length);
+          n.x=c.x??center+lanes.at(-1)*step;
         }
       }
       for(const n of order)if(n.group===g&&n.dirty)n.x=n.edges[0]?.x??center;
@@ -1832,7 +1840,6 @@ window.OrreryWorktrees = (() => {
       const single=selected.length===1;
       const order=graphOrder(selected.flatMap(g=>g.jobs));
       const loose=order.filter(n=>n.rank===3);
-      const reveal=!!query||expanded.has('unassigned');
       if(loose.length)graphLimit=Math.max(graphLimit,loose[loose.length-1].index+1,loose.length+100);
       if(lastKey)graphLimit=Math.max(graphLimit,order.findIndex(n=>n.key===lastKey)+1);
       const selectedRow=order.find(n=>n.key===picked);
@@ -1856,9 +1863,11 @@ window.OrreryWorktrees = (() => {
       for(const n of page){
         n.day=localDay(new Date(n.at*1000));
         if(!daily.has(n.day))daily.set(n.day,[]);
-        if(n.rank===3&&!reveal)continue;
-        if(n.crowded)overflow.set(n.day,(overflow.get(n.day)||0)+1);
-        else daily.get(n.day).push(n);
+        if(!query&&(n.rank===3||n.crowded)){
+          overflow.set(n.day,(overflow.get(n.day)||0)+1);
+          if(!expanded.has('more:'+n.day)){n.hidden=true;continue;}
+        }
+        daily.get(n.day).push(n);
       }
       const visibleRows=[...daily].flatMap(([day,rows])=>expanded.has('fold:'+day)?[]:rows);
       visibleLinks(visibleRows);
@@ -1893,10 +1902,11 @@ window.OrreryWorktrees = (() => {
           render();
         });
         fold.setAttribute('aria-expanded',String(!folded));bar.append(fold);
-        if(!query&&loose.length&&day===loose[0].day){
-          const more=button('wt-more wd-unassigned',reveal?'Hide unassigned':loose.length+' more branches',()=>{
+        if(overflow.has(day)){
+          const moreKey='more:'+day,reveal=expanded.has(moreKey);
+          const more=button('wt-more wd-unassigned',reveal?'Show fewer branches':overflow.get(day)+' more branches',()=>{
             expanded.delete(key);
-            if(reveal)expanded.delete('unassigned');else expanded.add('unassigned');
+            if(reveal)expanded.delete(moreKey);else expanded.add(moreKey);
             render();
           });
           more.setAttribute('aria-expanded',String(reveal));
@@ -1904,11 +1914,6 @@ window.OrreryWorktrees = (() => {
         }
         for(const g of byDay.get(day)||[])bar.append(button('wt-more',g.repo.name+' · '+g.jobs.length,()=>switchRepo(g)));
         byDay.delete(day);
-        if(overflow.has(day))bar.append(button('wt-more',overflow.get(day)+' more branches',()=>{
-          const other=order.find(n=>n.day===day&&n.crowded);
-          if(!single)switchRepo(other.group);
-          else{expanded.delete(key);opening=picked=other.key;render();}
-        }));
         overflow.delete(day);box.append(bar);
       };
       const paths=[];
@@ -1947,7 +1952,7 @@ window.OrreryWorktrees = (() => {
       const reset=()=>{hideGraphCard();trace(shown.find(n=>n.key===picked));};
       const toggle=n=>{
         if(picked===n.key)return closeDrawer();
-        if(n.rank===3)expanded.add('unassigned');
+        if(n.rank===3||n.crowded)expanded.add('more:'+n.day);
         opening=picked=n.key;
         render();
       };
@@ -1959,7 +1964,7 @@ window.OrreryWorktrees = (() => {
       let previousDay,previousRank;
       for(const n of page){
         if(previousDay!==n.day){dateRow(n.day);previousDay=n.day;}
-        if(n.crowded||expanded.has('fold:'+n.day)||(n.rank===3&&!reveal))continue;
+        if(n.hidden||expanded.has('fold:'+n.day))continue;
         if(n.dirty&&previousRank!==n.rank){
           box.append(node('div','wd-date wd-group'+(n.rank<2?' wd-active':''),workStates[n.rank]));
           previousRank=n.rank;

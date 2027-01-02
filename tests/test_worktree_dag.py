@@ -394,6 +394,24 @@ def test_repo_filter_scopes_activity_and_inventory(phone):
     wait("['LocalB','PeerB','Unknown','StockB'].every(x=>displayed().includes(x))")
 
 
+@pytest.mark.parametrize("phone", [(393,844),(820,1180),(1440,900)], indirect=True)
+def test_combined_overflow_keeps_staffed_branches(phone):
+    js, _ = setup_graph(phone, """
+      for(let i=0;i<24;i++){
+        const branch='topic/'+i,agents=i<8?[{name:'Worker'+i,state:'work',role:'Task '+i}]:[];
+        graph.dag.push(point('tip'+i,['base'],{refs:[branch],
+          checkouts:[{id:'tree'+i,branch,agents,dirty:true}]}));
+      }
+    """)
+    assert js("all('.wd-point.wd-dirty').length===8 && all('.wd-unassigned').length===1")
+    assert js("all('.wt-more').filter(b=>b.textContent.includes('more branches')).length===1")
+    assert js("all('.wd-row').filter(r=>!r.querySelector('.wd-dirty') && /^Private tip[0-7]$/.test(r.querySelector('.wd-label').textContent)).length") == 8
+    js("const before=all('.wd-row').length,hidden=parseInt(q('.wd-unassigned').textContent);q('.wd-unassigned').click()")
+    assert js("hidden>16 && all('.wd-row').length===before+hidden && all('.wd-point.wd-dirty').length===24")
+    js("q('.wd-unassigned').click()")
+    assert js("all('.wd-row').length===before")
+
+
 def test_demo_overflow_never_writes_search(phone):
     js, wait = setup_graph(phone, """
       for(let i=0;i<10;i++)graph.dag.push(point('child'+i,['base'],{refs:['PrivateBranch'+i]}));
@@ -956,6 +974,31 @@ def click_face(client, js, selector):
     })()""" % selector)
     for action in ("mousePressed", "mouseReleased"):
         client.call("Input.dispatchMouseEvent", type=action, x=x, y=y, button="left", clickCount=1)
+
+
+@pytest.mark.parametrize("phone", [(393,844),(820,1180)], indirect=True)
+@pytest.mark.parametrize("restarted", [False, True])
+def test_reader_while_writing_uses_launch_not_git_detail(phone, restarted):
+    js, wait = setup_graph(phone, """
+      const agent={name:'SampleAgent',revision:'a'.repeat(64),state:'work',role:'Writing'};
+      const live=OrreryMobileIdentity.roster().find(a=>a.name===agent.name);
+      live.launch_revision=agent.revision;
+      graph.dag[0].checkouts=[{id,branch:'exp/SampleAgent',dirty:true,agents:[agent]}];
+    """)
+    js("""row('Writing').click();
+      let details=0;
+      const read=window.fetch;
+      window.fetch=async (u,o)=>{if(u.includes('/detail?')){details++;return new Response(null,{status:503})}
+        return read(u,o)};""")
+    wait("!!q('.wd-record .wt-reader')")
+    js("local.revision='changed';" + ("live.launch_revision='b'.repeat(64);" if restarted else "") +
+       "q('.wd-record .wt-reader').click()")
+    if restarted:
+        wait("q('.wd-record').innerText.includes('Agent unavailable')")
+        assert js("!q('#terminal-sheet').open")
+    else:
+        wait("q('#terminal-sheet').open")
+    assert js("details===0")
 
 
 @pytest.mark.parametrize("phone", [(390,844),(1440,900)], indirect=True)

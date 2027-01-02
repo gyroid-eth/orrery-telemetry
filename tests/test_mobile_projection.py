@@ -20,6 +20,13 @@ def test_only_mail_programs_without_a_terminal_use_mail(program, terminal, expec
     assert row.get('mail_only', False) is expected
 
 
+def test_roster_launch_is_only_a_live_digest():
+    for live, value in [(True, 'a'*64), (False, 'b'*64), (True, 'invalid'), (True, None)]:
+        agent = dict(name='Sample', running=live, session_action_revision=value)
+        row, = project_agents({'agents': [agent]})
+        assert row.get('launch_revision') == ('a'*64 if live and value == 'a'*64 else None)
+
+
 def test_phone_projects_open_code_go_provider_for_graph_and_list():
     agents = [dict(name='ProbeCurie', provider='opencode-go', program='dsh', model='deepseek-v4.1-flash'),
               dict(name='ProbeNewton', provider='opencode-go', program='hermes', model='gpt-6-luna')]

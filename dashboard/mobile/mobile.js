@@ -319,6 +319,11 @@ function treeIdentity(name,machine,snap){
  if(!a)return;
  return JSON.stringify([a.machine_id,a.machine_slug,a.mail_instance_id,a.agent_id,a.created]);
 }
+function treeLocal(name){
+ if(!OrreryMobileIdentity.roster())return;
+ const entry=findAgentEntry(name);
+ if(entry?.isRemote===false&&entry.agent.running===true)return entry.agent;
+}
 const treesView=window.OrreryWorktrees?.mount({
  host:$('#graph-panel'),toolbar:$('#graph-panel .graph-toolbar'),phone:true,
  portrait:(a,historical)=>{
@@ -328,12 +333,8 @@ const treesView=window.OrreryWorktrees?.mount({
   return key?face(a,2,()=>'/portraits/'+key+'.png'):node('span','face');
  },
  peerIdentity:treeIdentity,
- rosterMatch:(name,machine)=>{
-  if(machine)return !!treePeer(name,machine);
-  if(!OrreryMobileIdentity.roster())return false;
-  const entry=findAgentEntry(name);
-  return entry?.isRemote===false&&entry.agent.running===true;
- },
+ localLaunch:name=>treeLocal(name)?.launch_revision,
+ rosterMatch:(name,machine)=>!!(machine?treePeer(name,machine):treeLocal(name)),
  async verifyPeer(name,machine,launch,signal,unchanged){
   const a=treePeer(name,machine);
   if(!a||!launch||treeIdentity(name,machine)!==launch)return false;
