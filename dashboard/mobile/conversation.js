@@ -2883,7 +2883,8 @@ function settlePending(){
   if(!pending.length)break;
   if(event.role!=='user'||event.kind!=='text'||matchedSends.has(event.id))continue;
   const text=(markdown()?.submissionText(event.text)||event.text).trim();
-  const item=pending.find(p=>!p.before.has(event.id)&&text===p.text.trim());
+  const item=pending.find(p=>!p.before.has(event.id)&&text===p.text.trim())||
+   (!event.truncated&&text.startsWith('$')&&pending.find(p=>!p.before.has(event.id)&&text===markdown()?.skillEcho?.(p.text.trim(),provider)));
   if(!item){settleJoinedImages(event);continue;}
   const from=replyMotion()?.promptPosition(pendingRows.get(item)?.row);
   const record=list.querySelector('[data-id="'+CSS.escape(event.id)+'"]');
@@ -3337,7 +3338,7 @@ function voiceReply(item,promptExpired=false){
  // together with a queued notice, or filled the page before it took it.
  const marked=/ \[Voice [a-f0-9]{8} · /.test(item.text),asked=item.text.trim();
  const ours=e=>e.kind==='text'&&e.role==='user'&&
-  ((markdown()?.submissionText(e.text)||e.text).trim()===asked||marked&&e.text.includes(asked)||
+  ((markdown()?.submissionText(e.text)||e.text).trim()===asked||!e.truncated&&e.text.trim()===markdown()?.skillEcho?.(asked,provider)||marked&&e.text.includes(asked)||
    typedAsks.has(asked)&&('\n'+e.text+'\n').includes('\n'+asked+'\n'));
  const turn=item.voiceTurn??={prompt:'',at:0,id:null,seen:new Set(),replies:[],ended:false,tools:false};
  if(!turn.prompt){
@@ -3396,7 +3397,10 @@ function voiceReply(item,promptExpired=false){
 }
 // Messages sent by hand in Converse. Their replies are read as well, each one once.
 const typedAsks=new Set();
-function voiceTyped(item){typedAsks.add(item.text.trim());}
+function voiceTyped(item){
+ const asked=item.text.trim(),echo=markdown()?.skillEcho?.(asked,provider);
+ typedAsks.add(asked);if(echo)typedAsks.add(echo);
+}
 // More events than one page holds can arrive between two refreshes. While
 // replies are read aloud, fetch the pages between the last one and this one.
 async function joinedPage(v,current){

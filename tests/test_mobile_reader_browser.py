@@ -1421,6 +1421,24 @@ def test_pending_mid_turn_attachment_before_seen_tool(phone, skew):
             assert pending is None
 
 
+def test_pending_codex_skill_needs_a_new_matching_record(phone):
+    _, js, wait, state = phone
+    state['provider'] = 'codex'
+
+    def record(key, text):
+        state['events'].append(dict(id=key, kind='text', role='user', text=text, ts=''))
+        js('OrreryMobileConversation.refresh()')
+        wait(f"!!document.querySelector('[data-id={key}]')", 8)
+
+    record('old', '$log 引数')
+    js("OrreryMobileConversation.addPending('/log 引数')")
+    record('other', '$logout 引数')
+    record('args', '$log 別')
+    assert js("!!document.querySelector('.conversation-pending')")
+    record('fresh', '$log 引数')
+    wait("!document.querySelector('.conversation-pending')")
+
+
 def test_pending_shell_matching_and_dismiss_keep_focus(phone):
     _, js, wait, state = phone
     state['events'].append(dict(id='old-shell', kind='text', role='user', text='<bash-input>echo ok</bash-input>', ts=''))
