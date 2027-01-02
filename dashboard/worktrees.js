@@ -120,10 +120,11 @@ window.OrreryWorktrees = (() => {
       return label === 'Needs you' ? 'wt-ask' : label === 'Working' ? 'wt-work' : 'wt-idle';
     }
     const nonExp = s => s && !String(s).startsWith('exp/') ? s : '';
-    const expName = b => {
+    const expBranch = b => {
       const m = /^exp\/([A-Za-z][A-Za-z0-9_-]{0,63})$/.exec(b || '');
       return m ? m[1] : '';
     };
+    const isOrreryName = s => /^[A-Z][a-z]+[A-Z][A-Za-z0-9]*$/.test(s || '');
     const branch = t => nonExp(t.branch);
     let loading=0;
     async function read(suffix, signal) {
@@ -343,9 +344,9 @@ window.OrreryWorktrees = (() => {
       return ((t.manual||t.source==='manual')&&nonExp(t.title))||nonExp(a.task)||nonExp(subject)||nonExp(a.role?.trim())||
         ((t.sourceTree||t.source==='pr')&&t.title!==t.branch&&nonExp(t.title))||nonExp(a.subject)||'Untitled work';
     }
-    const activityTitle = (t, a) => personal(t) ? a.subject || a.role || a.name :
+    const activityTitle = (t, a) => personal(t) ? nonExp(a.subject) || nonExp(a.role) || a.name :
       (t.branch?.startsWith('exp/')||t.source==='commit')?workTitle(t,a):
-      a.prefer_role && a.role && t.source!=='manual' ? a.role : titleOf(t);
+      a.prefer_role && a.role && t.source!=='manual' ? nonExp(a.role) || titleOf(t) : titleOf(t);
     function card(t, repo, person) {
       const box = node('div','wt-detail');
       const left = node('div','wt-text');
@@ -1365,10 +1366,14 @@ window.OrreryWorktrees = (() => {
         for(const t of n.boxes)if(t.dirty||unborn){
           const agents=[...t.agents].sort((a,b)=>workRank(a)-workRank(b));
           const lead=agents[0];
-          const fromExp=expName(t.branch);
-          const matched=fromExp&&!lead?[...n.people.values()].find(a=>a.name===fromExp&&a.machine===t.machine):null;
-          const ownerActor=lead||(!fromExp?null:matched?(matched.kind==='visited'?{...matched,kind:'branch'}:matched):
-            {id:'exp:'+t.machine+':'+fromExp,name:fromExp,machine:t.machine,remote:t.remote,kind:'branch'});
+          const fromExp=expBranch(t.branch);
+          const reservedHere=[...n.people.values()].filter(a=>a.machine===t.machine&&!a.checkout&&a.kind==='reserved');
+          const uniqueReserved=new Set(reservedHere.map(a=>a.id||a.name)).size===1?reservedHere[0]:null;
+          const matched=fromExp&&!lead&&!uniqueReserved?[...n.people.values()].find(a=>a.name===fromExp&&a.machine===t.machine):null;
+          const knownRoster=fromExp&&!lead&&!uniqueReserved&&!matched&&(
+            roster?.has(keyOf({name:fromExp,machine:t.remote?t.machine:''}))||rosterMatch?.(fromExp,t.remote?t.machine:''));
+          const ownerActor=lead||uniqueReserved||(!fromExp?null:matched?(matched.kind==='visited'?{...matched,kind:'branch'}:matched):
+            (knownRoster||isOrreryName(fromExp))?{id:'exp:'+t.machine+':'+fromExp,name:fromExp,machine:t.machine,remote:t.remote,kind:'branch'}:null);
           // Only this checkout's own tip can describe its work. A shared
           // ancestor's first subject would label every branch the same.
           const subject=tip&&!n.uncertain&&!merge&&!n.pr&&n.parents.length===1&&
@@ -1628,7 +1633,7 @@ window.OrreryWorktrees = (() => {
       const labels=new Set();
       for(const t of n.boxes){
         const multi=n.boxes.length>1||n.moreCheckouts;
-        const label=multi?[t.machine,nonExp(t.branch)||expName(t.branch)||'Detached',nonExp(t.title)].filter(Boolean).join(' · '):n.label;
+        const label=multi?[t.machine,nonExp(t.branch)||(isOrreryName(expBranch(t.branch))?expBranch(t.branch):'')||'Detached',nonExp(t.title)].filter(Boolean).join(' · '):n.label;
         const editable=interactive&&!t.remote&&t.revision&&data?.can_edit&&
           data.repos.some(r=>r.trees.some(b=>b.id===t.id&&b.revision===t.revision));
         if(!editable&&labels.has(label))continue;
@@ -1640,7 +1645,7 @@ window.OrreryWorktrees = (() => {
       }
       if(n.moreCheckouts)el.append(node('div','wd-meta','+'+n.moreCheckouts+' more checkouts'));
       if(fictional)el.append(node('div','wd-meta','Reader unavailable in Demo'));
-      el.append(node('div','wd-meta',[n.status,n.branch].filter(Boolean).join(' · ')));
+      el.append(node('div','wd-meta',[n.status,nonExp(n.branch)].filter(Boolean).join(' · ')));
       if(interactive){
         const heading=el.children[1];
         const origin=(label,p,oid)=>{
@@ -2032,7 +2037,7 @@ window.OrreryWorktrees = (() => {
           row.title=names;
           meta.append(group);
         }else if(people.length)meta.append(node('span','wd-who',people[0].name));
-        if(!small&&n.branch&&n.branch!==n.label&&!(n.branch.startsWith('exp/')&&n.boxes.some(t=>t.dirty&&t.branch===n.branch)))
+        if(!small&&nonExp(n.branch)&&n.branch!==n.label)
           meta.append(node('span','wd-ref',n.branch));
         if(n.moreCheckouts&&!n.dirty)meta.append(node('span','wd-more-checkouts','+'+n.moreCheckouts));
         if(!n.dirty&&['ask','question'].includes(people[0]?.state)&&!small)meta.append(activity(people[0]));

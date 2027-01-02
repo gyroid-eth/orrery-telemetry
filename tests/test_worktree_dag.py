@@ -476,7 +476,7 @@ def test_graph_job_titles_and_distinct_commits(phone):
     """)
     assert js("!!row('Review') && !row('exp/custom') && !row('exp/Old')")
     js("q('.wd-unassigned').click()")
-    assert js("all('.wd-row').some(r=>r.querySelector('.wd-who')?.textContent==='Old' && r.querySelector('.wt-face') && !r.innerText.includes('Now') && !r.querySelector('.wd-when'))")
+    assert js("all('.wd-row').some(r=>r.querySelector('.wd-label')?.textContent==='Private base' && !r.querySelector('.wd-who') && !r.innerText.includes('Now') && !r.querySelector('.wd-when'))")
     assert js("!!row('Untitled work')")
     assert js("!!row('Private tip') && !!row('Private middle')")
     assert js("all('.wd-sha').map(e=>e.textContent).sort().join()") == "11111111,22222222"
@@ -511,7 +511,7 @@ def test_grouped_jobs_and_unassigned_branches(phone):
     js("q('.wd-unassigned').click()")
     assert js("all('.wd-point.wd-dirty').length===21 && !!row('study/preview')")
     js("q('.wd-unassigned').click();row('Check').click()")
-    assert js("q('.wd-drawer').innerText.includes('Uncommitted · exp/Second')")
+    assert js("q('.wd-drawer').innerText.includes('Uncommitted') && q('.wd-git').textContent.includes('exp/Second') && !all('.wd-drawer > .wd-meta').some(e=>e.textContent.includes('exp/'))")
 
 
 def test_state_refresh_does_not_replace_pressed_row(phone):
@@ -1913,7 +1913,7 @@ def test_inferred_next_commit_and_twin_actors(repos, request_card, monkeypatch):
     assert names(work_sha) == ["ActorOne"]
     assert names(twin_sha) == ["ActorOne"]
     assert names(base_sha) == []
-    assert names(after_sha) == []
+    assert names(after_sha) == ["ActorOne"]
     assert names(ambig_sha) == []
     assert names(end_twin_sha) == ["ActorFour"]
 
@@ -1985,4 +1985,207 @@ def test_no_exp_titles_and_branch_faces(phone):
     js("all('.wd-row').find(r=>r.innerText.includes('GammaActor')).click()")
     wait("!!q('.wd-drawer')")
     assert js("all('.wd-origin').every(e=>!e.textContent.includes('exp/'))")
+
+
+def test_review_fixes_inference_boundaries_and_twins(repos, request_card, monkeypatch):
+    import os
+    import subprocess
+    from pathlib import Path
+    from agentstack_mail import worktree_actors as actors
+    root, main, feature = repos
+    git(main, "remote", "remove", "origin")
+    base_sha = git(feature, "rev-parse", "HEAD").decode().strip()
+    feat_gitdir = Path(git(feature, "rev-parse", "--absolute-git-dir").decode().strip())
+    main_gitdir = main / ".git"
+    t0 = int(dag.time.time()) - 95000
+    env = dict(os.environ, GIT_AUTHOR_NAME="Synth", GIT_AUTHOR_EMAIL="s@example.invalid",
+               GIT_COMMITTER_NAME="Synth", GIT_COMMITTER_EMAIL="s@example.invalid")
+
+    def timed_commit(folder, name, ts, msg=None):
+        (folder / name).write_text(name)
+        git(folder, "add", name)
+        e = dict(env, GIT_AUTHOR_DATE=f"{ts} +0000", GIT_COMMITTER_DATE=f"{ts} +0000")
+        subprocess.run(["git", "-C", str(folder), "commit", "-q", "-m", msg or f"Work {name}"], env=e, check=True)
+        return git(folder, "rev-parse", "HEAD").decode().strip()
+
+    def cherry(folder, oid, author_ts, committer_ts):
+        subprocess.run(["git", "-C", str(folder), "cherry-pick", oid],
+                       env=dict(env, GIT_AUTHOR_DATE=f"{author_ts} +0000", GIT_COMMITTER_DATE=f"{committer_ts} +0000"),
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+        return git(folder, "rev-parse", "HEAD").decode().strip()
+
+    # 1) Create a commit prior to reservation, cherry-pick it to main, reserve on it WITHOUT committing!
+    pre_sha = timed_commit(feature, "pre", t0)
+    pre_twin_sha = cherry(main, pre_sha, t0, t0 + 5)
+
+    # 2) Chained 2 commits after one reservation (Fix 7): both c1 and c2 get ActorChain!
+    t_res1 = t0 + 100
+    t_c1 = t_res1 + 30
+    t_c2 = t_c1 + 60
+    c1_sha = timed_commit(feature, "chain1", t_c1)
+    c2_sha = timed_commit(feature, "chain2", t_c2)
+    # 3) Boundary (merge / pull / rebase / unknown) blocks chaining to c3 (Fix 2).
+    t_c3 = t_c2 + 120
+    c3_sha = timed_commit(feature, "after_boundary", t_c3)
+    # 4) Reservation older than 24h must NOT match c4 (Fix 2).
+    t_c4 = t_res1 + 86400 + 600
+    c4_sha = timed_commit(feature, "too_late", t_c4)
+    # 5) Shared checkout: ActorSecond reserves at c4_sha before c5 -> c5 gets ActorSecond (not StaleActor).
+    t_c5 = t_c4 + 120
+    c5_sha = timed_commit(feature, "shared_next", t_c5)
+    # 6) Commit with committed op only (no reservation) propagates to twin (optional small fix).
+    t_op = t_c5 + 60
+    op_sha = timed_commit(feature, "op_only", t_op)
+    git(main, "checkout", "-q", "-b", "side")
+    op_twin_sha = cherry(main, op_sha, t_op, t_op + 5)
+    git(main, "checkout", "-q", "main")
+    # 7) Twin timestamp check in _inspect (Fix 6): merge `side` containing op_twin_sha at t_m < op_row.last_ts.
+    t_m = t_op + 10
+    git(main, "merge", "--no-ff", "--no-commit", "side")
+    subprocess.run(["git", "-C", str(main), "commit", "-q", "-m", "Merge side"],
+                   env=dict(env, GIT_AUTHOR_DATE=f"{t_m} +0000", GIT_COMMITTER_DATE=f"{t_m} +0000"), check=True)
+    merge_sha = git(main, "rev-parse", "HEAD").decode().strip()
+
+    place = _place_id(feat_gitdir)
+    repo_key = actors.repo_key(main / ".git")
+
+    def res_row(actor, name, head, first_ts, last_ts, *, end=None, row_place=place):
+        loc = dict(repo=repo_key, place=row_place, branch="feat/test", head_sha=head)
+        r = actors._row(loc, "fixture", actor, name, "reserved", first_ts, "codex", "")
+        r["last_ts"] = last_ts
+        if end:
+            r["end_sha"] = end
+        return r
+
+    # Patch logs/HEAD timestamps and inject a "rebase:" boundary between c2 and c3
+    head_log = feat_gitdir / "logs" / "HEAD"
+    patched = []
+    for line in head_log.read_text().splitlines():
+        meta, sep, act = line.partition("\t")
+        parts = meta.split()
+        if parts[1] == base_sha:
+            parts[-2] = str(t0 - 20)
+        elif parts[1] == pre_sha:
+            parts[-2] = str(t0)
+        elif parts[1] == c1_sha:
+            parts[-2] = str(t_c1)
+        elif parts[1] == c2_sha:
+            parts[-2] = str(t_c2)
+        elif parts[1] == c3_sha:
+            patched.append(f"{c2_sha} {c2_sha} Synth <s@example.invalid> {t_c2 + 30} +0000\trebase: finished")
+            parts[-2] = str(t_c3)
+        elif parts[1] == c4_sha:
+            parts[-2] = str(t_c4)
+        elif parts[1] == op_sha:
+            patched.append(f"{c5_sha} {c5_sha} Synth <s@example.invalid> {t_c5 + 10} +0000\tcheckout: moving from feat/test to feat/test")
+            parts[-2] = str(t_op)
+        elif parts[1] == c5_sha:
+            parts[-2] = str(t_c5)
+        patched.append(" ".join(parts) + sep + act)
+    head_log.write_text("\n".join(patched) + "\n")
+
+    evidence = [
+        # Reservation on pre_sha in another checkout that never progressed (must NOT spread to pre_twin_sha)
+        res_row(10, "NoProgress", pre_sha, t_res1, t_res1 + 10, row_place="e" * 64),
+        # Reservation for chain1 & chain2 (released before chain1)
+        res_row(11, "ActorChain", pre_sha, t_res1, t_c1 - 5),
+        # Reservation older than 24h before c4
+        res_row(12, "StaleActor", c3_sha, t_c3 + 5, t_c3 + 10),
+        # Shared checkout: ActorSecond reserves before c5
+        res_row(13, "ActorSecond", c4_sha, t_c5 - 30, t_c5 - 5),
+    ]
+    op_row = actors._row(dict(repo=repo_key, place="0"*64, branch=None, head_sha=op_sha),
+                         "fixture", 14, "OpActor", "committed", t_op, "codex", "")
+    op_row["last_ts"] = t_op + 500  # released after merge_sha's t_m
+
+    monkeypatch.setattr(dag.history, "_observations", lambda *_: (actors, repo_key, evidence))
+    monkeypatch.setattr(dag, "_reflogs", dag.OrderedDict())
+    monkeypatch.setattr(dag, "_commit_keys", dag.OrderedDict())
+    from dashboard import worktree_git_ops as ops
+    monkeypatch.setattr(ops, "read", lambda *_: [op_row])
+
+    r = next(x for x in catalog(request_card)["repos"] if x["name"] == "launch")
+    page = catalog(request_card, "/history?repo="+r["id"]+"&page="+r["dag"])
+    nodes = {n["oid"]: n for n in page["dag"]}
+    def names(oid):
+        return [a["name"] for a in nodes[oid].get("actors", [])]
+
+    assert names(pre_twin_sha) == []
+    assert names(c1_sha) == ["ActorChain"]
+    assert names(c2_sha) == ["ActorChain"]
+    assert "ActorChain" not in names(c3_sha)
+    assert names(c4_sha) == []
+    assert names(c5_sha) == ["ActorSecond"]
+    assert names(op_twin_sha) == ["OpActor"]
+
+    # Fix 6: merge detail must also include OpActor on op_twin_sha (even though op_row.last_ts > t_m)
+    src = dag.resolve(wt._scope([root], None), False, r["id"], r["dag"])
+    # Fix 8: missing OID is cached as None so repeated _twin_keys does not call git log again.
+    missing_oid = "d" * 40
+    calls = []
+    real_git = dag.history._git
+    def count_git(*args):
+        if "log" in args and missing_oid in args:
+            calls.append(args)
+        return real_git(*args)
+    monkeypatch.setattr(dag.history, "_git", count_git)
+    assert dag._twin_keys(src, dag.time.monotonic() + 5, [missing_oid]) == {}
+    assert dag._twin_keys(src, dag.time.monotonic() + 5, [missing_oid]) == {}
+    assert len(calls) == 1
+
+    # Check _inspect directly (Fix 6)
+    monkeypatch.setattr(dag.history, "_git", real_git)
+    merge_node = nodes[merge_sha]
+    detail = catalog(request_card, "/history?repo="+r["id"]+"&page="+merge_node["inspect"])["dag"][0]
+    assert "OpActor" in [a["name"] for a in detail["actors"]]
+
+
+@pytest.mark.parametrize("phone", [(393, 844), (1440, 900)], indirect=True)
+def test_review_fixes_exp_and_owner_priority(phone):
+    js, wait = setup_graph(phone, """
+      graph.dag = [
+        point('base', ['root'], {
+          title: 'Main commit',
+          actors: [{id: 'resB', name: 'BravoEuler', kind: 'reserved', role: 'Reserved job', observed: now - 10}],
+          checkouts: [
+            {id: 'a', branch: 'exp/AlphaCurie', dirty: true, agents: []},
+            {id: 'b', branch: 'fix/foo', dirty: true, agents: []},
+            {id: 'c', branch: 'exp/custom', dirty: true, agents: []}
+          ]
+        }),
+        point('cleanexp', ['base'], {title: 'Clean branch commit', refs: ['exp/CleanNewton']}),
+        point('root', [], {title: 'Root commit'})
+      ];
+      repo.trees = [
+        {id: 'p1', source: 'role', branch: 'exp/RoleOnly', agents: [{name: 'RoleOnly', state: 'work', subject: 'exp/RoleOnly', role: 'Review PR'}]},
+        {id: 'p2', source: 'commit', branch: 'topic', title: 'Topic title', agents: [{name: 'PrefRole', state: 'work', prefer_role: true, role: 'exp/PrefRole'}]}
+      ];
+      local.unassigned = repo.trees.flatMap(t => t.agents);
+    """)
+    if js("innerWidth===1440"):
+        js("q('.wt-view').style.cssText='width:1000px!important;max-width:none!important'")
+        wait("!q('.wt-view').classList.contains('wt-small')")
+    js("if(q('.wd-unassigned'))q('.wd-unassigned').click()")
+    wait("all('.wd-row').length>=4")
+    # Fix 3: unique reserved actor BravoEuler wins on exp/AlphaCurie AND fix/foo AND exp/custom
+    for label_text in ("Reserved job",):
+        assert js(f"all('.wd-row').filter(r=>r.innerText.includes('BravoEuler') && r.querySelector('.wt-face')).length>=3")
+    # Fix 5: clean exp/ branch must NOT render wd-ref with exp/
+    assert js("all('.wd-ref').every(e=>!e.textContent.includes('exp/'))")
+    # Fix 5: drawer 2nd line must NOT contain exp/, while Git details keeps branch fact
+    js("all('.wd-row').find(r=>r.querySelector('.wd-label').textContent==='Reserved job').click()")
+    wait("!!q('.wd-drawer')")
+    assert js("all('.wd-drawer > .wd-meta').every(e=>!e.textContent.includes('exp/'))")
+    assert js("q('.wd-git').textContent.includes('exp/')")
+    # Fix 5: activityTitle must never emit exp/
+    assert js("all('.wt-pick').every(e=>!e.textContent.includes('exp/'))")
+    js("q('.wd-close').click()")
+    # Fix 4: exp/custom with NO reserved actor and NOT a two-word ORRERY name must NOT invent a fake person!
+    js("graph.dag[0].actors=[];local.revision='2';void 0")
+    js("q('.wt-switch button:first-child').click();q('.wt-switch button:last-child').click()")
+    wait("!!q('.wd-row')")
+    js("if(q('.wd-unassigned'))q('.wd-unassigned').click()")
+    assert js("!all('.wd-row').some(r=>r.querySelector('.wd-who')?.textContent==='custom')")
+    assert js("all('.wd-label').every(e=>!e.textContent.includes('exp/'))")
+
 

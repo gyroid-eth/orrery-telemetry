@@ -27,6 +27,7 @@ _reflogs = OrderedDict()
 _commit_keys = OrderedDict()
 _guard = threading.Lock()
 _REFLOG_TAIL = 128 * 1024
+_MAX_COMMIT_LAG = 86400
 
 
 @dataclass(frozen=True)
@@ -300,12 +301,7 @@ def _reflog_events(git_dir):
             at = int(parts[-2])
         except ValueError:
             continue
-        if action.startswith("commit"):
-            kind = "commit"
-        elif action.startswith(("cherry", "checkout", "reset")):
-            kind = "boundary"
-        else:
-            continue
+        kind = "commit" if action.startswith("commit") else "boundary"
         events.append((parts[0], parts[1], at, kind))
     result = tuple(events)
     with _guard:
@@ -342,7 +338,7 @@ def _twin_keys(src, deadline, oids):
         except wt._errors:
             break
         parts = raw.removesuffix("\0").split("\0") if raw else []
-        loaded = {}
+        loaded = {oid: None for oid in batch}
         for i in range(0, len(parts) - 3, 4):
             oid, at, author, subject = parts[i:i + 4]
             if history._SHA.fullmatch(oid):
@@ -363,7 +359,9 @@ def _twin_keys(src, deadline, oids):
 def _enrich_evidence(src, evidence, target_oids, deadline):
     """Infer next commits after reservations and cherry-pick twins. Returns (rows, suppressed_heads)."""
     reserved = [r for r in evidence if r.get("kind") == "reserved"]
-    if not reserved:
+    ops = [r for r in evidence if r.get("head_sha") and r.get("kind") in (
+        "committed", "picked", "applied", "rebased", "reverted")]
+    if not reserved and not ops:
         return evidence, set()
     suppressed = set()
     by_place = defaultdict(list)
@@ -397,29 +395,46 @@ def _enrich_evidence(src, evidence, target_oids, deadline):
             if not records:
                 continue
             prev = 0
+            chain = None
             for old_sha, new_sha, at, kind in _reflog_events(git_dir):
                 if kind == "commit":
-                    hits = [r for r in records if r["first_ts"] <= at and r["last_ts"] > prev
-                            and old_sha in (r["head_sha"], r.get("end_sha"))]
+                    window = [r for r in records if r["first_ts"] <= at and r["last_ts"] > prev
+                              and at - r["last_ts"] <= _MAX_COMMIT_LAG]
+                    hits = [r for r in window if old_sha in (r["head_sha"], r.get("end_sha"))]
+                    c_actor, c_rows, c_tip = chain or (None, (), None)
+                    chained = [r for r in c_rows if r["first_ts"] <= at
+                               and at - r["last_ts"] <= _MAX_COMMIT_LAG] if c_tip == old_sha else []
+                    other = [r for r in window if r["actor"] != c_actor] if chained else []
+                    chosen = None
                     if hits:
                         for r in hits:
                             if r["head_sha"] == old_sha:
                                 suppressed.add((r["actor"], r.get("place"), old_sha))
-                        # Only attribute when a single actor matches this commit window.
-                        if len({r["actor"] for r in hits}) == 1:
-                            for r in hits:
-                                row = dict(r, head_sha=new_sha, last_ts=max(r["first_ts"], at))
-                                row.pop("end_sha", None)
-                                inferred[new_sha].append(row)
+                        if len({r["actor"] for r in hits}) == 1 and not (
+                                chained and any(r["actor"] != c_actor for r in hits)):
+                            chosen = hits
+                    elif chained and not other:
+                        chosen = chained
+                    if chosen:
+                        for r in chosen:
+                            row = dict(r, head_sha=new_sha, last_ts=max(r["first_ts"], at))
+                            row.pop("end_sha", None)
+                            inferred[new_sha].append(row)
+                        chain = (chosen[0]["actor"], chosen, new_sha)
+                    else:
+                        chain = None
+                else:
+                    chain = None
                 prev = at
 
-    # Collect unique-actor seeds for twin (cherry-pick / rebase) matching.
+    # Seed twins ONLY from commits that actually progressed (end_sha != head_sha,
+    # inferred next commits, and direct commit ops) — never from reservation head_sha.
     seeds = defaultdict(dict)
     for r in reserved:
         if r.get("end_sha") and r["end_sha"] != r.get("head_sha"):
             seeds[r["end_sha"]].setdefault(r["actor"], []).append(r)
-        elif r.get("head_sha") and (r["actor"], r.get("place"), r["head_sha"]) not in suppressed:
-            seeds[r["head_sha"]].setdefault(r["actor"], []).append(r)
+    for r in ops:
+        seeds[r["head_sha"]].setdefault(r["actor"], []).append(r)
     for oid, rows in inferred.items():
         for r in rows:
             seeds[oid].setdefault(r["actor"], []).append(r)
@@ -444,8 +459,10 @@ def _enrich_evidence(src, evidence, target_oids, deadline):
             actors_map = by_twin.get(key)
             if not actors_map or len(actors_map) != 1:
                 continue
+            author_ts = int(key[0]) if key[0].isdigit() else None
             for r in next(iter(actors_map.values())):
-                row = dict(r, head_sha=oid)
+                last_ts = max(r["first_ts"], min(r["last_ts"], author_ts)) if author_ts is not None else r["last_ts"]
+                row = dict(r, head_sha=oid, last_ts=last_ts)
                 row.pop("end_sha", None)
                 extra.append(row)
     return evidence + extra, suppressed
