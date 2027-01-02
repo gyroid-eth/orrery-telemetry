@@ -106,8 +106,12 @@ function shortenRole(ctx,full){
  }
  return shown;
 }
+const DRAG_PARAMS=Object.freeze({
+ DRAG_NAMES:{label:'Drag names',min:1,max:30,step:1},
+ DRAG_ROLES:{label:'Drag roles',min:0,max:30,step:1}
+});
 const mobileDefaults=()=>{
- const out={...core.defaults,LWMUL:.6};
+ const out={...core.defaults,LWMUL:.6,DRAG_ROLES:30};
  for(const[k,p]of Object.entries(core.parameters)){
   if(typeof p.mobileDefault==='number'&&Number.isFinite(p.mobileDefault))out[k]=p.mobileDefault;
  }
@@ -152,6 +156,7 @@ class NetworkView{
   try{
    const saved=JSON.parse(localStorage.getItem('orrery.mobile.network')||'{}');
    for(const[k,p]of Object.entries(core.parameters))if(typeof saved[k]==='number'&&Number.isFinite(saved[k]))this.params[k]=Math.max(p.min,Math.min(p.max,saved[k]));
+   for(const[k,p]of Object.entries(DRAG_PARAMS))if(typeof saved[k]==='number'&&Number.isFinite(saved[k]))this.params[k]=Math.max(p.min,Math.min(p.max,Math.round(saved[k])));
   }catch(_){}
   core.createDefs(this.svg);
   this.ios=window.CSS?.supports('-webkit-touch-callout','none');
@@ -523,19 +528,20 @@ class NetworkView{
    };
    neighbors.sort((a,b)=>(rank(a)-rank(b))||((this.map.get(b)?.deg||0)-(this.map.get(a)?.deg||0))||compare(a,b));
    const width=this.viewport?.w??this.dimensions().w;
-   const cap=width<600?18:24;
+   const cap=this.dragNameLimit(width);
+   const showRoles=neighbors.length<=this.dragRoleLimit();
    const crowded=neighbors.length>8;
    const candidates=neighbors.slice(0,cap);
    const names=[drag,...candidates];
    this.dragNeighborCount=neighbors.length;
    this.dragActiveSet=new Set([drag,...neighbors]);
-   const key=JSON.stringify(['drag',drag,cap,crowded,names.map(n=>{const g=this.map.get(n);return [n,g?.displayName||n,g?.roleLabel||''];})]);
+   const key=JSON.stringify(['drag',drag,cap,showRoles,crowded,names.map(n=>{const g=this.map.get(n);return [n,g?.displayName||n,(n===drag||showRoles)?g?.roleLabel||'':''];})]);
    if(key!==this.nameKey){
     this.nameKey=key;
     this.nameLayer.replaceChildren();this.focusNames.clear();
     const measured=[];
     for(const name of names){
-     const g=this.map.get(name),role=String(g?.roleLabel||'').trim();
+     const g=this.map.get(name),role=(name===drag||showRoles)?String(g?.roleLabel||'').trim():'';
      const badgeH=role?36:22;
      const container=core.svgEl('foreignObject',{width:NAME_WIDTH,height:badgeH,'data-name':name});
      const wrap=document.createElement('div');wrap.className='drag-badge-wrap';wrap.style.height=badgeH+'px';
@@ -609,7 +615,7 @@ class NetworkView{
   if(this.dragActiveSet&&this.dragged&&this.focusNames.has(this.dragged)){
    const top=this.phoneBounds?.top??12;
    const bottom=this.labelBottom??this.phoneBounds?.bottom??(height-12);
-   const r=radius,cap=width<600?18:24;
+   const r=radius,cap=this.dragNameLimit(width);
    const occupied=[];
    const portraits=[];
    const portraitIdx=new Map();
@@ -1212,16 +1218,34 @@ class NetworkView{
   results.scrollTop=scroll;
   note.textContent=!matches.length?(this.snapshot?.sources?.agents?.status==='unavailable'?'Agent roster unavailable':'No matching agents'):matches.length+' matching '+(matches.length===1?'agent':'agents');results.append(note);
  }
+ dragNameLimit(width=this.viewport?.w??((typeof window!=='undefined'?window.innerWidth:0)||354)){
+  const saved=this.params.DRAG_NAMES;
+  if(typeof saved==='number'&&Number.isFinite(saved))return Math.max(DRAG_PARAMS.DRAG_NAMES.min,Math.min(DRAG_PARAMS.DRAG_NAMES.max,Math.round(saved)));
+  return width<600?18:24;
+ }
+ dragRoleLimit(){
+  const saved=this.params.DRAG_ROLES;
+  if(typeof saved==='number'&&Number.isFinite(saved))return Math.max(DRAG_PARAMS.DRAG_ROLES.min,Math.min(DRAG_PARAMS.DRAG_ROLES.max,Math.round(saved)));
+  return 30;
+ }
  initControls(){
   const rows=document.getElementById('nctl-rows');
   const bindings=Object.fromEntries(Object.keys(core.defaults).map(k=>[k,{get:()=>this.params[k],set:v=>this.params[k]=v}]));
   const tuning=core.tuning(bindings),scrubbers=new Map();
+  const dragFormat=v=>String(Math.round(v));
   const save=()=>{try{localStorage.setItem('orrery.mobile.network',JSON.stringify(this.params));}catch(_){}};
   this.syncControls=()=>{
    const multi=this.isMultiMachine();
    for(const row of rows.children){
-    const k=row.dataset.p,v=this.params[k];
-    if(!k||!tuning[k])continue;
+    const k=row.dataset.p;
+    if(!k)continue;
+    if(DRAG_PARAMS[k]){
+     const v=k==='DRAG_NAMES'?this.dragNameLimit():this.dragRoleLimit();
+     row.querySelector('input').value=v;row.querySelector('.val').textContent=dragFormat(v);scrubbers.get(k)?.sync();
+     continue;
+    }
+    const v=this.params[k];
+    if(!tuning[k])continue;
     if(row.dataset.multimachine==='1')row.hidden=!multi;
     row.querySelector('input').value=v;row.querySelector('.val').textContent=tuning[k].fmt(v);scrubbers.get(k)?.sync();
    }
@@ -1246,6 +1270,19 @@ class NetworkView{
    const track=document.createElement('div');track.className='mobile-scrubber';track.append(input);
    row.append(label,val,track);rows.appendChild(row);
    scrubbers.set(k,window.OrrerySpawnControls?.mountScrubber(input,{formatValue:tuning[k].fmt,stops:[]}));
+  }
+  for(const[k,p]of Object.entries(DRAG_PARAMS)){
+   const row=document.createElement('div');row.className='st-row';row.dataset.p=k;
+   const label=document.createElement('label');label.className='lab';label.htmlFor='net-'+k;label.textContent=p.label;
+   const val=document.createElement('span');val.className='val';
+   const input=document.createElement('input');input.type='range';input.id='net-'+k;input.min=p.min;input.max=p.max;input.step=p.step;input.setAttribute('aria-label',p.label);
+   input.addEventListener('input',()=>{
+    this.params[k]=Math.max(p.min,Math.min(p.max,Math.round(Number(input.value))));
+    this.syncControls();save();this.syncFocusNames();
+   });
+   const track=document.createElement('div');track.className='mobile-scrubber';track.append(input);
+   row.append(label,val,track);rows.appendChild(row);
+   scrubbers.set(k,window.OrrerySpawnControls?.mountScrubber(input,{formatValue:dragFormat,stops:[]}));
   }
   this.syncControls();
   document.getElementById('nc-reset').onclick=()=>{this.params=mobileDefaults();this.syncControls();save();this.drawElements();this.hot=150;this.run();};

@@ -490,7 +490,8 @@ def test_orbit_controls(phone):
     wait("panel.hidden&&!q('#settings').hidden")
     assert js("testNetwork.mode==='all'")
     assert js("[...q('#nctl-rows').children].filter(r=>!r.hidden).map(r=>r.querySelector('.lab').textContent)") == [
-        'Node size', 'Link distance', 'Link width', 'Repel force', 'Center gravity', 'Link spring', 'Frame repel']
+        'Node size', 'Link distance', 'Link width', 'Repel force', 'Center gravity', 'Link spring', 'Frame repel',
+        'Drag names', 'Drag roles']
     js("let width=q('#net-LWMUL');width.value=1.2;width.dispatchEvent(new Event('input'))")
     assert js("testNetwork.params.LWMUL===1.2&&!q('#settings').hidden")
     js("tap('#settings-close')")
@@ -526,7 +527,8 @@ def test_graph_parameters_opens_network_settings_directly_phone_and_tablet(phone
     assert js("q('#settings-title').textContent") == 'Network settings'
     assert js("document.activeElement.id") == 'settings-close'
     assert js("q('#orbit-detail').hidden&&q('#orbit-detail').children.length===0")
-    labels = ['Node size', 'Link distance', 'Link width', 'Repel force', 'Center gravity', 'Link spring', 'Frame repel']
+    labels = ['Node size', 'Link distance', 'Link width', 'Repel force', 'Center gravity', 'Link spring', 'Frame repel',
+              'Drag names', 'Drag roles']
     assert js("[...q('#nctl-rows').children].filter(r=>!r.hidden).map(r=>r.querySelector('.lab').textContent)") == labels
     assert js("[...q('#nctl-rows').querySelectorAll('input[type=range]')].filter(i=>!i.closest('.st-row').hidden).map(i=>i.getAttribute('aria-label'))") == labels
     js("document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))")
@@ -537,6 +539,64 @@ def test_graph_parameters_opens_network_settings_directly_phone_and_tablet(phone
     js("history.back()")
     wait("q('#settings').hidden&&!history.state?.orreryLayer")
     assert js("document.activeElement.id") == 'entry-open'
+
+
+@pytest.mark.parametrize('phone', [(393, 844), (820, 1180)], indirect=True)
+def test_settings_agent_graph_and_drag_thresholds(phone):
+    client, js, wait, state = phone
+    width = js('innerWidth')
+    expected_cap = 18 if width < 600 else 24
+    graph(js, wait, state, 30)
+    js("OrreryMobileTerminal.close();window.q=s=>document.querySelector(s);window.all=s=>[...document.querySelectorAll(s)];window.tap=s=>q(s).click()")
+    wait("q('#home-more')?.offsetWidth>0")
+    js("tap('#home-more')")
+    wait("q('[data-home=settings]').offsetWidth>0")
+    js("tap('[data-home=settings]')")
+    wait("q('[data-page=graph]')?.offsetWidth>0 && q('[data-page=graph]').textContent.trim()==='Agent graph'")
+    js("tap('[data-page=graph]')")
+    wait("!q('#settings').hidden && history.state?.orreryLayer===3")
+    assert js("q('#settings-title').textContent") == 'Network settings'
+    assert js("Number(q('#net-DRAG_NAMES').value)") == expected_cap
+    assert js("Number(q('#net-DRAG_ROLES').value)") == 30
+    js("let a=q('#net-DRAG_NAMES');a.value=1;a.dispatchEvent(new Event('input'));let b=q('#net-DRAG_ROLES');b.value=0;b.dispatchEvent(new Event('input'))")
+    assert js("JSON.parse(localStorage.getItem('orrery.mobile.network')).DRAG_NAMES===1 && JSON.parse(localStorage.getItem('orrery.mobile.network')).DRAG_ROLES===0")
+    js("history.back()")
+    wait("q('#settings').hidden && !q('#home-settings').hidden && history.state?.orreryLayer===2")
+    assert js("document.activeElement===q('[data-page=graph]')")
+    js("tap('[data-page=graph]');document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))")
+    wait("q('#settings').hidden && !q('#home-settings').hidden")
+    js("tap('#home-settings-back');tap('#home-shade')")
+    wait("q('#home-menu').hidden")
+    client.call('Page.reload', ignoreCache=True)
+    wait("window.OrreryMobileTerminal?.available()")
+    graph(js, wait, state, 30)
+    js("""window.q=s=>document.querySelector(s);window.all=s=>[...document.querySelectorAll(s)];window.tap=s=>q(s).click();
+      const snap=structuredClone(testNetwork.snapshot);
+      const roles=['Coordinator','Researcher','Tester','Reviewer','Builder','Planner','Verifier'];
+      for(let i=0;i<30;i++)snap.agents[i].role=roles[i%roles.length];
+      const edges=[];
+      for(let i=1;i<=20;i++)edges.push({source:'Agent0',target:'Agent'+i,count:1,ts:1});
+      snap.graph.edges=edges;
+      testNetwork.selected='Agent0';testNetwork.mode='all';testNetwork.layoutKey='';
+      testNetwork.update(snap);testNetwork.pause();testNetwork.hot=0;
+      const cx=innerWidth/2,cy=Math.round(innerHeight*0.43),sx=innerWidth<600?155:290,sy=innerWidth<600?235:320;
+      testNetwork.map.forEach((g,n)=>{
+        if(n==='Agent0'){g.x=cx;g.y=cy;return;}
+        const i=Number(n.slice(5)),ang=i*2.3999632297,rad=0.34+0.64*Math.sqrt(i/29);
+        g.x=Math.round(cx+Math.cos(ang)*sx*rad);g.y=Math.round(cy+Math.sin(ang)*sy*rad);
+      });
+      testNetwork.view={vx:0,vy:0,k:1};testNetwork.userView=true;testNetwork.applyView();
+      OrreryNetworkCore.paint(testNetwork.map,testNetwork.elements,testNetwork.params.NSIZE);
+      const el=q('#gsvg .node[data-name="Agent0"]'),r=el.getBoundingClientRect();
+      const x=r.left+r.width/2,y=r.top+r.height/2;
+      el.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,button:0,pointerId:1,pointerType:'touch',clientX:x,clientY:y}));
+      q('#gsvg').dispatchEvent(new PointerEvent('pointermove',{bubbles:true,pointerId:1,pointerType:'touch',clientX:x+10,clientY:y+8}));
+    """)
+    assert js("(()=>{const b=all('.focus-name-badges foreignObject').filter(e=>e.style.visibility!=='hidden'&&e.dataset.name!=='Agent0');return b.length===1 && !b[0].querySelector('.drag-badge-role') && q('.drag-badge-more').textContent==='+19';})()")
+    js("let a=q('#net-DRAG_NAMES');a.value=30;a.dispatchEvent(new Event('input'));let b=q('#net-DRAG_ROLES');b.value=30;b.dispatchEvent(new Event('input'))")
+    assert js("(()=>{const b=all('.focus-name-badges foreignObject').filter(e=>e.style.visibility!=='hidden'&&e.dataset.name!=='Agent0');return b.length>=10 && b.some(e=>!!e.querySelector('.drag-badge-role'));})()")
+    js("tap('#nc-reset')")
+    assert js(f"Number(q('#net-DRAG_NAMES').value)==={expected_cap} && Number(q('#net-DRAG_ROLES').value)===30")
 
 
 def test_network_settings_keeps_graph_details_select_agents_and_fullscreen(phone):

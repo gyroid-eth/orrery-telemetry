@@ -1435,12 +1435,12 @@ $('#settings-graph-details')?.addEventListener?.('click',()=>{
 $('#settings-select-agents')?.addEventListener?.('click',()=>{
  const select=$('[aria-label="Select agents on the graph"]');
  if(!select||select.hidden)return;
- settings(false);select.click();
+ settings(false);closeHome(false,true);select.click();
 });
 $('#settings-fullscreen')?.addEventListener?.('click',()=>{
- settings(false);$('#graph-fullscreen')?.click?.();
+ settings(false);closeHome(false,true);$('#graph-fullscreen')?.click?.();
 });
-document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('#settings').hidden)settings(false);});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('#settings').hidden){settings(false);e.stopImmediatePropagation();}});
 let periodTimer=0;
 const range=$('#time-window');
 const periodSheet=$('#period-sheet'),periodButtons=[...document.querySelectorAll('[data-period]')];
@@ -1756,9 +1756,9 @@ setInterval(()=>{
 /* How to close each open roster panel, front first. */
 const openMenus=()=>[
  inline&&endInline,
+ !$('#settings').hidden&&(()=>settings(false)),
  ...homeParents.map(()=>homeBack),
  (!controls.hidden||!more.hidden)&&(()=>closeHome()),
- !$('#settings').hidden&&(()=>settings(false)),
  graphMenus.some(details=>details.open)&&(()=>closeGraphMenus()),
  !$('#graph-search').hidden&&dismissSearch,
  (readingView==='activity'||searchOrigin==='activity')&&!tabletLayout&&!$('#mobile-main').matches('.workspace-active,.workspace-picking')&&(()=>showView('graph')),
@@ -2274,7 +2274,7 @@ orbit.onclick=()=>{
 $('#home-trees').onclick=()=>homeTab(true);
 $('#home-activity').onclick=()=>{if(readingView!=='activity')showView('activity');};
 $('#orbit-back').onclick=homeBack;
-$('#orbit-done').onclick=$('#home-shade').onclick=()=>closeHome();
+$('#orbit-done').onclick=$('#home-shade').onclick=()=>!$('#settings').hidden?settings(false):closeHome();
 network.onEmptyTap=()=>{
  if(!$('#graph-search').hidden)dismissSearch();
  closeHome(false);
@@ -2413,6 +2413,7 @@ window.addEventListener('keydown',e=>{
 },true);
 const prefIcons={
  worktrees:'M6 3v12a4 4 0 0 0 8 0v-4M14 11a5 5 0 0 0 5-5V3M6 20v1',
+ graph:'M3.5 9a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0 -5 0M15.5 6a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0 -5 0M13.5 18a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0 -5 0M8.4 8.4l7.2-1.8M8 10.5l6 5.8M17.6 8.5l-1.2 7',
  demo:'M3 12Q12 -2 21 12Q12 26 3 12M5 19L19 5',
  display:'M12 4a8 8 0 1 0 .01 0M12 4v16',
  voice:'M9 6a3 3 0 0 1 6 0v5a3 3 0 0 1-6 0ZM6 11a6 6 0 0 0 12 0M12 17v4',
@@ -2487,6 +2488,8 @@ function menuSettings(page,from){
   }
   const display=prefLink('display','Display',theme.mode[0].toUpperCase()+theme.mode.slice(1));
   display.append(faceSample);
+  const graph=prefLink('graph','Agent graph');
+  graph.onclick=()=>settings(true,graph);
   window.OrreryTitleSettings?.supported(true).then(ok=>{
    if(ok&&display.isConnected)display.after(prefLink('worktrees','Worktrees'));
   });
