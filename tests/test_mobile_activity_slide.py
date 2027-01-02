@@ -263,13 +263,14 @@ def test_activity_demo(phone):
     page(phone)
     event = state['snapshot']['timeline']['mail'][0]
     state.update(mail=event, mail_page=[dict(event,subject='SampleAgent status',excerpt='From SampleAgent')],message_body='Hello SampleAgent')
+    js("q('#home-activity').click();OrreryMobileAgents.refresh()")
+    wait("settled('activity') && !!q('.mail-title')")
+    js("q('.mail-toggle').click();window.openMail=q('.expanded')")
+    wait("q('#message-body').innerText.includes('Hello SampleAgent')")
     state['demo'] = dict(version=1, supported=True, on=True, words=['SampleAgent'],
-                         identity=dict(users=['SampleAgent'], hosts=['sample-host']))
+                         identity=dict(users=['fixture'], hosts=['sample-host']))
     js('OrreryMobileDemo.refresh()')
     wait("window.OrreryDemo?.on && document.documentElement.dataset.demoSync==='ready'")
-    js("q('#home-activity').click()")
-    wait("settled('activity')")
-    wait("!!q('.mail-title')")
-    js("q('.mail-toggle').click()")
-    wait("q('#message-body').innerText.includes('Hello')")
+    assert js("q('.expanded')===openMail && q('#message-body').innerText.includes('Hello ***********')")
+    assert js("Array.from(openMail.querySelectorAll('.name'),n=>n.textContent)") == ['***********','Peer']
     assert js("!document.querySelector('.mobile-sidebar').innerText.includes('SampleAgent')")

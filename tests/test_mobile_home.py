@@ -511,20 +511,16 @@ def test_tap_face_and_empty_space_while_adjusting(phone):
     wait("panel.hidden")
 
 
-def test_demo_remasks_open_computer_and_menu(phone):
+def test_demo_keeps_computer_and_menu_labels(phone):
     _, js, wait, _ = phone
     start(js, wait)
     js("tap('#home-more');window.hostLabel=q('[data-home=computer] small')")
     assert js("hostLabel.textContent===location.hostname")
     js("document.documentElement.dataset.demo='on'")
-    wait("hostLabel.textContent==='•••'")
-    js("document.documentElement.dataset.demo='off'")
-    wait("hostLabel.textContent===location.hostname")
+    assert js("hostLabel.textContent===location.hostname")
     js("tap('[data-home=computer]')")
     assert js("q('.home-address').textContent===location.host")
-    js("document.documentElement.dataset.demo='on'")
-    wait("q('.home-address').textContent==='•••'&&hostLabel.textContent==='•••'")
-    assert js("!q('#phone-home').textContent.includes(location.hostname)")
+    assert js("hostLabel.textContent===location.hostname")
 
 
 @pytest.mark.parametrize('tab', ['orbit', 'activity', 'trees'])
@@ -904,8 +900,8 @@ def test_person_search_and_composition(phone):
     assert js("q('.agent-result-open strong').textContent")== 'Agent0'
     assert js("!q('.agent-result-open .person-role')&&q('.agent-result-open').offsetHeight===48")
     js("document.documentElement.dataset.demo='on'")
-    wait("field.value==='' && !q('.agent-result-open')")
-    assert js("!OrreryPeople.matches(people[1],'検索') && !OrreryPeople.matches(people[1],'wsl')")
+    assert js("field.value==='Agent0' && q('.agent-result-open strong').textContent==='Agent0'")
+    assert js("OrreryPeople.matches(people[1],'検索') && OrreryPeople.matches(people[1],'wsl')")
 
 
 def test_peer_search_both_pickers(phone):
@@ -936,7 +932,7 @@ def test_peer_search_both_pickers(phone):
     js("field.dispatchEvent(new CompositionEvent('compositionend'))")
     assert js("q('.workspace-agent-choice input').dataset.agent")=='RemoteFeynman@node-b'
     js("document.documentElement.dataset.demoSync='failed'")
-    wait("field.value==='' && !q('.workspace-roster').textContent.includes('翻訳')")
+    assert js("field.value==='翻訳' && getComputedStyle(q('.workspace-roster')).visibility==='hidden'")
 
 
 def test_legacy_entry_and_long_currency(phone):
@@ -977,7 +973,7 @@ def test_same_demo_sync_preserves_search_during_and_after_ime(phone,picker):
     assert js("field.value==='Agent2' && rows().length===1 && rows()[0].textContent.includes('Agent2')")
 
 
-def test_demo_clears_roster_attributes_and_attention_targets(phone):
+def test_demo_keeps_roster_and_attention_targets(phone):
     from test_mobile_graph_no_redraw import peer_snapshot
     _,js,wait,state=phone
     state['snapshot']['agents'][0].update(act_state='question',role='Private role')
@@ -985,21 +981,22 @@ def test_demo_clears_roster_attributes_and_attention_targets(phone):
     js("location.reload()")
     wait("window.OrreryMobileGraph?.agents().some(a=>a.isRemote)")
     start(js,wait)
-    js("""window.safeRows=()=>['#attention','#orbit-detail','#home-notice','.graph-status-agents','.workspace-roster']
-         .every(s=>[...document.querySelectorAll(s)].every(e=>!/SampleAgent|Private role|RemoteFeynman|node-b/i.test(e.outerHTML)));
-         tap('#entry-wait')""")
+    js("tap('#entry-wait')")
     wait("!!q('#attention .terminal-entry') && !!q('#orbit-detail .person-row')")
-    assert not js("safeRows()")
     js("document.documentElement.dataset.demo='on'")
-    wait("safeRows()")
-    assert js("q('#attention .terminal-entry').ariaLabel.includes('Agent')")
+    assert js("q('#attention .terminal-entry').ariaLabel.includes('SampleAgent')")
+    assert js("q('#orbit-detail').textContent.includes('Private role')")
+    def check_hidden(selector):
+        for status in ('pending', 'failed'):
+            js(f"document.documentElement.dataset.demoSync='{status}'")
+            assert js(f"getComputedStyle(q('{selector}')).visibility==='hidden'")
+        js("document.documentElement.dataset.demoSync='ready'")
+
+    check_hidden('#attention .terminal-entry')
+    check_hidden('#orbit-detail .person-row')
     js("tap('#orbit-back');tap('#home-more');tap('[data-home=split]')")
     wait("!!q('.workspace-agent-choice input')")
-    assert js("safeRows() && !q('.workspace-agent-choice [data-agent]')")
-    js("document.documentElement.dataset.demo='off'")
-    wait("!!q('.workspace-agent-choice [data-agent]')")
-    js("document.documentElement.dataset.demoSync='pending'")
-    wait("safeRows()")
+    check_hidden('.workspace-agent-choice [data-agent]')
 
 
 @pytest.mark.parametrize('count',range(1,6))
@@ -1025,7 +1022,7 @@ def test_provider_ring_and_detail_pace_colors(phone,count):
 
 
 @pytest.mark.parametrize('word', ['node-b', 'RemoteFeynman'])
-def test_partial_demo_mask_hides_both_sides_of_activity_target(phone, word):
+def test_partial_demo_mask_keeps_other_half_of_activity_target(phone, word):
     import os
     from test_mobile_demo_sync import ON, OFF
     if not os.environ.get('ORRERY_DEMO_BRIDGE_ROOT'):
@@ -1058,15 +1055,14 @@ def test_partial_demo_mask_hides_both_sides_of_activity_target(phone, word):
     state['demo'] = dict(ON, words=[word])
     js("OrreryMobileDemo.refresh()")
     wait("window.OrreryDemo?.on && document.documentElement.dataset.demoSync==='ready'")
-    assert js("OrreryDemo.mask('RemoteFeynman@node-b')") == target.replace(word, '*' * len(word))
-    wait("""['#attention','#events'].every(s=>{
+    masked = target.replace(word, '*' * len(word))
+    wait(f"""['#attention','#events'].every(s=>{{
         const button=q(s+' .terminal-entry');
-        return button?.title.endsWith(' for Agent') && button.ariaLabel===button.title;
-    })""")
-    assert js("['#attention','#events'].every(s=>!/RemoteFeynman|node-b/i.test(q(s).outerHTML))")
-    assert js("q('#events .activity-mail').ariaLabel.startsWith('Read Mail from Agent · To Agent')")
-    wait("childLabels().length===4 && childLabels().every(x=>x.endsWith(' for Agent'))")
-    assert js("!q('#events .activity-mail .badge')")
+        return button?.title.endsWith(' for {masked}') && button.ariaLabel===button.title;
+    }})""")
+    assert masked.replace('@', ' · ') in js("q('#events .activity-mail').ariaLabel")
+    wait(f"childLabels().filter(x=>x.endsWith(' for {masked}')).length===2")
+    assert js("childLabels().filter(x=>x.endsWith(' for Peer')).length===2")
     state['demo'] = OFF
     js("OrreryMobileDemo.refresh()")
     wait(visible)

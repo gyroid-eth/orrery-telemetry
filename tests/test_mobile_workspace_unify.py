@@ -306,7 +306,6 @@ def test_split_view_worktrees_picking_and_demo(phone):
 
     # Demo mode masks labels while keeping the summary counts and controls usable.
     js("document.documentElement.dataset.demo='on'")
-    wait("OrreryPeople.masked()===true")
     assert js("""(() => {
         const summary=document.querySelector('.workspace-orbit-summary');
         return summary.textContent==='24h · 1 working · 1 waiting ›' &&
@@ -327,7 +326,6 @@ def test_split_view_worktrees_picking_and_demo(phone):
     js("document.querySelector('#orbit-done').click()")
     wait("document.querySelector('#orbit-controls').hidden")
     js("document.documentElement.dataset.demo='off'")
-    wait("!OrreryPeople.masked()")
 
     # Worktrees and picking never rebuilt the panes or dropped their drafts.
     assert js("""window.kept.every((frame,i)=>document.querySelectorAll('.workspace-reader-frame')[i]===frame) &&

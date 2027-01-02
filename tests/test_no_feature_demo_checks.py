@@ -1,4 +1,4 @@
-"""Ratchet test preventing feature code from inspecting Demo state directly."""
+"""Feature code must not branch on Demo. Only shared masking and external text may."""
 import re
 from pathlib import Path
 
@@ -6,39 +6,44 @@ ROOT = Path(__file__).resolve().parents[1]
 DASHBOARD = ROOT / "dashboard"
 
 DEMO_CHECK_RE = re.compile(
-    r"OrreryDemo\b|OrreryMobileDemo\b|data-demo(?:-sync)?\b|dataset\.demo(?:Sync)?\b|"
+    r"OrreryDemo(?!Worktrees\b)\w*|OrreryMobileDemo\b|data-demo(?:-sync)?(?![\w-])|dataset\??\.demo(?:Sync)?\b|"
     r"demoSync\b|\bdemo\s*\(\s*\)|\bmasked\s*[!=]==|\bmasker\s*\(|\btreeDemo\b"
 )
 JS_ONLY_RE = re.compile(r"\bwithheld\b")
-BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.S)
+BLOCK_COMMENT_RE = re.compile(r"^[ \t]*/\*.*?\*/", re.S | re.M)
 
 # Shared Demo infrastructure or text that leaves the page (OS notifications, speech).
-ALLOWLIST = frozenset({
-    "dashboard/mobile/demo_sync.js",
-    "dashboard/mobile/push.js",
-    "dashboard/mobile/push-sw.js",
-    "dashboard/mobile/read_aloud.js",
-    "dashboard/mobile/reader_voice.js",
-    "dashboard/mobile_push.py",
-})
+ALLOWLIST = {
+    "dashboard/mobile/demo_sync.js": "shared page-wide controller",
+    "dashboard/mobile/push.js": "OS notifications",
+    "dashboard/mobile/push-sw.js": "background notifications",
+    "dashboard/mobile/read_aloud.js": "speech output",
+    "dashboard/mobile/reader_voice.js": "speech output",
+    "dashboard/mobile_push.py": "OS notifications",
+    "dashboard/mobile/conversation_find.js": "project search ranges before clipping snippets",
+    "dashboard/mobile/conversation_doc_comments.js": "compare detached revisions in the same masked coordinates",
+    "dashboard/mobile/html_view.js": "reproject the sandboxed HTML document on mode changes",
+    "dashboard/mobile/reader_reply_motion.js": "project words before splitting text for animation",
+}
 
-# Existing legacy counts (ratchet: default ceiling is 0; values may only decrease).
-LEGACY_CEILINGS = {
-    "dashboard/mobile/conversation.js": 3,
-    "dashboard/mobile/conversation_doc_comments.js": 1,
-    "dashboard/mobile/conversation_find.js": 1,
-    "dashboard/mobile/conversation_markdown.js": 3,
-    "dashboard/mobile/conversation_steps.js": 1,
-    "dashboard/mobile/html_view.js": 1,
-    "dashboard/mobile/machine_resources.js": 2,
-    "dashboard/mobile/mobile.css": 16,
-    "dashboard/mobile/mobile.js": 13,
-    "dashboard/mobile/network_view.js": 4,
-    "dashboard/mobile/pasted_image_sync.js": 15,
-    "dashboard/mobile/reader_reply_motion.js": 3,
-    "dashboard/mobile/session_controls.js": 1,
-    "dashboard/mobile/spawn.js": 6,
-    "dashboard/mobile/workspace.js": 2,
+# Only these integration points in the large shell files can read Demo state.
+SHELL_HOOKS = {
+    "dashboard/mobile/mobile.css": (  # whole-page sync gate and Demo badge
+        'html[data-demo-sync="pending"]', 'html[data-demo-sync="failed"]',
+        'html[data-demo="on"] .mobile-brand::after', 'html[data-demo="on"] :is(.phone-layout,.tablet-layout) .mobile-brand',
+        'html[data-demo="on"] .reader-bar::after', 'html[data-demo="on"] .reader-fullscreen{',
+        'html[data-demo=on] .tablet-layout .mobile-brand::after',
+    ),
+    "dashboard/mobile/mobile.js": (
+        "const mask=window.OrreryDemo?.on||html.dataset.demo", "new MutationObserver(label).observe(html,",  # native picker
+        "const demo=window.OrreryMobileDemo,state=", "if(!$('#home-settings').hidden&&",  # Settings
+        "const b=prefs.querySelector('.pref-toggle'),state=", "}).observe(document.documentElement,{attributes:true,attributeFilter:['data-demo-sync']",
+        "const demo=window.OrreryDemo,flags=", "if(['pending','failed'].includes(flags?.demoSync)",  # native confirm
+    ),
+    "dashboard/mobile/conversation.js": (
+        "const masked=owner?.hasAttribute('data-demo-copy-masked')", "await navigator.clipboard.writeText(masked?",  # clipboard
+        "const demo=window.OrreryDemo;",  # detached revision before highlighting
+    ),
 }
 
 MESSAGE = "Demo は共通の部品が文字を隠す。機能は Demo を見ない"
@@ -67,7 +72,10 @@ def scan_dashboard(base: Path = DASHBOARD) -> dict[str, list[int]]:
         if path.suffix not in {".js", ".html", ".css", ".py"}:
             continue
         rel = path.relative_to(base.parent).as_posix()
-        hits = scan_text(path.read_text(errors="ignore"), suffix=path.suffix)
+        source = path.read_text(errors="ignore")
+        lines = source.splitlines()
+        hits = [n for n in scan_text(source, suffix=path.suffix)
+                if not lines[n-1].strip().startswith(SHELL_HOOKS.get(rel, ()))]
         if hits:
             results[rel] = hits
     return results
@@ -78,7 +86,5 @@ def test_no_new_feature_demo_checks():
     for rel, hits in sorted(scan_dashboard().items()):
         if rel in ALLOWLIST:
             continue
-        ceiling = LEGACY_CEILINGS.get(rel, 0)
-        if len(hits) > ceiling:
-            violations.append(f"{rel}: {len(hits)} > ceiling {ceiling} (lines {hits[:8]})")
+        violations.append(f"{rel}: lines {hits}")
     assert not violations, f"{MESSAGE}\n" + "\n".join(violations)

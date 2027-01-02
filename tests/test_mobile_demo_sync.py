@@ -1,5 +1,6 @@
 """Real phone display changes preserve the original text, draft and pictures."""
 import base64
+import json
 import os
 from pathlib import Path
 
@@ -11,6 +12,74 @@ from test_mobile_multiple_images import start, select
 
 ON=dict(version=1,supported=True,on=True,words=['Orchid'],identity=dict(users=['mira'],hosts=['mira-node']))
 OFF=dict(version=1,supported=True,on=False,words=[],identity=None)
+
+
+def test_demo_changes_only_selected_text(phone):
+    """Compare rendered controls and pictures, including label restoration."""
+    if not os.environ.get('ORRERY_DEMO_BRIDGE_ROOT'):
+        pytest.skip('paired desktop scripts required')
+    from test_mobile_show_files_browser import shown
+    _, js, wait, state = phone
+    shown(state)
+    state['events'][-1].update(id='question', role='user', text='[Sticker] Review Orchid?\n\nYes, Orchid')
+    state['file_preview'].update(image_version='a'*64, document_path='/work/chart.png')
+    identity = dict(mail_instance_id='a'*32, mail_agent_id=42)
+    state.update(images=True, files=True, live_identity=identity,
+                 portrait=(Path(__file__).parents[1]/'dashboard/portraits_64/Curie.png').read_bytes())
+    js("""window.q=s=>document.querySelector(s);
+        window.inspectDemo=selector=>{
+          const root=q(selector), nodes=[root,...root.querySelectorAll(
+            'img,svg image,.face,.initials,.portrait-initials,button,input,textarea,select,[role=button],[aria-label],a')];
+          const text=[], walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT);
+          for(let n; (n=walker.nextNode());){
+            if(!n.parentElement.closest('.demo-field-mask') && n.parentElement.checkVisibility() && n.data.trim())
+              text.push(n.data);
+          }
+          return [text.join(' '),nodes.map(e=>{
+            const css=getComputedStyle(e);
+            return [e.localName,e.title||'',e.getAttribute('aria-label'),e.getAttribute('src'),
+              e.checkVisibility({opacityProperty:true,visibilityProperty:true}),
+              e.matches(':disabled, [aria-disabled=true]'),!!e.closest('[inert]'),css.pointerEvents];
+          })];
+        };
+        OrreryMobileTerminal.close();OrreryMobileTerminal.open('SampleAgent',"""+json.dumps(identity)+")")
+    wait("!!q('.conversation-sticker-question') && !!q('#terminal-text')")
+    js("""localStorage.setItem(OrreryMobileTerminal.pinKey(),JSON.stringify({version:'v1',notes:[
+        {id:'one',kind:'area',path:'/work/chart.png',storagePath:'/work/chart.png',imageVersion:'a'.repeat(64),
+         source:{label:'chart.png',ref:'b'.repeat(32)},box:[100,100,6000,8000],comment:'Review Orchid'}]}));
+        OrreryMobileConversation.refreshPins(true)""")
+    wait("q('.pin-preview img')?.naturalWidth>0 && q('.conversation-thumbnail-image')?.naturalWidth>0")
+
+    def compare(selector):
+        def read():
+            return js(f"inspectDemo('{selector}')")
+        before = read()
+        assert 'Orchid' in before[0]
+        masked = json.loads(json.dumps(before).replace('Orchid', '******'))
+        for demo, expected in [(ON, masked), (OFF, before)]:
+            state['demo'] = demo
+            js('OrreryMobileDemo.refresh()')
+            wait(f"document.documentElement.dataset.demoSync==='ready' && window.OrreryDemo?.on==={str(demo['on']).lower()}")
+            actual = read()
+            assert actual[0] == expected[0]
+            assert actual[1] == expected[1]
+
+    compare('#terminal-sheet')
+    snap = state['snapshot']
+    snap['timeline']['mail'] = state['mail_page'] = [
+        dict(key='a'*32,source='SampleAgent',target='Peer',kind='to',event_at=snap['observed_at'],
+             subject='Orchid report',excerpt='Review Orchid today')]
+    js("OrreryMobileTerminal.close();q('#home-activity').click();OrreryMobileAgents.refresh()")
+    wait("q('.activity-mail .face img')?.naturalWidth>0 && !!q('.mail-title')")
+    compare('.activity-mail')
+    js("""const original=window.fetch;
+        window.fetch=(url,...args)=>String(url).startsWith('/view/worktrees')
+          ? Promise.resolve(Response.json({v:2,revision:'1',machine:'Office',activities:[],repos:url.includes('/peers')?[]:[
+              {id:'repo',name:'Orchid',trees:[{id:'tree',title:'Orchid report',branch:'main',agents:[{name:'SampleAgent',state:'work'}]}]}]}))
+          : original(url,...args);
+        q('#home-trees').click()""")
+    wait("q('.wt-view').innerText.includes('Orchid')")
+    compare('.wt-view')
 
 
 def test_desktop_demo_changes_mask_and_restore_without_losing_the_draft(phone):
@@ -118,9 +187,20 @@ def test_first_demo_load_is_hidden_until_the_mask_is_ready(phone):
     if not os.environ.get('ORRERY_DEMO_BRIDGE_ROOT'):
         pytest.skip('paired desktop scripts required')
     client,js,wait,state=phone
-    state['demo']=ON;state['demo_delay']=.35
+    state['demo']=dict(ON,words=['Orchid','SampleAgent']);state['demo_delay']=.6
+    state['snapshot']['timeline']['mail'] = [dict(key='b'*32, source='SampleAgent',
+        target='Peer', kind='to', event_at=state['snapshot']['observed_at'])]
     state['events'][0]['text']='Orchid on mira-node /Users/mira/notes'
-    client.call('Page.addScriptToEvaluateOnNewDocument',source="window.demoLeaks=[];function probe(){for(const el of document.querySelectorAll('.conversation-list')){if(getComputedStyle(el).visibility==='visible'&&el.textContent.includes('mira-node'))demoLeaks.push(document.documentElement.dataset.demoSync)}requestAnimationFrame(probe)}requestAnimationFrame(probe)")
+    client.call('Page.addScriptToEvaluateOnNewDocument',source="""
+      window.demoLeaks=[];
+      function probe(){
+        for(const el of document.querySelectorAll('.conversation-list,#gsvg text,.activity-person .name,#terminal-title')){
+          if(getComputedStyle(el).visibility==='visible' && /mira-node|SampleAgent/.test(el.textContent))
+            demoLeaks.push([document.documentElement.dataset.demoSync,el.tagName]);
+        }
+        requestAnimationFrame(probe);
+      }
+      requestAnimationFrame(probe)""")
     client.call('Page.reload')
     wait("document.documentElement.dataset.demoSync==='ready'&&window.OrreryDemo?.known")
     js("OrreryMobileTerminal.open('SampleAgent')")

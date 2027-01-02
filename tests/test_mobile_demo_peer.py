@@ -88,5 +88,5 @@ def test_demo_fetches_peer_snapshot_and_mail_and_masks_its_output(phone):
         .flatMap(node=>[node.getAttribute('title')||'',node.getAttribute('aria-label')||'']).join(' ')""")
     assert 'RemoteAlpha' not in labels and 'Fixture Remote' not in labels
     initials=js("[...document.querySelectorAll('#gsvg .portrait-initials')].map(node=>getComputedStyle(node).visibility)")
-    assert initials and all(value=='hidden' for value in initials), initials
+    assert initials and all(value=='visible' for value in initials), initials
     js("clearInterval(window.flightTimer)")
