@@ -90,7 +90,7 @@
   }
   if(video){image.before(wrap);wrap.append(image,marks,layer);wrap.hidden=true;}
   marks.className='doc-comment-marks';layer.className='doc-region-layer';
-  let active=false,api,ticket=0;
+  let active=false,api,ticket=0,controls;
   // Keep the rim vertices in IndexedDB, outside the synchronous draft.
   const projection=new Map();
   let repaint;
@@ -140,6 +140,7 @@
     if(!isCurrent())return;
     if(!s){state.textContent='Comments unavailable. Reopen the preview.';return;}
     api=s;s.paintMarks();
+    if(controls)s.dockVideo(controls,video.note);
     if(mesh&&!mesh.inkMode)return;
     s.enableInk({active,current:isCurrent,notify,scene:()=>still.frame()?.id,zoom:()=>{},
      onMode(enabled,bind){
@@ -177,7 +178,9 @@
    if(!api)return notify('Comments not ready. Try again.');
    if(api.openForSelection({...description,videoRange,rect})===false)notify('Finish the open note first.');
   }
-  return {toggle,select,selectRange,canResume,exitInk(){api?.showInk(false);api?.showInk(active);},
+  return {toggle,select,selectRange,canResume,
+   dockVideo(value){controls=value;api?.dockVideo(controls,video.note);},
+   exitInk(){api?.showInk(false);api?.showInk(active);},
    dismiss(){
     if(video&&!canResume()){notify('Finish the open note, voice input or upload first.');return false;}
     api?.dismissLayer();return true;

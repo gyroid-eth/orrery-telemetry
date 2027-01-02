@@ -66,8 +66,16 @@ def draw(tab, selector, start=.4, pending=False):
     client, js, wait, _ = tab
     select_box(tab, selector, start)
     client.call('Input.insertText',text='Later detail' if pending else 'Check detail')
+    keyboard = not pending and js("!!q('.video-comment')")
+    if keyboard:
+        # The floating pen must not intercept Save when the keyboard moves it up.
+        js("Object.defineProperty(visualViewport,'height',{value:460,configurable:true});visualViewport.dispatchEvent(new Event('resize'))")
+        wait("""(()=>{const button=q('.video-comment .is-primary'),r=button.getBoundingClientRect();
+             return r.bottom<=460&&button.contains(document.elementFromPoint(r.x+22,r.y+22))})()""")
     tap(tab,'.conversation-video-play' if pending else '.doc-comment-popover [title=Save]')
-    wait("q('.doc-comment-popover').hidden")
+    if keyboard:
+        js("delete visualViewport.height;visualViewport.dispatchEvent(new Event('resize'))")
+    wait("q('.doc-comment-popover').hidden||!!q('.video-comment:not([data-editing])')")
 
 
 def freeze_video(phone, legacy=False, old_picker=False, scene=False):
@@ -417,12 +425,11 @@ def select_video_range(phone):
     freeze_video(phone,scene=True)
     tap(phone,'.conversation-preview-add-video-note')
     wait("q('video').offsetWidth>0")
-    assert js("!!q('.conversation-video-range')")
-    x,y,w,duration=js("""(()=>{const r=q('.conversation-video-range').getBoundingClientRect();
-        return [r.x,r.y+r.height/2,r.width,q('video').duration]})()""")
-    for event,f in [('touchStart',.75),('touchMove',.5),('touchMove',.25),('touchEnd',None)]:
-        client.call('Input.dispatchTouchEvent',type=event,touchPoints=[dict(x=x+w*f,y=y,id=1)] if f else [])
-        time.sleep(.06)
+    duration=js("q('video').duration")
+    for button,f in [('from',.25),('to',.75)]:
+        js(f"q('video').currentTime={duration*f}")
+        wait("!q('video').seeking")
+        tap(phone,'.conversation-video-'+button)
     wait("q('.conversation-video-end').offsetWidth>0&&!q('video').seeking")
     return duration
 
@@ -449,7 +456,7 @@ def test_sticker_video(phone):
         suffix='-portrait.png' if width==360 else '-landscape.png'
         Path(os.environ['STICKER_SHOT']+suffix).write_bytes(base64.b64decode(client.call('Page.captureScreenshot',format='png')['data']))
     assert_clear(phone)
-    assert js("""['speed','comment','clear'].every(name=>{
+    assert js("""['speed','start','end'].every(name=>{
       const el=q('.conversation-video-'+name),r=el.getBoundingClientRect();
       return el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))
     })""")
@@ -586,22 +593,20 @@ def test_video_range_touch(phone):
     import re
     client,js,wait,state=phone
     duration=select_video_range(phone)
-    assert js("""['position','selection'].every(name=>{
-        const row=q('.conversation-video-'+name), v=q('video').getBoundingClientRect();
-        return Math.abs(v.left-row.firstElementChild.getBoundingClientRect().left)<1&&
-          Math.abs(v.right-row.lastElementChild.getBoundingClientRect().right)<1;
+    assert js("""['start','end','play','speed'].every(name=>{
+        const r=q('.conversation-video-'+name).getBoundingClientRect();
+        return r.width>=44&&r.height>=44;
     })""")
-    labels=js("['stamp','start','end'].map(n=>q('.conversation-video-'+n).textContent)")
+    labels=js("['start','end'].map(n=>q('.conversation-video-'+n).title.split(' ').pop())")
     assert all(re.fullmatch(r'\d+\.\ds',value) for value in labels)
-    assert js("q('.conversation-video-next').title.includes('0.1')")
-    tap(phone,'.conversation-video-loop')
+    tap(phone,'.conversation-video-play')
     wait("!q('video').paused")
-    tap(phone,'.conversation-video-loop')
+    wait("q('video').paused")
+    assert abs(js("q('video').currentTime")-duration*.75)<.2
     tap(phone,'.conversation-video-start')
     wait("q('video').paused&&!q('video').seeking")
     if os.getenv('VIDEO_SHOT'):
         Path(os.environ['VIDEO_SHOT']).write_bytes(base64.b64decode(client.call('Page.captureScreenshot',format='png')['data']))
-    tap(phone,'.conversation-video-comment')
     wait("!!q('.doc-comment-popover:not([hidden])')")
     tap(phone,'.doc-comment-input')
     client.call('Input.insertText',text='Shorten this')
@@ -609,9 +614,12 @@ def test_video_range_touch(phone):
     wait("!!q('.conversation-video-pins button')")
     assert js("q('.conversation-video-pins button').textContent==='2'&&!!q('.conversation-video-pins button').title")
     assert js("q('.conversation-video-pins button').getAttribute('aria-label').includes('–')")
-    tap(phone,'.conversation-video-clear')
+    x,y=js("(()=>{const r=q('.conversation-video-range').getBoundingClientRect();return [r.x+5,r.y+22]})()")
+    client.call('Input.dispatchTouchEvent',type='touchStart',touchPoints=[dict(x=x,y=y)])
+    client.call('Input.dispatchTouchEvent',type='touchEnd',touchPoints=[])
+    wait("q('.conversation-video-from').offsetWidth>0")
     tap(phone,'.conversation-video-pins button')
-    wait("q('.conversation-video-end').offsetWidth>0&&!q('.doc-comment-popover').hidden")
+    wait("q('.conversation-video-end').offsetWidth>0&&!!q('.video-comment[data-editing]')")
     assert js("q('.doc-comment-input').value")=='Shorten this'
     tap(phone,'.doc-comment-popover [title=Save]')
     tap(phone,'.conversation-preview-close')
@@ -620,7 +628,7 @@ def test_video_range_touch(phone):
     wait("!!q('.reader-receipt.accepted')")
     text=state['draft']
     span=re.search(r'Video range \[([0-9.]+), ([0-9.]+)\) s',text)
-    assert span and list(span.groups())==[value[:-1] for value in labels[1:]]
+    assert span and list(span.groups())==[value[:-1] for value in labels]
     assert tuple(map(float,span.groups()))==pytest.approx((duration*.25,duration*.75),abs=.06)
     assert '/work/sample.webm' in text and 'Shorten this' in text
     assert not any(op=='image' and payload.get('image') is not None for op,payload in state['calls'])

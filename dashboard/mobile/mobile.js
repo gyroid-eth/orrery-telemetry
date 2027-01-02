@@ -2838,7 +2838,7 @@ const voiceIdle=()=>voiceReady()&&!attachmentController&&
 let voiceProvider,providerNow,providerMoves=0,sendPlace='',heldUntil=0;
 function voiceTarget(){
  if(commentDictation?.taskOpen)return commentDictation.taskOpen()?'spawn-task':'';
- const commentOpen=!!document.querySelector('.doc-comment-popover:not([hidden]),.doc-comment-sheet .doc-comment-pop-bar:not([hidden])');
+ const commentOpen=!!document.querySelector('.doc-comment-popover:not([hidden]):not(.video-comment:not([data-editing])),.doc-comment-sheet .doc-comment-pop-bar:not([hidden])');
  if(!identityVerified()||(!commentOpen&&(document.documentElement?.dataset?.workspaceComposer==='collapsed'||
     window.OrreryMobileComposer?.voiceVisible?.()===false)))return '';
  if(switching()||document.hidden||!sheet.open||tab!=='conversation'||!history||!enabled||!target||!choice||
@@ -5046,7 +5046,7 @@ const refreshLabel=()=>phase==='changed'&&hasDraft()?'Discard draft and refresh'
 function paneButton(label,cls='',press=changePane){const b=action(label,'terminal-pane-button '+cls,press);b.disabled=busy()||phase==='unknown';return b;}
 let closeDetailAtRest=null;
 // What dismissLayer() can close, so Back has one entry for each.
-function layers(){return sheet.querySelectorAll('.reader-reference-body[open],.conversation-find.open,.conversation-record-bar:not([hidden]),.reader-attachment-sources:not([hidden]),.terminal-send-menu:not([hidden]),.reader-detail[data-open],.voice-dock[data-open],.conversation-preview,.doc-comment-popover:not([hidden]),.doc-comment-sheet-backdrop,:is(.reading-menu:popover-open,.reader-tools:popover-open)').length;}
+function layers(){return sheet.querySelectorAll('.reader-reference-body[open],.conversation-find.open,.conversation-record-bar:not([hidden]),.reader-attachment-sources:not([hidden]),.terminal-send-menu:not([hidden]),.reader-detail[data-open],.voice-dock[data-open],.conversation-preview,.doc-comment-popover:not([hidden]):not(.video-comment:not([data-editing])),.doc-comment-sheet-backdrop,:is(.reading-menu:popover-open,.reader-tools:popover-open)').length;}
 /* A scrubber the reader can drag or step with the keyboard. The value is sent
    once, on release (pointerup/Enter), never on every intermediate stop. */
 function scrubberInput(track, {levels, index, onChange, onCommit}) {
@@ -6186,7 +6186,7 @@ function keepGraphReader(next,identity,onSameTarget){
  }
  if(window.OrreryMobileTerminal.computerState()==='clear'&&!hasPins(pinKey())&&
     !window.OrreryMobileDocComments?.hasUnsentDraft?.()&&
-    !sheet.querySelector('.doc-comment-popover:not([hidden]),.conversation-ink-layer canvas,.pin-group'))return false;
+    !sheet.querySelector('.doc-comment-popover:not([hidden]):not(.video-comment:not([data-editing])),.conversation-ink-layer canvas,.pin-group'))return false;
  settingsWarning('Finish or clear the current draft before switching agents.');
  readerToast._hide=setTimeout(()=>readerToast.classList.remove('on'),3500);
  return true;
