@@ -85,7 +85,7 @@ def main(target, path, mode):
     collecting = mode == "collect"
     ids = [] if collecting else json.loads(path.read_text())
     screen = Screen(None if collecting else set(partition(ids, int(mode), PARTS[target])))
-    options = ["--collect-only", "-qq"] if collecting else ["-q", "-rs", "--durations=10", "--tb=short"]
+    options = ["--collect-only", "-qq"] if collecting else ["-q", "-rs", "--durations=10", "--tb=short", "--timeout=300"]
     status = pytest.main(["--rootdir=.", *options, *paths], plugins=[screen])
     if status or screen.skipped:
         raise SystemExit(f"pytest exit {status}, skipped {screen.skipped}")
