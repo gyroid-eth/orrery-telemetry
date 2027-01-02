@@ -19,23 +19,40 @@ Claude may show a warning on first use. Read it and answer it yourself in the co
 
 ## Phone and iPad home, Settings, Activity, and usage
 
-- **Bottom navigation and home `⋯` menu**: Compact bottom tabs (**Orbit**, **Worktrees**, **Activity**) give more room to the graph and lists. Home **⋯** contains **+ New agent**, **Find agent**, **Split view**, **Machine resources**, **Computer**, and **Settings**. The duplicate **Usage** row was removed from home **⋯**; open usage from the top rings (still available in conversations and split view).
+- **Bottom navigation and home `⋯` menu**: Compact bottom tabs (**Orbit**, **Worktrees**, **Activity**) give more room to the graph and lists. Home **⋯** contains **+ New agent**, **Find agent**, **Split view**, **Machine resources**, **Computer**, and **Settings**. Open **Usage** from the top rings (also available in conversations and split view).
 - **Settings**: Home **⋯** → **Settings** groups:
-  - **Demo mode**: toggle Demo on this device without changing the computer's setting, with **Hide URLs and file paths** and **Also hide these words**. Notifications also mask configured words and omit message bodies. When Demo is enabled on the computer, the sheet shows `On from this computer` and disables the local switch.
+  - **Demo mode**: toggle Demo on this device without changing the computer's setting. Only configured words (**Also hide these words**) and, when enabled, URLs and file paths (**Hide URLs and file paths**) are hidden; names, portraits, images, and buttons remain usable. Notifications also mask configured words and omit message bodies. When Demo is enabled on the computer, the sheet shows `On from this computer` and disables the local switch.
   - **Display**: **Theme** (`Dark`, `Light`, `Auto`), **Text size** for **Conversations** (90%–150%), **Agent faces** (`Pixel`, `Photo` when photos are available), and **Usage rings** toggles.
+  - **Agent graph**: Choose Focus depth (**1 hop**, **2 hops**, or **3 hops**; default **2 hops**). While dragging a node, its name and role and those of its direct neighbors move with their faces; **Drag names** (1–30) and **Drag roles** (0–30) set how many show. Node rings use machine colors.
   - **Voice**: **Language** (`Auto`, `日本語`, `English`), **Interruption sensitivity** (`Low`, `Std`, `High`), and **Scientist voices** when supported.
   - **Notifications**: per-agent **Work finished** notifications.
-  - **Pen**: **Pen wheel sound** on/off (retains your previous setting).
-- **Usage rings**: The top bar shows usage as rings (on iPad, remaining numbers appear inside the rings). Tap to open **Provider usage**.
-- **Activity**: Phone **Activity** summarizes agents one line each at the top (agents awaiting confirmation or reply first) and lists Mail with route, subject, and excerpt (`preview=1`), expanding inline to full text. Older peers show participants and time only. The graph pauses redraws while Activity is visible.
+  - **Pen**: **Pen wheel sound** on/off.
+- **Usage rings**: The top bar shows usage as rings (on iPad, remaining numbers appear inside the rings). When an available, non-updating reading trails elapsed-time pace by 3 or more points, a thin arc and dot mark the pace on the ring and the tooltip adds `<delta>% vs pace` (for example, `-12% vs pace`). Tap to open **Provider usage**.
+- **Machine resources**: **Load** / **Unload** local models (**Back** / **Confirm** in the review step) and browse **Not loaded · `<N>`**. Unreadable GPU readings appear as `—`.
+- **Activity**: Phone **Activity** summarizes agents one line each at the top (agents awaiting confirmation or reply first) and lists Mail with route, subject, and excerpt, expanding inline to full text. Older peers show participants and time only. The graph pauses redraws while Activity is visible.
 - **Split-view close button**: Each pane in phone/tablet split view has a top-right **×** button. If closing is refused, the reason appears in that pane.
 
 ## Worktrees on phone and iPad
 
-- Search stays pinned to the right end of the header; unreachable machine names and sync status appear underneath.
-- Uncommitted changes appear as hollow yellow circles with dashed lines, and skipped rows connect straight to the visible ancestor.
-- Add local or connected full-access peer repositories from **All repos** (up to 12); restore hidden ones from **Hidden**.
-- The `● Your turn` banner appears on phones and tablets only (removed from desktop Worktrees).
+**Worktrees** on phone and iPad shows who is working on what and how far each task has come. A worktree is another working folder created from the same Git repository on its own branch, so multiple agents can work at the same time without overwriting each other's files.
+
+- Search stays pinned to the right end of the header; unreachable machine names and sync status appear underneath. Add local or connected full-access peer repositories from **All repos** (up to 12); restore ones hidden with the eye button from **Hidden**.
+- Active work is grouped by state (**Needs you**: waiting for you, **Working**: in progress, **Idle**: waiting, **Uncommitted**: uncommitted changes, **First changes**: changes before the first commit). Outside search, unassigned items and overflow rows fold into one per-day **`<N> more branches`** button (expanding to **Show fewer branches**). Assigned worktrees stay visible. Uncommitted changes appear as hollow yellow circles with dashed lines, and skipped rows connect straight to the visible ancestor.
+- The right edge shows where each commit stands with an icon and label:
+  - **Local**: uncommitted changes, a repository with no remote, or a commit not yet pushed to a remote.
+  - **Pushed**: a commit pushed to a non-default branch or unmerged PR on the remote (such as GitHub) and not yet in the default branch.
+  - **Default branch name** (**Main** for `main`, **Master** for `master`): a commit already in the remote default branch or a merged PR.
+  - **Unknown**: a commit whose remote state cannot be fetched or lies outside the history walk limit.
+- Active rows add **Needs you** / **Working**, and committed rows with a PR add `#<N>` (or `#<N> open` while open).
+- Manual titles take precedence (falling back to **Untitled work**), and `exp/` branch prefixes are omitted from row labels. Duplicate commit subjects in the same repository show an 8-character short SHA, and live agents keep their current portrait on past rows. Open **Git details** on any row to inspect branch, merge, and commit details.
+- Live agents open in one tap (**Open Reader**; otherwise **Agent unavailable**). History rows show **Open Reader** / **Read conversation** only when the target can be opened.
+- The `● Your turn` banner appears on phones and tablets only.
+
+### Worktrees title translation (off by default)
+
+- Open **⋯** → **Settings** → **Worktrees** and toggle **Translate titles** (**off by default**). Pick from `Claude`, `Codex`, `DeepSeek`, `OpenCode Go`, or `Local` (keyless, plus running `strata` servers with OS keychain/secret-service credentials) and tap **Use model**. No choices appear only when running directly on native Windows (WSL works normally).
+- **Translation uses quota from the selected service.** Even opening on a view-only phone runs once when untranslated titles are visible.
+- Supports `ja` and `en` browser languages, showing cached titles first and requesting up to 40 untranslated visible titles per batch. Destination notes, skipped titles, and pauses (10 minutes for permission errors, 1 minute otherwise) match [desktop Worktrees](dashboard.en.md).
 
 ## Desktop sticker voice and mobile voice
 
@@ -50,7 +67,7 @@ Tap the count near the bottom of Reader to open the latest sticker. Swipe left o
 
 Drag the folded count anywhere on the screen. It stays where you let go, on this phone, and moves only to stay visible after a rotation or above the keyboard. Until you move it, it sits above the reply field and the voice controls.
 
-Finish composing and tap the up arrow to reply. Enter never sends. On stickers without choices, you can also tap **OK** (`Reply OK`) to send “OK” in one tap (disabled while typing or attaching files). The automatic sticker that tells you an agent is stopped at a confirmation has no **OK**, because a reply does not approve anything. Use the paperclip (**`Attach`** → **`Choose a photo`** (JPEG, PNG or WebP) or **`Choose a file`**) to attach up to 8 images or files to your reply. Each attachment shows its progress. If one fails, tap **Retry** on its row to upload only that item again. The × dismisses a sticker without replying or approving anything. Both actions require phone input access. Stickers, files and replies work as usual in Demo. Only the words chosen for the Demo on the screen you are looking at are hidden. **Replies and dismissals still take effect in Demo.** If the result is uncertain, retry with the same text. The list refreshes if another device acted first.
+Finish composing and tap the up arrow to reply. Enter never sends. On stickers without choices, you can also tap **OK** (`Reply OK`) to send “OK” in one tap (disabled while typing or attaching files). The automatic sticker that tells you an agent is stopped at a confirmation has no **OK**, because a reply does not approve anything. Use the paperclip (**`Attach`** → **`Choose a photo`** (JPEG, PNG or WebP) or **`Choose a file`**) to attach up to 8 images or files to your reply. Each attachment shows its progress. If one fails, tap **Retry** on its row to upload only that item again. The × dismisses a sticker without replying or approving anything. Both actions require phone input access. **Replies and dismissals still take effect in Demo.** If the result is uncertain, retry with the same text. The list refreshes if another device acted first.
 
 - Mail verifies the sender and saves the request before attempting desktop display. WSL works without the desktop app. Update Mail, the dashboard and the phone relay together. Desktop synchronization also requires an app that implements the contract below.
 - The ledger retains the question, the detail and the attachment’s path until resolution. A reply, a dismissal, a close by the sender or the end of the sender’s registration erases the path. The ledger never stores the file’s contents. A reply persists as ordinary Mail addressed to the originating agent itself. A receipt remains after resolution to prevent duplicates.
