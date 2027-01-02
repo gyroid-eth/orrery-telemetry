@@ -4,6 +4,18 @@ import json
 import pytest
 
 import dashboard.mobile_input as mobile
+from mobile_reader_browser import phone  # noqa: F401
+
+
+def test_blocked_enter_reports_the_selection(phone):
+    _, js, wait, _ = phone
+    js("""document.querySelector('[aria-label=Terminal]').click();
+      const real=window.fetch;
+      window.fetch=(url,opts)=>String(url).endsWith('/terminal/keys')?
+        Promise.resolve(Response.json({error:'input_command_mismatch',state:'refused'},{status:403})):real(url,opts)""")
+    wait("!!document.querySelector('.terminal-key[data-key=enter]:enabled')")
+    js("document.querySelector('.terminal-key[data-key=enter]').click()")
+    wait("document.querySelector('#terminal-sheet').innerText.includes('Enter blocked')")
 
 
 def target(choice='a' * 64, revision='b' * 64):
@@ -11,6 +23,8 @@ def target(choice='a' * 64, revision='b' * 64):
 
 
 def test_keys_request_shape_and_whitelist():
+    assert mobile.key_error('keys', 'input_command_mismatch')
+    assert not mobile.key_error('commit', 'input_command_mismatch')
     epoch = 'c' * 32
     choice, revision = 'a' * 64, 'b' * 64
     assert mobile.request_fields('keys', {'epoch': epoch, 'choice': choice, 'revision': revision, 'key': 'up'})
