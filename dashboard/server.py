@@ -244,6 +244,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 INDEX_HTML = os.path.join(HERE, "index.html")
 THEME_ASSETS = {
     "/spawn_worktrees.js": (os.path.join(HERE, "spawn_worktrees.js"), "text/javascript; charset=utf-8"),
+    "/worktree_translation.js": (os.path.join(HERE, "worktree_translation.js"), "text/javascript; charset=utf-8"),
     "/worktrees.js": (os.path.join(HERE, "worktrees.js"), "text/javascript; charset=utf-8"),
     "/assets/dsh.svg": (os.path.join(HERE, "mobile/assets/dsh.svg"), "image/svg+xml"),
     "/assets/hermes.png": (os.path.join(HERE, "mobile/assets/hermes.png"), "image/png"),
@@ -16112,6 +16113,41 @@ def _spawn_picker_fields(has_native: bool) -> dict:
     }
 
 
+def _translation_folders(fields):
+    sources = fields.get('sources')
+    if not isinstance(sources, list) or len(sources) > 80:
+        return ()
+    scope = worktrees._scope(_spawn_roots(), _worktree_root())
+    folders = set()
+    for pair in sources:
+        if not isinstance(pair, list) or len(pair) != 2 or not all(isinstance(s,str) for s in pair):
+            return ()
+        src = worktrees._dag().resolve(scope, False, *pair)
+        if not src:
+            return ()
+        folders.add(str(src.place.folder))
+    return tuple(folders)
+
+
+def _title_routes(module, catalog=False):
+    """Reuse the New agent model sources and launch paths, without starting an agent."""
+    if sys.platform == 'win32':
+        return
+    claude = claude_models_mod.child_cli_path()
+    codex = codex_models.resolve_launcher().binary
+    if claude and shutil.which(claude):
+        models = _claude_models()
+        provider = dict(id='claude', models=models, harnesses=[dict(available=True)],
+                        model_efforts={m: claude_models_mod.effort_policy(m)[0] for m in models})
+        yield from module.cli_routes(dict(providers=[provider]), {'claude': claude})
+    if codex:
+        yield from module.cli_routes(dict(providers=[codex_models.provider_catalog()]), {'codex': codex})
+    document, native, servers = _keyless_model_servers()
+    if catalog:
+        yield from module.cloud_routes(document)
+    yield from module.local_routes(native, servers, document)
+
+
 def spawn_names_payload(*, models_only=False) -> dict:
     if sys.platform == "win32":
         return _spawn_picker_fields(False)
@@ -22382,7 +22418,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _do_post(self):
         path = urlparse(self.path).path
-        if path == "/api/worktrees/title":
+        if path in ("/api/worktrees/title", "/api/worktrees/translate"):
+            translating = path.endswith("/translate")
             self.close_connection = True
             headers = self.headers
             if (self.path != path or self.requestline.split()[1] != path
@@ -22393,7 +22430,7 @@ class Handler(BaseHTTPRequestHandler):
             if ("Transfer-Encoding" in headers or "Content-Encoding" in headers
                     or headers.get_all("Content-Type") != ["application/json"]
                     or len(lengths) != 1 or not re.fullmatch("[0-9]{1,5}", lengths[0])
-                    or not 0 < int(lengths[0]) <= 4096):
+                    or not 0 < int(lengths[0]) <= (65536 if translating else 4096)):
                 return self._send(400, b'{}', "application/json")
             self.connection.settimeout(5)
             body = self.rfile.read(int(lengths[0]))
@@ -22403,7 +22440,15 @@ class Handler(BaseHTTPRequestHandler):
                 fields = json.loads(body.decode(), object_pairs_hook=worktrees._unique)
             except (ValueError, RecursionError):
                 return self._send(400, b'{}', "application/json")
-            if isinstance(fields, dict) and "repos" in fields:
+            if translating:
+                try:
+                    from dashboard import worktree_translation
+                except ModuleNotFoundError:
+                    import worktree_translation
+                code, result = worktree_translation.translate(
+                    RUNTIME_DIR, fields, lambda: _title_routes(worktree_translation,
+                        fields.get('op') in ('choices', 'select')), lambda: _translation_folders(fields))
+            elif isinstance(fields, dict) and "repos" in fields:
                 code, result = self._repo_picker(fields)
             else:
                 code, result = worktrees.save(body, _spawn_roots(), _worktree_root(), RUNTIME_DIR)

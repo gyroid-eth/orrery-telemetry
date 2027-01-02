@@ -2180,6 +2180,18 @@ html[data-color-theme=light] .phone-layout>header .mobile-brand img{mix-blend-mo
 :is(.phone-layout,.tablet-layout) #usage-readings>.dial-hidden{display:none}
 :is(.phone-layout,.tablet-layout) #usage-readings:has(.dial-hidden):not(:has(.usage-compact:not(.dial-hidden)))::after{content:"Usage";color:var(--home-sub)}
 #preferences .pref-row small{display:block;max-width:none;color:var(--home-sub);font-size:12px}
+#phone-home .wt-translation-setting [hidden]{display:none!important}
+#phone-home #preferences .wt-translation-setting .pref-toggle{width:44px;flex:none;position:relative}
+#phone-home #preferences .wt-translation-setting .pref-toggle::before{content:'';position:absolute;left:4px;top:calc(50% - 9px);width:18px;height:18px;background:var(--home-sub);border-radius:50%}
+#phone-home #preferences .wt-translation-setting .pref-toggle[aria-checked=true]::before{left:22px;background:var(--gold)}
+#phone-home #preferences .wt-translation-setting .pref-toggle::after{background:var(--hair)}
+#phone-home #preferences .wt-translation-setting .pref-toggle[aria-checked=true]::after{background:var(--sel)}
+#phone-home .wt-translation-setting .spawn-provider-tabs{flex-wrap:wrap}
+#phone-home .wt-translation-setting .spawn-provider-tabs:has(:nth-child(4)) .spawn-provider-tab{flex:1 0 30%}
+#phone-home .wt-translation-setting .spawn-provider-tab{flex:1;min-width:max-content;padding:0 6px;font-size:13px;white-space:nowrap}
+#phone-home .wt-translation-setting .spawn-provider-tab[aria-pressed=true]{background:var(--panel);border-radius:8px;color:var(--gold)}
+#phone-home .wt-translation-setting .spawn-model-picker>button{margin-left:auto;color:var(--gold)}
+#phone-home .wt-translation-setting .spawn-model-list{margin-top:4px}
 .phone-layout #usage-strip .usage-compact b{display:none}
 .phone-layout #usage-strip .usage-mark{width:20px;height:20px}
 .phone-layout #usage-strip .usage-logo{width:10px;height:10px}

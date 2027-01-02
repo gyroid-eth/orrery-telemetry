@@ -2401,6 +2401,7 @@ window.addEventListener('keydown',e=>{
  if(e.key==='Tab'||e.key==='Enter'||e.key===' '||e.key==='Escape')prefBack.classList.add('keyboard-focus');
 },true);
 const prefIcons={
+ worktrees:'M6 3v12a4 4 0 0 0 8 0v-4M14 11a5 5 0 0 0 5-5V3M6 20v1',
  demo:'M3 12Q12 -2 21 12Q12 26 3 12M5 19L19 5',
  display:'M12 4a8 8 0 1 0 .01 0M12 4v16',
  voice:'M9 6a3 3 0 0 1 6 0v5a3 3 0 0 1-6 0ZM6 11a6 6 0 0 0 12 0M12 17v4',
@@ -2441,7 +2442,7 @@ function prefChoices(label,options,value,set,host=prefs){
   b.dataset.choice=key;b.setAttribute('aria-pressed',String(key===value));group.append(b);
  }
 }
-const prefTitles={rings:'Usage rings',main:'Settings',demo:'Demo mode',display:'Display',voice:'Voice',notifications:'Notifications',pen:'Pen'};
+const prefTitles={rings:'Usage rings',main:'Settings',demo:'Demo mode',display:'Display',voice:'Voice',notifications:'Notifications',pen:'Pen',worktrees:'Worktrees'};
 let faceSample;
 function menuSettings(page,from){
  const show=!!page;
@@ -2473,7 +2474,11 @@ function menuSettings(page,from){
    faceSample=new Image();faceSample.hidden=true;
    faceSample.src='/portraits/photo/Curie.png';
   }
-  prefLink('display','Display',theme.mode[0].toUpperCase()+theme.mode.slice(1)).append(faceSample);
+  const display=prefLink('display','Display',theme.mode[0].toUpperCase()+theme.mode.slice(1));
+  display.append(faceSample);
+  window.OrreryTitleSettings?.supported(true).then(ok=>{
+   if(ok&&display.isConnected)display.after(prefLink('worktrees','Worktrees'));
+  });
   if(voice&&window.OrreryMobileTerminal?.inputAvailable())prefLink('voice','Voice',({ja:'日本語',en:'English'})[voice.currentLanguage()]||'Auto');
   const notifications=prefLink('notifications','Notifications');
   window.OrreryMobilePush?.enabled().then(on=>{
@@ -2487,6 +2492,8 @@ function menuSettings(page,from){
   input.value=(state.words||[]).join(', ');
   input.onchange=()=>demo.change({words:[...new Set(input.value.split(/[,\n]/).map(w=>w.trim()).filter(w=>w.length>=2))]});
   label.append(input);prefs.append(label);
+ }else if(page==='worktrees'){
+  window.OrreryTitleSettings.mount(prefs,true);
  }else if(page==='display'){
   prefChoices('Theme',[['dark','Dark'],['light','Light'],['auto','Auto']],theme.mode,theme.set);
   let size=theme.textSize();

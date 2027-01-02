@@ -59,6 +59,7 @@ window.OrreryWorktrees = (() => {
     clearSearch.setAttribute('aria-label', 'Clear search');
     searchField.append(search);
     find.append(searchField, clearSearch);
+    const translation = window.worktreeTranslation?.(url, redraw, ()=>!!session && !document.hidden && visible());
     const headSlot = node('div','wt-head');
     const headerSlot = node('div','wt-head-header');
     const turnSlot=node('div','wt-turns');
@@ -1370,7 +1371,7 @@ window.OrreryWorktrees = (() => {
         }
         if(!unborn)jobs.push(n);
       }
-      return jobs.filter(n=>!query||[n.label,n.branch,n.title,n.status,g.repo.name,...n.refs,
+      return jobs.filter(n=>!query||[n.label,translation?.text(n),n.branch,n.title,n.status,g.repo.name,...n.refs,
         ...[...n.people.values()].map(a=>a.name)].some(s=>String(s||'').toLowerCase().includes(query)));
     }
     function graphOrder(jobs){
@@ -1691,6 +1692,7 @@ window.OrreryWorktrees = (() => {
           drawer.append(drawer.records,drawer.git);
         }
         updateLines(drawer,el,drawer.records);
+        translation?.detail(n,drawer);
         updateLines(drawer.git,git,drawer.facts);
         const peopleKey=JSON.stringify([Array.from(n.people,([key,a])=>[key,a,liveTarget(a,true)]),
           n.inspections.map(({source,token})=>[source.key,token])]);
@@ -1986,6 +1988,11 @@ window.OrreryWorktrees = (() => {
         else if(!people.length)meta.append(node('span','wd-who','Visited only'));
         for(const a of (people.length?people:all).slice(0,small?1:2))faces.append(readerFace(a,true));
         const label=node('span','wd-label',n.label);
+        const translated=translation?.text(n,label,select);
+        if(translated){
+          label.textContent=translated;
+          select.setAttribute('aria-label',translated);
+        }
         if(phone&&/[a-z]/i.test(label.textContent)&&!/[^\x20-\x7e]/.test(label.textContent))label.classList.add('wd-latin');
         if(small&&when)meta.append(node('span','wd-when',when));
         if(n.showSha)meta.append(node('span','wd-sha',n.oid.slice(0,8)));
@@ -2076,6 +2083,7 @@ window.OrreryWorktrees = (() => {
     function render(pulse){
       if(!session||disposed||edit)return;
       if(pressed){pendingRender=true;return;}
+      translation?.reset();
       pendingRender=false;
       const old=pane.scrollTop;
       const anchor=old>0&&[...history.querySelectorAll(".wh-row")].find(r=>r.getBoundingClientRect().bottom>=pane.getBoundingClientRect().top);
@@ -2163,6 +2171,7 @@ window.OrreryWorktrees = (() => {
     }
     async function refresh(signal,force=false){
       if(signal.aborted)return;
+      translation?.sync();
       clearTimeout(timer);
       if(!edit){
         retry=false;
@@ -2230,6 +2239,7 @@ window.OrreryWorktrees = (() => {
       clearAll();
     }
     function stop(pauseRail=false){
+      translation?.reset();
       pressed=pendingRender=false;
       if(picker){picker.close();picker.remove();picker=null;}
       drawerJob?.abort();hideGraphCard();picked='';
@@ -2278,6 +2288,7 @@ window.OrreryWorktrees = (() => {
       if(pane.hidden===on){pane.hidden=!on;host.classList.toggle('wt-active',on);change(on);sync();}
     }
     function dispose(){
+      translation?.dispose();
       disposed=true;stop();forget();life.abort();sizes.disconnect();pane.remove();toggle.remove();
     }
     const opts={signal:life.signal};

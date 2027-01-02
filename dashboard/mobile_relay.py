@@ -574,7 +574,7 @@ class Upstream:
             timer.start()
             types=(mime,) if isinstance(mime,str) else mime
             headers={'Host':f'127.0.0.1:{self.port}','Accept':', '.join(types),'Connection':'close'}
-            if path.partition('?')[0] in ('/api/spawn-worktrees','/api/worktrees','/api/worktrees/detail','/api/worktrees/title','/api/worktrees/history','/api/worktrees/peers','/api/worktrees/peers/revision','/api/worktrees/revision','/api/worktrees/inventory'):
+            if path.partition('?')[0] in ('/api/spawn-worktrees','/api/worktrees','/api/worktrees/detail','/api/worktrees/title','/api/worktrees/translate','/api/worktrees/history','/api/worktrees/peers','/api/worktrees/peers/revision','/api/worktrees/revision','/api/worktrees/inventory'):
                 headers['X-Orrery-Worktrees']='1'
             # Keep the signed path and response schema. Older dashboards
             # ignore this hint and return the ordinary roster.
@@ -738,6 +738,7 @@ def static_assets(root=HERE):
         '/reader_send_motion.css': (root/'mobile/reader_send_motion.css', 'text/css; charset=utf-8'),
         '/network_core.js': (root/'network_core.js', 'text/javascript; charset=utf-8'),
         '/network_graph.css': (root/'network_graph.css', 'text/css; charset=utf-8'),
+        '/worktree_translation.js': (root/'worktree_translation.js', 'text/javascript; charset=utf-8'),
         '/worktrees.js': (root/'worktrees.js', 'text/javascript; charset=utf-8'),
         '/worktrees.css': (root/'worktrees.css', 'text/css; charset=utf-8'),
         '/local_model_makers.js': (root/'local_model_makers.js', 'text/javascript; charset=utf-8'),
@@ -1023,6 +1024,7 @@ class Handler(BaseHTTPRequestHandler):
                 operation=self.path.removeprefix('/view/terminal/')
                 limit=(MAX_CHILD_HANDOFF_BYTES if self.path=='/view/spawn'
                        else 4096 if self.path=='/view/worktrees/title'
+                       else 65536 if self.path=='/view/worktrees/translate'
                        else 14000000 if self.path=='/view/conversation/pasted-image'
                        else 550000 if self.path=='/view/conversation/ink'
                        else 256*1024 if self.path=='/voice/pdf/split'
@@ -1602,20 +1604,21 @@ class Handler(BaseHTTPRequestHandler):
         self._send(status, result)
 
     def do_POST(self):
-        if self.path=='/view/worktrees/title':
+        if self.path in ('/view/worktrees/title','/view/worktrees/translate'):
+            translating = self.path.endswith('/translate')
             self.close_connection=True
             config=self.server.mobile_config
             if (not config.history_enabled or not self._admitted(write=True)
                     or not self.server.mobile_can_send() or self.requestline.split()[1]!=self.path):
                 self._send(403,{});return
             try:
-                body=self._request_json(4096,5)
+                body=self._request_json(65536 if translating else 4096,5)
                 json.dumps(body,ensure_ascii=False,allow_nan=False).encode()
             except (ValueError,RecursionError,OSError):
                 self._send(400,{});return
             try:
-                status,data=Upstream(config.upstream_port)._read('/api/worktrees/title','application/json',
-                    MAX_UPSTREAM_BYTES,timeout=6,payload=body,statuses=(200,400,403,404,409,503),include_status=True)
+                status,data=Upstream(config.upstream_port)._read(self.path.replace('/view/', '/api/'),'application/json',
+                    MAX_UPSTREAM_BYTES,timeout=55 if translating else 6,payload=body,statuses=(200,400,403,404,409,503),include_status=True)
             except (ValueError,OSError):
                 self._send(503,{});return
             self._send(status,data);return

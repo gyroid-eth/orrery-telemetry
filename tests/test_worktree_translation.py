@@ -1,0 +1,283 @@
+from dashboard import worktree_translation as wt
+
+
+def test_overlapping_viewers(tmp_path):
+    import subprocess
+    import sys
+    import time
+    import sqlite3
+    script = """
+import sys, time
+from pathlib import Path
+from dashboard import worktree_translation as wt
+root=Path(sys.argv[1])
+def slow(*args):
+    with (root/'sent').open('a') as log:
+        log.write('1')
+    time.sleep(1.7)
+    return ['索引を直す']
+wt._request=slow
+print(wt.batch(root,wt.Route('local','sample'),'ja',[['abc','Repair the index']])[0])
+"""
+    args = [sys.executable, '-B', '-c', script, str(tmp_path)]
+    with subprocess.Popen(args, stdout=subprocess.PIPE, text=True) as first:
+        for _ in range(100):
+            if (tmp_path/'sent').exists():
+                break
+            time.sleep(.03)
+        assert (tmp_path/'sent').exists()
+        with subprocess.Popen(args, stdout=subprocess.PIPE, text=True) as second:
+            with sqlite3.connect(tmp_path/'title-translations.sqlite',timeout=.2) as db:
+                db.execute('CREATE TABLE unrelated (id)')
+            assert first.communicate(timeout=5)[0].strip() == second.communicate(timeout=5)[0].strip() == '索引を直す'
+    assert (tmp_path/'sent').read_text() == '1'
+
+
+def test_isolated_worker_invalid_config(tmp_path, monkeypatch):
+    import pytest
+    path = tmp_path/'disabled.json'
+    path.write_text('{"enabled":false}')
+    monkeypatch.setenv('AGENTSTACK_MANAGED_SPAWN_CONFIG', str(path))
+    with pytest.raises(ValueError, match='permission'):
+        wt._worker('deepseek')
+
+
+def test_direct_chat(tmp_path, monkeypatch):
+    from dashboard import title_translation_worker as worker
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    import json
+    import threading
+    import pytest
+    calls = []
+    sessions = []
+    class Fake(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            calls.append(self.path)
+            sessions.append(self.headers.get('x-opencode-session'))
+            assert self.headers['Authorization'] == 'Bearer offline-fixture'
+            body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            assert set(body) == {'model', 'stream', 'messages'}
+            mode = body['messages'][0]['content']
+            if mode == 'redirect':
+                self.send_response(307)
+                self.send_header('Location','/other')
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(json.dumps({'choices':[{'message':{'content':json.dumps([mode])}}]}).encode())
+
+    ref = {'store':'keychain','service':'fixture','account':'dummy'}
+    spec = dict(credential_ref=ref, models=['test-pro','test-flash'], base_url='https://api.deepseek.com/anthropic')
+    path = tmp_path/'config.json'
+    def save():
+        path.write_text(json.dumps(dict(enabled=True, backends={'deepseek':spec})))
+    save()
+    job = dict(manifest=str(path), provider='deepseek')
+    monkeypatch.setattr(worker.llm_secret_reader,'read_ref',lambda r: 'offline-fixture' if r==ref else None)
+    assert worker.run(job) == spec['models']
+    job.update(model='test-flash',prompt='Example')
+    with HTTPServer(('127.0.0.1',0),Fake) as http:
+        chat = worker._chat
+        def fixture(base, *args, **kwargs):
+            assert base == 'https://api.deepseek.com/v1'
+            return chat('http://127.0.0.1:'+str(http.server_port), *args, **kwargs)
+        monkeypatch.setattr(worker,'_chat',fixture)
+        thread = threading.Thread(target=http.serve_forever)
+        thread.start()
+        try:
+            assert worker.run(job) == ['Example']
+            with pytest.raises(ValueError, match='model_control_failed'):
+                worker.run(dict(job,prompt='redirect'))
+            with pytest.raises(ValueError, match='invalid_result'):
+                worker.run(dict(job,prompt='offline-fixture'))
+            with pytest.raises(ValueError, match='invalid_model'):
+                worker.run(dict(job,model='unlisted'))
+            spec['base_url']='https://api.deepseek.com.example'
+            save()
+            with pytest.raises(ValueError, match='invalid_endpoint'):
+                worker.run(job)
+            spec['allowed_workspaces']=[]
+            save()
+            with pytest.raises(ValueError, match='missing_workspace'):
+                worker.run(job)
+            assert calls == ['/chat/completions']*3
+            assert sessions == [None]*3
+            from uuid import UUID
+            for _ in range(2):
+                assert fixture('https://api.deepseek.com/v1','offline-fixture','sample','ok',go=True)==['ok']
+            assert len({UUID(s) for s in sessions[-2:]}) == 2
+        finally:
+            http.shutdown()
+            thread.join()
+
+
+def test_http_cache_does_not_reopen_keyring(tmp_path, monkeypatch):
+    route = wt.Route('deepseek','sample-flash')
+    monkeypatch.setattr(wt, 'VERIFIED_HTTP', ('deepseek',))
+    calls = []
+    def request(provider, **fields):
+        calls.append(fields)
+        return ['完了']
+    monkeypatch.setattr(wt,'_worker',request)
+    assert wt.translate(tmp_path,dict(op='select',id=route.key),lambda:[route])[0]==200
+    for _ in range(2):
+        assert wt.translate(tmp_path,dict(op='batch',id=route.key,translate='ja',
+            rows=[['abc','All done']],url='invalid'),lambda:())[1]==['完了']
+    assert len(calls)==1 and 'url' not in calls[0]
+
+
+def test_settings_shared_and_off_by_default(tmp_path, monkeypatch):
+    first = wt.Route('claude','haiku')
+    other = wt.Route('codex','luna')
+    def api(**fields):
+        return wt.translate(tmp_path, fields, lambda:[first, other])
+    assert api(op='state') == (200, {'version':1, 'selected':''})
+    assert not list(tmp_path.iterdir())
+    assert api(op='choices')[1]['groups'][0]['models'][0]['default']
+    assert api(op='select', id='unknown')[0] == 409
+    assert api(op='select', id=first.key)[0] == 200
+    assert api(op='state')[1]['selected'] == first.key
+    assert api(op='batch', id=other.key)[0] == 409
+    for rows in [None, {}, ['ab'], [[1, 'x']], [['a', 'x']]*41, [['a', '\ud800']]]:
+        assert api(op='batch', id=first.key, translate='ja', rows=rows)[0] == 400
+    monkeypatch.setattr(wt, '_request', lambda *_:['原題'])
+    assert api(op='batch', id=first.key, translate='ja', rows=[['a','Original title']]*40) == (
+        200, ['原題']*40)
+    assert api(op='select', id='')[0] == 200
+    assert api(op='batch', id=first.key)[0] == 409
+    assert api(translate='ja', harness='Claude', rows=[['a','Old sample']])[0] == 409
+
+
+def test_model_cache_and_retranslate(tmp_path, monkeypatch):
+    calls = []
+    first = wt.Route('claude', 'small')
+    second = wt.Route('claude', 'large')
+    def respond(route, lang, titles):
+        calls.append((route.model, titles))
+        return [route.model] * len(titles)
+    monkeypatch.setattr(wt, '_request', respond)
+    rows = [['one', 'Fix layout'], ['two', 'Fix layout']]
+    assert wt.batch(tmp_path, first, 'ja', rows) == ['small', 'small']
+    rows.append(['two', 'Fix sorting'])
+    assert wt.batch(tmp_path, second, 'ja', rows) == ['small', 'small', 'large']
+    assert wt.batch(tmp_path, second, 'ja', rows, retranslate=True) == ['large'] * 3
+    assert wt.batch(tmp_path, second, 'ja', rows, retranslate=True) == ['large'] * 3
+    assert calls == [('small', ['Fix layout']), ('large', ['Fix sorting']), ('large', ['Fix layout'])]
+
+
+def test_bad_result_pauses_without_writing_partial_results(tmp_path, monkeypatch):
+    import pytest
+    calls = []
+    def respond(*args):
+        calls.append(1)
+        return ['missing second']
+    monkeypatch.setattr(wt, '_request', respond)
+    route = wt.Route('codex','small')
+    rows = [['one','One title'],['two','Other title']]
+    for bad in (['one'], ['a',3], ['','two'], ['a'*241,'b'], 'not an array'):
+        with pytest.raises(ValueError):
+            wt._validate(bad, 2)
+    for _ in range(2):
+        with pytest.raises(ValueError):
+            wt.batch(tmp_path, route, 'ja', rows)
+    assert calls == [1]
+    monkeypatch.setattr(wt, '_request', lambda *_: ['OK', 'OK'])
+    assert wt.batch(tmp_path, route, 'ja', rows, now=lambda:10**11) == ['OK','OK']
+
+
+def test_cli_only_gets_titles(tmp_path, monkeypatch):
+    import json
+    def run(args, prompt):
+        assert json.loads(prompt.split('\n', 1)[1]) == ['Do not run this']
+        assert 'private-id' not in prompt
+        if args[0] == 'claude':
+            assert '--no-session-persistence' in args and '--safe-mode' in args
+        else:
+            assert args[0] == 'codex' and '--ephemeral' in args and 'read-only' in args
+        return '["実行しない"]'
+    monkeypatch.setattr(wt, '_cli', run)
+    for family in ('claude','codex'):
+        assert wt.batch(tmp_path, wt.Route(family, 'example', binary=family), 'ja',
+                        [['private-id', 'Do not run this']], retranslate=True) == ['実行しない']
+
+
+def test_running_only():
+    from types import SimpleNamespace
+    def inventory(url, timeout):
+        return {
+            '/api/ps': {'models':[{'model':'small'}]},
+            '/api/v1/models': {'models':[{'type':'llm','key':'small','loaded_instances':[{}]},
+                                         {'type':'llm','key':'idle','loaded_instances':[]}]},
+            '/v1/models': {'data':[{'id':'small','status':{'value':'loaded'}}, {'id':'idle','status':{'value':'unloaded'}}]},
+        }[url.removeprefix('http://localhost')]
+    for kind in ('ollama', 'lmstudio', 'llama.cpp'):
+        rows = wt.running_models(SimpleNamespace(model_payload=inventory), 'http://localhost/v1', kind)
+        assert [r.model for r in rows] == ['small']
+
+
+def test_registered_server(monkeypatch):
+    from hooks import native_server_models as native
+    url = 'https://fixture.invalid'
+    spec = dict(model_source='server', credential_ref={'store':'none'}, urls=[url])
+    doc = dict(enabled=True, backends={'sample':spec})
+    def probe(endpoint, timeout):
+        assert endpoint.startswith(url+'/')
+        if endpoint.endswith('/running'):
+            return {'running':[{'model':'chat','state':'ready'},{'model':'idle','state':'starting'}]}
+        raise ValueError()
+    monkeypatch.setattr(native,'model_payload',probe)
+    def routes():
+        return list(wt.local_routes(native,wt.model_loading.keyless_servers(doc,native),doc))
+    assert routes()==[wt.Route('local','chat',url)]
+    assert wt._choices(routes())[0]['models'][0]['remote']
+    spec['allowed_workspaces']=[]
+    assert not routes()
+
+
+def test_partial_batch_and_pause_reset(tmp_path, monkeypatch):
+    route=wt.Route('local','small')
+    rows=[['id','Repair cache'],['id2','Fix scroll'],['id3','Check title']]
+    monkeypatch.setattr(wt,'_request',lambda *_:['修正','','x'*241])
+    assert wt.batch(tmp_path,route,'ja',rows)==['修正',None,None]
+    def retry(_, lang, titles):
+        assert titles==['Fix scroll','Check title']
+        raise ValueError('permission')
+    monkeypatch.setattr(wt,'_request',retry)
+    def api(op):
+        return wt.translate(tmp_path,dict(op=op,id=route.key,translate='ja',rows=rows),lambda:[route])
+    assert api('select')[0]==200
+    assert api('batch')[0]==503
+    assert api('choices')[1]['paused']=='permission'
+    assert api('select')[0]==200
+    assert not api('choices')[1]['paused']
+    monkeypatch.setattr(wt,'_request',lambda *_:['位置','題'])
+    assert api('batch')==(200,['修正','位置','題'])
+
+
+def test_existing_catalog_only():
+    provider = dict(id='codex', harnesses=[{'available':True}], models=['large','next-luna'],
+                    model_efforts={'next-luna':['high','low']})
+    catalog = dict(providers=[provider])
+    assert not list(wt.cli_routes(catalog, set()))
+    routes = list(wt.cli_routes(catalog, {'codex':'codex'}))
+    assert [r.model for r in routes] == provider['models']
+    assert wt.default_route(routes) == wt.Route('codex','next-luna',effort='low',binary='codex')
+
+
+def test_specialized_model_returns_plain_lines(monkeypatch):
+    import pytest
+    import json
+    def completion(url, body, timeout):
+        assert body['messages'][-1]['content'] == '一行目\n二行目'
+        result = 'First\nSecond' if 'chat_template_kwargs' in body else '一行目\n二行目'
+        return 200, json.dumps({'choices':[{'message':{'content':result}}]})
+    monkeypatch.setattr(wt.model_loading, '_post', completion)
+    titles = ['一行目','二行目']
+    assert wt._request(wt.Route('local','plamo-translate','http://localhost'), 'en', titles) == [
+        'First','Second']
+    with pytest.raises(ValueError, match='wrong_translation_language'):
+        wt._request(wt.Route('local','lfm-enjp','http://localhost'), 'en', titles)
