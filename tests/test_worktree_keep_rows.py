@@ -101,7 +101,7 @@ def test_slow_roster_first_open_local_peer_and_history():
                 {"name": "SampleCurie", "cwd": str(repos[0]), "session_action_revision": "rev-stale",
                  "program": "claude-code", "harness_kind": "claude", "act_state": "work", "act_disp": "work",
                  "grants": [(str(repos[0]), "main", "a" * 40)]}
-            ]
+            ], True
         )
         c_stale, stale_listing = wt.read("/api/worktrees", (root,), slow_again, history=lambda d: [str(r) for r in repos], runtime=rt)
         assert c_stale == 200 and stale_listing.get("partial") is True

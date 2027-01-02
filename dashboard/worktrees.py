@@ -1024,23 +1024,29 @@ _ROSTER_TTL = 60
 
 
 def _roster_snapshot(scope, agents, wait=_ROSTER_WAIT):
-    """Non-blocking display roster shared across local and peer views (never used for actions)."""
+    """Non-blocking display roster shared across local and peer views (never used for actions).
+
+    Fast PCs always fetch a fresh roster; only a slow fetch (>= _ROSTER_WAIT) reuses its
+    completed result for _ROSTER_FRESH seconds so subsequent polls don't re-enter partial mode.
+    """
     key = (scope, id(agents))
     now = time.monotonic()
     with _roster_lock:
         cached = _roster_cache.get(key)
-        if cached and now - cached[0] <= _ROSTER_FRESH:
+        if cached and cached[2] and now - cached[0] <= _ROSTER_FRESH:
             return cached[1], False
         flight = _roster_flight.get(key)
         if flight is None:
+            started = time.monotonic()
             flight = _roster_pool.submit(lambda: list(agents()))
             _roster_flight[key] = flight
-            def _done(f, k=key):
+            def _done(f, k=key, t0=started):
                 with _roster_lock:
                     if _roster_flight.get(k) is f:
                         del _roster_flight[k]
                     if not f.cancelled() and f.exception() is None:
-                        _roster_cache[k] = (time.monotonic(), f.result())
+                        done = time.monotonic()
+                        _roster_cache[k] = (done, f.result(), done - t0 >= wait)
             flight.add_done_callback(_done)
     try:
         return flight.result(timeout=wait), False
