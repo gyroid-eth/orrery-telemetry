@@ -1382,6 +1382,54 @@ def test_markdown_file_preview_renders_and_downloads_edited_source(phone):
     assert len([path for path in state['get_calls'] if '/view/conversation/preview?' in path]) == 1
 
 
+MARKDOWN_FILE_WITH_PROPERTIES = '''---
+title: Release notes
+tags:
+  - docs
+  - mobile
+---
+
+# Release notes
+
+> [!note] Remember
+> Check the ==highlight==.
+'''
+
+
+@pytest.mark.parametrize('reference', [True, False], ids=['with-reference', 'without-reference'])
+def test_markdown_file_preview_renders_properties_with_and_without_reference(phone, reference):
+    _, js, wait, state = phone
+    preview = dict(ok=True, kind='text', text=MARKDOWN_FILE_WITH_PROPERTIES, truncated=False)
+    if reference:
+        preview['document'] = 'd' * 32
+    state['file_preview'] = preview
+    state['events'].append(dict(id='properties-file', kind='tool', role='assistant', text='Read',
+                                files=[dict(ref='a' * 32, kind='file', label='notes.md')], ts=''))
+    js("OrreryMobileConversation.refresh()")
+    wait("document.querySelector('.previewable')!==null", 8)
+    js("document.querySelector('.previewable').click()")
+    wait("document.querySelector('.conversation-preview-markdown')!==null", 8)
+    wait("document.querySelector('.conversation-preview-markdown .markdown-properties')!==null")
+    assert js("""[...document.querySelectorAll('.conversation-preview-markdown .markdown-property dt')].map(n=>n.textContent)""") == [
+        'title', 'tags']
+    assert js("document.querySelector('.conversation-preview-markdown .markdown-property dd').textContent") == 'Release notes'
+    assert js("""[...document.querySelectorAll('.conversation-preview-markdown .markdown-property-tag')].map(n=>n.textContent)""") == [
+        'docs', 'mobile']
+    assert js("!document.querySelector('.conversation-preview-markdown .markdown-front-matter')")
+    assert js("!!document.querySelector('.conversation-preview-markdown .markdown-callout')")
+    assert js("!!document.querySelector('.conversation-preview-markdown .markdown-highlight')")
+
+
+def test_markdown_reply_leading_front_matter_stays_a_code_block(phone):
+    _, js, wait, state = phone
+    state['events'].append(dict(id='reply-front-matter', kind='text', role='assistant', ts='',
+                                text='---\ntitle: Reply\n---\n\nVisible answer.'))
+    js("OrreryMobileConversation.refresh()")
+    wait("document.querySelector('[data-id=reply-front-matter] .conversation-text')!==null", 8)
+    assert js("document.querySelector('[data-id=reply-front-matter] .markdown-front-matter')!==null")
+    assert js("document.querySelector('[data-id=reply-front-matter] .markdown-properties')===null")
+
+
 @pytest.mark.parametrize('phone', [(393, 852)], indirect=True)
 @pytest.mark.parametrize('skew', [-5000, 5000])
 def test_pending_mid_turn_attachment_before_seen_tool(phone, skew):

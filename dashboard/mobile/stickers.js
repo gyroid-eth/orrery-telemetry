@@ -660,7 +660,7 @@ async function load(r,view,signal){
  }else if(value.ok&&value.kind==='text'){
   const markdown=/\.(?:md|markdown)$/i.test(label);
   const text=make(markdown?'div':'pre',markdown?'conversation-text conversation-preview-markdown':'conversation-preview-text');
-  if(markdown)window.OrreryConversationMarkdown.renderDocument(value.text,text,{codeControls:true});else text.textContent=value.text;
+  if(markdown)window.OrreryConversationMarkdown.renderDocument(value.text,text,{obsidian:true,codeControls:true});else text.textContent=value.text;
   view.replaceChildren(text);
   if(value.truncated)view.prepend(make('p','sticker-notice','Showing the start of the file.'));
  }else if(value.ok&&['pdf','video'].includes(value.kind)){

@@ -672,10 +672,10 @@ function inlineCodePaths(host){
   node.replaceChildren(candidate);
  }
 }
-function body(text,assistant=false,images,user=false){
+function body(text,assistant=false,images,user=false,renderOptions={}){
  const box=make('div','conversation-text'),m=markdown();
  if(m&&assistant){
-  m.renderDocument(text,box,{codeControls:true});
+  m.renderDocument(text,box,{codeControls:true,...renderOptions});
   inlineCodePaths(box);
   renderMarkdownImages(box,images,m,{barePaths:true});
   if(m.observePaths){
@@ -2027,7 +2027,7 @@ function markdownPreview(text,head,close,view,{source:origin,reference,follow,sa
  let mediaObserver=null;
  function draw(value){
   if(!REF.test(reference??'')){
-   const doc=body(value,true);doc.classList.add('conversation-preview-markdown');
+   const doc=body(value,true,undefined,false,{obsidian:true});doc.classList.add('conversation-preview-markdown');
    documentView?.showRemoteImages(doc);
    return doc;
   }
