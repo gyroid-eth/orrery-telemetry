@@ -700,7 +700,6 @@ def test_fresh_install_under_umask_002_starts_mail(tmp_path, leftover_mail_servi
             "AGENTSTACK_MAIL_STATE_ROOT": str(destination_state),
             "AGENTSTACK_PORT": str(dashboard_port),
             "AGENTSTACK_MCP_URL": mail_url,
-            "PATH": f"{fake_bin}:/usr/bin:/bin:/usr/sbin:/sbin",
         }
     )
 
@@ -770,7 +769,6 @@ def test_symlinked_default_mail_service_root_succeeds_without_chmod(tmp_path):
             "AGENTSTACK_MAIL_STATE_ROOT": str(destination_state),
             "AGENTSTACK_PORT": str(dashboard_port),
             "AGENTSTACK_MCP_URL": mail_url,
-            "PATH": f"{fake_bin}:/usr/bin:/bin:/usr/sbin:/sbin",
         }
     )
 
@@ -821,7 +819,6 @@ def test_external_mail_service_root_mode_is_not_changed(tmp_path):
             "AGENTSTACK_MAIL_STATE_ROOT": str(destination_state),
             "AGENTSTACK_PORT": str(dashboard_port),
             "AGENTSTACK_MCP_URL": mail_url,
-            "PATH": f"{fake_bin}:/usr/bin:/bin:/usr/sbin:/sbin",
         }
     )
 
