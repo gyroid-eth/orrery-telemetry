@@ -239,7 +239,6 @@ function render(host){
    if(model.phase==='idle'&&!target){idle.push(item);continue;}
    if(server.gpus.length){
     for(const n of new Set(model.slots)){
-     if(!server.gpus[n])continue;
      assigned.add(n);
      item.append(gpuReading(server.gpus[n],n));
     }
