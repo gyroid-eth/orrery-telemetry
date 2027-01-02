@@ -422,9 +422,60 @@ def test_drag_shows_grabbed_and_direct_neighbor_names_with_roles(phone):
         vis('Agent4') && byName.Agent4.textContent.includes('Reviewer') &&
         !byName.Agent5;
     })()""")
+    # Every visible neighbor badge must be strictly closer to its own highlighted portrait than any other.
+    assert js("""(()=>{
+      const badges=all('.focus-name-badges foreignObject').filter(b=>b.style.visibility!=='hidden'&&b.dataset.name!=='Agent0');
+      const faces=[...testNetwork.dragActiveSet].map(n=>{const g=testNetwork.map.get(n);return [n,(g.x-testNetwork.view.vx)*testNetwork.view.k,(g.y-testNetwork.view.vy)*testNetwork.view.k];});
+      return badges.every(b=>{
+        const pill=b.querySelector('.drag-badge').getBoundingClientRect(),svg=q('#gsvg').getBoundingClientRect();
+        const cx=pill.left-svg.left+pill.width/2,cy=pill.top-svg.top+pill.height/2;
+        const own=faces.find(([n])=>n===b.dataset.name);
+        const ownD2=(cx-own[1])**2+(cy-own[2])**2;
+        return faces.every(([n,fx,fy])=>n===b.dataset.name||(cx-fx)**2+(cy-fy)**2>ownD2);
+      });
+    })()""")
     js(f"release({pt!r})")
     # After release, drag role badges disappear and idle view returns.
     assert js("!q('.focus-name-badges .drag-badge') && !q('#net').classList.contains('drag-names')")
+
+
+def test_drag_badges_stay_closest_to_own_face_when_crowded(phone):
+    client, js, wait, state = phone
+    graph(js, wait, state, 30)
+    js("""window.q=s=>document.querySelector(s);window.all=s=>[...document.querySelectorAll(s)];
+      const snap=structuredClone(testNetwork.snapshot);
+      const roles=['Coordinator','Researcher','','Tester','Reviewer','Builder','Planner','Verifier'];
+      for(let i=0;i<30;i++)snap.agents[i].role=roles[i%roles.length];
+      const edges=[];
+      for(let i=1;i<=20;i++)edges.push({source:'Agent0',target:'Agent'+i,count:1,ts:1});
+      snap.graph.edges=edges;
+      testNetwork.selected='Agent0';testNetwork.mode='all';testNetwork.layoutKey='';
+      testNetwork.update(snap);testNetwork.pause();testNetwork.hot=0;
+      const cx=196,cy=360,sx=155,sy=235;
+      testNetwork.map.forEach((g,n)=>{
+        if(n==='Agent0'){g.x=cx;g.y=cy;return;}
+        const i=Number(n.slice(5)),ang=i*2.3999632297,rad=0.34+0.64*Math.sqrt(i/29);
+        g.x=Math.round(cx+Math.cos(ang)*sx*rad);g.y=Math.round(cy+Math.sin(ang)*sy*rad);
+      });
+      testNetwork.view={vx:0,vy:0,k:1};testNetwork.userView=true;testNetwork.applyView();
+      OrreryNetworkCore.paint(testNetwork.map,testNetwork.elements,testNetwork.params.NSIZE);
+      const el=q('#gsvg .node[data-name="Agent0"]'),r=el.getBoundingClientRect();
+      const x=r.left+r.width/2,y=r.top+r.height/2;
+      el.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,button:0,pointerId:1,pointerType:'touch',clientX:x,clientY:y}));
+      q('#gsvg').dispatchEvent(new PointerEvent('pointermove',{bubbles:true,pointerId:1,pointerType:'touch',clientX:x+10,clientY:y+8}));
+    """)
+    assert js("""(()=>{
+      const badges=all('.focus-name-badges foreignObject').filter(b=>b.style.visibility!=='hidden'&&b.dataset.name!=='Agent0');
+      const faces=[...testNetwork.dragActiveSet].map(n=>{const g=testNetwork.map.get(n);return [n,(g.x-testNetwork.view.vx)*testNetwork.view.k,(g.y-testNetwork.view.vy)*testNetwork.view.k];});
+      return badges.length>0 && badges.every(b=>{
+        const pill=b.querySelector('.drag-badge').getBoundingClientRect(),svg=q('#gsvg').getBoundingClientRect();
+        const cx=pill.left-svg.left+pill.width/2,cy=pill.top-svg.top+pill.height/2;
+        const own=faces.find(([n])=>n===b.dataset.name);
+        const ownD2=(cx-own[1])**2+(cy-own[2])**2;
+        return faces.every(([n,fx,fy])=>n===b.dataset.name||(cx-fx)**2+(cy-fy)**2>ownD2);
+      });
+    })()""")
+    assert js("(()=>{const shown=all('.focus-name-badges foreignObject').filter(b=>b.style.visibility!=='hidden'&&b.dataset.name!=='Agent0').length;const more=q('.drag-badge-more');return shown===20?more.hidden:more.textContent==='+'+(20-shown)})()")
 
 
 def test_orbit_controls(phone):

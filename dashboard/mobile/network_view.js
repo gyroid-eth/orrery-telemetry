@@ -612,14 +612,24 @@ class NetworkView{
    const r=radius,cap=width<600?18:24;
    const occupied=[];
    const portraits=[];
+   const portraitIdx=new Map();
    for(const active of this.dragActiveSet){
     const p=this.map.get(active);
-    if(p)portraits.push([(p.x-vx)*k,(p.y-vy)*k,r,r]);
+    if(p){portraitIdx.set(active,portraits.length);portraits.push([(p.x-vx)*k,(p.y-vy)*k,r,r]);}
    }
    const hits=(x,y,hw,hh,ax,ay,aw,ah)=>Math.abs(ax-x)<hw+aw+1&&Math.abs(ay-y)<hh+ah+1;
-   const free=(x,y,hw,hh)=>{
+   const free=(x,y,hw,hh,ownIdx,sx,sy)=>{
     if(x-hw<4||x+hw>width-4||y-hh<top||y+hh>bottom)return false;
-    for(let i=0;i<portraits.length;i++){const q=portraits[i];if(hits(x,y,hw,hh,q[0],q[1],q[2],q[3]))return false;}
+    const ownD2=(x-sx)*(x-sx)+(y-sy)*(y-sy);
+    for(let i=0;i<portraits.length;i++){
+     const q=portraits[i];
+     if(hits(x,y,hw,hh,q[0],q[1],q[2],q[3]))return false;
+     // A visible badge must always be strictly closer to its own portrait than any other highlighted portrait.
+     if(ownIdx>=0&&i!==ownIdx){
+      const dx=x-q[0],dy=y-q[1];
+      if(dx*dx+dy*dy<=ownD2)return false;
+     }
+    }
     for(let i=0;i<occupied.length;i++){const q=occupied[i];if(hits(x,y,hw,hh,q[0],q[1],q[2],q[3]))return false;}
     return true;
    };
@@ -642,14 +652,12 @@ class NetworkView{
     const px=-uy,py=ux;
     const clear=Math.abs(ux)*(r+hw+4)+Math.abs(uy)*(r+hh+4);
     const step=hh*2+6;
-    for(let e=0;e<3;e++){
-     const d=clear+(e===0?0:e===1?18:40);
+    for(let e=0;e<2;e++){
+     const d=clear+(e===0?0:14);
      const bx=sx+ux*d,by=sy+uy*d;
      cand[n][0]=bx;cand[n++][1]=by;
-     if(e<2){
-      cand[n][0]=bx+px*step;cand[n++][1]=by+py*step;
-      cand[n][0]=bx-px*step;cand[n++][1]=by-py*step;
-     }
+     cand[n][0]=bx+px*step;cand[n++][1]=by+py*step;
+     cand[n][0]=bx-px*step;cand[n++][1]=by-py*step;
     }
     const gap=4;
     cand[n][0]=sx;cand[n++][1]=sy-r-hh-gap;
@@ -663,15 +671,15 @@ class NetworkView{
     return n;
    };
    let px=0,py=0;
-   const tryPlace=(label,sx,sy,hw,hh,isGrabbed,compact)=>{
+   const tryPlace=(label,sx,sy,hw,hh,isGrabbed,compact,ownIdx)=>{
     const count=fillCandidates(sx,sy,hw,hh,isGrabbed);
     if(label.lastCompact===compact&&label.lastChoice>=0&&label.lastChoice<count){
      const lx=cand[label.lastChoice][0],ly=cand[label.lastChoice][1];
-     if(free(lx,ly,hw,hh)){px=lx;py=ly;return label.lastChoice;}
+     if(free(lx,ly,hw,hh,ownIdx,sx,sy)){px=lx;py=ly;return label.lastChoice;}
     }
     for(let i=0;i<count;i++){
      const cx=cand[i][0],cy=cand[i][1];
-     if(free(cx,cy,hw,hh)){px=cx;py=cy;return i;}
+     if(free(cx,cy,hw,hh,ownIdx,sx,sy)){px=cx;py=cy;return i;}
     }
     return -1;
    };
@@ -682,14 +690,15 @@ class NetworkView{
     const isGrabbed=name===grabbed;
     if(!isGrabbed&&placedNeighbors>=cap){if(label.lastVis!==false){label.style.visibility='hidden';label.lastVis=false;}continue;}
     const screenX=(node.x-vx)*k,screenY=(node.y-vy)*k;
+    const ownIdx=isGrabbed?-1:(portraitIdx.get(name)??-1);
     const hw=(label.boxW||60)/2+(isGrabbed&&label.lastOmitted>0?12:0),hh=(label.boxH||24)/2;
     let compact=false;
-    let chosen=tryPlace(label,screenX,screenY,hw,hh,isGrabbed,false);
+    let chosen=tryPlace(label,screenX,screenY,hw,hh,isGrabbed,false,ownIdx);
     let x=px,y=py;
     // Keep more people visible on narrow screens by dropping role before dropping the person.
     if(chosen<0&&!isGrabbed&&label.hasRole){
      const chw=(label.nameW||44)/2,chh=(label.nameH||20)/2;
-     chosen=tryPlace(label,screenX,screenY,chw,chh,false,true);
+     chosen=tryPlace(label,screenX,screenY,chw,chh,false,true,ownIdx);
      if(chosen>=0){compact=true;x=px;y=py;occupied.push([x,y,chw,chh]);}
     }else if(chosen>=0){
      occupied.push([x,y,hw,hh]);
