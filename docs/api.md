@@ -84,6 +84,7 @@ POST の Origin は、検証済み Host に対応する固定 origin とだけ�
 | GET | `/api/worktrees` | 任意（`X-Orrery-Worktrees: 1`） | Worktrees 一覧（`/detail`・`/history`・`/inventory`・`/revision`・`/peers`・`/peers/revision` も同様） |
 | GET | `/api/worktrees/export` | 任意（`X-Orrery-Worktrees-Export: 1`） | Worktrees の共有用出力（`/export/revision` も同様。`Origin`・`Referer`・`Cookie`・`Sec-Fetch-*` は 403 で拒否） |
 | POST | `/api/worktrees/title` | JSON（最大 4096 byte・`X-Orrery-Worktrees: 1`） | 仕事名の保存または表示対象リポジトリ設定（`repos`） |
+| POST | `/api/worktrees/translate` | JSON（最大 65536 byte・`X-Orrery-Worktrees: 1`） | Worktrees の題の翻訳設定・バッチ翻訳 |
 | POST | `/api/spawn` | spawn payload | child launch result |
 
 ## Machine resources
@@ -1546,9 +1547,18 @@ Phone access のファイル preview は、cockpit が発行した文書参照�
 
 ### Worktrees の題と返信待ち
 
-最初のファイル予約の `reason` を `Task: 短い目的`（目的は利用者の言葉で 72 文字以内、改行・秘密・パスなし）にすると、予約と照合できた管理下 Git 更新に題が残ります。手動の題を優先し、Git の件名は変えません。通常の理由は題に使いません。
+最初のファイル予約の `reason` を `Task: 短い目的`（目的は利用者の言葉で 72 文字以内、改行・秘密・パスなし）にすると、予約と照合できた管理下 Git 更新に題が残ります。手動の題を優先し、Git の件名は変えません。通常の理由は題に使いません。管理指示でも最初の予約の `reason` に `Task: <short goal in the user's language>` を入れ、子エージェントに使う言語を伝えるよう案内します。
 認証済みの Worktrees 共有では、新しい受信側が `X-Orrery-Worktree-Tasks: 1` を要求した場合だけ、任意の `task`、手動優先の印 `manual`、送信者別の未回答件数 `waiting`（取得不能時は null）を返します。質問本文は含めません。
 
 ### New agent の worktree 候補（`GET /api/spawn-worktrees`）
 
 `X-Orrery-Worktrees: 1` を付けて `GET /api/spawn-worktrees?path=<dir>` を呼ぶと、そのフォルダーが Git リポジトリの場合に既存 worktree と管理用ルート（`AGENTSTACK_WORKTREE_ROOT`、既定 `<install_root>/worktrees`）での新規作成可否を返します。作成不可のときは `create: false` と理由文字列 `create_reason`（非対応 OS、`..`、相対パス、symlink、非ディレクトリ、`Syncthing` / `Obsidian`、書き込み不可）を返します。起動前には対象が変化していないか再検証します。
+
+### Worktrees の題の翻訳（`POST /api/worktrees/translate`）
+
+PC では `POST /api/worktrees/translate`（同一オリジン、`X-Orrery-Worktrees: 1`、`Content-Type: application/json`、最大 **65,536 byte**）を使います。スマホ中継の `POST /view/worktrees/translate` は History 有効・本人認証が必要で、同じ **65,536 byte** 上限・上流タイムアウト **55 秒**です（`op: "select"` のみ送信許可が必須）。
+
+- `{"op":"state"}`: `{"version":1,"selected":"..."}`（空文字は初期オフ）を返します。
+- `{"op":"choices"}`: 選択可能な `groups`、現在の `selected`、停止理由 `paused` を返します（ネイティブの Windows 上で直接動かす場合は空）。
+- `{"op":"select","id":"<key-or-empty>"}`: サーバー側で解決できたモデルのみ保存し、停止記録を消します（未知の `id` は `409`）。
+- `{"op":"batch","translate":"ja"|"en","id":"<selected>","rows":[[oid,title],...],"sources":[[repo,token],...],"cache_only":false}`: 1〜40 件を受け取り同順の訳文配列を返します。`cache_only: true` は保存済みの訳だけ即座に返します。不正形式は `400`、`selected` 不一致・モデル未提供は `409`、停止中・失敗は `503` です。作業フォルダー制限のある接続で許可外の行だけの場合は、停止理由 `workspace` を記録し `null` 配列で `200` を返します。

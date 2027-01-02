@@ -83,6 +83,7 @@ with HTTP 400. A media-type mismatch is HTTP 415, a cross-origin POST is HTTP 40
 | GET | `/api/worktrees` | optional (`X-Orrery-Worktrees: 1`) | Worktrees list (same header applies to `/detail`, `/history`, `/inventory`, `/revision`, `/peers`, `/peers/revision`) |
 | GET | `/api/worktrees/export` | optional (`X-Orrery-Worktrees-Export: 1`) | Worktrees export (same header applies to `/export/revision`; `Origin`, `Referer`, `Cookie`, and `Sec-Fetch-*` are refused with 403) |
 | POST | `/api/worktrees/title` | JSON (max 4096 bytes, `X-Orrery-Worktrees: 1`) | save a worktree title or manage repository selection (`repos`) |
+| POST | `/api/worktrees/translate` | JSON (max 65536 bytes, `X-Orrery-Worktrees: 1`) | Worktrees title translation settings and batch translation |
 | POST | `/api/spawn` | spawn payload | child launch result |
 
 ## Machine resources
@@ -1517,9 +1518,18 @@ Phone access replaces a cockpit document grant with a relay-issued `document` ID
 
 ### Worktrees titles and pending replies
 
-Use `Task: short goal` as the first file reservation's `reason` (up to 72 characters in the user's language, no newlines, secrets or paths). Matching managed Git updates retain this title. Manual titles take precedence. Git subjects stay unchanged. Other reasons are ignored.
+Use `Task: short goal` as the first file reservation's `reason` (up to 72 characters in the user's language, no newlines, secrets or paths). Matching managed Git updates retain this title. Manual titles take precedence. Git subjects stay unchanged. Other reasons are ignored. Managed instructions also guide agents to set the first reservation `reason` to `Task: <short goal in the user's language>` and tell delegated children which language to use.
 Authenticated Worktrees exports include optional `task`, manual precedence flag `manual` and per-sender pending count `waiting` (null when unavailable) only for clients requesting `X-Orrery-Worktree-Tasks: 1`. No question body is exported.
 
 ### Worktree choices for New agent (`GET /api/spawn-worktrees`)
 
 Call `GET /api/spawn-worktrees?path=<dir>` with `X-Orrery-Worktrees: 1` to list existing worktrees for a Git repository and check whether a new worktree can be created under the managed root (`AGENTSTACK_WORKTREE_ROOT`, default `<install_root>/worktrees`). When unavailable, the response includes `create: false` and `create_reason` (unsupported platform, `..`, relative path, symlinks, not a directory, `Syncthing` / `Obsidian`, or not writable). Selections are revalidated before launching.
+
+### Worktrees title translation (`POST /api/worktrees/translate`)
+
+Desktop uses `POST /api/worktrees/translate` with same-origin checks, `X-Orrery-Worktrees: 1`, `Content-Type: application/json`, and a **65,536-byte** body cap. Mobile relays `POST /view/worktrees/translate` with History enabled, owner auth, the same **65,536-byte** limit, and a **55-second** upstream timeout (only `op: "select"` requires send permission).
+
+- `{"op":"state"}`: returns `{"version":1,"selected":"..."}` (empty string means off by default).
+- `{"op":"choices"}`: returns selectable `groups`, current `selected`, and any active `paused` reason (empty when running directly on native Windows).
+- `{"op":"select","id":"<key-or-empty>"}`: persists only a server-resolved route and clears its pause record (unknown IDs return `409`).
+- `{"op":"batch","translate":"ja"|"en","id":"<selected>","rows":[[oid,title],...],"sources":[[repo,token],...],"cache_only":false}`: accepts 1–40 items and returns translations in the same order. `cache_only: true` returns cached hits only. Malformed input returns `400`, mismatched `selected` or unavailable models return `409`, and paused or failed requests return `503`. When a workspace-restricted connection permits none of the rows, it records pause reason `workspace` and returns `200` with `null` entries.

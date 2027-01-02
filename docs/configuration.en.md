@@ -32,7 +32,7 @@ Optional fields include `gpus`, `members` (composite setups), `exclusive` (swap 
 
 ### Using `ORRERY_MODEL_COMMAND`
 
-To use an external controller, set the variable below in the dashboard startup environment on the computer hosting the models and restart the dashboard. Use an absolute executable path. Direct discovery still runs for other connections; on the same connection `ORRERY_MODEL_COMMAND` takes priority without falling back on errors. Unset the variable and restart to restore direct discovery.
+To use an external controller, set the variable below in the dashboard startup environment on the computer hosting the models and restart the dashboard. Use an absolute executable path. Direct discovery still runs for other connections, and actions on directly discovered models are still sent directly to them; on the same connection `ORRERY_MODEL_COMMAND` takes priority without falling back on errors. Unset the variable and restart to restore direct discovery.
 
 To run one Ollama server via an external command, you can also use the [Python standard library example](../examples/ollama_control.py). Substitute the absolute paths to Python and the script.
 
