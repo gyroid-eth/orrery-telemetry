@@ -59,10 +59,10 @@ window.OrreryComputers={state:computerState,bind(){
  };
  bar.prepend(button);
  const html=document.documentElement;
+ button.title='Switch computer · '+location.hostname.split('.')[0];
+ button.setAttribute('aria-label',button.title);
  function label(){
   const mask=window.OrreryDemo?.on||html.dataset.demo==='on'||['pending','failed'].includes(html.dataset.demoSync);
-  button.title=mask?'Switch computer':'Switch computer · '+location.hostname.split('.')[0];
-  button.setAttribute('aria-label',button.title);
   window.prompt('orrery:maskComputers',mask?'on':'off');
  }
  new MutationObserver(label).observe(html,{attributes:true,attributeFilter:['data-demo','data-demo-sync']});
@@ -802,8 +802,7 @@ function activityRow(e,merged,messages){
  }else{
   article.appendChild(stamp);
   const row=node('div','status-line'+(e.to==='ask'||e.to==='question'?' review':''));
-  const masked=OrreryPeople.masked();
-  const displayName=masked?'Agent':e._agentName||shortAgentName(e.name);
+  const displayName=e._agentName||shortAgentName(e.name);
   const targetName=e._targetName||e.name;
   markRef(row,targetName===e.name?e:{...e,name:targetName});
   const status=messages[e.to]||'Status changed',who=findAgentEntry(targetName)?.agent||snapshot.agents.find(a=>a.name===targetName)||{name:displayName,qualified_name:targetName};
@@ -811,14 +810,14 @@ function activityRow(e,merged,messages){
   const state=review?attentionFilter(targetName,status):node('span','event-state',status);
   state.title=status;
   const nameEl=node('span','name',displayName);
-  if(!masked&&e._machineColor)nameEl.style.setProperty('color',String(e._machineColor));
-  if(!masked&&e._machineName){
+  if(e._machineColor)nameEl.style.setProperty('color',String(e._machineColor));
+  if(e._machineName){
    row.title=displayName+' · '+e._machineName+' · '+status;
    nameEl.title=displayName+' · '+e._machineName;
    nameEl.setAttribute('aria-label',displayName+' ('+e._machineName+')');
   }
   const button=window.OrreryMobileTerminal.mail(targetName,e);
-  button.append(face(masked?{name:displayName}:who),nameEl);
+  button.append(face(who),nameEl);
   row.append(button,state);article.appendChild(row);
   if(e.changes){
    article.classList.add('summary-state');
@@ -873,7 +872,7 @@ function renderActivity(keepPosition=true){
  const container=$('#events');
  const messages={work:'Started working',wait:'Now waiting',ask:'Awaiting review',question:'Needs an answer',finished:'Finished',gone:'Stopped',retired:'Retired',idle:'Idle'};
  const down=merged?remoteMail.sources.filter(s=>s.machine&&remoteMail.errors[s.key]).map(s=>String(s.machine.name||s.machine.slug||s.key)):[];
- const mergedNote=merged?[down.length?'Other machine unavailable: '+(OrreryPeople.masked()?'Computer':down.join(', ')):'',remoteMail.errors.local?'This machine’s Mail unavailable':''].filter(Boolean).join(' · '):'';
+ const mergedNote=merged?[down.length?'Other machine unavailable: '+down.join(', '):'',remoteMail.errors.local?'This machine’s Mail unavailable':''].filter(Boolean).join(' · '):'';
  // Rows keep their element while their event and the agents it names stay
  // the same, so an unchanged poll touches no list DOM and a new Mail event
  // only builds one row.
@@ -884,7 +883,7 @@ function renderActivity(keepPosition=true){
  for(const a of snapshot.agents)visuals.set(a.name,
   [a.displayName||'',a.provider||'',a.model||'',a.isRemote?1:0,a.machineSlug||'',a.machineName||'',a.machineColor||'',a.qualified_name||''].join('\u0000'));
  const visual=name=>visuals.get(name)||'';
- const base=JSON.stringify([OrreryPeople.masked(),snapshot.window,kind,agentFilter]);
+ const base=JSON.stringify([snapshot.window,kind,agentFilter]);
  // The roster can drop a past agent while its Mail filter is still active.
  const exactMail=agentFilter&&mailParty(agentFilter);
  const rows=[],seenKeys=new Set(),shownReviews=new Map();
@@ -982,7 +981,7 @@ function renderActivity(keepPosition=true){
  const cacheNote=$('#mail-cache-note');
  cacheNote.hidden=!cache;
  cacheNote.textContent=cache?'Mac 24h cache: '+cache.status+' · '+cache.messages+' messages. Cache coverage does not limit older message viewing.':'';
- $('#agent-filter').hidden=!agentFilter;$('#agent-filter').textContent=(OrreryPeople.masked()?'Agent':agentFilter)+' ×';
+ $('#agent-filter').hidden=!agentFilter;$('#agent-filter').textContent=agentFilter+' ×';
 }
 function showNotices(notices,data,label){
  lastNotices=notices;
@@ -1148,8 +1147,7 @@ function renderGraphCounts(data,observed,fresh){
   if(counts.multiMachine){
    for(const {mg,agents} of groupedItems){
     const header=node('div','graph-status-machine');
-    if(OrreryPeople.masked())header.append(node('span','machine-badge','•••'));
-    else if(core?.machineBadgeNode){
+    if(core?.machineBadgeNode){
      header.append(core.machineBadgeNode(mg,mg.isLocal));
     }else{
      const badge=node('span','machine-badge',(mg.emoji?mg.emoji+' ':'')+mg.machineName);
@@ -1211,7 +1209,7 @@ function render(data){
 }
 function attentionFilter(name,reason){
  const button=node('button','event-state',reason);button.type='button';
- button.setAttribute('aria-label',reason+' · Filter activity for '+(OrreryPeople.masked()?'Agent':name));
+ button.setAttribute('aria-label',reason+' · Filter activity for '+name);
  button.onclick=()=>showAgentActivity(name,mailOnly(findAgentEntry(name)?.agent)?'mail':'all');
  return button;
 }
@@ -1508,26 +1506,25 @@ let openRoute=null;
 function mailButton(event,period,stamp=null,relay=''){
  const route=node('div','mail-route'+(stamp?' activity-mail':''));
  route.dataset.event=event.key;
- const masked=OrreryPeople.masked();
- const fromName=masked?'Agent':event._from||event.source,toName=masked?'Agent':event._to||event.target;
+ const fromName=event._from||event.source,toName=event._to||event.target;
  const origin=relay?{slug:decodeURIComponent(relay.split('/').pop())}:null;
  const parties=event._parties||[event.source,event.target].map(n=>mailParty(n,eventMachine(n,origin)));
  if(event._from&&event._to&&!event._parties){parties[0]=event._from;parties[1]=event._to;}
- const from=person(fromName,masked?null:parties[0]),to=person(toName,masked?null:parties[1]);
+ const from=person(fromName,parties[0]),to=person(toName,parties[1]);
  const recipient=event.kind==='cc'?'Cc':'To';
  const path=node('div','mail-parties');
  const labels=[];
  for(const [el,name,target,machine,color,id] of [
   [from,fromName,parties[0],event._fromMachine,event._fromColor,event.source_agent_id],
   [to,toName,parties[1],event._toMachine,event._toColor,event.target_agent_id]]){
-  const label=!masked&&machine?name+' · '+machine:name;
+  const label=machine?name+' · '+machine:name;
   labels.push(label);
-  if(!masked&&machine){
+  if(machine){
    el.title=label;el.setAttribute('aria-label',name+' ('+machine+')');
    if(target.includes('@'))el.append(node('small','mail-machine',machine));
   }
   const tint=color||machineForAgentName(target)?.color;
-  if(!masked&&tint)el.querySelector('.name').style.setProperty('color',String(tint));
+  if(tint)el.querySelector('.name').style.setProperty('color',String(tint));
   const button=window.OrreryMobileTerminal.mail(target,{mail_instance_id:event.mail_instance_id,mail_agent_id:id});
   button.append(el);
   if(el===to)path.append(recipient==='Cc'?node('span','mail-arrow mail-cc','Cc'):node('span','mail-arrow','→'));
@@ -2367,11 +2364,6 @@ extras.onclick=()=>{
  }
  more.querySelector('.home-handle').focus({preventScroll:true});
 };
-function computerLabel(){
- const html=document.documentElement;
- return window.OrreryDemo?.on||html.dataset.demo==='on'||['pending','failed'].includes(html.dataset.demoSync)
-  ?'•••':location.hostname.replace(/\.tail[a-z0-9]+\.ts\.net$/i,'');
-}
 function syncPenSound(toggle=false){
  const button=homeAction('sound');
  let on=false;
@@ -2390,20 +2382,10 @@ function syncPenSound(toggle=false){
  button.querySelector('small').textContent=on?'On':'Off';
 }
 function syncComputer(){
- const label=computerLabel();
- homeAction('computer').querySelector('small').textContent=label;
+ homeAction('computer').querySelector('small').textContent=location.hostname.replace(/\.tail[a-z0-9]+\.ts\.net$/i,'');
  const address=detail.querySelector('.home-address');
- if(address)address.textContent=label==='•••'?label:location.host;
+ if(address)address.textContent=location.host;
 }
-OrreryPeople.onDemoChange(()=>{
- clearDetail();clearPair();
- syncComputer();
- if(!snapshot)return;
- renderGraphCounts(snapshot,lastRosterObserved,lastRosterFresh);
- renderAttention(snapshot,lastRosterObserved,lastRosterFresh);
- renderActivity();
- if(activeRoster!==null)roster(activeRoster);
-});
 function returnToMore(){
  closeHome(false);extras.onclick();
 }
@@ -2542,7 +2524,7 @@ function menuSettings(page,from){
   else{
    const select=node('select'),host=node('div');
    select.setAttribute('aria-label','Agent for work finished notifications');
-   for(const a of agents)select.append(node('option','',window.OrreryDemo?.on?OrreryDemo.mask(a.name):a.name));
+   for(const a of agents)select.append(node('option','',a.name));
    select.onchange=()=>{if(!select.disabled)push.open(agents[select.selectedIndex].name,host,select);};
    prefs.append(host);select.onchange();
   }
@@ -3596,7 +3578,7 @@ function updateEntry(b){
  const label=onlyMail?'Mail':history?'History':'Terminal';
  const ended=agent?.running===false;
  b.disabled=!onlyMail&&!history&&(!enabled||(ended&&b.classList.contains('activity-person')));
- const actionLabel='Open '+label+' for '+(OrreryPeople.masked()?'Agent':target);
+ const actionLabel='Open '+label+' for '+target;
  b.title=b.disabled?'Reader unavailable':actionLabel;
  b.setAttribute('aria-label',actionLabel);
  if(b.classList.contains('activity-person')||b.dataset.entryKind===label)return;
@@ -5564,7 +5546,7 @@ function readerBar(){
  const phone=owner.document.body.matches('[data-phone-shell],.tablet-layout')&&!pane?.sticker&&!!tools.showPopover;
  bar.toggleAttribute('data-compact',phone);
  if(phone){
-  if(!pane&&!window.OrreryPeople.masked()){
+  if(!pane){
    title.setAttribute('aria-label',shortName);
    window.OrreryPeople.fitNames.observe(title);
   }

@@ -4,13 +4,7 @@
 const core=window.OrreryNetworkCore;
 // Both pickers use only fields already visible to the mobile client.
 const folded=value=>String(value??'').trim().toLocaleLowerCase();
-function masked(){
- const {demo,demoSync}=document.documentElement.dataset;
- return demoSync!=='ready'||demo==='on'||window.OrreryDemo?.on;
-}
 function describe(a){
- // A partial match on name@machine can expose the other half.
- if(masked())return {name:'Agent',label:'Agent',role:'',pc:'',models:[],terms:['agent']};
  const local=a.isRemote?null:window.OrreryMobileProfile?.localMachine?.();
  const slug=a.machineSlug||a.machine_slug||local?.slug||'';
  const pc=slug==='local'?'':slug||a.machineName||a.machine_name||'';
@@ -46,7 +40,7 @@ const fitNames=new ResizeObserver(entries=>{
 function draw(row,a,term='',reason=''){
  const {name,role,pc,models,label}=describe(a);
  row.classList.add('person-row');
- const face=window.OrreryMobileProfile.face(masked()?name:a.name);
+ const face=window.OrreryMobileProfile.face(a.name);
  const copy=document.createElement('span');copy.className='person-copy';
  const line=document.createElement('span');line.className='person-line';
  const title=document.createElement('strong');title.className='graph-status-name name';
@@ -59,22 +53,11 @@ function draw(row,a,term='',reason=''){
  if(role){const sub=document.createElement('span');sub.className='person-role';sub.textContent=role;copy.append(sub);}
  row.append(face,copy);
 }
-function onDemoChange(refresh){
- const html=document.documentElement;
- const state=()=>[html.dataset.demo,html.dataset.demoSync].join(':');
- let previous=state();
- new MutationObserver(()=>{
-  const next=state();
-  if(next===previous)return;
-  previous=next;
-  refresh();
- }).observe(html,{attributes:true,attributeFilter:['data-demo','data-demo-sync']});
-}
-// Identity is independent of the display text and stays out of masked markup.
+// Keep navigation independent of the displayed label.
 const targets=new WeakMap();
 function identify(element,name,attribute){
  targets.set(element,name);
- if(attribute&&!masked())element.dataset[attribute]=name;
+ if(attribute)element.dataset[attribute]=name;
 }
 function bindSearch(input,update){
  input.placeholder='Search by name, role, or model…';
@@ -94,10 +77,9 @@ function bindSearch(input,update){
    e.stopImmediatePropagation();
   }
  },true);
- onDemoChange(()=>{composing=false;committed=undefined;input.value='';update();});
  return ()=>composing;
 }
-window.OrreryPeople={describe,matches,draw,bindSearch,masked,fitNames,onDemoChange,identify,target:element=>targets.get(element)};
+window.OrreryPeople={describe,matches,draw,bindSearch,fitNames,identify,target:element=>targets.get(element)};
 const compare=(a,b)=>a<b?-1:a>b?1:0;
 const edgeKey=({source,target,kind,source_agent_id,target_agent_id})=>
  JSON.stringify([source,target,kind,source_agent_id,target_agent_id]);

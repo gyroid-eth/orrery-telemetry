@@ -6,9 +6,8 @@ const notice=document.querySelector('#model-result');
 const caution=sheet.querySelector('.model-note').textContent;
 const hosts=new Map();
 const unknown='Controller unavailable. Result unknown.';
-const mask=value=>window.OrreryDemo?.mask?.(String(value))??String(value);
 const join=parts=>parts.filter(Boolean).join(' · ');
-const names=model=>model.users.map(user=>join([mask(user.name),user.state]));
+const names=model=>model.users.map(user=>join([user.name,user.state]));
 const viewing=()=>sheet.open&&!document.hidden;
 let review=null,hideNotice,shownReceipt;
 
@@ -29,7 +28,7 @@ function showResult(host,message){
  host.pending=null;
  if(host.stale)render(host);
  shownReceipt=host.receipt;
- notice.textContent=join([host.key&&mask(host.key),mask(host.receipt.model),mask(message)]);
+ notice.textContent=join([host.key,host.receipt.model,message]);
  notice.showPopover();
  clearTimeout(hideNotice);
  hideNotice=setTimeout(()=>notice.hidePopover(),8000);
@@ -37,7 +36,7 @@ function showResult(host,message){
 function gpuReading(gpu,index){
  const line=element('div','model-gpu');
  const device=element('span','','GPU '+index);
- device.title=mask(gpu?.label||device.textContent);
+ device.title=gpu?.label||device.textContent;
  const meter=element('i');
  meter.setAttribute('aria-hidden','true');
  let memory='—';
@@ -98,19 +97,19 @@ function showReview(host,server,model,row,trigger,place){
  const plan=model.review;
  review=null;
  const where=' on '+place;
- panel.append(element('strong','',(plan.operation==='load'?'Load ':'Unload ')+mask(model.id)+where+'?'));
+ panel.append(element('strong','',(plan.operation==='load'?'Load ':'Unload ')+model.id+where+'?'));
  const line=text=>panel.append(element('div','',text));
  if(plan.drops){
   if(!plan.drops.length)line('No models removed.');
   for(const id of plan.drops){
    const target=server.models.find(item=>item.id===id);
    if(!target)return;
-   line(join(['Unload '+mask(id),target.slots.length&&'GPU '+target.slots.join(', ')]));
+   line(join(['Unload '+id,target.slots.length&&'GPU '+target.slots.join(', ')]));
    names(target).forEach(line);
   }
  }else if(plan.drops_unknown){
   line('Affected models unknown. Any loaded model on this server may be unloaded.');
-  for(const user of plan.waiting||[])line(mask(user)+' · waiting');
+  for(const user of plan.waiting||[])line(user+' · waiting');
  }else line('Affected models unknown.');
  if(plan.previous>0)line('Last time · '+plan.previous+'s');
  if(plan.drops?.length)line(plan.restore?'Restore by loading again.':'No confirmed restore path.');
@@ -138,21 +137,21 @@ function render(host){
  const running=job&&!['done','error'].includes(job.phase);
  const busy=running||host.pending;
  const content=document.createDocumentFragment();
- const label=host.key&&mask(host.key);
+ const label=host.key;
  const status=element('div');
  status.setAttribute('role','status');
  const own=host.pending||host.receipt;
  const same=job?.ticket&&job.ticket===own?.ticket;
- const ownText=own&&join([mask(own.model),mask(own.message||'Checking activity')]);
+ const ownText=own&&join([own.model,own.message||'Checking activity']);
  // An unacknowledged write cannot be identified from the current job.
  if(ownText&&job&&!same&&(!own.ticket||host.pending||own.message===unknown))
   content.append(element('div','model-note',join([label,ownText])));
  const targetModel=job?.model||(same&&own.model);
- const message=job?join([targetModel&&mask(targetModel),mask(job.message),running&&job.elapsed+'s']):ownText;
+ const message=job?join([targetModel,job.message,running&&job.elapsed+'s']):ownText;
  if(message){
   if(busy)status.append(element('i','model-orbit'));
   status.append(join([label,message]));
-  if(!busy)for(const d of job?.differences||[])status.append(element('div','',join([d.model&&mask(d.model),mask(d.reason)])));
+  if(!busy)for(const d of job?.differences||[])status.append(element('div','',join([d.model,d.reason])));
   content.append(status);
  }
  const servers=data?.inventory||[];
@@ -166,7 +165,7 @@ function render(host){
   const siblings=servers.filter(s=>(s.label||s.provider)===name);
   const index=new Set(siblings.map(s=>s.url_index)).size===siblings.length?server.url_index:siblings.indexOf(server);
   const suffix=siblings.length>1?' · '+(index+1):'';
-  const place=join([mask(name)+suffix,label&&'via '+label]);
+  const place=join([name+suffix,label&&'via '+label]);
   const title=element('b');
   const icon=entry.querySelector('svg').cloneNode(true);
   title.append(icon,place);
@@ -191,7 +190,7 @@ function render(host){
    const reason=!duplicate&&plan?.blocked;
    const state=element('div',model.users.length?'model-ready':'',join([phase,...names(model),reason]));
    if(loading)state.prepend(element('i','model-orbit'));
-   info.append(element('strong','',mask(model.id)),state);
+   info.append(element('strong','',model.id),state);
    row.append(info);
    if(!busy&&plan?.token&&!plan.blocked){
     const action=button(plan.operation==='load'?'Load':'Unload',()=>showReview(host,server,model,item,action,place));
@@ -209,7 +208,7 @@ function render(host){
   section.append(...other);
   if(!server.models.length&&!server.gpus.length)section.append(element('p','model-note','Unknown'));
   server.gpus.forEach((gpu,n)=>{
-   if(!assigned.has(n))section.append(element('div','',mask(gpu.label||'')),gpuReading(gpu,n));
+   if(!assigned.has(n))section.append(element('div','',gpu.label||''),gpuReading(gpu,n));
   });
   if(idle.length){
    const more=element('details');
@@ -222,7 +221,7 @@ function render(host){
   content.append(section);
  }
  // Keep keyboard focus and tap targets in place across unchanged reads.
- const revision=JSON.stringify([data,host.receipt,host.pending,document.documentElement.dataset.demo]);
+ const revision=JSON.stringify([data,host.receipt,host.pending]);
  if(host.revision!==revision){
   host.node.replaceChildren(content);
   host.revision=revision;

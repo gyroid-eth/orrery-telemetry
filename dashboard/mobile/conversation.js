@@ -3138,7 +3138,7 @@ async function poll(){
    const page=await joinedPage(v,current);if(!current())return;
    if(record||detached&&!kept){latestPage=page;lastRecordPoll=started;timer=setTimeout(poll,POLL);return;}
    const html=document.documentElement;
-   const layout=[mailWidth,recordHeight,html?.dataset?.colorTheme,html?.dataset?.demo,html?.style?.fontSize].join('/');
+   const layout=[mailWidth,recordHeight,html?.dataset?.colorTheme,html?.style?.fontSize].join('/');
    if(previous?.wire===v.wire&&previous.layout===layout&&lastRecordPoll!==null&&!kept&&!moving&&
       !pending.length&&!olderLoad&&!detached&&page===v.events&&events.length&&status.hidden){
     displayedPoll=previous;lastRecordPoll=started;timer=setTimeout(poll,POLL);return;

@@ -14,8 +14,6 @@ const dataOf=async file=>new Promise((resolve,reject)=>{
 });
 const hash=async file=>hex(await crypto.subtle.digest('SHA-256',await file.arrayBuffer()));
 const sample=()=>new URLSearchParams(location.search).get('demo')==='1';
-const demo=()=>window.OrreryDemo?.on||document.documentElement.dataset.demo==='on'||
- ['pending','failed'].includes(document.documentElement.dataset.demoSync)||sample();
 function deviceId(){
  const key='orrery.ink.device.phone',fresh=secret();
  try{
@@ -487,7 +485,7 @@ function create(ui){
  document.addEventListener('visibilitychange',sync,{signal:life.signal});
  window.addEventListener('pagehide',detach,{signal:life.signal});
  window.addEventListener('pageshow',sync,{signal:life.signal});
- return {add,remove,prepare,label,decorate,demo,sample,sync,renderRecovery,stop(){
+ return {add,remove,prepare,label,decorate,sample,sync,renderRecovery,stop(){
   closed=true;life.abort();detach();
  }};
 }

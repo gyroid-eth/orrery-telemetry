@@ -904,7 +904,7 @@
           + ' See dashboard/logs/spawn.log on the computer.';
       const why = document.createElement('span');
       why.className = 'spawn-failure-cause';
-      why.textContent = treeDemo() && launchTree ? 'Review the worktree selection.' : cause;
+      why.textContent = cause;
       notice.append(document.createElement('br'), why, document.createElement('br'),
         failureReasons.get(data.failure_reason) || 'Check the launch settings and try again.');
       resultButton('Edit', () => catalog ? show('editor') : loadCatalog());
@@ -935,7 +935,6 @@
   let worktreeIntent = 'direct';
   const treeCache = new Map();
   const treeRepoNames = new Map();
-  const treeDemo = () => window.OrreryDemo?.on || document.documentElement.dataset.demo === 'on';
   function treeDataReady(data) {
     return Boolean(data?.choices?.length);
   }
@@ -957,7 +956,6 @@
     return !choice ? 'direct' : choice.checkout.mode === 'create' ? 'create' : 'join';
   }
   function treeLabel() {
-    if (treeDemo()) return 'Workspace';
     if (!launchTree) return '';
     const repo = treeRepoName(activeTreeData() || treeDraftData);
     const branch = launchTree.checkout.branch || 'Detached';
@@ -1135,7 +1133,7 @@
     const initialMode = worktreeIntent;
     treeInitialChoice = null;
     treeView = window.OrrerySpawnWorktrees.mountCompact(worktreePanel, treeDraftData, {
-      machine: machineName(machineSlug)||machineSlug||'This PC', demo: treeDemo,
+      machine: machineName(machineSlug)||machineSlug||'This PC',
       portrait: name=>machinePrefix(machineSlug).replace(/spawn$/, 'portrait?window=24&name=')+encodeURIComponent(name),
       initialChoice, initialMode,
       select: choice => {
@@ -1198,15 +1196,6 @@
       paintWorktreePanel();
     }
   }
-  if (window.MutationObserver) new MutationObserver(()=>{
-    treeView?.refresh();
-    if (catalog && chosenFolder()) {
-      paintFolderSelection();
-      const summary = review.querySelector('.spawn-summary-folder');
-      if (summary) summary.replaceWith(directorySummary(chosenFolder()));
-    }
-  }).observe(document.documentElement,{attributes:true,attributeFilter:['data-demo','data-demo-sync']});
-
   function chosenFolder() {
     return folderChoices.get(directory.selectedIndex === -1 ? -1 : Number(directory.value));
   }
@@ -1258,10 +1247,8 @@
     paintWorktreeToggle();
     paintWorktreeNote();
     const git = Boolean(activeTreeData() && catalog?.worktree_picker);
-    const masked = treeDemo();
     let label = folderLabel(current, true), detail = '';
-    if (masked && (git || launchTree)) label = 'Workspace';
-    else if (launchTree) {
+    if (launchTree) {
       label = treeRepoName(activeTreeData() || treeDraftData);
       detail = (launchTree.checkout.branch || 'Detached') + ' · ' +
         (launchTree.checkout.mode === 'create' ? 'New worktree'
@@ -1279,10 +1266,10 @@
       folderName.replaceChildren(name, mode);
     } else folderName.textContent = label;
     folderChip.title = launchTree ? treeLabel()
-      : git ? (masked ? 'Workspace' : label + ' · ' + detail)
+      : git ? label + ' · ' + detail
         : folderPath(current);
     folderChip.setAttribute('aria-label', 'Launch folder: ' + folderChip.title);
-    for (const option of directory.options) option.textContent = masked ? 'Workspace' :
+    for (const option of directory.options) option.textContent =
       folderLabel(folderChoices.get(Number(option.value)));
 
     const quick = [];
@@ -1291,11 +1278,11 @@
     if (last) quick.push([last, last.index === first?.index ? 'Last used and default' : 'Last used', 'waiting']);
     if (first && first.index !== last?.index) quick.push([first, 'Default', 'launch-home']);
     folderQuick.replaceChildren(...quick.map(([item, shortcut, icon]) => {
-      const button = folderButton('spawn-folder-quick-choice', masked ? shortcut : shortcut + ': ' + folderPath(item),
+      const button = folderButton('spawn-folder-quick-choice', shortcut + ': ' + folderPath(item),
         () => chooseFolder(item));
       button.dataset.folderIndex = item.index;
       button.setAttribute('aria-pressed', String(current.index === item.index));
-      button.append(spawnIcon(icon), folderText('span', masked ? shortcut : folderLabel(item)));
+      button.append(spawnIcon(icon), folderText('span', folderLabel(item)));
       return button;
     }));
     folderQuick.hidden = folderRootsOpen || !quick.length;

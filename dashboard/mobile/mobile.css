@@ -20,8 +20,6 @@ html[data-demo-sync="failed"] .mobile-demo-status,html[data-demo-sync="failed"] 
 html[data-demo="on"] .mobile-brand::after,html[data-demo="on"] .reader-bar::after{content:'DEMO';flex:none;font:8px/1.2 Arial,sans-serif;letter-spacing:1px;color:var(--amber,#e5ba6a);border:1px solid currentColor;border-radius:4px;padding:3px;margin-left:5px}
 html[data-demo="on"] :is(.phone-layout,.tablet-layout) .mobile-brand{position:relative}
 html[data-demo="on"] :is(.phone-layout,.tablet-layout) .mobile-brand::after{position:absolute;top:-12px;right:0;margin:0;font-size:7px;letter-spacing:.4px;padding:1px 2px}
-/* A failed portrait falls back to two letters of the name Demo is hiding. */
-html[data-demo="on"] .portrait-initials,html[data-demo="on"] .initials,html[data-demo="on"] .reader-initials{visibility:hidden!important}
 @font-face{font-family:Fraunces;src:url('/fonts/fraunces-normal.woff2') format('woff2');font-style:normal;font-weight:400 600;font-display:swap}
 @font-face{font-family:Fraunces;src:url('/fonts/fraunces-italic.woff2') format('woff2');font-style:italic;font-weight:400 600;font-display:swap}
 @font-face{font-family:'IBM Plex Mono';src:url('/fonts/ibm-plex-mono-400.woff2') format('woff2');font-style:normal;font-weight:400;font-display:swap}
@@ -119,10 +117,6 @@ html[data-color-theme=light] [data-usage-tier=good] { --usage-value:var(--accent
 }
 #model-sheet::backdrop,#usage-sheet::backdrop { background:color-mix(in srgb,var(--shade) 38%,transparent); }
 #model-open,.model-host,.model-ready{color:var(--ln-local)}
-@media(max-width:420px){
- html[data-demo="on"] .mobile:has(#model-open:not([hidden])) .mobile-brand img{display:none}
- html[data-demo="on"] .mobile:has(#model-open:not([hidden])) .mobile-brand strong{font-size:18px}
-}
 @media(max-width:365px){.mobile:has(#model-open:not([hidden])) .mobile-brand img{display:none}}
 @media(max-width:340px){.mobile:has(#model-open:not([hidden])) .mobile-brand strong{font-size:16px}}
 .mobile #model-sheet{height:85dvh;overflow-wrap:anywhere;scrollbar-width:none;
@@ -2091,8 +2085,6 @@ html[data-ui-update="1"] .mobile dialog.terminal-sheet.reader-fullscreen .reader
 html[data-color-theme=light] .ui-update-bar{box-shadow:0 6px 18px color-mix(in srgb,var(--shade,#000) 16%,transparent)}
 html[data-demo-sync="pending"] .ui-update-bar,html[data-demo-sync="failed"] .ui-update-bar{visibility:hidden!important}
 
-html[data-demo="on"] :is(.pin-preview,.pin-mini,.doc-comment-att) img{opacity:0!important}
-
 .sent-notes{font:var(--reader-text-size)/1.45 var(--reader-sans);width:min(65vw,28rem);max-width:100%;white-space:normal;overflow-wrap:anywhere;text-align:left;line-height:1.45}
 .sent-notes{position:relative;--note-heading:30px;--note-action:44px}
 .sent-notes>small:first-child{display:block;margin-right:104px;line-height:var(--note-heading);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -2107,7 +2099,6 @@ html[data-demo="on"] :is(.pin-preview,.pin-mini,.doc-comment-att) img{opacity:0!
 .sent-notes details[open] summary{color:var(--amber)}
 .sent-notes details[open] summary svg:last-child{transform:rotate(180deg)}
 .sent-notes details>span{display:flex;justify-content:space-between;align-items:center;color:var(--ink-dim);font-size:10px}
-html[data-demo="on"] .sent-notes img{opacity:0!important}
 /* Find: the shared field covers the name row while it is open. */
 .reader-fullscreen{--rail-sans:var(--reader-sans);--conversation-text-size:13px}
 .reader-bar>.conversation-find{display:none}
@@ -2154,7 +2145,6 @@ html[data-demo="on"] .sent-notes img{opacity:0!important}
 .mobile .upload-row .upload-retry{min-width:44px;min-height:44px;border:0;padding:0 4px;background:none;color:var(--alert);font:600 14px var(--mono)}
 .upload-held{opacity:.55}
 .doc-comment-att-row:has(.upload-row){max-height:178px;overflow:auto}
-html[data-demo="on"] :is(.upload-preview,.reader-attachment-label,.upload-name,.doc-comment-att>span){visibility:hidden!important}
 
 /* Phone home. Keep the original tablet, workspace and fullscreen controls. */
 :is(.phone-layout,.tablet-layout,.workspace-mode){--glass:rgb(21 19 16/.88);--sel:#49361D;--home-text:#F8F1E1;--home-sub:#D8CBB4;--gold:#F4C875;--warn:#FFAF86;--rim:rgb(244 200 117/.31);--hi:rgb(255 245 215/.17);--shade:rgb(0 0 0/.24);--cut:#151310;--sun:var(--gold);--top:env(safe-area-inset-top,0px);--bottom:env(safe-area-inset-bottom,0px);--side:max(18px,env(safe-area-inset-left),env(safe-area-inset-right))}
