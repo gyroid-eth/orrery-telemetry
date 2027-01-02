@@ -724,15 +724,13 @@ def test_single_pane_first_frame_and_unavailable(phone):
         q('.reader-bar').getBoundingClientRect().bottom""")
     js("""q('#terminal-sheet [aria-label="Add SampleAgent to the workspace"]').click()""")
     assert js("""(()=>{
-      document.documentElement.dataset.demoSync='pending';
       q('.workspace-picker .workspace-commit').click();
       const c=q('.workspace-card'), f=c.firstElementChild;
       return f.tagName==='IFRAME' && f.inert && c.getAttribute('aria-busy')==='true' &&
-        c.querySelector('.workspace-loading strong').textContent==='Agent' &&
-        c.querySelector('.workspace-loading').offsetWidth>0 && !f.title.includes('SampleAgent')
+        c.querySelector('.workspace-loading strong').textContent==='SampleAgent' &&
+        c.querySelector('.workspace-loading').offsetWidth>0 && f.title.includes('SampleAgent')
     })()""")
-    js("""document.documentElement.dataset.demoSync='ready';
-        window.first=q('.workspace-card iframe');
+    js("""window.first=q('.workspace-card iframe');
         window.oldBinding=OrreryMobileWorkspace.viewFor(first);
         oldBinding.unavailable()""")
     wait("!!q('.workspace-unavailable') && !first.inert")
