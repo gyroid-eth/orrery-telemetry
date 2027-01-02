@@ -2653,25 +2653,27 @@ def test_place_pending_revision_and_multi_batch(repos, request_card, monkeypatch
     wt.prs._objects_versions.clear()
     dag._remotes.clear()
     dag._places.clear()
-    monkeypatch.setattr(wt.prs, "lookup", lambda *_: ({}, True))
+    # One object for every lookup, so only the count of answers can change the revision.
+    same = ({}, True)
+    monkeypatch.setattr(wt.prs, "lookup", lambda *_: same)
     monkeypatch.setattr(wt.prs, "snapshots", lambda keys: {k: ({}, True) for k in keys})
     # Hold the background probe until we explicitly run it.
     queued = []
     monkeypatch.setattr(wt.prs, "_pool", type("P", (), {"submit": lambda self, fn, *a: queued.append((fn, a))})())
     monkeypatch.setattr(wt.prs, "_fetch_objects", lambda repo, oids: ("main", {o: False for o in oids}, int(dag.time.time())))
 
-    rev_before = wt._revision(((root,), None), [], set(), [key])
-    r = next(x for x in catalog(request_card)["repos"] if x["name"] == "launch")
+    listing = catalog(request_card)
+    r = next(x for x in listing["repos"] if x["name"] == "launch")
     first = catalog(request_card, "/history?repo=" + r["id"] + "&page=" + r["dag"])
     assert first.get("placePending") is True
     assert next(n for n in first["dag"] if n["oid"] == unpushed)["place"] == "pending"
 
     # Run the queued probe: revision MUST change, place flips to 'local', placePending clears!
     assert len(queued) == 1
+    assert catalog(request_card)["revision"] == listing["revision"]
     fn, args = queued.pop(0)
     fn(*args)
-    rev_after = wt._revision(((root,), None), [], set(), [key])
-    assert rev_after != rev_before
+    assert catalog(request_card)["revision"] != listing["revision"]
     second = catalog(request_card, "/history?repo=" + r["id"] + "&page=" + r["dag"])
     assert not second.get("placePending")
     assert next(n for n in second["dag"] if n["oid"] == unpushed)["place"] == "local"
