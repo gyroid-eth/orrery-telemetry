@@ -200,7 +200,7 @@ def browser_setup(phone, provider, payload, *, code=7, status='failed'):
 
 
 @pytest.mark.parametrize(('provider', 'demo'), [('claude', False), ('codex', True)])
-def test_inline_command_is_lazy_literal_and_masked_before_insert(phone, provider, demo):
+def test_inline_command_is_lazy_literal_and_masks_chosen_words(phone, provider, demo):
     js, wait, state = browser_setup(phone, provider, PAYLOAD)
     if demo:
         if not os.environ.get('ORRERY_DEMO_BRIDGE_ROOT'):
@@ -226,7 +226,9 @@ def test_inline_command_is_lazy_literal_and_masked_before_insert(phone, provider
     assert [call for call in state['get_calls'] if '/detail?' in call] == [ROUTE+PHONE_REF]
     assert js("firstDetailCopy[0].startsWith('$ printf') && firstDetailCopy[1].includes('<img')")
     assert js("!document.querySelector('.conversation-step-detail [data-fixture]')")
-    assert js("firstDetailCopy.map(value=>value.includes('Fixture Key'))") == [not demo, not demo]
+    # The shared Demo script masks what the feature rendered, before the next frame.
+    assert js("firstDetailCopy.map(value=>value.includes('Fixture Key'))") == [True, True]
+    assert js("document.querySelector('.conversation-step-detail').textContent.includes('Fixture Key')") is not demo
     assert js(r"firstDetailCopy[1].split('\n').length") == 8
     assert js("document.querySelector('.conversation-step-detail-more').textContent") == 'Show 3 more lines'
     js("document.querySelector('.conversation-step-detail-more').click()")
